@@ -55,6 +55,12 @@ type CommitPullReads struct {
 	completions uint64
 }
 
+func (c *CommitPullReads) CacheState() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fmt.Sprintf("holds=%+v completions=%d", c.holds, c.completions)
+}
+
 type commitPullEntry struct {
 	hold    CommitPullHold
 	claimed time.Time

@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "merge": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "protected": {
+      "type": "boolean"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "number",
+    "head",
+    "state",
+    "base",
+    "protected"
+  ],
+  "type": "object"
+}

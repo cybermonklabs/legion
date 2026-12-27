@@ -19,6 +19,7 @@ type issueSummaryResponse struct {
 	PriorityFrom      *string           `json:"priority_from"`
 	Labels            []string          `json:"labels"`
 	LastSeq           int64             `json:"last_seq"`
+	CancelledCloseSeq int64             `json:"cancelled_close_seq"`
 	RankRevision      *int64            `json:"rank_revision"`
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
@@ -41,6 +42,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		Labels:            r.Labels,
 		PrimaryArtifactID: r.PrimaryArtifactID,
 		LastSeq:           r.LastSeq,
+		CancelledCloseSeq: r.CancelledCloseSeq,
 		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
 		BlockedBy:         r.BlockedBy,
@@ -64,6 +66,7 @@ type issueResponse struct {
 	PrimaryArtifactID      string            `json:"primary_artifact_id"`
 	VerificationArtifactID string            `json:"verification_artifact_id"`
 	LastSeq                int64             `json:"last_seq"`
+	CancelledCloseSeq      int64             `json:"cancelled_close_seq"`
 	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
 	BlockedBy              []string          `json:"blocked_by"`
@@ -87,6 +90,7 @@ func (r issueResponse) issue() Issue {
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
 		LastSeq:                r.LastSeq,
+		CancelledCloseSeq:      r.CancelledCloseSeq,
 		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
@@ -295,20 +299,12 @@ type actor struct {
 }
 
 type daemonWrite struct {
-	Status                    string   `json:"status,omitempty"`
-	Labels                    []string `json:"labels,omitempty"`
-	LabelsAdd                 []string `json:"labels_add,omitempty"`
-	ExpectedSequence          int64    `json:"expected_sequence,omitempty"`
-	RefuseOpenForeignChildren bool     `json:"refuse_open_foreign_children,omitempty"`
-	Body                      string   `json:"body,omitempty"`
-	Actor                     actor    `json:"actor"`
-}
-
-type markedStatusWrite struct {
-	Status           string `json:"status"`
-	ExpectedSequence int64  `json:"expected_sequence"`
-	WriteID          string `json:"write_id"`
-	Actor            actor  `json:"actor"`
+	Status           string   `json:"status,omitempty"`
+	Labels           []string `json:"labels,omitempty"`
+	LabelsAdd        []string `json:"labels_add,omitempty"`
+	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
+	Body             string   `json:"body,omitempty"`
+	Actor            actor    `json:"actor"`
 }
 
 type artifactUpload struct {

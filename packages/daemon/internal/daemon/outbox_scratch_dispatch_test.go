@@ -140,7 +140,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 }
 
-func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *testing.T) {
+func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
@@ -179,24 +179,17 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	reason := newestRowID(t, pool)
 	run(records)
 
-	reading := read()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ReassertStatusWrite(reading.Status, "testing", reading.LastSeq), now))
-	setBack := newestRowID(t, pool)
-	run(records)
-	fenced := read()
-	if fenced.LastSeq != reading.LastSeq+1 {
-		t.Fatalf("the set-back's fence moved %s from sequence %d to %d, want one event past its reading", issue, reading.LastSeq, fenced.LastSeq)
-	}
 	if remaining := outboxRows(t, pool); remaining != 0 {
-		t.Fatalf("outbox rows after the runs = %d, want the notice, the status write and the set-back finished", remaining)
+		t.Fatalf("outbox rows after the runs = %d, want the notice and the status write finished", remaining)
 	}
 
-	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: fenced.LastSeq, Status: "todo", Requester: claim.RoleController}
+	reading := read()
+	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: reading.LastSeq, Status: "todo", Requester: claim.RoleController}
 	if err := intake.FenceOwnWrite(context.Background(), client, held); err != nil {
 		t.Fatalf("fence the unsettled write: %v", err)
 	}
-	if after := read(); after.LastSeq != fenced.LastSeq+1 {
-		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, fenced.LastSeq, after.LastSeq)
+	if after := read(); after.LastSeq != reading.LastSeq+1 {
+		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, reading.LastSeq, after.LastSeq)
 	}
 
 	var posts []postEvent
@@ -213,9 +206,6 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 		{"the reason", func(body string) bool {
 			return strings.HasPrefix(body, "The reason of the daemon's write.") && strings.HasSuffix(body, record.MessageMarker(reason))
 		}},
-		{"the set-back's fence", func(body string) bool {
-			return strings.Contains(body, "may not have landed") && strings.HasSuffix(body, record.MessageMarker(setBack))
-		}},
 		{"the unsettled write's fence", func(body string) bool { return body == held.Fence() }},
 	}
 	if len(posts) != len(wants) {
@@ -228,8 +218,8 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 		}
 	}
 	comments := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
-	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comments, comments, comments, comments}) {
-		t.Errorf("the daemon's client posted %q, want one comment post for each of the four, none after the restart", posts)
+	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comments, comments, comments}) {
+		t.Errorf("the daemon's client posted %q, want one comment post for each of the three, none after the restart", posts)
 	}
 }
 

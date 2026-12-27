@@ -16,11 +16,7 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	t.Parallel()
 	wait := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
-			"Call rerun_child again when read_record shows LEGION-209 at phase done. " +
-			"If dispatch read --issue LEGION-209 no longer shows " + status + ", the daemon set the move back. " +
-			"In that case, write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). " +
-			"The daemon sets back a phase worker's write and a write by an architect that does not own LEGION-209. " +
-			"It also sets back a write of the status that Dispatch already showed."
+			"Call rerun_child again when read_record shows LEGION-209 at phase done."
 	}
 	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. " +
 		"Write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). Then call rerun_child again when read_record shows LEGION-209 at phase done."

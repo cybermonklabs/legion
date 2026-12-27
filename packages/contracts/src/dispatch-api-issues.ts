@@ -4,6 +4,7 @@ import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
 import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
+import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
 import { legionStepRole } from "./legion-claim-recovery";
 
 export const IssuePrioritySchema = z.union([
@@ -73,6 +74,7 @@ export const issueFields = {
   created_at: z.string(),
   updated_at: z.string(),
   closed_at: z.string().nullable(),
+  cancelled_close_seq: z.number().int().positive().optional(),
   primary_artifact_id: z.string(),
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
@@ -121,6 +123,7 @@ export const issueEventChangesFields = {
     .strictObject({ kind: z.literal("rank"), issue: z.string() })
     .readonly()
     .optional(),
+  close: IssueClosedDispositionSchema.optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();

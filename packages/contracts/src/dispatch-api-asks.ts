@@ -157,6 +157,7 @@ export const askFields = {
   author: ActorSchema,
   kind: AskKindSchema,
   question: z.string(),
+  question_document: z.string().nullable().optional(),
   options: z.array(AskOptionSchema),
   multiple: z.boolean(),
   urgency: z.enum(ASK_URGENCIES),

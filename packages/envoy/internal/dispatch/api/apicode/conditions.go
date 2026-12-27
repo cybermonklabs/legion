@@ -19,6 +19,20 @@ type Refusal struct {
 	Code      Code
 }
 
+var (
+	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
+	CloseCallerNotPermitted   = Condition{"verified close by a caller that is neither the issue's proven daemon nor a person"}
+	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
+	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
+	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
+	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
+	CloseCheckStandsFailed    = Condition{"verified close of an issue with a current check whose fail stands"}
+	CloseCheckNotPassed       = Condition{"verified close of an issue with a current check that has no standing pass"}
+	CloseDefectRecorded       = Condition{"verified close of an issue with an open defect"}
+	CloseAskNotSettled        = Condition{"verified close of an issue with an ask neither answered nor resolved"}
+	CloseRequestChanged       = Condition{"verified close whose request_id names another expected_revision or actor"}
+)
+
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -31,6 +45,11 @@ var (
 	CommentMissing           = Condition{"comment missing"}
 	MessageMissing           = Condition{"message missing"}
 	HandoffMissing           = Condition{"handoff missing"}
+	RunReportInputInvalid    = Condition{"run report input invalid"}
+	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
+	RunReportPullUnproved    = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}

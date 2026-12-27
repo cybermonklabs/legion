@@ -54,10 +54,6 @@ type DispatchIssue struct {
 
 	PersonActor string
 
-	WriteID string
-
-	WriteSeq int64
-
 	Requester claim.Role
 
 	ResolvedRepo string
@@ -90,7 +86,8 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
-	StatusChanged bool
+	StatusChanged     bool
+	CancelledCloseSeq int64
 
 	LabelSetter string
 
@@ -155,7 +152,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, CancelledCloseSeq: issue.CancelledCloseSeq}
 }
 
 func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
@@ -186,7 +183,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq}
 }
 
 func dispatchPriority(level *int) record.Priority {
@@ -584,28 +581,19 @@ func (p DispatchConsumerPosition) Reached(target int64) bool {
 type IssueStatus struct {
 	Key string
 
-	Project      string
-	Status       string
-	Blockers     []string
-	Seq          int64
-	RankRevision *int64
-	ClaimedBy    string
-	ClaimKnown   bool
+	Project           string
+	Status            string
+	Blockers          []string
+	Seq               int64
+	CancelledCloseSeq int64
+	RankRevision      *int64
+	ClaimedBy         string
+	ClaimKnown        bool
 
 	Parent string
 
 	Labels []string
 	Rank   string
-
-	Source *TodoSource
-}
-
-type TodoSource struct {
-	Reading DispatchIssue
-
-	LinksAfter int64
-
-	Change *StatusChange
 }
 
 type ControllerTick struct {
@@ -1311,28 +1299,12 @@ type CloseRoot struct {
 	Reason     string
 	By         claim.Token
 	Generation uint64
-	Held       *HeldRead
 }
-
-type HeldRead struct {
-	Branches []BranchRead
-}
-
-type BranchRead struct {
-	Branch           string
-	Ahead            int
-	OpenPullRequests []int
-}
-
-const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 func (f CloseRoot) Message() string {
-	if f.Held != nil {
-		return "Closed by its architect before its work ran: " + f.Reason
-	}
-	return "Closed by its architect before its first phase: " + f.Reason
+	return "Closed at its architect's request: " + f.Reason
 }
 
 type ClaimFailed struct {

@@ -230,9 +230,9 @@ func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 	if result := closeRootNow(t, pool, "close", basisAncestor); result.Refusal != nil {
 		t.Fatalf("the ancestor's close_root = %+v, want it closed", result.Refusal)
 	}
-	if closed := storedIssue(t, pool, basisAncestor); closed.Status != record.DoneStatus || closed.DispatchStatus != "in_progress" {
-		t.Fatalf("the ancestor after its close_root has status %q and Dispatch status %q, want done and in_progress: Dispatch's event of the close has not come back",
-			closed.Status, closed.DispatchStatus)
+	closeAskedThenClosed(t, pool, apply, basisAncestor)
+	if closed := storedIssue(t, pool, basisAncestor); closed.Status != record.DoneStatus {
+		t.Fatalf("the ancestor after Dispatch closed it has status %q, want done", closed.Status)
 	}
 
 	refusedWith(t, apply("register-on-basis", onBasis(approvedBasis(), 6)), "BASIS_ACCEPTED", "The daemon records "+basisAncestor+" done")

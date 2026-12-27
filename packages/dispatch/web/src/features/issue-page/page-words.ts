@@ -588,6 +588,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   decided_by: "decided by",
   difference: "difference",
   docs: "documents",
+  fixes_defect: "fixes defect",
   from_ask: "from question",
   invalid: "problem",
   issue: "source workflow",

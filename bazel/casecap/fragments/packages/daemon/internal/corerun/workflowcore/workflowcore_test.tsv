@@ -12,7 +12,6 @@
 ["TestAMoveIntoTheOwnersStepEntersItThroughTheEnginesMove"]	300
 ["TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow"]	300
 ["TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply"]	300
-["TestAMoveWritesTheStatusOfThePhaseItEnters"]	300
 ["TestAMovesNoticeFollowsItsStart"]	300
 ["TestANoticeCarriesWhatTheCoreNames"]	300
 ["TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait"]	300

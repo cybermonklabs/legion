@@ -527,6 +527,7 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
 	"references.published",
 	"result.recorded",
 	"result.retracted",
@@ -545,6 +546,8 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"workflow.report.accepted",
+	"workflow.task.changed",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword

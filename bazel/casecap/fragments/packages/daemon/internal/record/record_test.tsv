@@ -162,7 +162,6 @@
 ["TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect"]	300
 ["TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes"]	300
 ["TestAStartWithNoClaimIsRefused"]	300
-["TestAStatusWriteAttemptIsKeptOnlyWhileItsRowsLeaseHolds"]	300
 ["TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish"]	300
 ["TestAStepBeforeTheLastImplementationStepAttestsNothing"]	300
 ["TestAStepIsHeldByTheRunAtItsOwnPlace"]	300
@@ -237,7 +236,6 @@
 ["TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo"]	300
 ["TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved"]	300
 ["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300
-["TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched"]	300
 ["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300
 ["TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository"]	300
 ["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300
@@ -579,7 +577,6 @@
 ["TestTheStepRolePhaseSQLRunsEachRoleAsPlanRunsAs"]	300
 ["TestTheStepRunRowNamesTheRolesOwnClaim"]	300
 ["TestTheStepThatWaitedLongestForItsAgentIsNext"]	300
-["TestTheSweepDeletesOnlyIdentitiesWhoseRowIsGoneAndWhoseRecordPassedThem"]	300
 ["TestTheTaskOfARetroIsReadAtItsOwnGeneration"]	300
 ["TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach"]	300
 ["TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch"]	300

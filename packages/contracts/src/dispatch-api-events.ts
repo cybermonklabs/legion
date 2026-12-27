@@ -71,6 +71,7 @@ import type {
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
+import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 
 export const HandoffRecordedPayloadSchema = z.strictObject({
   handoff_id: z.string(),
@@ -129,12 +130,24 @@ export const PlanRecordSchema = z.object({
   issue: z.string(),
   generation: z.number().int().positive(),
   source: z.enum(["default", "owner"]),
+  plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
   artifact_id: z.string().nullable(),
   version: z.number().int().positive().nullable(),
   tasks: z.array(
     z.object({
       id: z.string(),
-      steps: z.array(z.string()),
+      block_id: z.string().optional(),
+      steps: z.array(z.string()).optional(),
+      role: z.string().optional(),
+      type: z.string().optional(),
+      agent: z.string().optional(),
+      model: z.string().optional(),
+      attests: z.array(z.string()).optional(),
+      workspace: z.enum(["issue", "worktree", "pod"]).optional(),
+      merges: z.boolean().optional(),
+      repository: z.string().optional(),
+      pull_request: z.number().int().positive().optional(),
+      fixes_defect: z.uuid().optional(),
       needs: z.array(z.string()).nullable(),
       attesters: z
         .array(z.object({ task: z.string(), place: z.number().int().positive() }))
@@ -359,6 +372,14 @@ export type DispatchEvent =
       readonly payload: PlanRecordedPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "workflow.report.accepted";
+      readonly payload: { readonly run: string; readonly receipt: string };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.task.changed";
+      readonly payload: { readonly task: string };
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.created";
       readonly payload: ArtifactCreatedEventPayload;
     })
@@ -457,6 +478,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_closed";
       readonly payload: IssuePullRequestClosedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "pull_request.finalized";
+      readonly payload: PullRequestFinalizedPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";

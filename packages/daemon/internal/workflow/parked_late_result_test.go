@@ -176,10 +176,12 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	for _, tc := range []struct {
 		name, kind, status   string
 		session, standsAfter string
-		claimed, reasserts   bool
+		claimed, daemon      bool
 		parks                func(rig *waitRig)
 	}{
 		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
+		{name: "its last look ended, then Dispatch confirmed the daemon's close", kind: "issue.closed", status: "done", daemon: true,
+			parks: lastLookEnded},
 		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
 		{name: "its last look ended, then a person's icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded},
 		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
@@ -189,7 +191,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		{name: "its last look ended, then a person's testing", kind: "issue.updated", status: "testing", parks: lastLookEnded},
 		{name: "its last look ended, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: lastLookEnded},
 		{name: "its last look ended, then a person's retro", kind: "issue.updated", status: "retro", parks: lastLookEnded},
-		{name: "its last look ended, then a person's todo", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying), reasserts: true,
+		{name: "its last look ended, then a person's todo", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying),
 			parks: lastLookEnded},
 		{name: "a result opened it after a not-run close, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: reopenedByAResult},
 		{name: "look 1's wake and its bound came due, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: wakeAndBoundCameDue},
@@ -198,7 +200,7 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		{name: "its last look ended, then a retro of a session that claims no tree", kind: "issue.updated", status: "retro", session: "ses-outside",
 			parks: lastLookEnded},
 		{name: "its last look ended, then a todo of a session that claims no tree", kind: "issue.updated", status: "todo", session: "ses-outside",
-			standsAfter: PhaseStatus(phase.Verifying), reasserts: true, parks: lastLookEnded},
+			standsAfter: PhaseStatus(phase.Verifying), parks: lastLookEnded},
 		{name: "control: its last look ended, then an in_progress of a session that claims the tree", kind: "issue.updated", status: "in_progress",
 			session: "ses-claimed", claimed: true, parks: lastLookEnded},
 	} {
@@ -217,14 +219,22 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			if got := rig.check(waitChild); !got.Open() || got.LookOpen {
 				t.Fatalf("the parked check of %s = %+v, want it open with no look", waitChild, got)
 			}
-			looks, reasserted := len(rig.lookStarts(waitChild)), rig.statusWrites(waitChild, PhaseStatus(phase.Verifying))
-			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
-				ActorSession: tc.session})
+			looks, statusRows := len(rig.lookStarts(waitChild)), rig.rows(waitChild, "dispatch_status")
+			change := intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
+				ActorSession: tc.session, DaemonActor: tc.daemon, StatusChanged: true}
+			if tc.daemon {
+				rig.fact(change)
+			} else {
+				rig.observe(change)
+			}
 			left := rig.issue(waitChild)
 			if tc.claimed {
 				if !record.VerificationParked(left) || left.Status != parked.Status || len(rig.lookStarts(waitChild)) != looks {
-					t.Fatalf("%s after %s stands at %s with status %s and %d look starts, want it still parked in %s with %d: the daemon sets that write back",
+					t.Fatalf("%s after %s stands at %s with status %s and %d look starts, want it still parked in %s with %d",
 						waitChild, tc.name, left.Phase, left.Status, len(rig.lookStarts(waitChild)), parked.Status, looks)
+				}
+				if got := rig.rows(waitChild, "dispatch_status"); got != statusRows {
+					t.Fatalf("%s status rows after %s = %d, want %d", waitChild, tc.name, got, statusRows)
 				}
 				return
 			}
@@ -236,11 +246,8 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 				t.Fatalf("look starts of %s once it left its park without a resume = %d, want %d: the checker starts again; the check is %+v",
 					waitChild, got, looks+1, rig.check(waitChild))
 			}
-			if tc.reasserts {
-				reasserted++
-			}
-			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != reasserted {
-				t.Fatalf("%s writes of %s after %s = %d, want %d", PhaseStatus(phase.Verifying), waitChild, tc.name, got, reasserted)
+			if got := rig.rows(waitChild, "dispatch_status"); got != statusRows {
+				t.Fatalf("%s status rows after %s = %d, want %d", waitChild, tc.name, got, statusRows)
 			}
 		})
 	}
@@ -269,7 +276,7 @@ func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheW
 	}
 }
 
-func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepair(t *testing.T) {
+func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheControllerTick(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -293,9 +300,9 @@ func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepa
 			rig.stands(waitChild, phase.Verifying, "needs_review")
 			rig.ranOut(waitChild, "dispatch_status")
 			rig.fact(intake.ControllerTick{})
-			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 || rig.issue(waitChild).Status != "needs_review" {
-				t.Fatalf("after the status repair %s stands with status %s and %d writes of %s, want the person's needs_review standing and none",
-					waitChild, rig.issue(waitChild).Status, got, PhaseStatus(phase.Verifying))
+			if got := rig.rows(waitChild, "dispatch_status"); got != 0 || rig.issue(waitChild).Status != "needs_review" {
+				t.Fatalf("after the controller tick %s stands with status %s and %d status rows, want the person's needs_review standing and none",
+					waitChild, rig.issue(waitChild).Status, got)
 			}
 		})
 	}
