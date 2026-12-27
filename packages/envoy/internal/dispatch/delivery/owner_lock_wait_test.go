@@ -853,6 +853,14 @@ func precedingAttributePullRequests(ctx context.Context, pool *store.Pool, broke
 	return writes.changed, nil
 }
 
+func precedingLockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	return store.ExecLockWait(ctx, tx, `
+		select pg_advisory_xact_lock(key)
+		from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
+			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
+		repos, numbers)
+}
+
 func precedingLockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
 	writing := map[pullRequestKey]bool{}
 	for _, j := range judged {
@@ -876,7 +884,7 @@ func precedingLockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []st
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
+	if err := precedingLockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}
 	heads := map[pullRequestKey]followedHead{}

@@ -263,7 +263,7 @@ go_test(
         "main_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
-        "owner_lock_windows_test.go",
+        "owner_lock_wait_test.go",
         "parent_agent_test.go",
         "parent_pull_request_history_repo_test.go",
         "parent_pull_requests_owed_test.go",

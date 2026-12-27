@@ -224,11 +224,17 @@ func (r *SentStatements) blindTo(what string) {
 }
 
 func SentConn(conn *pgx.Conn) (uint64, bool) {
-	wrapped, ok := conn.PgConn().Conn().(*sendingConn)
-	if !ok {
-		return 0, false
+	raw := conn.PgConn().Conn()
+	for {
+		if sending, ok := raw.(*sendingConn); ok {
+			return sending.id, true
+		}
+		wrapped, ok := raw.(interface{ NetConn() net.Conn })
+		if !ok {
+			return 0, false
+		}
+		raw = wrapped.NetConn()
 	}
-	return wrapped.id, true
 }
 
 type SentStoreOption func(*pgxpool.Config)
