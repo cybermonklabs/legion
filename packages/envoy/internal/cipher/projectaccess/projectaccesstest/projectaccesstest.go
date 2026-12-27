@@ -188,10 +188,13 @@ func (s *Server) SetRow(key string, row Row) {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	if key, old := strings.CutPrefix(path, releasedProjectPrefix); old && s.released {
+		path = membershipPrefix + key + membershipSuffix
+	}
 	s.mu.Lock()
 	s.calls++
-	projectRoute := strings.HasPrefix(r.URL.Path, membershipPrefix) || strings.HasPrefix(r.URL.Path, repositoriesPath) ||
-		s.released && strings.HasPrefix(r.URL.Path, releasedProjectPrefix)
+	projectRoute := strings.HasPrefix(path, membershipPrefix) || strings.HasPrefix(path, repositoriesPath)
 	if projectRoute {
 		s.projectCalls++
 	}
@@ -223,19 +226,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := r.URL.Query().Get("person")
-	key, project := strings.CutPrefix(r.URL.Path, membershipPrefix)
+	key, project := strings.CutPrefix(path, membershipPrefix)
 	if project {
 		key, project = strings.CutSuffix(key, membershipSuffix)
 	}
-	if !project && s.released {
-		key, project = strings.CutPrefix(r.URL.Path, releasedProjectPrefix)
-	}
-	repositoriesKey, repositories := strings.CutPrefix(r.URL.Path, repositoriesPath)
+	repositoriesKey, repositories := strings.CutPrefix(path, repositoriesPath)
 	if repositories {
 		repositoriesKey, repositories = strings.CutSuffix(repositoriesKey, repositoriesSuffix)
 	}
 	switch {
-	case r.URL.Path == personPath:
+	case path == personPath:
 		if person == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_QUERY", "error": "person is required"})
 			return

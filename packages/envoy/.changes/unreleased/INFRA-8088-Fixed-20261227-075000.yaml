@@ -1,15 +1,16 @@
 kind: Fixed
 body: |-
   The released-producer scalar compatibility test waits only on its external
-  released broker's listening and token-exchange lines and completes issuer
-  readiness on its restarted released broker before starting the six-second hold
+  released broker's listening and token-exchange lines and polls an authenticated
+  inactive-token read at a one-second pace after both starts (retrying
+  `503 ISSUER_UNAVAILABLE`) before registration and before the six-second hold
   window. Both scalar compatibility tests clear `BROKER_TEST_SECOND` in their
-  broker environments. The released-verifier test accepts a lapsed verification or
-  a `broker_unreachable` refusal for a zero-validity passed deadline.
-  The released-producer test explicitly opts into a shared authenticated fixture
-  handler for current and old project-access routes, so released brokers can read
-  the same mutable project and person state. The candidate-broker verifier test
-  keeps the strict current-only fixture, and production routing is unchanged.
+  broker environments. The released-verifier probe reports `ErrStandingLapsed` as
+  `standing_lapsed`, and the verifier test accepts either a lapsed verification
+  or `standing_lapsed` for a zero-validity passed deadline instead of any
+  `broker_unreachable`. The released-producer test explicitly opts into
+  `projectaccesstest.NewReleasedServer` for current and old project-access
+  routes.
 time: 2026-12-27T07:50:00Z
 custom:
   Issue: INFRA-8088

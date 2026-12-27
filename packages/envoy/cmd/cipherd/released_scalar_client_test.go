@@ -7,6 +7,7 @@ import (
 	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -344,32 +345,32 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	}
 	passed := client.verify(t, gated.base, apiToken, passedKey, passedToken)[0]
 	verifiedLapsed := passed.Outcome == "verified" && passed.Caller.Person == passedPerson && passed.Lapsed
-	refusedZeroValidity := passed.Outcome == "broker_unreachable" && !passed.Lapsed && passed.Caller.Person == ""
-	if !verifiedLapsed && !refusedZeroValidity {
-		t.Errorf("the actual released verifier read the passed deadline as %+v, want verified as %s and lapsed or broker_unreachable: a reader of that release must never take it for a fresh admission", passed, passedPerson)
+	refusedLapsed := passed.Outcome == "standing_lapsed" && !passed.Lapsed && passed.Caller.Person == ""
+	if !verifiedLapsed && !refusedLapsed {
+		t.Errorf("the actual released verifier read the passed deadline as %+v, want verified as %s and lapsed or standing_lapsed: a reader of that release must never take it for a fresh admission", passed, passedPerson)
 	}
 }
 
 func startReleasedBroker(t *testing.T, binary string, env []string) *brokerProcess {
 	t.Helper()
 	p := startBroker(t, brokerOptions{Binary: binary, Env: env, NoWaitForListening: true})
-	testwait.Until(t, "the released broker's listening line", func() (string, bool) {
-		if addr, boot, ok := listeningIn(p.Log()); ok {
-			p.Addr, p.Boot = addr, boot
-			return boot, true
-		}
-		select {
-		case <-p.Exited:
-			if addr, boot, ok := listeningIn(p.Log()); ok {
-				p.Addr, p.Boot = addr, boot
-				return boot, true
-			}
-			t.Fatalf("the released broker exited without ever logging %q:\n%s", "broker listening", p.Log())
-		default:
-		}
-		return p.Log(), false
-	})
+	p.awaitListeningLine(t)
 	return p
+}
+
+func awaitReleasedIssuerReady(t *testing.T, broker *liveBroker, apiToken, because string) {
+	t.Helper()
+	testwait.UntilPolling(t, time.Second, "the released broker's authenticated issuer read ("+because+")", func() (string, bool) {
+		status, _, body := broker.scalarAnswer(t, "issuer-readiness-token-not-issued", apiToken)
+		if status == http.StatusOK && len(body) == 1 && body["active"] == false {
+			return "200 inactive", true
+		}
+		if status == http.StatusServiceUnavailable && body["code"] == "ISSUER_UNAVAILABLE" {
+			return fmt.Sprintf("%d %v", status, body), false
+		}
+		t.Fatalf("introspection = %d %v, want 200 with exactly {\"active\": false} or transient 503 ISSUER_UNAVAILABLE: %s", status, body, because)
+		return "", false
+	})
 }
 
 // TestThePreviousScalarProducerResponse captures the actual previous producer's answers for the
@@ -406,6 +407,7 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	broker.Await(t, "token exchange")
 	key := proofKey(t)
 	live := newLiveBroker(broker.Addr, key)
+	awaitReleasedIssuerReady(t, live, apiToken, "initial issuer reads finish before pod registration")
 	const session, uid = "old-producer-session", "old-producer-pod"
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid), session, accountToken(t, cluster, clusterKey, registrarAccount))
 	form := exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, uid), session)
@@ -444,7 +446,7 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	broker = startReleasedBroker(t, binary, env)
 	broker.Await(t, "token exchange")
 	gated := newPlainBroker(broker.Addr)
-	gated.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
+	awaitReleasedIssuerReady(t, gated, apiToken, "serving issuer reads finish before the hold observation")
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	observed = observeScalar(t, gated, deadlineToken, apiToken)

@@ -636,7 +636,7 @@ go test ./internal/cipher/... ./cmd/cipherd/...
 ```
 
 Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.
-Ordinary fixtures skip when it is unset; serving-judge witnesses that require target-owned PostgreSQL fail instead.
+They skip outside CI and fail in GitHub Actions when it is unset.
 `packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them.
 `FuzzAirlock` skips unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
