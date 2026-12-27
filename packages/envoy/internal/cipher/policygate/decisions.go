@@ -429,7 +429,7 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 				action policy.Action
 				before bool
 			}{
-				{policy.ActionAppField, served && !unserved && hadSource && legacyAppField(in, name, legacy.Owner, r)},
+				{policy.ActionAppField, served && !unserved && hadSource && legacyAppField(in, name, legacy, r)},
 				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
 			} {
 				var after bool
@@ -470,12 +470,16 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 	return nil
 }
 
-func legacyAppField(in Inputs, name, owner string, r policy.Requester) bool {
-	if in.GitHubAppFieldOff || r.Restricted || !slices.Contains(in.Legacy.FieldSecrets, name) {
+// legacyAppField is today's answer to a request with the github_app field. That field hands an App's
+// token past the proxy, so the broker refuses it for an App that a tag holds to the proxy
+// (requests.gitHubAppServable), whatever the setting names.
+func legacyAppField(in Inputs, name string, app policy.Secret, r policy.Requester) bool {
+	if in.GitHubAppFieldOff || r.Restricted || !slices.Contains(in.Legacy.FieldSecrets, name) ||
+		app.ProxyNarrowed || app.ProjectChannels != "" {
 		return false
 	}
 	login := record.CanonicalLogin(r.Operator)
-	if login != "" && login == owner {
+	if login != "" && login == app.Owner {
 		return true
 	}
 	for _, entry := range in.Legacy.FieldRequesters {

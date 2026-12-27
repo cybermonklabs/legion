@@ -397,6 +397,52 @@ func TestDecisionGateCatchesAppFieldAndByNameScopeChanges(t *testing.T) {
 	}
 }
 
+// An App that a tag holds to the proxy is refused by the github_app field today, so the comparison must
+// name a permit for it as a difference.
+func TestDecisionGateCatchesAFieldPermitForAnAppHeldToTheProxy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		tags     map[string]string
+		narrowed bool
+		want     int
+	}{
+		{name: "an App with neither tag"},
+		{name: "proxy-narrowed", narrowed: true, want: 1},
+		{name: "project-channels", tags: map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := decisionFixture(t, decisionOwner, policy.TierAgent, tc.tags, policytest.ProfilesFile(decisionProfile))
+			in.Legacy.FieldSecrets = []string{decisionApp}
+			app := in.Sources[decisionApp]
+			app.ProxyNarrowed = tc.narrowed
+			in.Sources[decisionApp] = app
+			fieldDifferences := func(rows policyrev.Rows) (found []Difference) {
+				t.Helper()
+				var report Report
+				if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), []policy.Requester{{Person: true, Operator: decisionOwner}}, &report); err != nil {
+					t.Fatal(err)
+				}
+				for _, d := range report.Differences {
+					if d.Case.Operation == string(policy.ActionAppField) {
+						found = append(found, d)
+					}
+				}
+				return found
+			}
+			rows := decisionRows(t, in)
+			if found := fieldDifferences(rows); len(found) != 0 {
+				t.Fatalf("the converted rows change the field's answer: %+v", found)
+			}
+			rows.Policies = append(rows.Policies, policyrev.PolicyRow{ID: "control/app-field", Effect: "permit",
+				Text: `permit (principal in Person::"` + decisionOwner + `", action == Action::"app-field", resource == Credential::"` + decisionApp + `") when { context.decision == "automatic" };`})
+			found := fieldDifferences(rows)
+			if len(found) != tc.want || tc.want == 1 && (found[0].Before != automaticWord(false) || found[0].After != automaticWord(true)) {
+				t.Fatalf("a planted field permit gave %+v, want %d difference(s)", found, tc.want)
+			}
+		})
+	}
+}
+
 func TestDecisionGateCatchesChangedDenialReason(t *testing.T) {
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, map[string]string{policy.TagProject: "PRIVATE"}, policytest.ProfilesFile(decisionProfile))
 	rows := decisionRows(t, in)

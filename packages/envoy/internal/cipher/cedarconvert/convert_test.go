@@ -731,6 +731,36 @@ func TestFieldOwnerPermitOnlyForPersonOwner(t *testing.T) {
 	}
 }
 
+func TestNoFieldPermitForAnAppHeldToTheProxy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hold func(*policy.Secret)
+		want []string
+	}{
+		{"an App with neither tag", func(*policy.Secret) {}, []string{"converted/EXAMPLE_APP/app-field/owner", "converted/EXAMPLE_APP/app-field/requester/1"}},
+		{"proxy-narrowed", func(s *policy.Secret) { s.ProxyNarrowed = true }, nil},
+		{"project-channels", func(s *policy.Secret) { s.ProjectChannels = policy.ProjectChannelsSlack }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := fixture("ada@example.com")
+			in.Legacy.FieldSecrets = []string{testApp}
+			in.Legacy.FieldRequesters = []string{"allowed-service"}
+			app := in.Sources[testApp]
+			tc.hold(&app)
+			in.Sources[testApp] = app
+			var permits []string
+			for _, p := range converted(t, in).Policies {
+				if strings.Contains(p.ID, "/app-field/") {
+					permits = append(permits, p.ID)
+				}
+			}
+			if !slices.Equal(permits, tc.want) {
+				t.Fatalf("field permits %v, want %v", permits, tc.want)
+			}
+		})
+	}
+}
+
 func TestInstallationsSecretIsNotMoved(t *testing.T) {
 	in := renameSource(fixture("ada@example.com"), "INSTALLATION_TOKENS", policy.TypeGitHubInstallations, "not decoded")
 	delete(in.Owners, "INSTALLATION_TOKENS")

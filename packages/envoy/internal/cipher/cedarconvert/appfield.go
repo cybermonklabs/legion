@@ -17,6 +17,11 @@ func (c *conversion) addAppField(in Inputs) {
 		if _, moved := c.servedCredentials[name]; !moved {
 			continue
 		}
+		// The field hands the token past the proxy, so an App that a tag holds to the proxy gets no
+		// permit for it, as the broker refuses it today (requests.gitHubAppServable).
+		if app := in.Sources[name]; app.ProxyNarrowed || app.ProjectChannels != "" {
+			continue
+		}
 		prefix := "converted/" + name
 		resource := "resource == " + entity("Credential", name)
 		for i, entry := range requesters {
