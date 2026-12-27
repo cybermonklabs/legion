@@ -69,23 +69,25 @@ declare -A control_patch=(
   [treat-nonbreaking-drift-as-due]=automatic-upgrade-kind/controls/replacement-treat-nonbreaking-drift-as-due.patch
 )
 arms=(lifecycle background writer-ends recovery unknown-outcome)
+starts=(start-turn start-writer start-stale start-lost-answer start-moved-address)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read
   release-without-operator dry-run-stops dry-run-read dry-run-helper-read release-read release-helper-read release-ignores-active-turn
   release-ignores-its-bound release-skips-delete release-ignores-background-writer release-stale-uid release-not-resumed
   release-resumed-twice recovery-read recovery-helper-read release-settles-uncertain)
 usage() {
-  printf 'usage: %s [--arms | --controls | --arm {%s} | --control {%s}]...\n' "$0" "${arms[*]}" "${controls[*]}" >&2
+  printf 'usage: %s [--arms | --starts | --controls | --arm {%s} | --control {%s}]...\n' "$0" "${arms[*]} ${starts[*]}" "${controls[*]}" >&2
 }
 runs=()
 if [ $# -eq 0 ]; then
-  runs=("${arms[@]}" "${controls[@]}")
+  runs=("${arms[@]}" "${controls[@]}" "${starts[@]}")
 fi
 while [ $# -gt 0 ]; do
   case $1 in
     --arms) runs+=("${arms[@]}"); shift ;;
+    --starts) runs+=("${starts[@]}"); shift ;;
     --controls) runs+=("${controls[@]}"); shift ;;
     --arm)
-      [[ $# -ge 2 && " ${arms[*]} " == *" $2 "* ]] || { usage; exit 2; }
+      [[ $# -ge 2 && " ${arms[*]} ${starts[*]} " == *" $2 "* ]] || { usage; exit 2; }
       runs+=("$2"); shift 2 ;;
     --control)
       [[ $# -ge 2 && -n ${control_failure[$2]:-} ]] || { usage; exit 2; }

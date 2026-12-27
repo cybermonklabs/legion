@@ -1,0 +1,543 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+const (
+	podLifeSibling        = claim.RoleTester
+	podLifeStartWindow    = 3 * time.Minute
+	podLifeDisplacedPod   = "legion.dev/displaced-pod"
+	podLifeUnrenderedDisk = `{"spec":{"volumeClaimTemplates":[{"metadata":{"name":"podlife-unrendered"},` +
+		`"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"1Gi"}}}}]}}`
+)
+
+func (p *podLife) startStepRuns() map[string]func(*upgradeStep) {
+	return map[string]func(*upgradeStep){
+		"a-start-replaces-the-pod-only-after-the-siblings-turn":       func(s *upgradeStep) { p.startOverActivity(s, "running turn") },
+		"a-start-replaces-the-pod-only-after-the-siblings-writer":     func(s *upgradeStep) { p.startOverActivity(s, "background writer") },
+		"a-start-replaces-only-the-pod-it-judged":                     p.startOverStaleTarget,
+		"a-start-loses-its-replacement-answer":                        p.startLosesAnswer,
+		"the-boot-settles-the-starts-act-once":                        p.bootSettlesStart,
+		"a-moved-stream-address-replaces-the-pod-only-after-the-turn": p.movedStreamAddress,
+	}
+}
+
+type podLifeGate struct {
+	inner string
+	proxy *httputil.ReverseProxy
+	mu    sync.Mutex
+	rule  *podLifeGateRule
+	seen  []podLifeCaught
+}
+
+type podLifeGateRule struct {
+	match   func(*http.Request, []byte) bool
+	lose    bool
+	caught  chan podLifeCaught
+	release chan struct{}
+}
+
+type podLifeCaught struct {
+	At        time.Time `json:"at"`
+	Path      string    `json:"path"`
+	Body      string    `json:"body"`
+	Displaced string    `json:"displaced,omitempty"`
+	Status    int       `json:"status,omitempty"`
+	Err       string    `json:"err,omitempty"`
+}
+
+type podLifeSuspension struct {
+	Metadata struct {
+		Annotations map[string]*string `json:"annotations"`
+	} `json:"metadata"`
+	Spec struct {
+		OperatingMode string `json:"operatingMode"`
+	} `json:"spec"`
+}
+
+func podLifeSuspendedNaming(body []byte) (string, bool) {
+	var patch podLifeSuspension
+	if json.Unmarshal(body, &patch) != nil || patch.Spec.OperatingMode != "Suspended" {
+		return "", false
+	}
+	if named := patch.Metadata.Annotations[podLifeDisplacedPod]; named != nil {
+		return *named, true
+	}
+	return "", true
+}
+
+func (p *podLife) installGate() {
+	inner, err := clientcmd.LoadFromFile(p.daemonKubeconfig)
+	if err != nil {
+		p.t.Fatalf("read the daemon's kubeconfig %s: %v", p.daemonKubeconfig, err)
+	}
+	kubeContext, ok := inner.Contexts[inner.CurrentContext]
+	if !ok || inner.Clusters[kubeContext.Cluster] == nil {
+		p.t.Fatalf("the daemon's kubeconfig %s names no cluster of its context %q", p.daemonKubeconfig, inner.CurrentContext)
+	}
+	cluster := inner.Clusters[kubeContext.Cluster]
+	target, err := url.Parse(cluster.Server)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.gate = &podLifeGate{inner: cluster.Server, proxy: httputil.NewSingleHostReverseProxy(target)}
+	cluster.Server = serveRoleProfileHTTP(p.t, "127.0.0.1", "127.0.0.1", p.gate)
+	file := filepath.Join(p.work, "daemon-kubeconfig-gate")
+	if err := clientcmd.WriteToFile(*inner, file); err != nil {
+		p.t.Fatal(err)
+	}
+	p.daemonKubeconfig = file
+	fmt.Printf("   the daemon's Kubernetes requests pass the driver's gate at %s before its audited proxy %s\n", cluster.Server, p.gate.inner)
+}
+
+func (g *podLifeGate) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodPatch && req.Body != nil && strings.Contains(req.URL.Path, "/sandboxes/") {
+		body, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		if err == nil {
+			if displaced, suspends := podLifeSuspendedNaming(body); suspends {
+				g.mu.Lock()
+				g.seen = append(g.seen, podLifeCaught{At: time.Now().UTC(), Path: req.URL.Path, Body: string(body), Displaced: displaced})
+				rule := g.rule
+				if rule != nil && rule.match(req, body) {
+					g.rule = nil
+				} else {
+					rule = nil
+				}
+				g.mu.Unlock()
+				if rule != nil {
+					g.serveRule(w, req, body, displaced, rule)
+					return
+				}
+			}
+		}
+	}
+	g.proxy.ServeHTTP(w, req)
+}
+
+func (g *podLifeGate) serveRule(w http.ResponseWriter, req *http.Request, body []byte, displaced string, rule *podLifeGateRule) {
+	caught := podLifeCaught{At: time.Now().UTC(), Path: req.URL.Path, Body: string(body), Displaced: displaced}
+	if !rule.lose {
+		rule.caught <- caught
+		select {
+		case <-rule.release:
+		case <-req.Context().Done():
+			return
+		}
+		g.proxy.ServeHTTP(w, req)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), time.Minute)
+	defer cancel()
+	out, err := http.NewRequestWithContext(ctx, req.Method, g.inner+req.URL.RequestURI(), bytes.NewReader(body))
+	if err == nil {
+		out.Header = req.Header.Clone()
+		var resp *http.Response
+		if resp, err = http.DefaultClient.Do(out); err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			caught.Status = resp.StatusCode
+		}
+	}
+	if err != nil {
+		caught.Err = err.Error()
+	}
+	rule.caught <- caught
+	<-req.Context().Done()
+}
+
+func (g *podLifeGate) arm(match func(*http.Request, []byte) bool, lose bool) *podLifeGateRule {
+	rule := &podLifeGateRule{match: match, lose: lose, caught: make(chan podLifeCaught, 1), release: make(chan struct{})}
+	g.mu.Lock()
+	g.rule = rule
+	g.mu.Unlock()
+	return rule
+}
+
+func (g *podLifeGate) suspensionsSince(at time.Time) []podLifeCaught {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var since []podLifeCaught
+	for _, c := range g.seen {
+		if !c.At.Before(at) {
+			since = append(since, c)
+		}
+	}
+	return since
+}
+
+func (rule *podLifeGateRule) await(s *upgradeStep, within time.Duration, what string) podLifeCaught {
+	select {
+	case caught := <-rule.caught:
+		return caught
+	case <-time.After(within):
+		s.fail("%s did not reach the driver's gate within %s", what, within)
+	}
+	return podLifeCaught{}
+}
+
+func podLifeSuspensionOf(sandbox, podUID string) func(*http.Request, []byte) bool {
+	return func(req *http.Request, body []byte) bool {
+		displaced, suspends := podLifeSuspendedNaming(body)
+		return suspends && displaced == podUID && strings.HasSuffix(req.URL.Path, "/sandboxes/"+sandbox)
+	}
+}
+
+func (p *podLife) unrenderDisk(s *upgradeStep) string {
+	r := p.upgradeRun
+	sandbox := p.sandboxUID(r.pod1.Sandbox)
+	p.kubectl(p.t, nil, "-n", podLifeNamespace, "patch", "sandboxes.agents.x-k8s.io", r.pod1.Sandbox, "--type=merge", "-p", podLifeUnrenderedDisk)
+	until := time.Now().Add(20 * time.Second)
+	s.await(time.Minute, "pod "+r.pod1.UID+" to keep running under the Sandbox's new disk shape", func() (bool, string) {
+		if r.podGone(s, r.pod1) || p.sandboxUID(r.pod1.Sandbox) != sandbox {
+			s.fail("the new disk shape of Sandbox %s replaced pod %s before any start of Legion's, so it cannot be the start's trigger", r.pod1.Sandbox, r.pod1.UID)
+		}
+		return !time.Now().Before(until), "observing"
+	})
+	s.note("Sandbox %s (%s) now holds a volume claim template the daemon does not render; pod %s kept running for 20s", r.pod1.Sandbox, sandbox, r.pod1.UID)
+	return sandbox
+}
+
+func (p *podLife) spawnSibling(s *upgradeStep) <-chan string {
+	body, err := json.Marshal(api.SpawnRequest{Tree: p.issue, Issue: p.issue, Role: podLifeSibling})
+	if err != nil {
+		s.fail("encode the start of the %s: %v", podLifeSibling, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.d.base+"/legion/v1/operator/claims", bytes.NewReader(body))
+	if err != nil {
+		cancel()
+		s.fail("build the start of the %s: %v", podLifeSibling, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	answered := make(chan string, 1)
+	client := p.d.client
+	go func() {
+		defer cancel()
+		resp, err := client.Do(req)
+		if err != nil {
+			answered <- "no answer: " + err.Error()
+			return
+		}
+		defer resp.Body.Close()
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		answered <- fmt.Sprintf("%d %s", resp.StatusCode, text)
+	}()
+	s.note("at %s the operator starts the %s of %s, whose pod runs the implementer", time.Now().UTC().Format(time.RFC3339Nano), podLifeSibling, p.issue)
+	return answered
+}
+
+func (p *podLife) siblingClaim() (api.OperatorClaim, bool) {
+	status, body := p.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
+	if status != http.StatusOK {
+		return api.OperatorClaim{}, false
+	}
+	var list struct {
+		Claims []api.OperatorClaim `json:"claims"`
+	}
+	if json.Unmarshal(body, &list) != nil {
+		return api.OperatorClaim{}, false
+	}
+	for _, held := range list.Claims {
+		if held.Issue == p.issue && held.Role == podLifeSibling {
+			return held, true
+		}
+	}
+	return api.OperatorClaim{}, false
+}
+
+func (p *podLife) issueActs(s *upgradeStep) []store.PodReplacement {
+	ctx, cancel := context.WithTimeout(p.t.Context(), 10*time.Second)
+	defer cancel()
+	rows, err := p.st.PodReplacements(ctx, p.ptoken)
+	if err != nil {
+		s.fail("read the records of replacements: %v", err)
+	}
+	return slices.DeleteFunc(rows, func(row store.PodReplacement) bool { return row.Issue != p.issue })
+}
+
+func podLifeActLine(rows []store.PodReplacement) string {
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, fmt.Sprintf("%s takes %s %s (pod %s): %s", row.Operation, row.Act.Takes, row.Act.Target, row.PodUID, row.Record))
+	}
+	return "[" + strings.Join(lines, "; ") + "]"
+}
+
+func (p *podLife) siblingSeen(s *upgradeStep, activity string) string {
+	r := p.upgradeRun
+	implementer := operatorClaimOf(r.listed(r.implementer))
+	line := fmt.Sprintf("the implementer is %s, in turn %t, process gone %t, last death %q, stand-in holding request %d",
+		implementer.State, implementer.InTurn, implementer.ProcessGone, implementer.LastDeathCause, r.model.holding())
+	if activity == "background writer" && !r.podGone(s, r.pod1) {
+		line += fmt.Sprintf(", writer heartbeat %d bytes", len(r.podExec(s, r.pod1, `cat `+upgradeWriterHeartbeat+` 2>/dev/null || true`)))
+	}
+	return line
+}
+
+func (p *podLife) startTook(s *upgradeStep, firstOp int, since time.Time, sandbox string) string {
+	r := p.upgradeRun
+	suspended := p.suspendedSince(firstOp, r.pod1.Sandbox)
+	gone, replaced := r.podGone(s, r.pod1), p.sandboxUID(r.pod1.Sandbox) != sandbox
+	if !suspended && !gone && !replaced {
+		return ""
+	}
+	return fmt.Sprintf("Sandbox suspended %t, pod gone %t, Sandbox replaced %t; the daemon's suspensions %+v; recorded acts %s",
+		suspended, gone, replaced, p.gate.suspensionsSince(since), podLifeActLine(p.issueActs(s)))
+}
+
+func (p *podLife) endActivity(s *upgradeStep, activity string) time.Time {
+	r := p.upgradeRun
+	ended := time.Now().UTC()
+	if activity == "running turn" {
+		r.model.let()
+	} else {
+		r.podExec(s, r.pod1, `touch `+upgradeWriterStop)
+	}
+	return ended
+}
+
+func (p *podLife) startOverActivity(s *upgradeStep, activity string) {
+	r := p.upgradeRun
+	if ok, read := p.active(s, activity); !ok {
+		s.fail("the sibling's %s is not running before the start: %s", activity, read)
+	}
+	w := p.window()
+	firstOp := r.kubePosition()
+	sandbox := p.unrenderDisk(s)
+	since := time.Now().UTC()
+	answered := p.spawnSibling(s)
+	until := since.Add(podLifeStartWindow)
+	p.watchNoRead(s, w, podLifeStartWindow, "the start's wait while the sibling's "+activity+" runs", func() {
+		if !time.Now().Before(until) {
+			return
+		}
+		if took := p.startTook(s, firstOp, since, sandbox); took != "" {
+			s.fail("the start of the %s replaced pod %s while the sibling's %s ran: %s; %s", podLifeSibling, r.pod1.UID, activity, took, p.siblingSeen(s, activity))
+		}
+		if ok, read := p.active(s, activity); !ok {
+			s.fail("the sibling's %s ended while the start waited, before the driver ended it: %s; %s", activity, read, p.siblingSeen(s, activity))
+		}
+	})
+	s.note("over %s the start of the %s left pod %s while the sibling's %s ran", podLifeStartWindow, podLifeSibling, r.pod1.UID, activity)
+	ended := p.endActivity(s, activity)
+	s.await(5*time.Minute, "the start to replace pod "+r.pod1.UID+" once the sibling's "+activity+" ended", func() (bool, string) {
+		return p.uidGone(s, r.pod1), r.pod1.UID
+	})
+	deleted := p.requireAuditedDelete(s, w, r.pod1)
+	if deleted.At.Before(ended) {
+		s.fail("the start of the %s replaced pod %s at %s, before the sibling's %s ended at %s", podLifeSibling, r.pod1.UID, deleted.At, activity, ended)
+	}
+	p.siblingRunsInANewPod(s, answered)
+	p.noRead(s, w)
+}
+
+func (p *podLife) siblingRunsInANewPod(s *upgradeStep, answered <-chan string) {
+	r := p.upgradeRun
+	var started api.OperatorClaim
+	s.await(5*time.Minute, "the "+string(podLifeSibling)+" to run in the issue's new pod", func() (bool, string) {
+		held, ok := p.siblingClaim()
+		pods := r.livePods(s, r.issue)
+		started = held
+		return ok && held.Locator != nil && held.Locator.Sandbox != nil && held.Locator.Sandbox.PodUID != r.pod1.UID &&
+				len(pods) == 1 && pods[0].UID == held.Locator.Sandbox.PodUID,
+			fmt.Sprintf("claim %+v, pods %+v", held.Locator, pods)
+	})
+	select {
+	case answer := <-answered:
+		s.note("the start's answer: %s", answer)
+	case <-time.After(time.Minute):
+		s.fail("the operator's start of the %s did not answer", podLifeSibling)
+	}
+	if rows := p.issueActs(s); len(rows) != 0 {
+		s.fail("the start's recorded act still stands after it replaced the pod: %s", podLifeActLine(rows))
+	}
+	s.note("the %s %s runs in pod %s, and no recorded act of the start stands", podLifeSibling, started.Token, started.Locator.Sandbox.PodUID)
+}
+
+func (p *podLife) awaitIdle(s *upgradeStep) {
+	r := p.upgradeRun
+	r.model.let()
+	s.await(time.Minute, "the implementer to be between turns", func() (bool, string) {
+		role := r.listed(r.implementer)
+		return role["inTurn"] == false && role["locator"] != nil, upgradeClaimLine(role)
+	})
+}
+
+func (p *podLife) recreatePod(s *upgradeStep, old upgradePod) upgradePod {
+	r := p.upgradeRun
+	ctx, cancel := context.WithTimeout(p.t.Context(), 3*time.Minute)
+	defer cancel()
+	zero := int64(0)
+	if err := r.kube.CoreV1().Pods(podLifeNamespace).Delete(ctx, old.Name,
+		metav1.DeleteOptions{GracePeriodSeconds: &zero, Preconditions: metav1.NewUIDPreconditions(old.UID)}); err != nil {
+		s.fail("delete pod %s to recreate it: %v", old.UID, err)
+	}
+	var newer upgradePod
+	s.await(3*time.Minute, "the Sandbox to run a new pod in place of "+old.UID, func() (bool, string) {
+		live := r.livePods(s, r.issue)
+		if len(live) == 1 && live[0].UID != old.UID && live[0].Sandbox == old.Sandbox && live[0].Phase == "Running" {
+			newer = live[0]
+			return true, newer.UID
+		}
+		return false, fmt.Sprintf("%+v", live)
+	})
+	return newer
+}
+
+func (p *podLife) startOverStaleTarget(s *upgradeStep) {
+	r := p.upgradeRun
+	p.awaitIdle(s)
+	w := p.window()
+	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), false)
+	sandbox := p.unrenderDisk(s)
+	answered := p.spawnSibling(s)
+	caught := rule.await(s, 5*time.Minute, "the start's suspension of pod "+r.pod1.UID)
+	s.note("the driver holds the start's suspension of Sandbox %s (%s), which names pod %s: %s; recorded acts %s", r.pod1.Sandbox, sandbox,
+		caught.Displaced, caught.Body, podLifeActLine(p.issueActs(s)))
+	newer := p.recreatePod(s, r.pod1)
+	s.note("pod %s was recreated as %s under Sandbox %s while the start's suspension was held", r.pod1.UID, newer.UID, newer.Sandbox)
+	released := time.Now().UTC()
+	close(rule.release)
+	until := released.Add(2 * time.Minute)
+	s.await(3*time.Minute, "the observation window after the held suspension went on", func() (bool, string) {
+		if p.uidGone(s, newer) {
+			suspensions := p.gate.suspensionsSince(released)
+			if !slices.ContainsFunc(suspensions, func(c podLifeCaught) bool { return c.Displaced == newer.UID }) {
+				s.fail("the start's replacement took the newer pod %s, which it never judged: the suspension it held names pod %s, and no suspension since %s names %s: %+v; recorded acts %s; %s",
+					newer.UID, caught.Displaced, released.Format(time.RFC3339Nano), newer.UID, suspensions, podLifeActLine(p.issueActs(s)), p.siblingSeen(s, ""))
+			}
+			return true, "the newer pod went under a suspension that names it"
+		}
+		return !time.Now().Before(until), "observing"
+	})
+	p.siblingRunsInANewPod(s, answered)
+	p.noRead(s, w)
+}
+
+func (p *podLife) startLosesAnswer(s *upgradeStep) {
+	r := p.upgradeRun
+	p.awaitIdle(s)
+	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), true)
+	p.unrenderDisk(s)
+	p.spawnSibling(s)
+	caught := rule.await(s, 5*time.Minute, "the start's suspension of pod "+r.pod1.UID)
+	if caught.Err != "" || caught.Status < 200 || caught.Status >= 300 {
+		s.fail("the API server did not accept the start's suspension the driver forwarded: %+v", caught)
+	}
+	p.lostActs = p.issueActs(s)
+	s.note("the API server answered the start's suspension of Sandbox %s with %d at %s; the daemon got no answer; recorded acts %s",
+		r.pod1.Sandbox, caught.Status, caught.At.Format(time.RFC3339Nano), podLifeActLine(p.lostActs))
+	if len(p.lostActs) == 0 {
+		s.fail("the start recorded no act before its suspension, so no record can show whether the boot settles it")
+	}
+	r.d.stop()
+	s.note("the daemon stopped with the start's act recorded and its answer lost")
+}
+
+func (p *podLife) bootSettlesStart(s *upgradeStep) {
+	r := p.upgradeRun
+	w := p.window()
+	booted := time.Now().UTC()
+	r.boot(s, r.images[0])
+	boot := p.currentBoot()
+	lost := map[string]bool{}
+	for _, row := range p.lostActs {
+		lost[row.Operation] = true
+	}
+	s.await(5*time.Minute, "the boot to settle the start's recorded act "+fmt.Sprint(slices.Sorted(maps.Keys(lost))), func() (bool, string) {
+		p.noRead(s, w)
+		rows := p.issueActs(s)
+		return !slices.ContainsFunc(rows, func(row store.PodReplacement) bool { return lost[row.Operation] }), podLifeActLine(rows)
+	})
+	s.note("by %s the boot of %s settled the start's recorded act", time.Now().UTC().Format(time.RFC3339Nano), booted.Format(time.RFC3339Nano))
+	answered := make(chan string, 1)
+	answered <- "the start was asked before the restart"
+	p.siblingRunsInANewPod(s, answered)
+	tally := p.auditSince(s, w)
+	creates := slices.DeleteFunc(tally.actsOn("sandboxes", r.pod1.Sandbox, "create"), func(act podLifeAuditAct) bool {
+		return act.User != podLifeDaemonUsername
+	})
+	if len(creates) != 1 {
+		s.fail("after the restart the daemon created Sandbox %s %d times, want once: %+v", r.pod1.Sandbox, len(creates), creates)
+	}
+	var named []string
+	for _, line := range p.logged(s, boot, "") {
+		msg, _ := line["msg"].(string)
+		if op, _ := line["operation"].(string); lost[op] {
+			named = append(named, msg)
+		}
+	}
+	s.note("the boot's log lines naming the act: %q", named)
+	p.noRead(s, w)
+}
+
+func (p *podLife) movedStreamAddress(s *upgradeStep) {
+	r := p.upgradeRun
+	if ok, read := p.active(s, "running turn"); !ok {
+		s.fail("the implementer's turn is not running before the restart: %s", read)
+	}
+	w := p.window()
+	firstOp := r.kubePosition()
+	sandbox := p.sandboxUID(r.pod1.Sandbox)
+	held := r.streamPort
+	r.d.stop()
+	r.streamSocket, r.streamPort = r.holdSocket()
+	r.boot(s, r.images[0])
+	since := time.Now().UTC()
+	s.note("the daemon restarted at %s with its worker stream on port %d, where pod %s was launched with port %d", since.Format(time.RFC3339Nano),
+		r.streamPort, r.pod1.UID, held)
+	until := since.Add(podLifeStartWindow)
+	p.watchNoRead(s, w, podLifeStartWindow, "the wait while the implementer's turn runs over the moved stream address", func() {
+		if !time.Now().Before(until) {
+			return
+		}
+		if took := p.startTook(s, firstOp, since, sandbox); took != "" {
+			s.fail("the moved stream address replaced pod %s while the implementer's running turn ran: %s; %s", r.pod1.UID, took, p.siblingSeen(s, "running turn"))
+		}
+		if ok, read := p.active(s, "running turn"); !ok {
+			s.fail("the moved stream address ended the implementer's running turn before the driver ended it: %s; %s; the boot's repoints %q", read,
+				p.siblingSeen(s, "running turn"), p.loggedMessages(s, "supervise: the process is alive at a stale address; replacing it with one at the current address"))
+		}
+	})
+	ended := p.endActivity(s, "running turn")
+	s.await(5*time.Minute, "the moved stream address to replace pod "+r.pod1.UID+" once the turn ended", func() (bool, string) {
+		return p.uidGone(s, r.pod1), r.pod1.UID
+	})
+	if deleted := p.requireAuditedDelete(s, w, r.pod1); deleted.At.Before(ended) {
+		s.fail("the moved stream address replaced pod %s at %s, before the turn ended at %s", r.pod1.UID, deleted.At, ended)
+	}
+	p.noRead(s, w)
+}
+
+func (p *podLife) loggedMessages(s *upgradeStep, msg string) []string {
+	var details []string
+	for _, line := range p.logged(s, p.currentBoot(), msg) {
+		detail, _ := line["detail"].(string)
+		details = append(details, detail)
+	}
+	return details
+}

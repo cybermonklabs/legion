@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -63,8 +64,12 @@ func TestThePodLifecycleKeepsReleasesAndRecoversLive(t *testing.T) {
 	t.Setenv(upgradeCaseEnv, "dirty")
 	p := newPodLife(t)
 	p.arm = arm
+	if strings.HasPrefix(arm, "start-") {
+		p.installGate()
+	}
 	defer p.writeReport()
 	runs := p.stepRuns()
+	maps.Copy(runs, p.startStepRuns())
 	for _, name := range plan {
 		run, ok := runs[name]
 		if !ok {
@@ -87,6 +92,8 @@ type podLife struct {
 	settle     podLifeSettleSeen
 	settleDone chan struct{}
 	heartbeat  string
+	gate       *podLifeGate
+	lostActs   []store.PodReplacement
 }
 
 type podLifeDisk struct {

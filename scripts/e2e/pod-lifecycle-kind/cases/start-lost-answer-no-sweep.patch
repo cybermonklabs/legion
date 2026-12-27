@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b2112265..5ec4dafe 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -41,7 +41,9 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
+ 	turn <- struct{}{}
+ 	defer func() { <-turn }()
+ 	now := s.plan.clock.Now()
+-	unfinished, err := s.finishReplacements(ctx, claims)
++	var unfinished map[string]bool
++	var err error
++	s.log.Info("case start-lost-answer-no-sweep: the round sweep settles no recorded replacement")
+ 	if err != nil {
+ 		if ctx.Err() == nil {
+ 			s.log.Error("supervise: read the records of the replacements of issue pods; no update round is decided this sweep",

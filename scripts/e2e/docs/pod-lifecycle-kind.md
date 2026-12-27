@@ -32,6 +32,26 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
 - `unknown-outcome` holds the pod deleting with a finalizer while an act on its Sandbox's volume stands.
   The release cannot tell whether that act was made, and leaves the pod and its Sandbox.
 
+## Starts that replace a live pod
+
+These arms check R44's replacement sentence, *"Only the matching pod can be replaced when due and when applicable turn and background-work holds end"*, on a pod the daemon replaces by itself, with no update round.
+All but the last give the issue's Sandbox a volume claim template the daemon does not render, check that the pod keeps running, and then have the operator start the issue's tester in that pod.
+The start cannot run in the pod, so it replaces it.
+The last moves a fixed facet of the pod instead; no added role or image change is the trigger of any of them.
+
+- `start-turn` starts the tester while the implementer's turn runs, and `start-writer` while the implementer's background writer runs.
+  For three minutes the pod must stay, the sibling's turn or writer must keep running, and nothing may suspend the Sandbox.
+  Once the driver ends the turn or the writer, the pod must go, after that end, and the tester must run in the new pod with no recorded act left standing.
+
+- `start-stale` holds the start's suspension of the Sandbox in a gate in front of the daemon's Kubernetes client, recreates the pod under the same Sandbox, and lets the suspension go.
+  The newer pod may go only under a suspension that names it.
+
+- `start-lost-answer` lets the API server apply the start's suspension, withholds its answer from the daemon, and stops the daemon.
+  The next boot must settle the start's recorded act, create the Sandbox once, and run the tester in the new pod.
+
+- `start-moved-address` restarts the daemon with its worker stream on another port while the implementer's turn runs, so a fixed facet of the pod moved.
+  For three minutes the pod must stay and the turn must keep running; once the driver ends the turn, the pod must go after that end.
+
 ## Run the proof
 
 Use an x86-64 Linux runner with Docker, Go, Git, Bun, OpenSSL, `jq`, `kubectl`, `curl`, `zstd`, GNU tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
@@ -44,11 +64,13 @@ The script gives the cluster an audit policy and log through [`kind_sandbox_crea
 bash scripts/e2e/pod-lifecycle-kind.sh
 bash scripts/e2e/pod-lifecycle-kind.sh --arms
 bash scripts/e2e/pod-lifecycle-kind.sh --arm recovery
+bash scripts/e2e/pod-lifecycle-kind.sh --starts
 bash scripts/e2e/pod-lifecycle-kind.sh --controls
 bash scripts/e2e/pod-lifecycle-kind.sh --control release-stale-uid --control close-read
 ```
 
-With no arguments, the script runs every arm and then every control.
+With no arguments, the script runs every arm, then every control, then every start arm.
+`--arm` takes an arm or a start arm, and the script fails at the first run that does not end as it must.
 Each run builds the driver and the release command from the recorded commit, extracted afresh, and a control applies its one production patch to that copy.
 A control runs its arm only up to the step it must fail, and skips earlier steps it does not need.
 It passes only when the driver fails with the expected `FAIL` line and, where the patch logs one, the patched code's marker is in a boot's daemon log.
