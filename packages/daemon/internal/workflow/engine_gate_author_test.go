@@ -80,6 +80,24 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 				proveTaskHead(t, f.pool, f.engine, f.issue.Key, id)
 				t.Logf("STAGE %s: after proving %s's head, a is %s", tc.name, id, tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].State)
 			}
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				stored, err := records.Plan(t.Context(), tx, f.issue.Key, 1)
+				if err != nil {
+					return err
+				}
+				rows, err := records.Attestations(t.Context(), tx, f.issue.Key, 1)
+				if err != nil {
+					return err
+				}
+				authors, known := planAuthors(stored, "a")
+				var agents []string
+				for _, row := range rows {
+					agents = append(agents, attesterAgent(stored, row))
+				}
+				t.Logf("ADAPTER %s: a's authors %v (known %t); attesting agents %v; independentPassStands(a) %t",
+					tc.name, authors, known, agents, independentPassStands(stored, "a", rows))
+				return nil
+			})
 
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			var evidence []record.Attestation
