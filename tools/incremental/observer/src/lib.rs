@@ -42,6 +42,7 @@ pub const NEVER_SEEN: &[&str] = &[
     "the time of a file whose content is the same, and the time of a directory",
     "who connects to a port that the work opens",
     "how much time and memory the work used",
+    "a change by somebody else during the run that was taken back before anybody asked again",
     "where the root is: a path below it is named from there",
     "which file system is mounted at a path below /proc or /sys",
     "an extended attribute of a file that had none",

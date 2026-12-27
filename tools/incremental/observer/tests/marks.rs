@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::{Lists, Scratch, Worker, files, settings};
-use observer::Settings;
+use common::{Lists, Scratch, Worker, asked, files, settings};
+use observer::{Ask, Got, Settings, answer};
 use std::path::PathBuf;
 
 /// The toy worker.
@@ -270,6 +270,115 @@ fn a_server_of_the_plug_in_is_as_a_pipe_from_it_and_one_of_another_unit_is_a_gap
         assert!(!files(&one.asked).contains(&"theirs".to_owned()), "its name says nothing: {:?}", files(&one.asked));
         let two = worker.watched.seen("two", &[], &[]);
         assert!(two.gaps.iter().any(|gap| gap.contains("another unit of this process started it")), "{:?}", two.gaps);
+        worker.end();
+    }
+}
+
+#[test]
+fn a_listing_has_what_an_earlier_unit_made_or_took_away_before_it() {
+    let (scratch, settings) = ready("listed-later");
+    scratch.write("dir/a", "");
+    scratch.write("dir/b", "");
+    let mut worker = start(&settings, &scratch.at);
+    let orders =
+        ["begin one", "list dir", "make dir/made", "take dir/a", "end one", "begin two", "list dir", "end two"];
+    for order in orders {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let list = |names: &[&str]| {
+        let names: Vec<_> = names.iter().map(|name| (name.as_bytes().to_vec(), libc::S_IFREG)).collect();
+        Got::Found(answer::list(&names))
+    };
+    let one = worker.watched.seen("one", &[], &[]);
+    let ask = Ask::Dir("dir".to_owned(), vec!["a".to_owned(), "made".to_owned()]);
+    assert_eq!(asked(&one.asked, &ask), Some(list(&["b"])), "{:?}", one.asked);
+    assert!(files(&one.asked).contains(&"dir/a".to_owned()), "what it took away has its own question: {:?}", one.asked);
+    let two = worker.watched.seen("two", &[], &[]);
+    let ask = Ask::Dir("dir".to_owned(), Vec::new());
+    assert_eq!(asked(&two.asked, &ask), Some(list(&["b", "made"])), "it saw what `one` left there");
+    assert_eq!((one.gaps, two.gaps), (Vec::new(), Vec::new()));
+    worker.end();
+}
+
+#[test]
+fn a_unit_asks_for_what_is_in_a_directory_that_belongs_to_no_unit() {
+    let (scratch, settings) = ready("in-shared");
+    let mut worker = start(&settings, &scratch.at);
+    // The process makes `out` for all units. `one` puts a file there; `two` lists it, and looks for one that is not there.
+    let orders = ["dir out", "begin one", "make out/a", "end one", "begin two", "list out", "read out/none", "end two"];
+    for order in orders {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let two = worker.watched.seen("two", &[], &[]);
+    let names = answer::list(&[(b"a".to_vec(), libc::S_IFREG)]);
+    assert_eq!(asked(&two.asked, &Ask::Dir("out".to_owned(), Vec::new())), Some(Got::Found(names)), "{:?}", two.asked);
+    assert_eq!(asked(&two.asked, &Ask::File("out/none".to_owned())), Some(Got::Absent), "{:?}", two.asked);
+    worker.end();
+}
+
+#[test]
+fn a_change_by_somebody_else_counts_for_the_unit_that_saw_the_old_answer() {
+    let (scratch, settings) = ready("outsider");
+    scratch.write("dir/a", "");
+    // Older than one tick of the clock.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read a.txt", "list dir"] {
+        worker.ask(order);
+    }
+    // Neither process of the work does this.
+    scratch.write("a.txt", "other");
+    scratch.write("dir/b", "");
+    for order in ["end one", "begin two", "read a.txt", "list dir", "end two"] {
+        worker.ask(order);
+    }
+    let one = worker.watched.seen("one", &[], &[]);
+    assert_eq!(one.gaps.iter().filter(|gap| gap.starts_with("moved: ")).count(), 2, "{:?}", one.gaps);
+    let two = worker.watched.seen("two", &[], &[]);
+    assert_eq!(two.gaps, Vec::<String>::new(), "it saw only what is there now");
+    assert_eq!(asked(&two.asked, &Ask::File("a.txt".to_owned())), Some(Got::Found(answer::digest(b"other"))));
+    worker.end();
+}
+
+#[test]
+fn what_is_shared_and_read_again_after_a_change_has_both_answers() {
+    let (scratch, settings) = ready("shared-again");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut worker = start(&settings, &scratch.at);
+    let mut lists = Lists::default();
+    for order in ["read a.txt", "begin one", "end one"] {
+        worker.ask(order);
+    }
+    lists.all(&worker.watched.seen("one", &[], &[]));
+    scratch.write("a.txt", "other");
+    for order in ["read a.txt", "begin two", "end two"] {
+        worker.ask(order);
+    }
+    // So a record of `two` never holds, whichever of the two is there.
+    let two = lists.all(&worker.watched.seen("two", &[], &[]));
+    let ask = Ask::File("a.txt".to_owned());
+    let got: Vec<&Got> = two.iter().filter(|(one, _)| *one == ask).map(|(_, got)| got).collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_ne!(got[0], got[1]);
+    worker.end();
+}
+
+#[test]
+fn what_moved_and_is_accepted_by_its_name_is_no_question() {
+    for (accepted, is_question, is_whole) in
+        [("moved: /proc/uptime", false, true), ("moved", true, true), ("host", true, false)]
+    {
+        let (scratch, mut settings) = ready(&format!("accepted-{}", accepted.len()));
+        settings.accepted = vec![accepted.to_owned()];
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["begin one", "read /proc/uptime", "wait", "end one"] {
+            worker.ask(order);
+        }
+        let one = worker.watched.seen("one", &[], &[]);
+        let ask = Ask::File("/proc/uptime".to_owned());
+        assert_eq!(asked(&one.asked, &ask).is_some(), is_question, "{accepted}: {:?}", one.asked);
+        assert_eq!(one.gaps.is_empty(), is_whole, "{accepted}: {:?}", one.gaps);
+        assert_eq!(one.accepted.iter().any(|what| what.starts_with("moved: /proc/uptime")), is_whole, "{accepted}");
         worker.end();
     }
 }

@@ -336,6 +336,11 @@ impl Spans {
         (counts, !more.is_empty())
     }
 
+    /// Whether something that was used outside the units is in a list already, and so in records.
+    pub fn is_given(&self, target: usize) -> bool {
+        !self.targets[target].lists.is_empty()
+    }
+
     /// Whether this is what a family of processes did outside the units.
     pub fn is_family(&self, target: usize) -> bool {
         target != SHARED && !self.targets[target].is_unit

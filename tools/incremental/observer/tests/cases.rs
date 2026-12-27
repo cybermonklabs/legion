@@ -329,8 +329,12 @@ fn cases() -> Vec<Case> {
             .setup(file("s/a", "old"))
             .change(remove("s/own"))
             .leaves(),
-        odd("a directory entry that the work took away itself", &["list-then-take", "{d}/s"], changed("names in s"))
+        odd("a directory entry that the work took away itself", &["list-then-take", "{d}/s"], changed("file s/a"))
             .setup(both(file("s/a", "old"), file("s/b", "old")))
+            .leaves(),
+        odd("listed again after it took something away, and that is back", &["list-take-list", "{d}/s"], Want::Same)
+            .setup(both(file("s/a", "old"), file("s/b", "old")))
+            .change(file("s/a", "old"))
             .leaves(),
         odd("read, then deleted: the content counts", &["read-then-unlink", "{d}/a"], Want::Same)
             .setup(old())

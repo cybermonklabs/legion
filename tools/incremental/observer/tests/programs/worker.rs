@@ -52,6 +52,9 @@ fn main() {
                 std::thread::spawn(move || while server.accept().is_ok() {});
             }
             "call" => drop(std::os::unix::net::UnixStream::connect(&what).expect("a server")),
+            "dir" => std::fs::create_dir(&what).expect("a directory"),
+            "list" => drop(std::fs::read_dir(&what).expect("a directory").count()),
+            "take" => std::fs::remove_file(&what).expect("a file"),
             "make" => std::fs::write(&what, "made\n").expect("a file"),
             // A process that the unit starts and that is still running when the unit ends.
             "child" => {

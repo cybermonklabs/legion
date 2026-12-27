@@ -51,7 +51,8 @@ None of it is about a language (`Settings`):
   unit of the process. A variable that the process has and that nobody named here is a gap.
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
-  incomplete, and every record that has one names it. `plug-in` is for a program that only
+  incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
+  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got. `plug-in` is for a program that only
   hands out the work (above).
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it

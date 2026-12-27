@@ -338,6 +338,12 @@ fn main() {
             std::fs::rename(s(2), s(3)).unwrap();
             show(&format!("{}/l", s(3)));
         }
+        "list-take-list" => {
+            let count = || std::fs::read_dir(s(1)).unwrap().count();
+            println!("{}", count());
+            std::fs::remove_file(format!("{}/a", s(1))).unwrap();
+            println!("{}", count());
+        }
         "list-then-take" => {
             println!("{}", std::fs::read_dir(s(1)).unwrap().count());
             std::fs::remove_file(format!("{}/a", s(1))).unwrap();
