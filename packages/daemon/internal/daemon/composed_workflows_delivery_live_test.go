@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,7 +230,9 @@ type composedFinalization struct {
 
 type composedPull struct {
 	issue, branch, head, base string
+	repository                string
 	number                    int
+	repositoryID, pullID      int64
 	object                    map[string]any
 }
 
@@ -258,6 +261,13 @@ func (f *composedOutside) deliveryListener() *statesListener {
 
 func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, branch, base string) composedPull {
 	f.t.Helper()
+	pull := f.prepareDeliveryPull(issue, branch, base)
+	f.deliveryObservation(listener, "opened", pull, pull.object)
+	return pull
+}
+
+func (f *composedOutside) prepareDeliveryPull(issue, branch, base string) composedPull {
+	f.t.Helper()
 	head := f.gitHome.Commit(f.t, branch, map[string]string{branch + ".txt": "work for " + issue + "\n"}, "Produce "+branch)
 	status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
 		"head": branch, "base": base, "title": issue + " " + branch, "body": issue,
@@ -270,29 +280,33 @@ func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, bran
 	if number < 1 {
 		f.t.Fatalf("the Git repository opened no numbered pull request: %s", answer)
 	}
-	pull := composedPull{issue: issue, number: int(number), branch: branch, head: head, base: base, object: object}
+	pull := composedPull{issue: issue, number: int(number), branch: branch, head: head, base: base, object: object, repository: composedSourceRepo}
 	object["user"] = map[string]any{"login": "composed-worker", "type": "User"}
 	object["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-	f.deliveryObservation(listener, "opened", pull, object)
 	return pull
 }
 
 func (f *composedOutside) deliveryObservation(listener *statesListener, action string, pull composedPull, object map[string]any) {
 	f.t.Helper()
 	f.pullObservations.Store(pull.path(), maps.Clone(object))
+	owner, name, _ := strings.Cut(pull.repository, "/")
+	repository := map[string]any{"id": 81, "full_name": pull.repository, "name": name, "default_branch": "main", "owner": map[string]string{"login": owner}}
+	if pull.repositoryID > 0 {
+		repository["id"] = pull.repositoryID
+	}
 	listener.post("pull_request", map[string]any{
 		"action": action, "number": pull.number, "pull_request": object,
-		"repository":   map[string]any{"id": 81, "full_name": composedSourceRepo, "name": "source", "default_branch": "main", "owner": map[string]string{"login": "example-org"}},
+		"repository":   repository,
 		"installation": map[string]int{"id": 1}, "sender": map[string]string{"login": "composed-worker", "type": "User"},
 	})
 }
 
 func (p composedPull) path() string {
-	return "/repos/" + composedSourceRepo + "/pulls/" + strconv.Itoa(p.number)
+	return "/repos/" + p.repository + "/pulls/" + strconv.Itoa(p.number)
 }
 
 func (p composedPull) result() *report.ResultPullRequest {
-	return &report.ResultPullRequest{Repository: composedSourceRepo, Number: p.number}
+	return &report.ResultPullRequest{Repository: p.repository, Number: p.number, RepositoryID: p.repositoryID, PullID: p.pullID}
 }
 
 func (f *composedOutside) landDeliveryPull(listener *statesListener, label string, pull composedPull, protected bool) composedFinalization {
@@ -315,7 +329,12 @@ func (f *composedOutside) landDeliveryPull(listener *statesListener, label strin
 	object["state"], object["merged"], object["merge_commit_sha"] = "closed", true, landed.SHA
 	object["merged_at"], object["closed_at"], object["updated_at"] = now, now, now
 	f.deliveryObservation(listener, "closed", pull, object)
-	want := composedFinalization{Repository: composedSourceRepo, Number: pull.number, Head: pull.head, Merge: landed.SHA,
+	return f.requireDeliveryFinalization(label, pull, landed.SHA, protected)
+}
+
+func (f *composedOutside) requireDeliveryFinalization(label string, pull composedPull, merge string, protected bool) composedFinalization {
+	f.t.Helper()
+	want := composedFinalization{Repository: pull.repository, Number: pull.number, Head: pull.head, Merge: merge,
 		State: "merged", Base: pull.base, Protected: protected}
 	var event scratchEvent
 	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
@@ -327,7 +346,7 @@ func (f *composedOutside) landDeliveryPull(listener *statesListener, label strin
 			if err := json.Unmarshal(seen.Payload, &payload); err != nil {
 				f.t.Fatal(err)
 			}
-			if payload.Number == pull.number && payload.Repository == composedSourceRepo {
+			if payload.Number == pull.number && payload.Repository == pull.repository {
 				if payload != want || seen.ID <= 0 || seen.Actor != (scratchActor{Kind: "system", ID: "pull-request-finalized"}) {
 					f.t.Fatalf("finalization was not attributed to the exact protected delivery: got %+v, want %+v", payload, want)
 				}
@@ -337,8 +356,8 @@ func (f *composedOutside) landDeliveryPull(listener *statesListener, label strin
 		}
 		return false
 	}) {
-		composedCapture(f.t, f.name+"-"+label+"-unknown.json", map[string]any{"issue": pull.issue, "git_merge": landed.SHA, "finalization": "UNKNOWN"})
-		f.t.Fatalf("UNKNOWN: Dispatch did not publish an attributed pull_request.finalized for %s/%s#%d", pull.issue, composedSourceRepo, pull.number)
+		composedCapture(f.t, f.name+"-"+label+"-unknown.json", map[string]any{"issue": pull.issue, "git_merge": merge, "finalization": "UNKNOWN"})
+		f.t.Fatalf("UNKNOWN: Dispatch did not publish an attributed pull_request.finalized for %s/%s#%d", pull.issue, pull.repository, pull.number)
 	}
 	composedCapture(f.t, f.name+"-"+label+"-finalization.json", event)
 	want.Evidence = strconv.FormatInt(event.ID, 10)

@@ -30,7 +30,14 @@ func composedWholeIssueDelivery(t *testing.T) {
 }
 
 func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool) {
+	composedWholeIssueDeliveryWithIdentity(t, name, changePlan, 0)
+}
+
+func composedWholeIssueDeliveryWithIdentity(t *testing.T, name string, changePlan bool, repositoryID int64) {
 	f := newComposedOutside(t, name)
+	if repositoryID > 0 {
+		f.serveDeliveryRepository(repositoryID)
+	}
 	producer := f.issue(f.home, "Original issue with two planned merges", "backlog", "")
 	qualified := f.issue(f.other, "Only the declared task waits for whole delivery", "backlog", "")
 	blocked := f.issue(f.other, "Issue blocker waits for the original whole delivery", "backlog", "")
@@ -38,16 +45,27 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 	unrelated := f.issue(f.home, "Protected delivery attributed to another issue", "backlog", "")
 	f.readClose("verified-close-route", producer.Key)
 	listener := f.deliveryListener()
-	first := f.openDeliveryPull(listener, producer.Key, "first-protected-work", "main")
-	second := f.openDeliveryPull(listener, producer.Key, "second-protected-work", "main")
+	open := func(issue, branch, base string, publish bool) composedPull {
+		pull := f.prepareDeliveryPull(issue, branch, base).withProviderIdentity(repositoryID)
+		if publish {
+			f.deliveryObservation(listener, "opened", pull, pull.object)
+		}
+		return pull
+	}
+	first := open(producer.Key, "first-protected-work", "main", repositoryID == 0)
+	second := open(producer.Key, "second-protected-work", "main", true)
 	f.gitHome.Commit(t, "integration", map[string]string{"integration.txt": "temporary integration branch\n"}, "Create an intermediate integration branch")
-	intermediate := f.openDeliveryPull(listener, producer.Key, "intermediate-work", "integration")
-	wrongOwner := f.openDeliveryPull(listener, unrelated.Key, "unrelated-protected-work", "main")
+	intermediate := open(producer.Key, "intermediate-work", "integration", true)
+	wrongOwner := open(unrelated.Key, "unrelated-protected-work", "main", true)
 	producerDoc := f.document(producer.Key, "first", "second", "verification")
 	verification := composedTaskAs("verification", "reviewer", "dispatch://"+unrelated.Key)
 	planned := func(id string, pull composedPull) map[string]any {
 		task := composedOutsideTask(id)
-		task["merges"], task["repository"], task["pull_request"] = true, composedSourceRepo, pull.number
+		task["merges"], task["repository"] = true, composedSourceRepo
+		// Keep the first pull unassigned so the worker can report it before Dispatch observes it.
+		if repositoryID == 0 || id != "first" {
+			task["pull_request"] = pull.number
+		}
 		return task
 	}
 	f.selectAs("two-original-merges", composedTeam{rig: f.home}, producer.Key, uuid.NewString(), composedPlanBody("owner", producerDoc, 1, planned("first", first), planned("second", second), verification), http.StatusOK)
@@ -87,7 +105,15 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 	}
 	f.assertStart(a, producer.Key, view.slot(t, "first"))
 	f.assertStart(b, producer.Key, view.slot(t, "second"))
-	firstReport := f.report(a, report.Facts{Summary: "First original planned merge", Commit: first.head, Body: `{}`, PullRequest: first.result()})
+	firstFacts := report.Facts{Summary: "First original planned merge", Commit: first.head, Body: `{}`, PullRequest: first.result()}
+	if repositoryID > 0 {
+		f.proveDeliveryReportPending(first, a, firstFacts)
+		f.pullObservations.Store(first.path(), first.object)
+	}
+	firstReport := f.report(a, firstFacts)
+	if repositoryID > 0 {
+		f.requirePendingDeliveryReceipt("before-finalization", firstReport, first)
+	}
 	secondReport := f.report(b, report.Facts{Summary: "Second original planned merge", Commit: second.head, Body: `{}`, PullRequest: second.result()})
 
 	assertAdmission := func(label string, want bool) {
@@ -166,6 +192,9 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 	}
 	if current := f.home.issue(producer.Key); current.Status == "done" {
 		t.Fatal("whole-issue delivery must release work while the producer remains open")
+	}
+	if repositoryID > 0 {
+		f.requireDeliverySurvivesReplay(producer.Key, first, firstReport, firstFacts, a, siblingWorker, qualifiedWorker, blockedWorker)
 	}
 	starts := []composedWorkerStart{a.start, b.start, independent.start, siblingWorker.start, qualifiedWorker.start, blockedWorker.start}
 	if !changePlan {

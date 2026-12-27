@@ -852,15 +852,17 @@ func (c *rigClients) write(client, method string, args ...any) clientAnswer {
 }
 
 type proxyRecord struct {
-	At          time.Time
-	Address     string
-	Method      string
-	Route       string
-	Scheme      string
-	Token       string
-	Status      int
-	Code        string
-	HeldAttempt string
+	At            time.Time
+	Address       string
+	Method        string
+	Route         string
+	Scheme        string
+	Token         string
+	Status        int
+	Code          string
+	HeldAttempt   string
+	CloseSequence int64
+	CloseRevision int64
 }
 
 type recordingProxy struct {
@@ -940,6 +942,15 @@ func (p *recordingProxy) at(address string) http.Handler {
 				}
 				if json.Unmarshal(answer.body.Bytes(), &refusal) == nil {
 					record.Code = refusal.Code
+				}
+			} else if request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/api/v2/issues/") &&
+				strings.HasSuffix(request.URL.Path, "/close") {
+				var closed struct {
+					Sequence int64 `json:"close_sequence"`
+					Revision int64 `json:"revision"`
+				}
+				if json.Unmarshal(answer.body.Bytes(), &closed) == nil {
+					record.CloseSequence, record.CloseRevision = closed.Sequence, closed.Revision
 				}
 			}
 			p.mu.Lock()

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 
@@ -129,6 +130,7 @@ type composedOutside struct {
 	broker           *ciphertest.Rig
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
+	deliveryConn     *pgx.Conn
 	launchFailure    *composedLaunchFailure
 	origin           string
 }
@@ -163,6 +165,14 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 		}
 		if req.Method == http.MethodGet {
 			if object, ok := pullObservations.Load(req.URL.Path); ok {
+				if redirect, moved := object.(composedProviderRedirect); moved {
+					http.Redirect(w, req, redirect.target, http.StatusMovedPermanently)
+					return
+				}
+				if status, unavailable := object.(int); unavailable {
+					w.WriteHeader(status)
+					return
+				}
 				if err := json.NewEncoder(w).Encode(object); err != nil {
 					t.Error(err)
 				}

@@ -62,6 +62,7 @@ type composedWorker struct {
 	input      *json.Encoder
 	output     *json.Decoder
 	stdoutPath string
+	role       *rigRole
 }
 
 type composedWorkerOutput struct {
@@ -492,7 +493,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	stream := f.streams[r].address
 	launchStore := f.streams[r].store
 	f.streams[r].mu.Unlock()
-	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), stdoutPath: stdoutPath}
+	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), stdoutPath: stdoutPath, role: role}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
 		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
