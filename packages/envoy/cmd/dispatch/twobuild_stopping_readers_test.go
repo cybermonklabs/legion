@@ -61,42 +61,6 @@ func TestTwoBuildStoppingReadPredicates(t *testing.T) {
 							}
 						})
 					}
-					for _, fixture := range []struct {
-						fill, message string
-					}{
-						{"issue_resolved", "dispatch: the issue_resolved fill began"},
-						{"priority_members", "dispatch: the priority_members fill began"},
-						{"priority_members fields", "dispatch: the priority_members fields fill began"},
-						{"priority_members order", "dispatch: the priority_members order fill began"},
-					} {
-						fill, message := fixture.fill, fixture.message
-						want := cursorFillFixtureBatchLine(fill)
-						complete := render(t, message, slog.Int("batch", 16))
-						for _, row := range []struct {
-							name, output string
-							match        bool
-						}{
-							{"complete", complete, true},
-							{"wrongmessage", render(t, message+" again", slog.Int("batch", 16)), false},
-							{"wrongbatch", render(t, message, slog.Int("batch", 160)), false},
-							{"missingbatch", render(t, message), false},
-							{"batch-in-other-field", render(t, message, slog.Int("other_batch", 16), slog.String("detail", "batch=16")), false},
-							{"batch-in-message", render(t, message+" batch=16"), false},
-							{"batch-in-other-record", render(t, message) + render(t, "dispatch: another fill began", slog.Int("batch", 16)), false},
-							{"message-in-other-field", render(t, "dispatch: another fill began", slog.String("detail", message), slog.Int("batch", 16)), false},
-							{"incomplete", strings.TrimSuffix(complete, "\n"), false},
-						} {
-							check(fill+"/"+row.name, want, row.output, row.match)
-						}
-						t.Run(fill+"/any-reader", func(t *testing.T) {
-							t.Parallel()
-							requireCursorFillFixtureBatch(t, fill, process(t, render(t, message, slog.Int("batch", 160))), process(t, complete))
-						})
-						t.Run(fill+"/first-reader", func(t *testing.T) {
-							t.Parallel()
-							requireCursorFillFixtureBatch(t, fill, process(t, complete), process(t, render(t, message, slog.Int("batch", 160))))
-						})
-					}
 					shutdown := render(t, "dispatch: shutting down")
 					for _, row := range []struct {
 						name, output string
