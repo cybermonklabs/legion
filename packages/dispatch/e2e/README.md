@@ -1560,6 +1560,9 @@ WebKit runs the rows a WebKit decision can change, and nothing else: it selects 
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+In [`agent-reasoning-open`](agent-reasoning-open.e2e.ts), WebKit's native `window.find` searches
+for a word in the oldest turn, whose text is held off screen, then for one in the newest turn.
+After each search the row checks that WebKit anchored the selection in the matching turn.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
 An arrow key that an open list takes moves no caret, so the typed run goes on across it.
