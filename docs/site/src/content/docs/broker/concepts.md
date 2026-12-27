@@ -1976,8 +1976,8 @@ The broker evaluates every name
   approvers) ends nothing, and a request signed for another broker address that no such ask
   reaches waits for its expiry.
   The broker's answer names the approver the record names and the request's page on the broker
-  (`approve_url`), and `agent-secrets` prints both, so the agent can tell that person where to
-  approve it; while the [model judge](#the-model-judge) decides a request, its answer carries
+  (`approve_url`), and `agent-secrets` prints both, so the agent knows who decides it and where;
+  while the [model judge](#the-model-judge) decides a request, its answer carries
   `judge_deciding: true` in place of a page. The record
   fixes its approver when the request is made, and the request stays in that
   person's Inbox after the secret's tags change, though they may then be unable to approve it
