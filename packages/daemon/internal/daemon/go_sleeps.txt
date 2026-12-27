@@ -2,7 +2,6 @@
 approved_version_news_live_test.go 1 pending
 approved_version_news_part_one_steps_live_test.go 4 pending
 approved_version_news_sessions_live_test.go 1 pending
-automatic_upgrade_live_test.go 1 pending
 broker_boot_recovery_live_test.go 1 timing-as-subject bootRun.at: the recovery's timeline puts its faults and readings at fixed times after its start, over 32 minutes, and the sleep ends at the next of them.
 claim_compaction_live_test.go 1 timing-as-subject paneStandin.ServeHTTP: the stand-in's summary must outlast worker_rpc_timeout_seconds, 5 s by default, and the first rung of the retry ladder, 30 s, and that slowness is the case.
 completion_rollback_live_test.go 2 outside-process-or-server the earlier daemon, this head's pane: neither the earlier release's daemon nor the pane kept from this head says that nothing more will happen, so each sleep waits liveSettle before the proof reads that pane. No change to them can be shown: completion-rollback.sh, their only proof, stops at the boot of legion-v27.6.0, which refuses dispatch_token_broker under tmux.
