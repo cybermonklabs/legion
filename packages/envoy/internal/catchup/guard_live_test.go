@@ -799,7 +799,8 @@ func storesNothingOnAnUnreadableSubject(t *testing.T, caller bool) {
 		if c.send != nil {
 			again = resentByItsSender(t, seam, c, script)
 		} else {
-			seam.arm(c.subject, script...)
+			seam.hold(c.subject)
+			t.Cleanup(seam.release)
 			outcome = c.act(t)
 		}
 		if msg, held := storedAfter(t, r, row.stream, c.storedOn(), before); held {
@@ -819,6 +820,7 @@ func storesNothingOnAnUnreadableSubject(t *testing.T, caller bool) {
 			collectionDeleted(t, r, c.due, "72h")
 		}
 		requireGuarded(t, seam, row, c)
+		seam.release()
 		again(t)
 		requireWrittenAt(t, r, row, c, before, 0)
 		if c.due != "" {

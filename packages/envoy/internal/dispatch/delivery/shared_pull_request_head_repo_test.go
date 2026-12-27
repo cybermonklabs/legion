@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -107,7 +108,7 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 			}
 			recorder := &storetest.StatementRecorder{}
 			traced := storetest.Traced(t, pool, recorder, nil)
-			repo, err := SharedPullRequestHeadRepo(ctx, traced, row.issue, sha("1"), sha("2"))
+			repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, row.issue, sha("1"), sha("2"))
 			if err != nil || repo != row.want {
 				t.Errorf("shared head repository of %s = %q, %v; want %q, nil", row.issue, repo, err, row.want)
 			}
@@ -126,12 +127,54 @@ func TestSharedPullRequestHeadRepoReturnsQueryErrors(t *testing.T) {
 	}
 	recorder := &storetest.StatementRecorder{}
 	traced := storetest.Traced(t, pool, recorder, nil)
-	repo, err := SharedPullRequestHeadRepo(ctx, traced, foldIssue, sha("1"), sha("2"))
+	repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, foldIssue, sha("1"), sha("2"))
 	var databaseError *pgconn.PgError
 	if repo != "" || !errors.As(err, &databaseError) || databaseError.Code != "42P01" {
 		t.Errorf("shared head repository with former heads unavailable = %q, %v; want empty repository and PostgreSQL undefined-table error", repo, err)
 	}
 	if sent := recorder.Statements(); len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {
 		t.Errorf("failed shared head read sent %d statements: %q; want its one statement", len(sent), sent)
+	}
+}
+
+func TestSharedPullRequestHeadRepoDoesNotJoinHeadsAcrossSnapshots(t *testing.T) {
+	t.Parallel()
+	const repo, number = "Acme/Widgets", 5
+	a, b, c := sha("1"), sha("2"), sha("3")
+	rig := newFormerHeadsRig(t, 701)
+	rig.deliver(repo, number, opened(a, formerHeadsAt(0)))
+	requireHeads := func(state, current string, former ...string) {
+		t.Helper()
+		var gotState, gotCurrent string
+		var gotFormer []string
+		err := rig.pool.QueryRow(rig.ctx, `
+			select h.state, h.head_sha, array(
+				select f.head_sha from pull_request_former_heads f
+				where f.repo = h.repo and f.number = h.number order by f.head_sha
+			)
+			from pull_request_heads h where h.repo = $1 and h.number = $2
+		`, repo, number).Scan(&gotState, &gotCurrent, &gotFormer)
+		if err != nil || gotState != state || gotCurrent != current || !slices.Equal(gotFormer, former) {
+			t.Fatalf("state, current and former heads = %q, %q, %v, %v; want %q, %q, %v, nil",
+				gotState, gotCurrent, gotFormer, err, state, current, former)
+		}
+	}
+	requireHeads("open", a)
+	commits := storetest.NewCommitBetweenReads("from pull_request_heads h")
+	traced := storetest.Traced(t, rig.pool, commits, nil)
+	commits.Arm(func() {
+		rig.deliver(repo, number, closedUnmerged(b, formerHeadsAt(5)))
+		requireHeads("closed", b)
+		rig.deliver(repo, number, reopened(b, formerHeadsAt(10)))
+		requireHeads("open", b)
+		rig.deliver(repo, number, pushed(b, c, formerHeadsAt(11)))
+	})
+	gotRepo, err := NewAttributor().SharedPullRequestHeadRepo(rig.ctx, traced, rig.issue, a, b)
+	if !commits.Fired() {
+		t.Fatal("the close, reopen and push did not commit after the first read")
+	}
+	requireHeads("open", c, b)
+	if err != nil || gotRepo != "" {
+		t.Fatalf("shared head repository for A and B = %q, %v; want empty, nil: A was current before B entered history", gotRepo, err)
 	}
 }

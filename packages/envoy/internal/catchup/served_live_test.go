@@ -550,17 +550,28 @@ func TestAServingReplicaRewritesTheServedKeyWithinAMinute(t *testing.T) {
 			p := r.on(t).made("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: catchup.Hooks{ServedTimer: timers.hook}})
 			started := launched(t, p)
 			var timer passTimer
-			select {
-			case timer = <-timers.asked:
-				close(timer.resume)
-			case err := <-started:
-				t.Fatalf("the replica's Start returned (%v) with no timer of its served key's reads asked for", err)
+			ctx := testwait.Context(t)
+			for timer.fire == nil {
+				select {
+				case timer = <-timers.asked:
+				case err := <-started:
+					if err != nil {
+						t.Fatalf("start the replica: %v", err)
+					}
+					started = nil
+				case <-ctx.Done():
+					t.Fatalf("the replica asked for no timer of its served key's reads:\n%s", logs.String())
+				}
 			}
 			if timer.d != time.Minute {
 				t.Errorf("the replica's served-key timer runs %s, want a minute", timer.d)
 			}
-			if err := testwait.Receive(t, "the replica's Start", started); err != nil {
-				t.Fatalf("start the replica: %v", err)
+			requireNoAnswer(t, r, "while its first served-key timer is held")
+			close(timer.resume)
+			if started != nil {
+				if err := testwait.Receive(t, "the replica's Start", started); err != nil {
+					t.Fatalf("start the replica: %v", err)
+				}
 			}
 			awaitServes(t, r)
 			planted := row.plant(t)

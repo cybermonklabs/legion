@@ -6,6 +6,7 @@ import (
 	"context"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,5 +123,43 @@ func parallelFollowersReads(t *testing.T, heads bool) {
 				return n, n == 0
 			})
 		})
+	}
+}
+
+func TestAFollowersReadRefusesASourceChangeAfterCandidateReads(t *testing.T) {
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+	topic := followsForms[0] + ".>"
+	for _, sid := range []string{"ses_source_change_a", "ses_source_change_b"} {
+		followsFixture(t, r, sid, topic)
+	}
+	bucketID, notificationsID := r.writer.ContextRecordsIdentity(), r.writer.NotificationsIdentity()
+	var before uint64
+	var reading, changed atomic.Bool
+	var resolved atomic.Int64
+	d := startDispatchCase(t, r, replicaConfig{hooks: catchup.Hooks{
+		Classified: func(_ context.Context, sid, _ string, _ uint64, class catchup.Class) {
+			if !reading.Load() || sid != "ses_source_change_a" && sid != "ses_source_change_b" {
+				return
+			}
+			if class.Kind != catchup.ClassRegistered || class.Confirms() || resolved.Add(1) != 2 {
+				return
+			}
+			catchuptest.AttachHeadSource(t, r.cluster, 2, before+1)
+			changed.Store(true)
+		},
+	}})
+	before = d.bucketLast()
+	reading.Store(true)
+	answer := followers(t, d, followsRequest(followsForms...))
+	reading.Store(false)
+	if !changed.Load() || resolved.Load() != 2 {
+		t.Fatal("the source did not change after both candidates completed their reads")
+	}
+	if bucket, notifications := r.writer.ContextRecordsIdentity(), r.writer.NotificationsIdentity(); bucket != bucketID || notifications != notificationsID {
+		t.Fatalf("source reattachment changed stream identities from %s/%s to %s/%s", bucketID, notificationsID, bucket, notifications)
+	}
+	followsUnavailable(t, answer)
+	if after := d.bucketLast(); after != before {
+		t.Fatalf("followers changed the context bucket from %d to %d", before, after)
 	}
 }

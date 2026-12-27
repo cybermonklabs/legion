@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -346,6 +347,55 @@ func TestCollectionCASLossRunsTheStepAgainAndDeletesOnlyAfterItsRecordLands(t *t
 	digest, err := native.TopicDigest(winner)
 	if err != nil {
 		t.Fatal(err)
+	}
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Collect == nil || !slices.Contains(h.Value.Follows, digest) {
+		t.Fatalf("the head after the refused record is %+v, want the follow's head under the re-run's collection record", h)
+	}
+	if marker := collectionDeleted(t, r, key, "72h"); marker.Sequence <= h.Revision {
+		t.Fatalf("the unneeded text was deleted at %d, before the collection record landed on the follow's head at %d", marker.Sequence, h.Revision)
+	}
+	holdsCounted(t, a.service, "landed")
+}
+
+func TestCollectionCASLossKeepsAnOrphanTopicOutOfTheCommittedFollow(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	hold := newBucketHold()
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketWriting: hold.writing}})
+	t.Cleanup(hold.end)
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	const orphan = "notifications.test.collect.cas"
+	key := collectionTopic(t, c.ctx, orphan)
+	r.writer.WriteKey(key, []byte(orphan), 0)
+	clock.advance(73 * time.Hour)
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
+	attempt := collectionAttempt(t, collector, c.ctx)
+	hold.arm(catchuptest.HeadKey(t, c.sid, c.ctx))
+	done := make(chan error, 1)
+	go func() { done <- attempt.Collect(testnats.Context(t)) }()
+	testwait.Receive(t, "the collection record's append", hold.reached)
+	const winner = "notifications.test.collect.winner"
+	digest, err := native.TopicDigest(winner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanDigest, err := native.TopicDigest(orphan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.followed(winner)
+	committed := r.writer.Head(c.sid, c.ctx)
+	if committed.Value == nil {
+		t.Fatalf("the head after the winner's follow is %+v, want its committed head", committed)
+	}
+	if got := committed.Value.Follows; !slices.Equal(got, []string{digest}) {
+		t.Errorf("the committed follow holds digests %v, orphan %s included %v; want only winner %s", got, orphanDigest, slices.Contains(got, orphanDigest), digest)
+	}
+	hold.end()
+	if err := testwait.Receive(t, "the collection step's end", done); err != nil {
+		t.Fatalf("collection over the head the follow moved = %v, want the held re-run to land its record", err)
 	}
 	h := r.writer.Head(c.sid, c.ctx)
 	if h.Value == nil || h.Value.Collect == nil || !slices.Contains(h.Value.Follows, digest) {
@@ -1230,7 +1280,7 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 	)
 	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
+	a := r.start("a", 0, replicaConfig{now: clock.now, direct: true})
 	clients := make([]*contextClient, 0, 8)
 	for _, sid := range []string{rigSession, secondSession} {
 		for index := range contextsPerSession {
@@ -1650,11 +1700,13 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 			if held := collectionPresent(t, r, key); held.Sequence != read.Sequence {
 				t.Errorf("the follow's step 1 stored the text again at %d, want it left at %d: its key holds a value", held.Sequence, read.Sequence)
 			}
-			storing.arm()
+			if deleteFirst {
+				storing.arm()
+			}
 			landing.let()
-			testwait.Receive(t, "step 2's store again of the text, after its read", storing.reached)
 			var marker bus.SubjectMessage
 			if deleteFirst {
+				testwait.Receive(t, "step 2's store again of the text, after its read", storing.reached)
 				deleting.Release()
 				if err := testwait.Receive(t, "the pass's collect", collected); err != nil {
 					t.Fatal(err)
@@ -1664,14 +1716,13 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 				storing.let()
 				testwait.Receive(t, "step 2's first send of the text", lost.Held())
 				lost.Drop()
-			} else {
-				storing.let()
 			}
 			raw := collectionReply(t, done)
 			if answer, err := native.DecodeContextCommitAnswer(raw); err != nil || answer.Change != request.Change {
 				t.Fatalf("the follow whose text a pass chose to delete = %q, %v; want its commit, with no text_missing", raw, err)
 			}
 			if !deleteFirst {
+				t.Logf("the follow committed the head at %d, with the pass's delete of the text still held", r.writer.Head(c.sid, c.ctx).Revision)
 				deleting.Release()
 				if err := testwait.Receive(t, "the pass's collect", collected); err != nil {
 					t.Fatal(err)
@@ -5856,6 +5907,56 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 		restart.first(restart.name)
 		restart.then(restart.name)
 	}
+}
+
+func TestAPassWritesTheWitnessForTailAndRetryAfterExpiry(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	state := testWrittenResolution(t, r, "24d")
+	c := state.c
+	before := r.writer.Head(c.sid, c.ctx)
+	registration := before.Value.Registration
+	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	a := r.start("a", 0, replicaConfig{now: func() time.Time { return time.Now().Add(49 * time.Hour) }})
+	collectionPass(t, passCollector(a))
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Registration.Witness == nil || h.Value.Registration.Witness.Seq != new40.Seq || h.Value.Registration.Witness.Stream != new40.Stream || h.Revision == before.Revision {
+		raw, _ := json.Marshal(h)
+		t.Errorf("the pass left no witness of new40 in the head %s, want %+v over revision %d", raw, new40, before.Revision)
+	}
+	state.expireThrough = r.writer.Landed(c.sid, c.ctx, h.Revision)
+	state.expireRecords(t, r)
+	stopReplica(t, a)
+	landSync(t, r)
+	r.start("b", 1, replicaConfig{})
+
+	const tailWhat = "the tail check after new40 expired"
+	revision, last := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	tail := c.tailCheck()
+	for range tailRetries {
+		if tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+			break
+		}
+		tail = c.tailCheck()
+	}
+	if tail.Result == nil || tail.Result.Registration.Change != registration.ID || tail.Result.Registration.Seq != new40.Seq || tail.Result.Registration.Stream != new40.Stream {
+		t.Errorf("%s answered %s, want the registration %s at new40 %+v", tailWhat, encoded(tail), registration.ID, new40)
+	}
+	committedNothing(t, r, c, tailWhat, revision, last)
+
+	const retryWhat = "the registration's retry after new40 expired"
+	revision, last = headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	retry := c.registerWith(retryOf(state.registration))
+	for range unavailableRetries {
+		if retry.Refusal == nil || retry.Refusal.Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		retry = c.registerWith(retryOf(state.registration))
+	}
+	if retry.Result == nil || retry.Result.Commit.Change != state.registration.Change || retry.Result.Commit.RegistrationSeq != new40.Seq || retry.Result.Commit.RegistrationStream != new40.Stream || retry.Result.Commit.Seq != new40.Seq {
+		raw, _ := json.Marshal(retry)
+		t.Errorf("%s answered %s, want the registration %s at new40 %+v with seq %d", retryWhat, raw, state.registration.Change, new40, new40.Seq)
+	}
+	committedNothing(t, r, c, retryWhat, revision, last)
 }
 
 // A retry whose original commit lands while the retry runs takes effect once (case 3, third run):

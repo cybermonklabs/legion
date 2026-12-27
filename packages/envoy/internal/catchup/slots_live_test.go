@@ -2393,6 +2393,71 @@ func TestAReplicaSentItsStopAdmitsNoReadAfterItAndFinishesItsAdmitted(t *testing
 	}
 }
 
+func TestAReplicaSentItsStopAdmitsNoReadWhileItStillCoversItsSlots(t *testing.T) {
+	armed, due, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	reached := sync.OnceFunc(func() { close(due) })
+	free := sync.OnceFunc(func() { close(release) })
+	r := newRig(t, rigConfig{daemonTokens: []string{infraToken}})
+	p := r.start("a", 0, replicaConfig{slots: catchup.SlotHooks{Writing: func(int, string) catchup.SlotFault {
+		select {
+		case <-armed:
+			reached()
+			<-release
+			return catchup.SlotUnsent
+		default:
+			return catchup.SlotSent
+		}
+	}}})
+	t.Cleanup(free)
+	r.cover(p)
+	cid, _ := r.registerContext(rigSession)
+	c := r.client(1, cid)
+	d := &daemonCase{t: t, r: r, a: p, daemons: map[string]*natsgo.Conn{infraToken: r.cluster.Connect(t, 2, r.cluster.Daemon(t, infraToken))}, x: cid}
+	close(armed)
+	stepped := make(chan struct{})
+	go func() {
+		defer close(stepped)
+		p.slotRun.Step(t, catchup.SlotRenewal)
+	}()
+	testwait.Receive(t, "the replica's renewals to come due", due)
+	pageOf(t, "a session's stored read before the stop", c.storedRead(readSince(alphaTopic, time.Now(), 1)))
+	resultOfDaemonRead(t, "a daemon's read before the stop", d.read(infraToken, d.sessionRead(0, 1)))
+	type counts struct{ admitted, refused int64 }
+	count := func(kind string) counts {
+		t.Helper()
+		refused, _ := storedReadRefusals(t, p.service, kind, "rate")
+		return counts{admitted: admittedReads(t, p.service, kind), refused: refused}
+	}
+	session, daemon := count("session"), count("daemon")
+	ctx := testwait.Context(t)
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.service.Stop(ctx) }()
+	testwait.Until(t, "the replica's stop to begin", func() (bool, bool) {
+		stopping := catchup.StoppingForTest(p.service)
+		return stopping, stopping
+	})
+	sessionAnswer := c.storedRead(readSince(alphaTopic, time.Now(), 1))
+	daemonAnswer := d.read(infraToken, d.sessionRead(0, 1))
+	for slot := range catchup.RateSlotCount {
+		if !catchup.SlotCoverForTest(p.service, slot) {
+			t.Fatalf("after the reads sent once its stop began the replica does not cover slot %d, want every slot covered", slot)
+		}
+	}
+	if got, want := count("session"), (counts{admitted: session.admitted, refused: session.refused + 1}); got != want {
+		t.Errorf("after a session's stored read sent once its stop began the replica counts %+v, want %+v", got, want)
+	}
+	if got, want := count("daemon"), (counts{admitted: daemon.admitted, refused: daemon.refused + 1}); got != want {
+		t.Errorf("after a daemon's read sent once its stop began the replica counts %+v, want %+v", got, want)
+	}
+	requireAdmissionRefusal(t, "a session's stored read sent once the stop began", sessionAnswer.Refusal)
+	requireAdmissionRefusal(t, "a daemon's read sent once the stop began", daemonAnswer.Refusal)
+	free()
+	testwait.Receive(t, "the held renewals to end", stepped)
+	if err := testwait.Receive(t, "Stop to return once the slot loop ended", stopped); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
 var admissionRuns = append(slices.Clone(leaseRuns),
 	leaseRun{"paused holder", pausedAdmissionRun},
 	leaseRun{"twelve replicas", func(_ *testing.T, l *leaseRig) {
