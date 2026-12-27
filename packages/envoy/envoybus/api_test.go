@@ -22,7 +22,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"ConnectCatchupServed", "ConnectKeptExpiries", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
 		"ConnectLegacyRelayRetirement", "LegacyRelayRetirementReader", "LegacyRelayRetirementReader.Close", "LegacyRelayRetirementReader.Read",
 		"ConnectNativeRemoval", "ErrNativeRemovalTimeout", "ErrNativeRemovalPermission", "ErrTransferUnreadable",
-		"NativeRemovalClient", "NativeRemovalClient.Close", "NativeRemovalClient.DispatchUnfollow", "NativeRemovalClient.TransferState", "NativeRemovalClient.TransferBucket",
+		"NativeRemovalClient", "NativeRemovalClient.Close", "NativeRemovalClient.Connected", "NativeRemovalClient.ConnectionChanged", "NativeRemovalClient.DispatchUnfollow", "NativeRemovalClient.ProbeTransferRead", "NativeRemovalClient.TransferState", "NativeRemovalClient.TransferBucket",
 		"ConnectRoleService", "ConnectSessionReplies", "ErrNobodyListens", "ErrNotRoleServiceEndpoint",
 		"RoleService", "RoleService.Close", "RoleService.Request",
 		"RoleServiceAnswer", "RoleServiceAnswer.Body", "RoleServiceAnswer.Headers", "RoleServiceAnswer.ReplySubject", "RoleServiceAnswer.Subject",

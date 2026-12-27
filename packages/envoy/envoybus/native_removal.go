@@ -35,6 +35,20 @@ func ConnectNativeRemoval(name string, urls []string, environment func(string) (
 	return &NativeRemovalClient{client: client}, nil
 }
 
+// Connected reports whether the client is connected to NATS now.
+func (c *NativeRemovalClient) Connected() bool { return c.client.Connected() }
+
+// ConnectionChanged is closed at the client's next connect or disconnect.
+func (c *NativeRemovalClient) ConnectionChanged() <-chan struct{} {
+	return c.client.ConnectionChanged()
+}
+
+// ProbeTransferRead makes the two requests of TransferState, for a subject no transfer record is
+// stored on, and returns nil once each is answered, an error answer included.
+func (c *NativeRemovalClient) ProbeTransferRead(ctx context.Context) error {
+	return c.client.ProbeTransferRead(ctx)
+}
+
 // DispatchUnfollow sends one request under a request id it draws, without validating it, and returns
 // its decoded answer.
 func (c *NativeRemovalClient) DispatchUnfollow(ctx context.Context, identity string, request listenerwire.CatchupDispatchUnfollowRequest) (listenerwire.CatchupDispatchUnfollowAnswer, error) {

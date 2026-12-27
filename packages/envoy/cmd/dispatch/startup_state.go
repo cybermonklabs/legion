@@ -67,6 +67,7 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 	servedReader   api.ServedReader
+	nativeRemoval  *api.BusNativeRemoval
 
 	database                  *store.Store
 	mergeWindow               []string

@@ -53,7 +53,7 @@ func TestDispatchInboxPrefixMatchesTheMachineIdentity(t *testing.T) {
 			}
 		})
 	}
-	for _, command := range [][]string{{"ci-lane", "suspend", "--generation", "1", "--id", "prefix-check"}, {"ci-backfill", "--steady-hour", "example=1"}, {"redeliver-webhooks", "--since", "1h", "--dry-run"}} {
+	for _, command := range [][]string{{"ci-lane", "suspend", "--generation", "1", "--id", "prefix-check"}, {"ci-backfill", "--steady-hour", "example=1"}, {"redeliver-webhooks", "--since", "1h", "--dry-run"}, {"transfers-sighting-record"}} {
 		t.Run(strings.Join(command, " "), func(t *testing.T) {
 			var out, diagnostics bytes.Buffer
 			code := runSubcommand(context.Background(), command, bootEnvironment(map[string]string{"ENVOY_MACHINE_ID": "host.example", "DISPATCH_INBOX_PREFIX": "_INBOX_envoy.dispatch.other"}), &out, &diagnostics)

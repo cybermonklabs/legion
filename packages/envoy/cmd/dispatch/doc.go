@@ -6,6 +6,46 @@
 // If a variable in removedSettings has a nonempty value, Dispatch refuses startup and names the
 // variable and its replacement.
 //
+// # Commands
+//
+// With no argument envoy-dispatch serves. Its first argument otherwise names a command, which runs
+// and exits. Of the commands, config alone reads DISPATCH_NATIVE_REMOVAL_STEP.
+//
+//   - ci-purge: purge the CI copy stream by sequence and record the gap.
+//   - ci-backfill: read from GitHub the CI of each head whose record is missing or not whole, and
+//     publish it on the CI lane.
+//   - ci-lane: print or record the CI lane's activations, suspensions and serving.
+//   - backfill-block-ids: give each document block its id.
+//   - backfill-anchor-blocks: give each document block its id, and each ask and comment anchored to
+//     text its block.
+//   - backfill-graph-store: write the graph store's nodes and tuples for rows that have none.
+//   - restore-answered-asks, convert-decisions: run the decisions step over one project.
+//   - rebuild-refs: parse every source again and make the reference index match the text.
+//   - redeliver-webhooks: ask GitHub to deliver the App's failed webhook deliveries again.
+//   - native-removal-turn-off: delete the native removal step's turn-on record, on a person's
+//     approval.
+//   - transfers-sighting-record: record the current creation time of KV_envoy_transfers, once its
+//     transfer states are restored.
+//   - census: with --store, compare the graph store with the tables that project it.
+//   - versions: check the database's recorded migrations against this build's.
+//   - backfill-files: move uploaded files from their rows to the bucket, check them, or move them
+//     back.
+//   - lens-kind-add: add one kind to the lens catalogue.
+//   - premortem-convert: convert one pre-mortem document into a lens and its risks.
+//   - keyword-versions-restore: write whole keyword vectors again before a rollback.
+//   - stored-order: check that each document's stored history replays.
+//   - load-card-corpus: write a card corpus plan into the database.
+//   - delivery-audit: print what Dispatch recorded about comments' deliveries, as CSV.
+//   - project-owner: give a project to another owner.
+//   - config: check the server's configuration.
+//   - migrate: migrate the database, or wait for the migrations.
+//   - issue-records: print issues' records, one JSON object a line.
+//   - merge-window-tail: print the merge queue entries past a repository's cap.
+//   - nats-request: send one request to the role service and print the answer.
+//   - settings, routes, mounted-paths, operating-limits: print the registry each names, from which
+//     the references are generated.
+//   - openapi: write the API's documents, or check the committed ones.
+//
 // # Readiness, liveness and metrics
 //
 // `GET /healthz`, `GET /livez` and `GET /metrics` run before the application router. They do not
@@ -104,6 +144,18 @@
 // its 1-second bound, or for a process with no read, with the error in the log alone, and at is the
 // read's time on the latch's clock.
 //
+// probe and transfer_read_probe are the process's last probes of the permissions a native removal
+// needs (api.BusNativeRemoval.Probe), which it makes at each connection of its removal client to
+// NATS, the first included, whatever setting says, and which write nothing. probe sends catch-up a
+// removal that catch-up refuses before it writes anything; transfer_read_probe makes the two
+// requests of the transfer read, on KV_envoy_transfers. result is permitted where NATS let the
+// requests through, also where nothing answers catch-up's subject or the stream is missing, refused
+// where it refused one, or its reply subject, for permission, and unknown otherwise. at is when the
+// probe ended, null where none was sent. reason is null but for unknown: nats_disabled,
+// inbox_prefix_unset, not_probed before the first probe ends, timeout after 5 seconds, or failed.
+// The error of a refused or unknown probe is in the log alone, at WARN. No probe decides ok, holds
+// back the turn-on's write or changes a removal's path.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.
@@ -116,15 +168,18 @@
 //
 // # The native removal step at start
 //
-// Where the turn-on record exists, Dispatch refuses to start while DISPATCH_NATS_DISABLED=1, naming
-// it, whatever DISPATCH_NATIVE_REMOVAL_STEP says: with the step on, every follow removal asks
-// catch-up over NATS. A process whose setting is off and that finds the record logs a warning
-// naming the record's time and commit, and serves with the step on. A read of the record that fails
-// at start is logged and refuses no start: /healthz then names the failed read, and each removal
-// answers 503 from its own read. No start writes the turn-on record but the repair of a restore
-// (below). A process whose setting is off writes the turn-off record, where it is absent, at its
-// start and on each minute tick, and only while the turn-on record exists; the write of a new
-// turn-on record deletes it.
+// Where the turn-on record exists, Dispatch refuses to start while DISPATCH_NATS_DISABLED=1 or
+// while DISPATCH_INBOX_PREFIX is unset, naming it, whatever DISPATCH_NATIVE_REMOVAL_STEP says: with
+// the step on, every follow removal asks catch-up over NATS, and catch-up answers only a request
+// whose reply subject is under Dispatch's own prefix. A process whose setting is off and that finds
+// the record logs a warning naming the record's time and commit, and serves with the step on. A
+// read of the record that fails at start is logged and refuses no start: /healthz then names the
+// failed read, and each removal answers 503 from its own read. No start writes the turn-on record
+// but the repair of a restore (below). Under that prefix, whatever the setting says, a process
+// opens the connection of its catch-up removal call at its start (api.BusNativeRemoval); with NATS
+// disabled or no prefix it opens none. A process whose setting is off writes the turn-off record,
+// where it is absent, at its start and on each minute tick, and only while the turn-on record
+// exists; the write of a new turn-on record deletes it.
 //
 // Once the registry admits it and before it serves, a process writes the start time of the record
 // of unproven session removals unless one is there, within 5 seconds; a failure is logged and the

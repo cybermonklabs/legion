@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,9 +18,12 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
@@ -34,7 +39,8 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	stream := nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}
 	_, err = js.AddStream(&stream)
 	require.NoError(t, err)
-	env := bootEnvironment(map[string]string{"NATS_NKEY_SEED": seed, "ENVOY_MACHINE_ID": "host.example", "DISPATCH_INBOX_PREFIX": prefix})
+	testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket})
+	env := bootEnvironment(map[string]string{"NATS_NKEY_SEED": seed, "ENVOY_MACHINE_ID": "host.example", "DISPATCH_INBOX_PREFIX": prefix, "DISPATCH_NATIVE_REMOVAL_STEP": "on"})
 	boot, err := resolveBootConfig(env)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -43,11 +49,41 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	state.envoyConfig.Envoy.NatsURLs = []string{hub.URL()}
 	closeRelay, closePublisher := state.connectMessageBus()
 	defer closePublisher()
+	closeRelay = sync.OnceFunc(closeRelay)
 	defer closeRelay()
 	read, stop := context.WithTimeout(testwait.Context(t), time.Second)
 	defer stop()
 	_, err = state.natsClient.NotificationStreamInfo(read)
 	require.NoError(t, err)
+	served, err := state.servedReader.ReadServed(read)
+	require.NoError(t, err)
+	require.False(t, served)
+	unfollow, err := listenerwire.CatchupDispatchUnfollowSubject("host%2Eexample")
+	require.NoError(t, err)
+	unfollowReplies := make(chan string, 1)
+	_, err = admin.Subscribe(unfollow, func(request *nats.Msg) {
+		asked, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowRequest](request.Data)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		answer, err := listenerwire.EncodeCatchup(listenerwire.CatchupDispatchUnfollowAnswer{RequestID: asked.RequestID,
+			Result: &listenerwire.CatchupDispatchUnfollowResult{Change: asked.Change, Contexts: 1}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		unfollowReplies <- request.Reply
+		_ = request.Respond(answer)
+	})
+	require.NoError(t, err)
+	require.NoError(t, admin.Flush())
+	require.NotNil(t, state.nativeRemoval)
+	removal, err := state.nativeRemoval.Remove(read, api.NativeRemovalRequest{SessionID: "ses_prefix", Change: strings.Repeat("a", 32),
+		Topics: []string{"notifications.dispatch.issue.TEST-1.>"}, Asker: api.Asker{Kind: api.AskerPerson, ID: "alice"}})
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), removal.Contexts)
+	require.True(t, strings.HasPrefix(testwait.Receive(t, "the removal's request", unfollowReplies), prefix+"."))
 	for _, connect := range []struct {
 		name string
 		open func(string) (*bus.Client, error)
@@ -162,6 +198,11 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
 	require.Empty(t, replySubjects)
+	require.Equal(t, 1, openConnectionsNamed(t, hub.Server, nativeRemovalConnection))
+	closeRelay()
+	testwait.Eventually(t, "the remover's connection to close with the relay's", func() bool {
+		return openConnectionsNamed(t, hub.Server, nativeRemovalConnection) == 0
+	})
 }
 
 func TestHealthzReportsTheDefaultInbox(t *testing.T) {

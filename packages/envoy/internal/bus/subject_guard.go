@@ -123,13 +123,7 @@ func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject stri
 }
 
 func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, error) {
-	request, err := json.Marshal(struct {
-		SubjectsFilter string `json:"subjects_filter"`
-	}{subject})
-	if err != nil {
-		return false, err
-	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), request)
+	answer, err := requestSubjectListing(ctx, api, stream, subject)
 	if err != nil {
 		return false, err
 	}
@@ -146,12 +140,26 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	return page.State.Subjects[subject] > 0, nil
 }
 
-func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
+func requestSubjectListing(ctx context.Context, api JetStreamAPI, stream, subject string) (*nats.Msg, error) {
+	request, err := json.Marshal(struct {
+		SubjectsFilter string `json:"subjects_filter"`
+	}{subject})
+	if err != nil {
+		return nil, err
+	}
+	return api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), request)
+}
+
+func requestLastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (*nats.Msg, error) {
 	request, err := json.Marshal(lastStoredMessageRequest{LastFor: subject})
 	if err != nil {
-		return SubjectRead{}, err
+		return nil, err
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
+	return api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
+}
+
+func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
+	answer, err := requestLastOnSubject(ctx, api, stream, subject)
 	if err != nil {
 		return SubjectRead{}, err
 	}

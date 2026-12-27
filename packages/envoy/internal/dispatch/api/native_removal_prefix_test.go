@@ -33,7 +33,7 @@ func (r prefixTestSplitRemoval) Remove(ctx context.Context, request NativeRemova
 }
 
 func TestAWrongInboxPrefixFailsClosed(t *testing.T) {
-	program := catchuptest.StartProgram(t, cmdtest.Build(t, "envoy-catchup"), []string{removalBusIdentity}, nil)
+	program := catchuptest.StartProgram(t, cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-catchup", Dir: "../../../cmd/catchup"}), []string{removalBusIdentity}, nil)
 	subject, err := listenerwire.CatchupDispatchUnfollowSubject(removalBusIdentity)
 	require.NoError(t, err)
 	run := func(t *testing.T, prefix string, split, noUnfollow bool) {

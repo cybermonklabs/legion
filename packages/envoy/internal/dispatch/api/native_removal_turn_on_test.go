@@ -16,11 +16,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -591,6 +593,38 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		requireTurnOnRecord(t, database, true, "after the write that took the gate first")
 		if _, found := readRegisteredRow(t, database, instance); found {
 			t.Fatalf("server_processes holds the refused registration %s", instance)
+		}
+	})
+
+	t.Run("i_refused_probe", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		seedFactsHeldAt(t, database, turnOnWriteAt)
+		seedUnprovenRemovalAt(t, database, unprovenRemovalTransition, utc(t, "2026-12-19T23:59:59Z"))
+		registerThisBuild(t, database)
+		seed, public := testnats.User(t)
+		server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+			Publish:   testnats.GrantRules{Allow: []string{"unrelated"}},
+			Subscribe: testnats.GrantRules{Allow: []string{removalBusPrefix + ".>"}},
+		}})
+		conn, err := envoybus.ConnectNativeRemoval(t.Name(), []string{server.URL()}, testnats.SeedOnly(seed), removalBusPrefix)
+		if err != nil {
+			t.Fatalf("connect the remover: %v", err)
+		}
+		testcleanup.Add(t, conn.Close)
+		remover := NewBusNativeRemoval(conn, removalBusIdentity, nil)
+		probes := remover.Probe(t.Context())
+		if probes.Unfollow.Result != probeRefused || probes.Unfollow.At == nil {
+			t.Fatalf("unfollow probe = %+v, want refused with its time", probes.Unfollow)
+		}
+		frame := newTurnOnFrame(t, database, database, heldAtWrite)
+		frame.latch.SetProbes(probes)
+		frame.serving.tick(t)
+		requireTurnOnRecord(t, database, true, "with a refused unfollow probe and every fact of (a) held")
+		got := turnOnHealthz(t, frame.latch, database)
+		requireHealthz(t, "after the write with a refused unfollow probe", got, true)
+		if got.Probe.Result != probeRefused || got.Probe.At == nil {
+			t.Fatalf("/healthz probe = %+v, want refused with its time kept", got.Probe)
 		}
 	})
 

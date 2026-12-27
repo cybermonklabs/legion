@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   Where the native removal step is on, a subscriber DELETE completes only once catch-up has removed
-  the session's native contexts for the removed topics (`api.NativeRemoval`, which no process
-  builds yet, so such a removal answers 503 and stays pending), as well as its legacy follow, or
+  the session's native contexts for the removed topics (`api.NativeRemoval`; a process that builds
+  none answers such a removal 503 and leaves it pending), as well as its legacy follow, or
   once the session's transfer read `activated`; it answers 503 `ENVOY_UNAVAILABLE` with
   `Retry-After` while pending, and the maintenance sweep's last step finishes it, the oldest last
   attempt first, stopping at its first timeout, starting no removal past 20 s and ending within

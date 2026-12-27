@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Where the native follow-removal step's turn-on record exists, Dispatch refuses to start while
+  `DISPATCH_INBOX_PREFIX` is unset, naming it, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. The
+  turn-on's `inbox_prefix` fact holds once the setting is set, so a server whose value is `on` can
+  write the record.
+time: 2026-12-27T05:45:00Z
+custom:
+    Issue: INFRA-9377

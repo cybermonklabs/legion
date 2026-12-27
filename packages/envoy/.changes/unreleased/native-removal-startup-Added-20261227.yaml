@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch's server opens the connection of its catch-up removal call at its start, whatever
+  `DISPATCH_NATIVE_REMOVAL_STEP` says, where `DISPATCH_INBOX_PREFIX` is Dispatch's own reply prefix,
+  and closes it with its other NATS connections. With NATS disabled, or with no prefix, it opens
+  none and asks catch-up nothing.
+time: 2026-12-27T05:30:00Z
+custom:
+    Issue: INFRA-9377

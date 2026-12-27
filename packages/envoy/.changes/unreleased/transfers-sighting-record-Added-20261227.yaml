@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-dispatch transfers-sighting-record` records the current creation time of
+  `KV_envoy_transfers` in place of the one Dispatch first saw, and prints both. A person runs it
+  where the bucket was created again, once its transfer states are restored: until then, with the
+  native follow-removal step on, each follow removal answers 503 and stays pending.
+  `cmd/dispatch`'s documentation lists every command.
+time: 2026-12-27T06:15:00Z
+custom:
+    Issue: INFRA-9377
