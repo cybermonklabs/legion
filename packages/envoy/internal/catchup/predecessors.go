@@ -162,10 +162,15 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 type progressChange struct {
 	before, after listenerwire.CatchupPredecessorProgress
 	unconfirmed   []byte
+	expected      uint64
 	stored        bool
 }
 
 func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (progressChange, error) {
+	return s.changeProgressObserved(ctx, conn, sid, cid, pred, identity, change, nil)
+}
+
+func (s *Service) changeProgressObserved(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool), superseded func(progressChange)) (progressChange, error) {
 	var result progressChange
 	for {
 		key, err := s.readProgress(ctx, conn, sid, cid, pred, identity)
@@ -190,12 +195,18 @@ func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid
 			if same {
 				return result, err
 			}
-			result = progressChange{before: key.value, after: next, unconfirmed: data}
+			if result.unconfirmed != nil && result.expected != key.last && superseded != nil {
+				superseded(result)
+			}
+			result = progressChange{before: key.value, after: next, unconfirmed: data, expected: key.last}
 		}
 		switch {
 		case err == nil:
 			if same && result.stored {
 				return result, nil
+			}
+			if result.unconfirmed != nil && result.expected != key.last && superseded != nil {
+				superseded(result)
 			}
 			return progressChange{before: key.value, after: next, stored: true}, nil
 		case ctx.Err() != nil:
@@ -303,12 +314,19 @@ func (s *Service) storeProgress(ctx context.Context, conn *bus.Client, sid, cid,
 }
 
 func (s *Service) raiseSentThrough(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, sends *predecessorSends) error {
-	stored, err := s.changeProgress(ctx, conn, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+	stored, err := s.changeProgressObserved(ctx, conn, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
 		next, _, changed := sends.raised(value)
 		return next, changed
+	}, func(previous progressChange) {
+		s.logProgressMerges(sid, cid, pred, sends, previous)
 	})
+	s.logProgressMerges(sid, cid, pred, sends, stored)
+	return err
+}
+
+func (s *Service) logProgressMerges(sid, cid, pred string, sends *predecessorSends, stored progressChange) {
 	if !sends.merges || !stored.stored && stored.unconfirmed == nil {
-		return err
+		return
 	}
 	_, merges, _ := sends.raised(stored.before)
 	message := "catch-up merged two unsent ranges of a predecessor's progress, so a refusal of a copy between them is answered copy_not_found"
@@ -320,7 +338,6 @@ func (s *Service) raiseSentThrough(ctx context.Context, conn *bus.Client, sid, c
 			"session", sid, "context", cid, "predecessor", pred,
 			"range_first", merge.low.First, "range_last", merge.high.Last, "between_first", merge.low.Last+1, "between_last", merge.high.First-1)
 	}
-	return err
 }
 
 // predecessorSends is what an inherited read sent N of one predecessor's mailboxes: through, its

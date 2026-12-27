@@ -252,7 +252,6 @@ func (s *Service) confirmationBounds() (life, margin time.Duration) {
 	return cmp.Or(s.hooks.sendingLife, contracts.CatchupSendingLife), cmp.Or(s.hooks.confirmMargin, confirmMargin)
 }
 
-// errStoresHeld is the error of a store that mayStore held back.
 var errStoresHeld = errors.New("catch-up stores nothing while its hub check refuses or it reads a record of a form it cannot take")
 
 // mayStore reports whether the replica may store now: its hub check passes (checkHub) and every
@@ -268,6 +267,12 @@ func (s *Service) holdStores(ctx context.Context) error {
 		return errStoresHeld
 	}
 	return nil
+}
+
+func (s *Service) holdAnswer(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
+	defer cancel()
+	return s.holdStores(ctx)
 }
 
 func (s *Service) recordFormRefused() bool {
@@ -286,13 +291,6 @@ func (s *Service) recordFormHolds() bool {
 
 func (s *Service) storePermission() error {
 	if s.recordFormRefused() || s.hub.refused.Load() {
-		return errStoresHeld
-	}
-	return nil
-}
-
-func (s *Service) replyPermission() error {
-	if s.recordFormRefused() {
 		return errStoresHeld
 	}
 	return nil

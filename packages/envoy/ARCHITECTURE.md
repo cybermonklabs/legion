@@ -19,7 +19,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
-- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts, serves the stored reads and confirms each project that turns private; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
+- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes through their newest item below the captured tail, keeps contexts, serves the stored reads and confirms each project that turns private; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
   The stored-read subjects are no NATS Services endpoints: each replica holds one queue subscription to each of them, in the endpoints' queue group, for each leased rate slot it covers, so the servers hand it the share of the stored reads its slots give it, and a replica that covers no slot gets none.
   Beside a session's verbs it serves a Legion daemon's trusted read, Dispatch's removal of a session's follow (`envoy.catchup.v1.unfollow.dispatch.<identity>`) and its read of a topic's native followers (`envoy.catchup.v1.follows.dispatch.<identity>`), each of which `natsgrant.Dispatch` lets Dispatch publish to for its own identity alone, and the operator's replay, and it answers each kind of caller only on a reply subject of that caller's family, the operator's under `natsgrant.OperatorInbox`.
   The followers read finds candidates through the topic's follower and pattern index keys and checks each against its newest head.
@@ -36,7 +36,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
 
 - Dispatch reads its hub's legacy-relay retirement through `envoybus.ConnectLegacyRelayRetirement`, using only the direct get of `envoy_retirements.legacy-relay`.
-  A positive result requires a writer-owned put with the canonical bounded record.
+  A positive result requires a canonical bounded record on a put with a stored expectation and no source header; those headers do not authenticate its writer.
   Absence, an unreadable record and a delete marker grant no permission to start closing.
 
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
@@ -266,8 +266,14 @@ The four share one module, which pins their dependency versions, and one image; 
   The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
   A replica stores nothing while its hub check refuses or once it has read a confirmation record it cannot take: each connection checks admission under the caller's deadline, then checks in-memory permission again after readiness and immediately before handing each stored write to NATS (`bus.WithStoreGate`).
   The hub check caches the build of an admitted socket, not a server ID, so a reconnect to the same server invalidates it without making another connection wait on the reconnect's handshake lock.
-  A bad confirmation also refuses each new sending socket and direct endpoint reply; cancelling a healthy drain alone still permits its admitted replies.
-  Frames, including inherited reads and replay, and stored-read and daemon-read answers go only on separate `catchup-answer` sending connections.
+  A pinned connection that has closed leaves the check until its next dial, which is judged before it is used; a closed storage or answering connection still refuses.
+
+- Each answer asks the record form and the hub again after its last read, because the storage connection can move to a server the hub rule refuses after the request was admitted, and that server can hide a record.
+  A refusal there sends nothing, not even an error, and a queued request goes back to its durable for another replica.
+  A frame does not ask the hub again: it carries a copy that was read, never an absence.
+  A bad confirmation also refuses each new sending socket; cancelling a healthy drain alone still permits its admitted replies.
+
+- Frames, including inherited reads and replay, and stored-read and daemon-read answers go only on separate `catchup-answer` sending connections.
   Each sending connection never reconnects and sends nothing until it has passed its own hub check, read a positive remaining user expiry no longer than `contracts.CatchupSendingLife`, and stored a newly acknowledged witness on its pinned connection.
   Its user expires at most `contracts.CatchupSendingLife` after its server admitted it: Cipher signs a `catchup-answer` user to the earlier of its token's expiry and the authorization request's `iat` plus that life (`internal/cipher/natscallout`), while the replica's expiry read only checks the life that remains, and sets no limit of its own.
   Its expiry inbox is unsubscribed and flushed before it sends.
@@ -290,7 +296,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A `retention` or `stream_replaced` gap in an answer still names the captured stream tail plus one when no frame carries its first sequence.
   A read that runs under the read bound D alone, a queued request's or the operator's replay's, asks again for each leader read that no leader answers until D (`bus.AskAgain`): a server that has lost a stream's leader can leave a request unanswered for good.
   A write is never sent again so, and a pull that no server answers ends its reader, since its consumer may have counted lost copies as delivered.
-  An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.
+  Only the context's watermark decides whether to report a retention gap.
   A registration keeps its captured triple while each answer recomputes the first watermark from current qualifying positions.
   Without a usable own position, only that registration's qualified before-image can prove it had no earlier registration; an expired before-image supplies zero with no time.
   A sibling without proof that it registered later contributes its current position conservatively, or zero with no time when no usable position exists.
@@ -299,6 +305,11 @@ The four share one module, which pins their dependency versions, and one image; 
   The context's own mailbox is the whole set only when its position says activated under the current mailbox identity and resolved registration pair; otherwise the set is all the session's mailboxes.
   A restore's `restored_through` is checked against the captured stream tail, not this mailbox-specific `tail_seq`, which may be lower.
   An answer's gap number still uses the captured stream tail where no returned copy supplies its number.
+
+- A session's activation latch remains after its last context is collected, because a stale transfer read must never activate the session a second time.
+  An empty latched slot record alone does not schedule a session visit on every collection pass.
+  A collector deleting a key whose head is absent first requires an acknowledged read fence at that head subject's observed revision, including a delete marker's revision; guarded reads alone cannot prove that a deposed server omitted no head.
+  The key's delete still expects its own revision, and the session's read-fence key is swept later once no head remains.
 
 - A merged read tests a sibling mailbox's floor, the session named by a direct lane, and the copy's direct-mail, accepted-before-cut or context-stamp eligibility before asking whether its repository or origin project is permitted.
   An eligible GitHub copy uses the reading context's repository authority, not the project-less scope rule; an ineligible copy cannot stop the read while its authority is undecided.

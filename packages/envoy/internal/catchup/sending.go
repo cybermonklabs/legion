@@ -154,7 +154,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		urls = s.hooks.sendingURLs
 	}
 	client, err := s.connect(urls, ServiceName+"-send-"+connection, IdentityAnswer,
-		bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix), bus.WithDialGate(s.replyPermission))
+		bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix), bus.WithDialGate(s.storePermission))
 	if err != nil {
 		return nil, err
 	}
@@ -316,24 +316,23 @@ func (s *Service) sending() *sendingConn {
 	return s.senders.current
 }
 
-func (s *Service) sendMessage(ctx context.Context, msg bus.SubjectWrite) error {
-	_, err := s.sendDecided(ctx, msg, nil)
-	return err
-}
-
 // sendDecided sends msg, or what decide makes of it, on the current sending connection
 // (sendingConn.sendDecided). A send whose connection a renewal retired, or that ended, before the
 // send was handed to it goes to the connection current then and is decided there again, since a
 // send that waits for a connection holds no decision; with no other connection current it is
 // bus.ErrConnectionEnded.
 func (s *Service) sendDecided(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error)) (bool, error) {
+	return s.sendSelected(ctx, msg, decide, nil)
+}
+
+func (s *Service) sendSelected(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error), unchanged func() bool) (bool, error) {
 	var ended *sendingConn
 	for {
 		c := s.sending()
 		if c == nil || c == ended {
 			return false, bus.ErrConnectionEnded
 		}
-		sent, err := c.sendDecided(ctx, msg, decide)
+		sent, err := c.sendSelected(ctx, msg, decide, unchanged)
 		if !errors.Is(err, bus.ErrConnectionEnded) || !c.retired.Load() {
 			return sent, err
 		}
@@ -342,10 +341,10 @@ func (s *Service) sendDecided(ctx context.Context, msg bus.SubjectWrite, decide 
 }
 
 func (s *Service) sendReadAnswer(ctx context.Context, msg bus.SubjectWrite) error {
-	// A stop ends a read's wait, but its admitted answer still belongs to the drain.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
 	defer cancel()
-	return s.sendMessage(ctx, msg)
+	_, err := s.sendSelected(ctx, msg, nil, func() bool { return true })
+	return err
 }
 
 func (c *sendingConn) send(ctx context.Context, msg bus.SubjectWrite) error {
@@ -354,6 +353,10 @@ func (c *sendingConn) send(ctx context.Context, msg bus.SubjectWrite) error {
 }
 
 func (c *sendingConn) sendDecided(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error)) (bool, error) {
+	return c.sendSelected(ctx, msg, decide, nil)
+}
+
+func (c *sendingConn) sendSelected(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error), unchanged func() bool) (bool, error) {
 	if c.closed.Load() || c.retired.Load() {
 		return false, bus.ErrConnectionEnded
 	}
@@ -365,31 +368,61 @@ func (c *sendingConn) sendDecided(ctx context.Context, msg bus.SubjectWrite, dec
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
-	defer func() { <-c.serial }()
-	if c.closed.Load() || c.retired.Load() {
-		return false, bus.ErrConnectionEnded
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if !c.s.recordFormHolds() {
-		return false, bus.ErrConnectionEnded
-	}
-	if decide != nil {
-		write, send, err := decide()
-		if err != nil || !send {
+	locked := true
+	defer func() {
+		if locked {
+			<-c.serial
+		}
+	}()
+	for {
+		if c.closed.Load() || c.retired.Load() {
+			return false, bus.ErrConnectionEnded
+		}
+		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		msg = write
+		if !c.s.recordFormHolds() {
+			return false, bus.ErrConnectionEnded
+		}
+		write := msg
+		if decide != nil {
+			var send bool
+			var err error
+			write, send, err = decide()
+			if err != nil || !send {
+				return false, err
+			}
+		}
+		if hook := c.s.hooks.handoverHeld; hook != nil {
+			hook(ctx, write)
+		}
+		if unchanged != nil {
+			<-c.serial
+			locked = false
+			if err := c.s.holdAnswer(ctx); err != nil {
+				return false, err
+			}
+			select {
+			case c.serial <- struct{}{}:
+				locked = true
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+			if !unchanged() {
+				continue
+			}
+		}
+		if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
+			return false, bus.ErrConnectionEnded
+		}
+		if unchanged != nil {
+			if err := c.s.storePermission(); err != nil {
+				return false, err
+			}
+		}
+		err := c.client.Send(write)
+		return err == nil, err
 	}
-	if hook := c.s.hooks.handoverHeld; hook != nil {
-		hook(ctx, msg)
-	}
-	if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
-		return false, bus.ErrConnectionEnded
-	}
-	err := c.client.Send(msg)
-	return err == nil, err
 }
 
 func (c *sendingConn) flush(ctx context.Context) error {

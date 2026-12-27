@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -45,16 +46,15 @@ func (c servingCause) String() string {
 	return fmt.Sprintf("cause_%d", c)
 }
 
-// servingGate is the replica's serving gate: which causes do not hold, whether the endpoints are
-// registered, what runs when the replica stops serving, and the channel that closes when a cause
-// next turns to hold (causesHold). Service.servingMu guards it.
 type servingGate struct {
+	mu         sync.Mutex
 	notHolding [servingCauses]bool
 	registered bool
-	failed     string
-	retrying   bool
-	stops      []func(ctx context.Context)
 	held       chan struct{}
+
+	failed   string
+	retrying bool
+	stops    []func(ctx context.Context)
 }
 
 // allHold reports whether every cause holds.
@@ -67,17 +67,15 @@ func (g *servingGate) allHold() bool {
 	return true
 }
 
-// setServing records whether cause holds, with reason naming why it does not. When the replica
-// served and cause turns false, it at once stops the NATS Services service on the answering
-// connection (stopEndpoints), so it holds no endpoint subscription and answers no $SRV.PING, runs
-// each function registered with onStopServing, and logs reason. When every cause holds again, it
-// adds the service and its endpoints again (serveEndpoints) and starts again the consumptions it
-// stopped (takeWork). A registration that fails stops what it added and reports the replica
-// unhealthy, and the replica serves nothing (serving) until a later registration succeeds.
 func (s *Service) setServing(cause servingCause, holds bool, reason string) {
+	if s.causeHolds(cause) == holds {
+		return
+	}
 	s.servingMu.Lock()
 	gate := &s.gate
+	gate.mu.Lock()
 	if gate.notHolding[cause] == !holds {
+		gate.mu.Unlock()
 		s.servingMu.Unlock()
 		return
 	}
@@ -92,16 +90,20 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 		close(gate.held)
 		gate.held = nil
 	}
-	switch {
-	case gate.registered && !gate.allHold():
+	allHold, registered := gate.allHold(), gate.registered
+	if !allHold {
 		gate.registered = false
+	}
+	gate.mu.Unlock()
+	switch {
+	case registered && !allHold:
 		s.stopEndpoints()
 		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
 		for _, stop := range gate.stops {
 			stop(ctx)
 		}
 		cancel()
-	case !gate.registered && gate.allHold():
+	case !registered && allHold:
 		s.registerLocked()
 	}
 }
@@ -123,7 +125,9 @@ func (s *Service) registerLocked() {
 		}
 		return
 	}
+	gate.mu.Lock()
 	gate.registered = true
+	gate.mu.Unlock()
 	if failed := gate.failed; failed != "" {
 		gate.failed = ""
 		s.mu.Lock()
@@ -158,7 +162,10 @@ func (s *Service) retryRegistration() {
 		s.servingMu.Lock()
 		defer s.servingMu.Unlock()
 		s.gate.retrying = false
-		if ctx.Err() == nil && !s.gate.registered && s.gate.allHold() {
+		s.gate.mu.Lock()
+		register := !s.gate.registered && s.gate.allHold()
+		s.gate.mu.Unlock()
+		if ctx.Err() == nil && register {
 			s.registerLocked()
 		}
 	})
@@ -173,11 +180,9 @@ func (h hooks) registrationTick(ctx context.Context, d time.Duration) (<-chan ti
 	return t.C, func() { t.Stop() }
 }
 
-// serving reports whether the replica serves: its endpoints are registered, which setServing keeps
-// only while every cause holds, so a replica whose registration failed serves nothing.
 func (s *Service) serving() bool {
-	s.servingMu.Lock()
-	defer s.servingMu.Unlock()
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
 	return s.gate.registered
 }
 
@@ -195,19 +200,15 @@ func (s *Service) stopEndpoints() {
 	}
 }
 
-// causeHolds reports whether cause holds.
 func (s *Service) causeHolds(cause servingCause) bool {
-	s.servingMu.Lock()
-	defer s.servingMu.Unlock()
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
 	return !s.gate.notHolding[cause]
 }
 
-// causesHold reports whether every one of causes holds, and the channel that closes when a cause
-// next turns to hold, both under one lock, so a caller that waits on it for the last of causes to
-// hold misses no turn.
 func (s *Service) causesHold(causes ...servingCause) (bool, <-chan struct{}) {
-	s.servingMu.Lock()
-	defer s.servingMu.Unlock()
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
 	if s.gate.held == nil {
 		s.gate.held = make(chan struct{})
 	}

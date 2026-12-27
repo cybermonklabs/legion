@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -442,9 +443,16 @@ func must[T any](v T, err error) T {
 // replica's clock, which runs an hour ahead here: from the stored time of each message of a subject
 // whose messages lie among another subject's, a read starts at that message, and from one
 // nanosecond later at the next. A since after every message reads none, and its cursor keeps the
-// message stored after it.
+// message stored after it. A waiting read's cursor passes a message stored before since during its
+// wait, so a read from that cursor returns only the later message.
 func TestASinceStartIsComparedWithServerStoredTime(t *testing.T) {
-	rc := newReadCase(t, catchup.Hooks{})
+	waited := make(chan storedSeq, 1)
+	var rc *readCase
+	rc = newReadCase(t, catchup.Hooks{ReadWaits: func(ctx context.Context, subject string) {
+		if subject == alphaTopic {
+			waited <- rc.publish(ctx, alphaTopic, []byte(`{"before_since":true}`))
+		}
+	}})
 	rc.clock.set(time.Now().Add(time.Hour))
 	c := rc.reader(catchuptest.CopyProject)
 	var stored []uint64
@@ -472,6 +480,35 @@ func TestASinceStartIsComparedWithServerStoredTime(t *testing.T) {
 	page := pageOf(t, "the read from that cursor", c.storedRead(readAfter(alphaTopic, rc.identity, none.NextSeq, 100)))
 	if got := seqsOf(page); !slices.Equal(got, []uint64{later}) {
 		t.Errorf("the read from the cursor %d read %v, want the message stored after it, %d", none.NextSeq, got, later)
+	}
+
+	since := rc.storedAt(later).Add(time.Duration(waitedMs) * time.Millisecond)
+	answers := c.storedReadLater(waiting(readSince(alphaTopic, since, 100), waitedMs))
+	message := testwait.Receive(t, "the message stored as the since read began its wait", waited)
+	if message.err != nil {
+		t.Fatalf("store a message as the since read began its wait: %v", message.err)
+	}
+	if at := rc.storedAt(message.seq); !at.Before(since) {
+		t.Fatalf("the message at %d was stored at %s, want before since %s", message.seq, at, since)
+	}
+	got := testwait.Receive(t, "the answer of the since read that waited", answers)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	none = pageOf(t, "the since read that waited", got.answer)
+	if len(none.Messages) != 0 || !none.BoundEnded || none.Gap != nil {
+		t.Errorf("the since read that waited was answered %+v, want no pre-since message, its bound ended and no gap", none)
+	}
+	if none.NextSeq != message.seq {
+		t.Errorf("the since read that waited has cursor %d, want the skipped message at %d", none.NextSeq, message.seq)
+	}
+	eligible := rc.r.writer.Notification(alphaTopic, []byte(`{"after_since":true}`))
+	if at := rc.storedAt(eligible); at.Before(since) {
+		t.Fatalf("the later message at %d was stored at %s, want at or after since %s", eligible, at, since)
+	}
+	page = pageOf(t, "the read from the waiting since read's cursor", c.storedRead(readAfter(alphaTopic, none.StreamID, none.NextSeq, 100)))
+	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{eligible}) || page.NextSeq != eligible {
+		t.Errorf("the read from the waiting since read's cursor %d read %v with cursor %d, want only the later eligible message at %d", none.NextSeq, seqs, page.NextSeq, eligible)
 	}
 }
 
@@ -2202,17 +2239,14 @@ func TestAStoredReadFencesItsHeadOnTheConnectionThatReadIt(t *testing.T) {
 	}
 }
 
-// A stored read whose replica's hub check comes to refuse during its wait stores no read fence and
-// answers unavailable: the replica took the read while the check passed, and the read's own context
-// runs on past the refusal. The replica's sending connection has a proxy of its own, so the
-// answering connection's reconnect, at which the check refuses, leaves it to carry the answer.
 func TestAStoredReadThatWaitedStoresNoFenceOnceTheHubCheckRefuses(t *testing.T) {
 	var refuse, once atomic.Bool
 	waits, resume := make(chan struct{}), make(chan struct{})
 	r := newRig(t, rigConfig{})
-	sending := testnats.StartProxy(t, r.cluster.URLs()[0])
+	sending := testnats.StartProxy(t, r.cluster.URLs()[0], testnats.ProxyRecordSubjects())
+	logs := &logLines{}
 	rc := &readCase{t: t, r: r, clock: &testClock{}}
-	rc.a = r.start("a", 0, replicaConfig{now: rc.clock.now, hubGate: refusingHubGate(t, &refuse), hooks: catchup.Hooks{
+	rc.a = r.start("a", 0, replicaConfig{now: rc.clock.now, logger: slog.New(slog.NewJSONHandler(logs, nil)), hubGate: refusingHubGate(t, &refuse), hooks: catchup.Hooks{
 		SendingURLs: []string{sending.URL()},
 		ReadWaits: func(ctx context.Context, subject string) {
 			if subject == alphaTopic && once.CompareAndSwap(false, true) {
@@ -2227,20 +2261,20 @@ func TestAStoredReadThatWaitedStoresNoFenceOnceTheHubCheckRefuses(t *testing.T) 
 	r.cover(rc.a)
 	rc.identity = r.writer.NotificationsIdentity()
 	c := rc.reader(catchuptest.CopyProject)
-	answers := c.storedReadLater(waiting(readAfter(alphaTopic, rc.identity, 0, 10), waitedMs))
+	subject := must(native.SessionServiceSubject("read", rigSession, c.ctx))
+	answers := answerHubRequest(t, c.conn, subject, encode(t, waiting(readAfter(alphaTopic, rc.identity, 0, 10), waitedMs)))
 	testwait.Receive(t, "the read to begin its wait", waits)
 	refuseHub(t, rc.a, &refuse)
 	published := len(rc.a.pinnedSubjects(t))
 	close(resume)
-	got := testwait.Receive(t, "the read's answer", answers)
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
+	requireHubUnanswered(t, rc.a, logs, subject, answers)
 	if fences := countOf(rc.a.pinnedSubjects(t)[published:], fenceSubject(t, rigSession)); fences != 0 {
 		t.Errorf("the read stored %d read fences after the hub check came to refuse, want none", fences)
 	}
-	if refusal := got.answer.Refusal; refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil {
-		t.Errorf("the read whose hub check came to refuse during its wait was answered %s, want unavailable with its retry interval", encoded(got.answer))
+	for _, subject := range sending.TakeSubjects(t) {
+		if strings.HasPrefix(subject, listenerwire.CatchupImportReplyPrefix) {
+			t.Errorf("the read published a reply while the hub check refused on %s", subject)
+		}
 	}
 }
 

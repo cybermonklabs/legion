@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A stored read by `since` that waited and skipped a message stored before `since` answers a
+  `next_seq` past that message, so the next read by `after_seq` no longer returns it.
+  Catch-up keeps its warning that two unsent ranges may have merged when a later write of the same
+  predecessor progress follows the write whose outcome is unknown.
+time: 2026-12-27T02:00:00Z
+custom:
+    Issue: INFRA-8632

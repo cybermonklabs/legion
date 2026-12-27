@@ -111,30 +111,30 @@ func (s *Service) endpoints() []endpoint {
 		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
 	}
 	return []endpoint{
-		session(listenerwire.CatchupVerbTail, handler(tail, s.serveTail)),
-		session(listenerwire.CatchupVerbCatchup, handler(catchup, s.serveCatchup)),
-		session(listenerwire.CatchupVerbInherited, handler(inherited, s.serveInherited)),
+		session(listenerwire.CatchupVerbTail, handler(s, tail, s.serveTail)),
+		session(listenerwire.CatchupVerbCatchup, handler(s, catchup, s.serveCatchup)),
+		session(listenerwire.CatchupVerbInherited, handler(s, inherited, s.serveInherited)),
 		session(listenerwire.CatchupVerbRegister, s.contextEndpoint(listenerwire.CatchupVerbRegister)),
 		session(listenerwire.CatchupVerbFollow, s.contextEndpoint(listenerwire.CatchupVerbFollow)),
 		session(listenerwire.CatchupVerbUnfollow, s.contextEndpoint(listenerwire.CatchupVerbUnfollow)),
 		session(listenerwire.CatchupVerbRetire, s.contextEndpoint(listenerwire.CatchupVerbRetire)),
-		session(listenerwire.CatchupVerbDeadLetter, handler(deadLetter, s.serveDeadLetter)),
-		session(listenerwire.CatchupVerbCharge, handler(charge, s.serveCharge)),
-		session(listenerwire.CatchupVerbTexts, handler(texts, s.serveTexts)),
+		session(listenerwire.CatchupVerbDeadLetter, handler(s, deadLetter, s.serveDeadLetter)),
+		session(listenerwire.CatchupVerbCharge, handler(s, charge, s.serveCharge)),
+		session(listenerwire.CatchupVerbTexts, handler(s, texts, s.serveTexts)),
 		{
 			name:    listenerwire.CatchupReplayVerb,
 			subject: native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
-			handle:  handler(replay, s.serveReplay),
+			handle:  handler(s, replay, s.serveReplay),
 		},
 		{
 			name:    "dispatch-unfollow",
 			subject: listenerwire.CatchupDispatchUnfollowPattern,
-			handle:  handler(dispatchUnfollow, s.serveDispatchUnfollow),
+			handle:  handler(s, dispatchUnfollow, s.serveDispatchUnfollow),
 		},
 		{
 			name:    "dispatch-follows",
 			subject: listenerwire.CatchupDispatchFollowsPattern,
-			handle:  handler(dispatchFollows, s.serveDispatchFollows),
+			handle:  handler(s, dispatchFollows, s.serveDispatchFollows),
 		},
 	}
 }
@@ -156,26 +156,26 @@ func (s *Service) storedReads() func(context.Context, *bus.ServiceRequest) error
 			return listenerwire.CatchupDaemonReadAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
-	return reads(handler(storedRead, s.serveStoredRead), handler(daemonRead, s.serveDaemonRead))
+	return reads(handler(s, storedRead, s.serveStoredRead), handler(s, daemonRead, s.serveDaemonRead))
 }
 
 // handler is the handler of an endpoint that answers as a says: it reads a request's body as Req,
 // refuses a body that does not decode as one (refuseBody), so a body of another type, a JetStream
 // acknowledgement forwarded into the store account among them, does nothing, and answers one that
 // does with serve's answer, or answers nothing where serve reports none is owed.
-func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, req *bus.ServiceRequest, request Req) (Ans, bool)) func(context.Context, *bus.ServiceRequest) error {
+func handler[Req, Ans listenerwire.CatchupWireType](s *Service, a answering[Req, Ans], serve func(ctx context.Context, req *bus.ServiceRequest, request Req) (Ans, bool)) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
 		request, err := a.decodeRequest(req.Data())
 		if err != nil {
 			if a.undecoded != nil {
 				a.undecoded(req, err)
 			}
-			return refuseBody(ctx, req, a)
+			return refuseBody(ctx, req, s, a)
 		}
 		if a.admit != nil {
 			release, refusal := a.admit(req, request)
 			if refusal != nil {
-				return a.publish(ctx, req, a.refused(a.requestID(request), refusal))
+				return a.publish(ctx, req, s, a.refused(a.requestID(request), refusal))
 			}
 			defer release()
 		}
@@ -186,7 +186,7 @@ func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve
 		if a.publishing != nil {
 			a.publishing(ctx)
 		}
-		return a.publish(ctx, req, answer)
+		return a.publish(ctx, req, s, answer)
 	}
 }
 
@@ -197,12 +197,12 @@ func (a answering[Req, Ans]) decodeRequest(raw []byte) (Req, error) {
 	return listenerwire.DecodeCatchup[Req](raw)
 }
 
-func (a answering[Req, Ans]) publish(ctx context.Context, req *bus.ServiceRequest, answer Ans) error {
+func (a answering[Req, Ans]) publish(ctx context.Context, req *bus.ServiceRequest, s *Service, answer Ans) error {
 	encoded, err := listenerwire.EncodeCatchup(answer)
 	if err != nil {
 		return err
 	}
-	return a.respond(ctx, req, encoded, nil)
+	return a.respond(ctx, req, s, encoded, nil)
 }
 
 // refuseBody answers a request whose body does not decode as the endpoint's request type with the
@@ -211,7 +211,7 @@ func (a answering[Req, Ans]) publish(ctx context.Context, req *bus.ServiceReques
 // answer. Any other body names no attempt, and the endpoint's answer cannot be written without one,
 // so it answers NATS Services' error answer: no body, with code badRequestCode and the refusal's
 // code as its description, which NATS Services counts among the endpoint's errors.
-func refuseBody[Req, Ans listenerwire.CatchupWireType](ctx context.Context, req *bus.ServiceRequest, a answering[Req, Ans]) error {
+func refuseBody[Req, Ans listenerwire.CatchupWireType](ctx context.Context, req *bus.ServiceRequest, s *Service, a answering[Req, Ans]) error {
 	var fields map[string]json.RawMessage
 	var requestID string
 	idField := a.idField
@@ -221,20 +221,34 @@ func refuseBody[Req, Ans listenerwire.CatchupWireType](ctx context.Context, req 
 	if json.Unmarshal(req.Data(), &fields) == nil && json.Unmarshal(fields[idField], &requestID) == nil && requestID != "" {
 		refusal := &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
 		if answer, err := listenerwire.EncodeCatchup(a.refused(requestID, refusal)); err == nil {
-			return a.respond(ctx, req, answer, nil)
+			return a.respond(ctx, req, s, answer, nil)
 		}
 	}
 	if a.send != nil {
-		return a.respond(ctx, req, nil, map[string][]string{"Nats-Service-Error-Code": {badRequestCode}, "Nats-Service-Error": {string(listenerwire.CatchupRefusalBadRequest)}})
+		return a.respond(ctx, req, s, nil, map[string][]string{"Nats-Service-Error-Code": {badRequestCode}, "Nats-Service-Error": {string(listenerwire.CatchupRefusalBadRequest)}})
 	}
-	return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+	return s.answerError(ctx, req, badRequestCode, string(listenerwire.CatchupRefusalBadRequest))
 }
 
-func (a answering[Req, Ans]) respond(ctx context.Context, req *bus.ServiceRequest, body []byte, header map[string][]string) error {
+func (a answering[Req, Ans]) respond(ctx context.Context, req *bus.ServiceRequest, s *Service, body []byte, header map[string][]string) error {
 	if a.send == nil {
-		return req.Respond(body, header)
+		return s.answerRequest(ctx, req, body, header)
 	}
 	return a.send(ctx, bus.SubjectWrite{Subject: req.Reply(), Header: header, Data: body})
+}
+
+func (s *Service) answerRequest(ctx context.Context, req *bus.ServiceRequest, body []byte, header map[string][]string) error {
+	if err := s.holdAnswer(ctx); err != nil {
+		return err
+	}
+	return req.Respond(body, header)
+}
+
+func (s *Service) answerError(ctx context.Context, req *bus.ServiceRequest, code, description string) error {
+	if err := s.holdAnswer(ctx); err != nil {
+		return err
+	}
+	return req.Error(code, description, nil)
 }
 
 // serve is the handler of e's requests, on its NATS Services endpoint (bus.Service.AddEndpoint) or
