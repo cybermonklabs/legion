@@ -12,7 +12,7 @@
 
 - **Parallel work.** Run independent work in parallel unless coordination costs more than serial work. Continue without waiting on unrelated work. Resolve conflicts agents created. Record why you chose the resolution.
 
-- **Only pushed or recorded work outlives the pod.** Push before ending your turn unless a required check holds the push. Use `mktemp -d` under `$TMPDIR`. Release does not stop the task.
+- **Only pushed or recorded work outlives the pod.** Push before ending your turn unless a required check or your role's instructions hold the push. Use `mktemp -d` under `$TMPDIR`. Release does not stop the task.
 
 - **Comments and guides.** Read the final diff for restatements, history and TODOs in comments and guides. Remove those lines. Keep reasons and constraints the code cannot show.
 
