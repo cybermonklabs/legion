@@ -1460,3 +1460,185 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeOfAnAbsentSelectedDocumentIsNone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ACME")
+	createReferenceIssue(t, tx, "ACME-1", "ACME")
+	insertResolverIssue(t, tx, "ACME-2", 2)
+	insertScopeDocument(t, tx, "ACME-1", "spec", true)
+	notes := insertScopeDocument(t, tx, "ACME-1", "notes", false)
+	project, _ := createReferenceArtifact(t, tx, "", "ACME", "handbook")
+	absent := insertScopeDocument(t, tx, "ACME-1", "absent", false)
+	reserveForAuthor(t, tx, "artifact", documentAddress(t, tx, absent))
+
+	rootOnNotes := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", anchor: notes})
+	ask := insertScopeAsk(t, tx, "ACME-1", "anchor", absent)
+	askReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", askID: ask, replyTo: rootOnNotes})
+	projectAsk := insertScopeRow(t, tx, "project ask anchored to a deleted document", `
+		insert into asks (artifact_id, author, question, anchor)
+		values ($1::uuid, '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_object('artifact_id', $2::text, 'mark_id', 'm1'))
+		returning id::text`, project, absent)
+	comment := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", anchor: absent, replyTo: rootOnNotes})
+	commentReply := replyToOf(t, tx, comment)
+
+	execFixture(t, tx, "remove the selected document's links", `delete from refs where from_kind = 'artifact' and from_id = $1`, absent)
+	execFixture(t, tx, "remove the selected document's node", `delete from graph_nodes where kind = 'artifact' and id = (select ref_key from artifacts where id = $1::uuid)`, absent)
+	execFixture(t, tx, "remove the selected document's versions", `delete from artifact_versions where artifact_id = $1::uuid`, absent)
+	execFixture(t, tx, "remove the selected document", `delete from artifacts where id = $1::uuid`, absent)
+
+	sources := []struct {
+		name, kind, id            string
+		ownerIssue, ownerArtifact string
+	}{
+		{"an ask anchored to a deleted document", "ask", ask, "ACME-1", ""},
+		{"a reply to an ask anchored to a deleted document", "comment", askReply, "ACME-1", ""},
+		{"a project-document ask anchored to a deleted document", "ask", projectAsk, "", project},
+		{"a comment anchored to a deleted document", "comment", comment, "ACME-1", ""},
+		{"a reply to a comment anchored to a deleted document", "comment", commentReply, "ACME-1", ""},
+	}
+	for _, source := range sources {
+		insertReference(t, tx, source.kind, source.id, "issue", "ACME-2")
+	}
+
+	for _, source := range sources {
+		meta, err := scopeOf(ctx, tx, nil, source.kind, source.id)
+		if err != nil {
+			t.Fatalf("stored scope of %s: %v", source.name, err)
+		}
+		if meta.Document != "" {
+			t.Errorf("stored scopeOf answers %q for %s; want no document", meta.Document, source.name)
+		}
+		if meta.OwnerIssueKey != source.ownerIssue || meta.OwnerArtifactID != source.ownerArtifact {
+			t.Errorf("stored scopeOf owner for %s = (%q, %q); want (%q, %q)",
+				source.name, meta.OwnerIssueKey, meta.OwnerArtifactID, source.ownerIssue, source.ownerArtifact)
+		}
+	}
+
+	readers := []struct {
+		name string
+		who  model.Actor
+	}{
+		{"alice", referencedByAlice.actor()},
+		{"bob", referencedByBob.actor()},
+	}
+	for _, reader := range readers {
+		t.Run(reader.name, func(t *testing.T) {
+			self, err := ScopeOf(ctx, tx, reader.who, "artifact", absent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if self.Document != absent {
+				t.Errorf("ScopeOf answers %q for the deleted document itself; want %q", self.Document, absent)
+			}
+			argument, err := ScopeReaderArg(reader.who, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edges, err := Edges(ctx, tx, reader.who, Query{
+				Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "ACME-2", Kinds: []string{"mentions"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			byTarget := make(map[Target]Edge, len(edges))
+			for _, edge := range edges {
+				byTarget[Target{edge.Node.Kind, edge.Node.ID}] = edge
+			}
+			for _, source := range sources {
+				meta, err := ScopeOf(ctx, tx, reader.who, source.kind, source.id)
+				if err != nil {
+					t.Fatalf("ScopeOf %s: %v", source.name, err)
+				}
+				if meta.Document != "" {
+					t.Errorf("ScopeOf answers %q for %s; want no document", meta.Document, source.name)
+				}
+				if meta.OwnerIssueKey != source.ownerIssue || meta.OwnerArtifactID != source.ownerArtifact {
+					t.Errorf("ScopeOf owner for %s = (%q, %q); want (%q, %q)",
+						source.name, meta.OwnerIssueKey, meta.OwnerArtifactID, source.ownerIssue, source.ownerArtifact)
+				}
+				var column, byKind *string
+				if err := tx.QueryRow(ctx, `select `+ScopeColumn(source.kind, `$1::uuid`, `$2`)+`, `+
+					ScopeColumnByKind(`$3::text`, `$1::uuid`, `$2`), source.id, argument, source.kind).
+					Scan(&column, &byKind); err != nil {
+					t.Fatalf("ScopeColumn %s: %v", source.name, err)
+				}
+				if column != nil {
+					t.Errorf("ScopeColumn answers %q for %s; want null", *column, source.name)
+				}
+				if byKind != nil {
+					t.Errorf("ScopeColumnByKind answers %q for %s; want null", *byKind, source.name)
+				}
+				edge, found := byTarget[Target{source.kind, source.id}]
+				if !found {
+					t.Errorf("Edges omits %s", source.name)
+				} else {
+					if want := (model.TextScope{Named: true}); edge.Node.QuestionDocument != want {
+						t.Errorf("Edges answers %#v for %s; want %#v", edge.Node.QuestionDocument, source.name, want)
+					}
+					if edge.Node.Project != "ACME" {
+						t.Errorf("Edges project for %s = %q; want ACME", source.name, edge.Node.Project)
+					}
+					if source.ownerIssue == "" && edge.Node.IssueKey != nil {
+						t.Errorf("Edges issue for %s = %q; want nil", source.name, *edge.Node.IssueKey)
+					}
+					if source.ownerIssue != "" && (edge.Node.IssueKey == nil || *edge.Node.IssueKey != source.ownerIssue) {
+						t.Errorf("Edges issue for %s = %v; want %q", source.name, edge.Node.IssueKey, source.ownerIssue)
+					}
+				}
+				if source.kind != "comment" {
+					continue
+				}
+				var row model.Comment
+				var anchor []byte
+				row.ID = source.id
+				if err := tx.QueryRow(ctx, `select issue_key, artifact_id::text, anchor, ask_id::text, reply_to::text
+					from comments where id = $1`, source.id).
+					Scan(&row.IssueKey, &row.ArtifactID, &anchor, &row.AskID, &row.ReplyTo); err != nil {
+					t.Fatal(err)
+				}
+				if len(anchor) > 0 {
+					row.Anchor = &model.Anchor{}
+					if err := model.DecodeAnchor(anchor, row.Anchor); err != nil {
+						t.Fatal(err)
+					}
+				}
+				block := "comment/" + source.id + "#b1"
+				quote := model.Comment{ID: "00000000-0000-4000-9000-000000000002", RepliesToBlock: &block}
+				for _, comments := range [][]model.Comment{{row, quote}, {quote}} {
+					rows, err := tx.Query(ctx, `select scoped.id::text, scoped.body_scope, scoped.block_scope from `+CommentScopes(1, `$8`)+` scoped`,
+						append(CommentScopeArgs(comments), argument)...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for rows.Next() {
+						var id string
+						var body, quoted *string
+						if err := rows.Scan(&id, &body, &quoted); err != nil {
+							rows.Close()
+							t.Fatal(err)
+						}
+						got := body
+						if id == quote.ID {
+							got = quoted
+						}
+						if got != nil {
+							t.Errorf("CommentScopes answers %q for %s (%s) with %d listed rows; want null", *got, source.name, id, len(comments))
+						}
+					}
+					rows.Close()
+					if err := rows.Err(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
