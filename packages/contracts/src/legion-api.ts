@@ -1496,13 +1496,36 @@ export const LegionOwedResponse = z
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
-export const LegionClaimTaskRequest = z.strictObject({
+const legionClaimTaskCaller = {
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
   secret: nonEmptyString,
+};
+
+/** The form an older plugin sends: ask for the task, or answer for one already given. */
+export const LegionClaimTaskAskRequest = z.strictObject({
+  ...legionClaimTaskCaller,
   forget: nonEmptyString.optional(),
   carried: nonEmptyString.optional(),
 });
+
+/** The read-only form: what should this claim's agent be doing now? It changes nothing. */
+export const LegionClaimTaskReadRequest = z.strictObject({
+  ...legionClaimTaskCaller,
+  read: z.literal(true),
+});
+
+/** The form that says the task of one delivery started. A repeat changes nothing. */
+export const LegionClaimTaskStartedRequest = z.strictObject({
+  ...legionClaimTaskCaller,
+  started: nonEmptyString,
+});
+
+export const LegionClaimTaskRequest = z.union([
+  LegionClaimTaskReadRequest,
+  LegionClaimTaskStartedRequest,
+  LegionClaimTaskAskRequest,
+]);
 
 export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
 
@@ -1517,6 +1540,46 @@ export const LegionClaimTaskResponse = z
   });
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
+
+export const LEGION_CLAIM_TASK_STATES = ["task", "none", "held", "unknown"] as const;
+export const LEGION_CLAIM_TASK_KINDS = [
+  "phase",
+  "operator",
+  "restart",
+  "news",
+  "controller-start",
+] as const;
+
+/**
+ * What the read-only form answers. `state` separates a task, no task, a pause or a release of the
+ * project's pods, and the daemon being unable to say. `started` is whether this delivery was
+ * already reported started, so the agent continues it. `directory` is the working copy of the
+ * turn, answered for every claim, including a controller's and a project's own role's, which have
+ * no issue tree. `kind` names which pending delivery it is; `controller-start`, `restart` and
+ * `news` end with an event of their own rather than with a report.
+ */
+export const LegionClaimTaskReadResponse = z
+  .object({
+    state: z.enum(LEGION_CLAIM_TASK_STATES),
+    deliveryId: nonEmptyString.optional(),
+    task: z.string(),
+    started: z.boolean(),
+    kind: z.enum(LEGION_CLAIM_TASK_KINDS).optional(),
+    directory: z.string().optional(),
+    wait: legionWaitView.optional(),
+    held: z.enum(["pause", "release"]).optional(),
+  })
+  .refine((body) => (body.state === "task") === (body.deliveryId !== undefined), {
+    message: "a state of task names its delivery, and every other state names none",
+  })
+  .refine((body) => body.state === "task" || body.task === "", {
+    message: "only a state of task carries the task's text",
+  })
+  .refine((body) => (body.held !== undefined) === (body.state === "held"), {
+    message: "held says what holds a claim exactly when the state is held",
+  });
+
+export type LegionClaimTaskRead = z.output<typeof LegionClaimTaskReadResponse>;
 
 const legionRepositorySkillFile = z.object({
   path: nonEmptyString,
@@ -1815,6 +1878,12 @@ export function legionHandoffReportRules(
 export const LegionHandoffCompleteRequest = z
   .strictObject({
     grantId: nonEmptyString,
+    /**
+     * The delivery whose task this completion reports. The daemon checks it against the claim's
+     * current task before any effect of the completion. Only a plugin whose contract predates the
+     * entry that added it may leave it out.
+     */
+    deliveryId: nonEmptyString.optional(),
     summary: nonEmptyString,
     verdict: z.string(),
     commit: nonEmptyString.optional(),
@@ -2260,6 +2329,18 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
   LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id", "wait.wakeAt"],
   LegionClaimTaskResponse: ["task", "deliveryId"],
+  LegionClaimTaskReadResponse: [
+    "state",
+    "deliveryId",
+    "task",
+    "started",
+    "kind",
+    "directory",
+    "wait",
+    "wait.id",
+    "wait.wakeAt",
+    "held",
+  ],
   LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],
 };
