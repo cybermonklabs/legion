@@ -41,6 +41,7 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 	}
 
 	applyVersion(t, st, IssueStoppedByVersion)
+	applyVersion(t, st, upgradeRepairVersion)
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	for _, stopped := range []bool{true, false} {
 		c.ProjectReleaseStopped = stopped

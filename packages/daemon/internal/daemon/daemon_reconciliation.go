@@ -153,7 +153,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
-		s.reconcilePodUpdates(ctx, claims)
+		s.reconcilePodUpdates(ctx, withoutBlockedIssues(claims, s.reconcileEffects(ctx)))
 	})
 	s.backstopStalledTurns(ctx, claims)
 }

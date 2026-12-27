@@ -854,6 +854,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	records := q.work.records
 	var changed []string
+	var released []store.PersonHold
 	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) (err error) {
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
@@ -873,6 +874,10 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		} else if resumeStopped {
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 		}
+		if err != nil || !resume {
+			return err
+		}
+		released, err = store.ConsumePersonHoldsTx(ctx, tx, hint.Issue, personHoldReleaser(fact, event), event)
 		return err
 	})
 	// Apply the issue fact in the same transaction as its stop marker so
@@ -880,6 +885,10 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	handlers := append([]intake.Handler{write}, q.lifecycleHandlers...)
 	if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
 		return false, err
+	}
+	for _, hold := range released {
+		q.work.log.Info("task queue: a todo released a person hold of the issue", "issue", hold.Issue, "generation", hold.Generation,
+			"task", hold.Task, "hold_reason", hold.HoldReason, "conversion", hold.ConversionID, "by", personHoldReleaser(fact, event), "event", event)
 	}
 	for _, key := range changed {
 		for _, source := range stoppedSources[key] {
@@ -898,6 +907,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		q.wakeLifecycleIssue(ctx, key)
 	}
 	return resume, nil
+}
+
+func personHoldReleaser(fact intake.DispatchIssue, event string) string {
+	switch {
+	case fact.DispatchUser() != "":
+		return "person " + fact.DispatchUser()
+	case fact.ActorSession != "":
+		return "session " + fact.ActorSession
+	}
+	return "event " + event
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error
