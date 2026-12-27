@@ -14,9 +14,7 @@ const shortCardSources = `select kind, item_id from going_request_sources where 
   union select data->>'kind', data->>'id'
   from going_events where request_id = $1::uuid and name = $2
   union select 'comment', comment_id::text from going_request_posts
-    where request_id = $1::uuid and comment_id is not null
-  union select 'message', message_id::text from going_request_posts
-    where request_id = $1::uuid and message_id is not null`
+    where request_id = $1::uuid and comment_id is not null`
 
 func (s *server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, shortCardSources, id, contracts.GoingEventItem)

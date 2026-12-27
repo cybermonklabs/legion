@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -57,6 +58,64 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	}
 	if body := read(public); !strings.Contains(body, publicKey) || !strings.Contains(body, "public answer marker") {
 		t.Fatalf("unrelated public card was also withdrawn: %s", body)
+	}
+}
+
+// The release before names a message that its model read by the message's id. The bridge, or the copy for
+// an answer from before it, names the message's comment beside that. A source of the kind message is
+// judged as the comment with its id.
+func TestShortCardWithdrawsTheAnswerTheReleaseBeforeGaveFromAMessage(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	setVaultVisibility(t, f, model.ProjectPublic)
+	ctx := t.Context()
+	const answer = "The ferry leaves at six."
+	var message string
+	if err := f.database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Six.') returning id::text`,
+		strings.TrimPrefix(f.items["VAULT"][0], "issue ")).Scan(&message); err != nil {
+		t.Fatalf("write a message of the release before: %v", err)
+	}
+	const post = `insert into going_request_posts (request_id, message_id) values ($1, $2)`
+	cards := map[string]string{}
+	for name, source := range map[string]string{
+		"written while both releases run": post,
+		"written before the copy":         post,
+		"named by the kind message":       `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`,
+	} {
+		run, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "When does the ferry leave?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards[name] = run.ID
+		seedExec(t, f.database, "a source "+name, source, run.ID, message)
+		if _, err := appendGoingEvent(ctx, f.database.Pool, run.ID, going.Text(answer)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := endGoingRun(ctx, f.database.Pool, run.ID, going.End(5, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedExec(t, f.database, "a source with no comment beside it yet", `
+		delete from going_request_posts where request_id = $1 and comment_id is not null`, cards["written before the copy"])
+	seedExec(t, f.database, "the copy, not yet run", `update moved_posts_copy set done = false`)
+	storetest.CopyMovedPosts(t, f.database)
+
+	read := func(id string) string {
+		t.Helper()
+		return wantStatus(t, "read a completed card", dispatchRequest(t, f.handler, http.MethodGet,
+			"/api/v2/going-requests/"+id+"/stream", nil, "bob"), http.StatusOK).Body.String()
+	}
+	for name, id := range cards {
+		if body := read(id); !strings.Contains(body, answer) || strings.Contains(body, contracts.GoingErrorAnswerWithdrawn) {
+			t.Errorf("the answer from a source %s, which bob can read, streamed %q, want its words", name, body)
+		}
+	}
+	setVaultVisibility(t, f, model.ProjectPrivate)
+	for name, id := range cards {
+		if body := read(id); strings.Contains(body, answer) || !strings.Contains(body, contracts.GoingErrorAnswerWithdrawn) {
+			t.Errorf("after bob lost the project, the answer from a source %s streamed %q, want the withdrawal alone", name, body)
+		}
 	}
 }
 
