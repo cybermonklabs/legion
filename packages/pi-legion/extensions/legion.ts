@@ -673,7 +673,7 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   const hostLineage = () => {
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     return roster ? trialLineageFor(roster) : undefined;
   };
   const vendorBaseTrial = createVendorBaseTrial({
