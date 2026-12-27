@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/live",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
@@ -160,14 +161,20 @@ _TEST_MEMBERSHIP = {
     for group in [
         "access_cases",
         "access_plan",
+        "bm25_move",
+        "bm25_ranker",
         "alone",
         "append_cost",
+        "builtin_hidden_rows",
+        "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
         "dispatch_cli",
+        "either_ranker",
         "norace",
         "norace_counted",
         "pg_stat",
+        "snapshot_grants",
         "source_guards",
     ]
 }
@@ -196,7 +203,9 @@ go_test(
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
-            _TEST_MEMBERSHIP["board_telemetry"],
+            _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["builtin_ranker"] +
+            _TEST_MEMBERSHIP["builtin_hidden_rows"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -268,6 +277,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
@@ -379,6 +389,7 @@ go_test(
         "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
@@ -449,6 +460,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
         "//packages/envoy/testnatsstream",
+        "//packages/envoy/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -611,6 +623,52 @@ go_test_part(
 )
 
 # keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "api_norace_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        services = [service],
+        shared = True,
+        tags = _API_PART_TAGS + ["cpu:4"],
+    )
+    for name, service, tests in [
+        (
+            "api_builtin_ranker_test",
+            "postgres17",
+            _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["builtin_ranker"],
+        ),
+        (
+            "api_builtin_hidden_rows_test",
+            "postgres17",
+            _TEST_MEMBERSHIP["builtin_hidden_rows"],
+        ),
+        (
+            "api_bm25_ranker_test",
+            "postgres",
+            _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"] + _TEST_MEMBERSHIP["bm25_move"],
+        ),
+        (
+            "api_builtin_snapshot_grants_test",
+            "postgres17",
+            _TEST_MEMBERSHIP["snapshot_grants"],
+        ),
+        (
+            "api_bm25_snapshot_grants_test",
+            "postgres",
+            _TEST_MEMBERSHIP["snapshot_grants"],
+        ),
+    ]
+]
+
+# keep
 go_test_part(
     name = "api_alone_test",
     size = "medium",
@@ -707,6 +765,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
+    memory = 8500,
 )
 
 # keep
