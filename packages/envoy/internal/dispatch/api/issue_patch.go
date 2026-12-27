@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -194,7 +194,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
+		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -272,7 +272,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			link.Kind = pmdoc.LineFeeds(link.Kind)
+			link.Kind = lineending.ToLF(link.Kind)
 		}
 	}
 

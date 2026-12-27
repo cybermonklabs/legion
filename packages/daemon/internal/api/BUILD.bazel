@@ -143,6 +143,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/githubrate",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
