@@ -260,8 +260,9 @@ func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string,
 // page GitHub names in Link, at most maxPages pages. filter=latest lists only the runs of the
 // suite's newest attempt, which is what the repair counts. Each page is read as ReadWithin reads it,
 // within PollResponseLimit, since a page of 100 runs at GitHub's output caps is about 13 MB, and
-// visit gets GitHub's body and status, or the read's error. A page that is not a 200, a read that
-// failed, or visit's stop ends the listing, and so does maxPages, with no error.
+// visit gets GitHub's body and status, or the read's error; a page GitHub refused with a rate limit
+// is its *RateLimitError, as for the raw CI reads. A page that is not a 200, a read that failed, or
+// visit's stop ends the listing, and so does maxPages, with no error.
 func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo string, suite int64, maxPages int, visit func(body []byte, status int, err error) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -269,7 +270,10 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) + "/check-runs?filter=latest"
 	var items int
 	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
+		if limited := rateLimitAt(status, header, body, c.limitNow()); err == nil && limited != nil {
+			body, status, err = nil, 0, limited
+		}
 		stop, visitErr := visit(body, status, err)
 		if visitErr != nil {
 			return nil, false, visitErr
