@@ -564,7 +564,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	t.Fatalf("the server counts %d message(s) waiting for %s at the row's hang guard, want %d", waiting, name, n)
 }
 
-func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ContainerServer, string) {
+func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ReleaseServer, string) {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
 		binary := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
@@ -583,7 +583,7 @@ func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permis
 	}); err != nil {
 		t.Fatalf("encode the daemon permissions: %v", err)
 	}
-	server, uri := testnats.StartContainer(t, release,
+	server, uri := testnats.StartRelease(t, release,
 		testnats.NkeyUser{Public: daemonPublic, Permissions: strings.TrimSpace(permissions.String())},
 		testnats.NkeyUser{Public: adminPublic})
 	admin, err := natsauth.Connect([]string{uri}, adminSeed, t.Name()+" admin", nats.Timeout(5*time.Second))
@@ -598,7 +598,7 @@ func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permis
 	return daemonSeed, admin, js, server, uri
 }
 
-func daemonGrantServerLogs(t *testing.T, server *testnats.ContainerServer) string {
+func daemonGrantServerLogs(t *testing.T, server *testnats.ReleaseServer) string {
 	t.Helper()
 	text, err := server.Logs()
 	if err != nil {

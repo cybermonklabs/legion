@@ -735,6 +735,7 @@ export const LaunchAnswer = z.strictObject({
       notice: z.record(z.string(), z.unknown()).optional(),
     })
   ),
+  start: nonEmpty.optional(),
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;
 

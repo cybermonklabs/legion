@@ -235,21 +235,27 @@ func TestCredentialRefreshUpdatesOnlyTheConfiguredGitHubDirectory(t *testing.T) 
 	g.stop(1)
 }
 
-//nolint:paralleltest // it changes the process's working directory to test an unconfigured root.
-func TestCredentialRefreshWithNoKnownGitHubDirectoryRefusesAndWritesNothing(t *testing.T) {
+//nolint:paralleltest // t.Chdir changes the process-wide working directory.
+func TestCredentialRefreshWithoutARootLeavesTheWorkingDirectoryUntouched(t *testing.T) {
 	root := t.TempDir()
-	t.Chdir(root)
-	writeHosts(t, filepath.Join(root, "tester", "gh"), "ghs_decoy", "review")
+	decoy := filepath.Join(root, "tester", "gh")
+	writeHosts(t, decoy, "ghs_decoy", "review")
 	before := filesUnder(t, root)
-	m := &manager{role: "tester"}
-	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh-no-root", GH: map[string]string{
-		"sjawhar/hosts.yml": ghconfig.Hosts("ghs_nowhere"),
+	t.Chdir(root)
+	m := manager{role: "tester"}
+	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh-without-root", GH: map[string]string{
+		"sjawhar/hosts.yml": ghconfig.Hosts("ghs_after_refresh"),
 	}}
-	if answer := m.refreshGitHub(refresh); answer.OK || answer.ID != refresh.ID || answer.Error == "" {
-		t.Fatalf("credential refresh with no gh directory known = %+v, want a refusal naming its error", answer)
+	answer := m.refreshGitHub(refresh)
+	if answer.OK || answer.Error == "" || answer.ID != refresh.ID {
+		t.Errorf("credential refresh without a root = %+v, want a refusal", answer)
 	}
 	if after := filesUnder(t, root); !maps.Equal(after, before) {
-		t.Fatal("the refused credential refresh changed files in the working directory")
+		t.Error("credential refresh without a root changed the working directory's files")
+	}
+	refresh.GH = nil
+	if answer := m.refreshGitHub(refresh); !answer.OK || answer.Error != "" {
+		t.Errorf("empty credential refresh = %+v, want an unchanged no-op", answer)
 	}
 }
 

@@ -26,11 +26,9 @@ body: |-
   archive-pin refusals from bootstrap failures.
   Browser navigation follows the current issue tabs. Summary-read counts include exact batch
   members, and Spec Change tests observe margin reads before rejecting every additional edit read.
-  Two-build asset walks configure the Search answer fixture for both outgoing pages and exercise
-  Search and applicable historical Delivery overlays after a roll. Delivery charts retain their
-  seeded window; only an emitted PR-list chunk adds its two-row fixture and List interaction.
-  Task-form tests use row-complete selection units, and the dashboard shards
-  include the observed held-append cost.
+  Two-build asset walks choose their Delivery visit from the chunks that each page build emits.
+  Delivery charts retain their seeded window; only an emitted PR-list chunk adds its two-row
+  fixture and List interaction. Task-form tests use row-complete selection units.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239

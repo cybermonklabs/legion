@@ -39,8 +39,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	var held api.OperatorClaim
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
 		held = r.d.claim(agent.token)
-		return (claimHeldIn(held, supervise.StateIdle, r.d.stored(agent.token)) ||
-			claimHeldIn(held, supervise.StateReady, r.d.stored(agent.token))) &&
+		return (claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)) &&
 			held.Pending != nil && held.Pending.ID == prompt.DeliveryID && held.Pending.ConfirmedAt == nil
 	}) {
 		view, _ := json.Marshal(held)
