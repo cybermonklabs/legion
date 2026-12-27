@@ -490,6 +490,27 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 		c.id, versionClaimSuspensionRemoved, c.project); err != nil {
 		return fmt.Errorf("record each leased session end the old executor may have sent: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`),
+		stops as (select distinct on (row_key) row_key, row_image from upgrade_captured_rows
+			where conversion_id = $1 and relation = 'outbox'
+				and row_image->>'kind' = 'supervise' and row_image->'payload'->>'op' = 'release'
+				and coalesce(row_image->>'lease_token', '') <> ''
+			order by row_key, version, statement)
+		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation,
+			outbox_row, lease_token, lease_until, attempts, next_at, payload, reason)
+		select $1, 'suspend', $2::text, c.issue, c.token,
+			coalesce(cap.row_image->'locator'->>'incarnation', ''),
+			(q.row_image->>'id')::bigint, q.row_image->>'lease_token', (q.row_image->>'lease_until')::timestamptz,
+			(q.row_image->>'attempts')::integer, (q.row_image->>'next_at')::timestamptz, q.row_image->'payload',
+			'the old executor may have stopped this role for a release before its lease expired'
+		from stops q
+		join claims c on c.issue = q.row_image->>'issue'
+			and c.token = coalesce(q.row_image->'payload'->>'claim', `+tokenOfCapturedRole("q")+`)
+		left join cap on cap.token = c.token
+		where not exists (select 1 from outbox o where o.id = (q.row_image->>'id')::bigint)`,
+		c.id, c.project); err != nil {
+		return fmt.Errorf("record each leased role stop the old executor may have sent: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `with uncertain as (
 			select distinct on (row_key) row_key, row_image from upgrade_captured_rows
 			where conversion_id = $1 and version = $2 and relation = 'claims'

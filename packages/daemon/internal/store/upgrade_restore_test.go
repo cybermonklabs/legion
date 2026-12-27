@@ -917,3 +917,45 @@ func TestAConversionCapturesEachPauseStopBeforeItOwesItsLaunch(t *testing.T) {
 			"taken-over claim's untouched", owed)
 	}
 }
+
+func TestAConversionRecordsEachLeasedRoleStopTheOldExecutorMayHaveSent(t *testing.T) {
+	t.Parallel()
+	st, c := convertedStore(t, conversionRun{seed: seedRows(
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('LEGION-208', 'LEGION-208', 'legion', 'a release that stops two roles', 'implementing', 1,
+				'in_progress', 'A', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+			locator) values
+			('legion-legion-legion-208-tester', 'legion', 'LEGION-208', 'LEGION-208', 'tester', 1, 7, 'ses-t', '',
+				'idle', 0, 0, 0, 0, 1, 3, '`+locatorOf("legion-legion-legion-208-tester", "4242:1")+`'),
+			('legion-legion-legion-208-reviewer', 'legion', 'LEGION-208', 'LEGION-208', 'reviewer', 1, 7, 'ses-r', '',
+				'idle', 0, 0, 0, 0, 1, 3, '`+locatorOf("legion-legion-legion-208-reviewer", "4343:2")+`')`,
+		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until) values
+			(1001, 'supervise', 'LEGION-208', '{"op":"release","tree":"LEGION-208","role":"tester","generation":1}',
+				2, '2026-12-26T10:00:00Z', 'tried', 'lease-1001', '2026-12-26T12:00:00Z'),
+			(1002, 'supervise', 'LEGION-208', '{"op":"release","tree":"LEGION-208","role":"reviewer","generation":1}',
+				0, '2026-12-26T11:00:00Z', '', '', null)`,
+	)})
+
+	stopped := rowsOf(t, st, `select operation || ' ' || project || ' ' || issue || ' ' || claim_token || ' ' ||
+		incarnation || ' ' || coalesce(outbox_row::text, 'no row') || ' ' || coalesce(nullif(lease_token, ''), 'no lease') ||
+		' ' || coalesce(to_char(lease_until, 'HH24:MI'), 'no lease') || ' attempts ' ||
+		coalesce(attempts::text, 'none') || ' due ' || coalesce(to_char(next_at, 'HH24:MI'), 'never') ||
+		' ' || (payload->>'op') || ' ' || state
+		from effect_reconciliations where conversion_id = $1 order by claim_token`, c.id)
+	want := []string{"suspend LEGION LEGION-208 legion-legion-legion-208-tester 4242:1 1001 lease-1001 12:00 " +
+		"attempts 2 due 10:00 release pending"}
+	if strings.Join(stopped, "|") != strings.Join(want, "|") {
+		t.Fatalf("the records of the role stops = %q, want %q: the leased stop may have reached the runtime, and "+
+			"the unleased one was never taken", stopped, want)
+	}
+	archived := rowsOf(t, st, `select row_key || ' ' || reason from upgrade_archived_rows
+		where conversion_id = $1 and relation = 'outbox' order by row_key`, c.id)
+	if strings.Join(archived, "|") != "1001 cancelled|1002 cancelled" {
+		t.Fatalf("the archived role stops = %q, want both rows kept as the file removed them", archived)
+	}
+	if left := rowsOf(t, st, `select id::text from outbox where id in (1001, 1002)`); len(left) != 0 {
+		t.Fatalf("a role stop this build has no kind for is still queued: %q", left)
+	}
+}
