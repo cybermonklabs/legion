@@ -7,8 +7,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -200,7 +202,18 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 			if tc.observedLater {
 				requireRefused(t, f.submit(t, launched, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				noReceipt("a report nobody could confirm")
-				writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("c", 40))
+				// The merge is observed as the webhook path records it (recordPullRequestHead): the
+				// event names the head repository, so the pull's protection rests on that proof, and it
+				// carries the repository and pull IDs.
+				mergedAt := time.Now()
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+					Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/work",
+					VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
+					BaseRef: "main", State: "merged", IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
+					EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: strings.Repeat("c", 40), MergedAt: &mergedAt,
+				}); err != nil {
+					t.Fatalf("record the merge of %s#%d: %v", settlementRepo, settlementPull, err)
+				}
 			}
 			if tc.wantStatus != 0 {
 				response := f.submit(t, launched, binding, worker, facts)
