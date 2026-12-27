@@ -2,7 +2,7 @@
 
 use crate::decide::holds;
 use crate::facts::{Map, Note, NoteNo, Numbers, QuestionNo, Set};
-use crate::message::{Answer, Complete, Fact, Full, Given, Handed, Kept, Question};
+use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
 use crate::world::{Moment, Since, World, digest, question_of};
@@ -135,6 +135,9 @@ pub struct Sources<'a> {
 
 /// A question that the plug-in has to be asked, with those whose values it gets.
 type Ask = (QuestionNo, Vec<QuestionNo>);
+
+/// One request for several askers holds more questions than this only where one asker has more.
+const AT_ONCE: usize = 1 << 18;
 
 impl Today {
     /// Takes the layers that the store kept.
@@ -307,6 +310,48 @@ impl Today {
         self.settle(from, asker, questions, &mut Set::default())
     }
 
+    /// [`Today::find`] for several askers. What only the plug-in can answer goes into as few requests as can be.
+    pub fn find_many(&mut self, from: &mut Sources, asks: &[(AskerNo, Vec<QuestionNo>)]) -> Result<()> {
+        if from.plugin.is_some() {
+            let (mut waiting, mut count) = (Vec::new(), 0);
+            for (asker, questions) in asks {
+                let (keys, _) = self.below(from, Some(*asker), questions, &Set::default());
+                let is_own = |key: &Key| {
+                    let is_own = matches!(from.store.facts.questions.get(key.1), Question::Own(..));
+                    is_own && key.0.is_some() && !self.layers.contains_key(key)
+                };
+                let own: Vec<Ask> = keys.into_iter().filter(is_own).map(|key| (key.1, Vec::new())).collect();
+                if own.is_empty() {
+                    continue;
+                }
+                if count + own.len() > AT_ONCE {
+                    self.ask_many(from, std::mem::take(&mut waiting))?;
+                    count = 0;
+                }
+                count += own.len();
+                waiting.push((*asker, own));
+            }
+            self.ask_many(from, waiting)?;
+        }
+        // the rest: what a layer holds, and what the engine answers itself
+        asks.iter().try_for_each(|(asker, questions)| self.find(from, Some(*asker), questions))
+    }
+
+    fn ask_many(&mut self, from: &mut Sources, asks: Vec<(AskerNo, Vec<Ask>)>) -> Result<()> {
+        let Some(plugin) = from.plugin.as_deref_mut().filter(|_| !asks.is_empty()) else { return Ok(()) };
+        let of_asker = |(asker, asks): &(AskerNo, Vec<Ask>)| {
+            let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone());
+            Asker { asker: self.askers.get(*asker).clone(), questions: questions.collect() }
+        };
+        let given = plugin.answer_many(asks.iter().map(of_asker).collect())?;
+        for ((asker, asks), given) in asks.into_iter().zip(given) {
+            let mut open = Set::default();
+            let again = self.take(from, Some(asker), asks, given, &mut open)?;
+            self.ask(from, Some(asker), again, &mut open)?;
+        }
+        Ok(())
+    }
+
     fn settle(
         &mut self,
         from: &mut Sources,
@@ -427,54 +472,66 @@ impl Today {
         open: &mut Set<Key>,
     ) -> Result<()> {
         while !asks.is_empty() {
-            self.counts.asked += asks.len();
             let given = self.say(from, asker, &asks)?;
-            let mut again: Vec<Ask> = Vec::new();
-            let mut layers: Vec<(Key, Found, Vec<QuestionNo>)> = Vec::new();
-            let mut below = Vec::new();
-            for ((question, mut with), given) in asks.into_iter().zip(given) {
-                let key = (asker, question);
-                match given {
-                    Given::Answer(answer) => drop(self.found.insert(key, Found::plain(answer))),
-                    Given::First { first } => {
-                        let first: Vec<QuestionNo> =
-                            first.into_iter().map(|one| from.store.facts.questions.number(one)).collect();
-                        if first.iter().all(|one| with.contains(one)) {
-                            return Err(wrong(from, question, "that it first needs what it has, or what needs it"));
-                        }
-                        below.extend(&first);
-                        with.extend(first);
-                        again.push((question, with));
+            asks = self.take(from, asker, asks, given, open)?;
+        }
+        Ok(())
+    }
+
+    /// Takes these answers, and finds all on which they rest. Gives the questions that have to be asked again.
+    fn take(
+        &mut self,
+        from: &mut Sources,
+        asker: Option<AskerNo>,
+        asks: Vec<Ask>,
+        given: Vec<Given>,
+        open: &mut Set<Key>,
+    ) -> Result<Vec<Ask>> {
+        self.counts.asked += asks.len();
+        let mut again: Vec<Ask> = Vec::new();
+        let mut layers: Vec<(Key, Found, Vec<QuestionNo>)> = Vec::new();
+        let mut below = Vec::new();
+        for ((question, mut with), given) in asks.into_iter().zip(given) {
+            let key = (asker, question);
+            match given {
+                Given::Answer(answer) => drop(self.found.insert(key, Found::plain(answer))),
+                Given::First { first } => {
+                    let first: Vec<QuestionNo> =
+                        first.into_iter().map(|one| from.store.facts.questions.number(one)).collect();
+                    if first.iter().all(|one| with.contains(one)) {
+                        return Err(wrong(from, question, "that it first needs what it has, or what needs it"));
                     }
-                    Given::Full(mut full) => {
-                        let rests_on = std::mem::take(&mut full.rests_on);
-                        let is_layer = full.complete == Complete::Yes;
-                        let mut found = found(from, question, full)?;
-                        if asker.is_some() && found.by_asker {
-                            return Err(wrong(from, question, "that it depends on who asks, and it was asked for one"));
-                        }
-                        let number = |one| from.store.facts.questions.number(one);
-                        let rests_on: Vec<QuestionNo> = rests_on.into_iter().map(number).collect();
-                        if is_layer && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_)) {
-                            found.under = Some(rests_on.iter().copied().collect());
-                            below.extend(&rests_on);
-                            layers.push((key, found, rests_on));
-                        } else {
-                            self.found.insert(key, found);
-                        }
+                    below.extend(&first);
+                    with.extend(first);
+                    again.push((question, with));
+                }
+                Given::Full(mut full) => {
+                    let rests_on = std::mem::take(&mut full.rests_on);
+                    let is_layer = full.complete == Complete::Yes;
+                    let mut found = found(from, question, full)?;
+                    if asker.is_some() && found.by_asker {
+                        return Err(wrong(from, question, "that it depends on who asks, and it was asked for one"));
+                    }
+                    let number = |one| from.store.facts.questions.number(one);
+                    let rests_on: Vec<QuestionNo> = rests_on.into_iter().map(number).collect();
+                    if is_layer && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_)) {
+                        found.under = Some(rests_on.iter().copied().collect());
+                        below.extend(&rests_on);
+                        layers.push((key, found, rests_on));
+                    } else {
+                        self.found.insert(key, found);
                     }
                 }
             }
-            let busy = layers.iter().map(|(key, ..)| *key).chain(again.iter().map(|(question, _)| (asker, *question)));
-            let added: Vec<Key> = busy.filter(|key| open.insert(*key)).collect();
-            self.settle(from, asker, &below, open)?;
-            for key in &added {
-                open.remove(key);
-            }
-            self.keep(from, asker, layers);
-            asks = again;
         }
-        Ok(())
+        let busy = layers.iter().map(|(key, ..)| *key).chain(again.iter().map(|(question, _)| (asker, *question)));
+        let added: Vec<Key> = busy.filter(|key| open.insert(*key)).collect();
+        self.settle(from, asker, &below, open)?;
+        for key in &added {
+            open.remove(key);
+        }
+        self.keep(from, asker, layers);
+        Ok(again)
     }
 
     /// Asks the plug-in, with the values that it needs.

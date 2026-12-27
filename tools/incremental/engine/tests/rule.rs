@@ -271,6 +271,8 @@ fn generated(seed: u64, units: usize) -> Vec<(Value, Value)> {
     let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
     let mut engine =
         Engine::new(World::new(scratch.path("")), scratch.store(), Some(&mut plugin), Maker::default()).unwrap();
+    // the lists are short, so that the engine asks for them in parts too
+    engine.ask_first([1, 2, 64][seed as usize % 3]);
     let verdicts = engine.hold(&listed).unwrap();
     let mut all = Vec::with_capacity(units);
     for (number, (mut case, verdict)) in cases.into_iter().zip(verdicts).enumerate() {

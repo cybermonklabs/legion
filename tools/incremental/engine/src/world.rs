@@ -589,3 +589,24 @@ fn kind(there: FileType) -> &'static str {
 fn is_made_up(path: &Path) -> bool {
     ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_that_was_put_back_hides_no_edit() {
+        let root = std::env::temp_dir().join(format!("incremental-clock-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("in"), "1").unwrap();
+        let world = World::new(&root);
+        let since = |moment| world.since(&Question::File("in".to_owned()), moment, false);
+        // The clock said this when the moment began, and is an hour behind that now.
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        let lost = since(Moment { time: ahead, system: ahead, clock: Instant::now() });
+        std::thread::sleep(2 * TICK);
+        let steady = since(Moment::now(SystemTime::now()));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((lost, steady), (Since::CannotTell, Since::Same));
+    }
+}

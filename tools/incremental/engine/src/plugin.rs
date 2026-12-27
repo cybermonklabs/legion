@@ -1,8 +1,8 @@
 //! A plug-in, and the program that is one.
 
 use crate::message::{
-    Answer, Asked, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply, Request,
-    SPEAKS,
+    Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply,
+    Request, SPEAKS,
 };
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
 use crate::{Error, On, Result};
@@ -26,6 +26,10 @@ pub trait Plugin {
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;
+    /// Today's answers for several askers, for each in the order of its questions.
+    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
+        asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
+    }
     /// Asks it to run these units.
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
@@ -129,6 +133,7 @@ pub struct Program {
     name: String,
     version: String,
     takes: usize,
+    askers: bool,
     ended: u64,
 }
 
@@ -156,6 +161,7 @@ impl Program {
             name,
             version: String::new(),
             takes: 1,
+            askers: false,
             ended: 0,
         };
         plugin.greet()?;
@@ -164,8 +170,8 @@ impl Program {
 
     fn greet(&mut self) -> Result<()> {
         match self.next(None)? {
-            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers }) => {
-                (self.name, self.version, self.takes) = (name, version, takes.max(1));
+            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers }) => {
+                (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
                 self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
@@ -284,6 +290,33 @@ impl Program {
         to.write_all(b"\n").and_then(|()| to.flush()).on(format_args!("plug-in {name}"))
     }
 
+    /// Asks this, which has so many questions. `new` holds those of them that get their numbers now.
+    fn answers(&mut self, new: Vec<Question>, request: &Request, count: usize) -> Result<Vec<Given>> {
+        if !new.is_empty() {
+            self.ask(&Request::Names(new))?;
+        }
+        while let Ok(said) = self.from.try_recv() {
+            let said = said.map_err(|error| self.wrong(&error.to_string()))?;
+            if self.take(said)?.is_some() {
+                return Err(self.wrong("it said something that nobody asked"));
+            }
+        }
+        self.ask(request)?;
+        loop {
+            let Some(reply) = self.next(None)? else { continue };
+            match self.take(reply)? {
+                None => {}
+                Some(Reply::Answers(answers)) if answers.len() == count => {
+                    return answers.into_iter().map(|given| self.said.given(given)).collect();
+                }
+                Some(Reply::Answers(answers)) => {
+                    return Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())));
+                }
+                Some(_) => return Err(self.wrong("it did not answer `answer` with `answers`")),
+            }
+        }
+    }
+
     fn named(sent: &mut Option<HashMap<Question, usize>>, new: &mut Vec<Question>, question: Question) -> Named {
         let Some(sent) = sent else { return Named::Full(question) };
         if let Some(number) = sent.get(&question) {
@@ -323,29 +356,23 @@ impl Plugin for Program {
             Handed { question, value: one.value, file: one.file }
         });
         let values = values.collect();
-        if !new.is_empty() {
-            self.ask(&Request::Names(new))?;
+        self.answers(new, &Request::Answer { asker: asker.map(str::to_owned), questions, values }, count)
+    }
+
+    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
+        if !self.askers {
+            return asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect();
         }
-        while let Ok(said) = self.from.try_recv() {
-            let said = said.map_err(|error| self.wrong(&error.to_string()))?;
-            if self.take(said)?.is_some() {
-                return Err(self.wrong("it said something that nobody asked"));
-            }
-        }
-        self.ask(&Request::Answer { asker: asker.map(str::to_owned), questions, values })?;
-        loop {
-            let Some(reply) = self.next(None)? else { continue };
-            match self.take(reply)? {
-                None => {}
-                Some(Reply::Answers(answers)) if answers.len() == count => {
-                    return answers.into_iter().map(|given| self.said.given(given)).collect();
-                }
-                Some(Reply::Answers(answers)) => {
-                    return Err(self.wrong(&format!("it gave {} answers to {count} questions", answers.len())));
-                }
-                Some(_) => return Err(self.wrong("it did not answer `answer` with `answers`")),
-            }
-        }
+        let counts: Vec<usize> = asks.iter().map(|one| one.questions.len()).collect();
+        let mut new = Vec::new();
+        let mut named = |question| Self::named(&mut self.sent, &mut new, question);
+        let asks = asks.into_iter().map(|one| {
+            let questions = one.questions.into_iter().map(&mut named).collect();
+            Asker { asker: one.asker, questions }
+        });
+        let asks = asks.collect();
+        let mut given = self.answers(new, &Request::AnswerMany(asks), counts.iter().sum())?.into_iter();
+        Ok(counts.into_iter().map(|count| given.by_ref().take(count).collect()).collect())
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
