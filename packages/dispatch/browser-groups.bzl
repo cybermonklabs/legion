@@ -850,6 +850,12 @@ BROWSER_SPLIT_SPECS = {
             2052,
         ],
     },
+    "e2e/inbox-compose-diagnostic.e2e.ts": {
+        "seconds": 35,
+        "shards": [
+            2901,
+        ],
+    },
     "e2e/inbox-phone.e2e.ts": {
         "seconds": 43,
         "shards": [
@@ -862,6 +868,12 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2055,
             2056,
+        ],
+    },
+    "e2e/issue-opening-diagnostic.e2e.ts": {
+        "seconds": 35,
+        "shards": [
+            2902,
         ],
     },
     "e2e/issue-page-d.e2e.ts": {
