@@ -4,7 +4,6 @@ package nativeclient_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -128,11 +127,11 @@ func (h *amendedMarkerHost) Handle(ctx context.Context, c nativeclient.Copy) (na
 func (h *amendedMarkerHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
 	h.events.add(fmt.Sprintf("gap:%s:%s:%d", g.Kind, g.MailboxSubject, g.MailboxSeq))
 	h.gaps.add(g)
-	gateKey := g.Kind
-	if g.RecordKey != "" {
-		gateKey = g.RecordKey
-	}
 	h.mu.Lock()
+	gateKey := g.RecordKey
+	if h.reportRelease[gateKey] == nil {
+		gateKey = g.Kind
+	}
 	entered := h.reportEntered[gateKey]
 	release := h.reportRelease[gateKey]
 	if entered != nil {
@@ -179,6 +178,14 @@ func seedStoredMarker(t *testing.T, r *liveRig, cid, kind, gapContext, gapLoss s
 	return storeFanoutMarker(t, r, m, "")
 }
 
+func amendedOffline(r *liveRig, s *nativeclient.Session) {
+	r.t.Helper()
+	for _, conn := range r.conns.all() {
+		conn.Close()
+	}
+	r.viewOf(s, r.ctx, "the old context's lost connection", func(v nativeclient.ContextView) bool { return !v.Subscribed })
+}
+
 func setNotificationsMaxMsgSize(t *testing.T, r *liveRig, limit int32) {
 	t.Helper()
 	stream, err := r.operator.Stream(testwait.Context(t), bus.Stream)
@@ -218,6 +225,7 @@ func TestGoVAmendedMarkersCase1OtherMailboxMarkers(t *testing.T) {
 		t.Fatal("old context left no stored position")
 	}
 
+	amendedOffline(r, s)
 	goneCtx := contextOf(t, "DOCS")
 	lossHex := strings.Repeat("1a", 32)
 	wantKey, err := native.GapLossRecordKey(lossHex)
@@ -336,6 +344,7 @@ func TestGoVAmendedMarkersCase2FullMarkerPage(t *testing.T) {
 		t.Fatal("old context left no stored position")
 	}
 
+	amendedOffline(r, s)
 	budget, err := native.StoredReadPageBudgetBytes(sourceLimit)
 	if err != nil {
 		t.Fatal(err)
@@ -427,7 +436,7 @@ func TestGoVAmendedMarkersCase3FrameRetentionGap(t *testing.T) {
 	r.storePosition(native.NativePosition{
 		MailboxSeq:  r.marker,
 		ReadSeq:     r.marker,
-		AccountedAt: time.Now().Add(-2 * time.Hour).UTC(),
+		AccountedAt: time.Now().Add(-100 * time.Hour).UTC(),
 		Outcome:     native.OutcomeAccounted,
 		Activated:   true,
 	})
@@ -516,30 +525,9 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 	r.awaitView(s, "initial read settled", func(v nativeclient.ContextView) bool { return v.Activated && !v.Reading && v.MailboxSeq == seq2 })
 	beforeCopies := len(host.copies.all())
 
-	issueTopic := "notifications.dispatch.issue.INFRA.INFRA-12.updated"
 	sibling := contextOf(t, "DOCS", "INFRA")
-	olderBody, err := json.Marshal(listenerwire.Envelope{
-		EventID:        "live-event-3",
-		Source:         "dispatch",
-		SourceEventID:  "live-source-3",
-		Topic:          issueTopic,
-		DedupeKey:      "live-dedupe-3",
-		IssuedAt:       time.Now().Unix(),
-		PayloadSummary: "older issue message 3",
-		TraceID:        "trace",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	older := publication{
-		n:         3,
-		sender:    peerSession,
-		id:        native.MsgIDPublicationID(id.New()),
-		subject:   issueTopic,
-		source:    r.writer.NotificationsIdentity(),
-		sourceSeq: 1,
-		body:      olderBody,
-	}
+	older := accessIssueMail(t, 3)
+	older.source, older.sourceSeq = r.writer.NotificationsIdentity(), 1
 	olderSeq := r.copyIn(sibling, older, "")
 
 	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
@@ -562,7 +550,7 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 		Change:          id.New(),
 		Scope:           liveToken.Scope,
 		Projects:        liveToken.Projects,
-		Topics:          []string{liveSendSubject, issueTopic},
+		Topics:          []string{liveSendSubject, accessIssueTopic},
 		MailboxStreamID: r.writer.MailboxIdentity(),
 		TailSeq:         r.writer.MailboxTail(),
 		TailAt:          time.Now(),

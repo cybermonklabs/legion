@@ -1463,6 +1463,7 @@ type liveRuleRun struct {
 	wireBuffers  map[wireDirection][]byte
 	wireContexts map[int64]string
 	wireFrames   map[liveFrameIdentity]liveFrameSource
+	wireStreams  map[string][]string
 	wireCopies   map[liveCopyKey][]liveFrameIdentity
 }
 
@@ -1478,6 +1479,7 @@ func (g *liveRules) prepare(cfg *nativeclient.SessionConfig) *liveRuleRun {
 	run.wireBuffers = map[wireDirection][]byte{}
 	run.wireContexts = map[int64]string{}
 	run.wireFrames = map[liveFrameIdentity]liveFrameSource{}
+	run.wireStreams = map[string][]string{}
 	run.wireCopies = map[liveCopyKey][]liveFrameIdentity{}
 	g.initial[run.id], _ = cfg.Token.ContextID(cfg.Session)
 	for _, held := range cfg.Roles {
@@ -2176,6 +2178,10 @@ func (r *liveRuleRun) indexWire(conn int64, sent bool, order uint64, data []byte
 				if sent {
 					continue
 				}
+				if tail, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](msg.body); err == nil && tail.Result != nil {
+					cid := r.wireContexts[conn]
+					r.wireStreams[cid] = append(r.wireStreams[cid], tail.Result.MailboxStreamID)
+				}
 				h := nats.Header(headerLines(msg.header))
 				seq, ok := native.ParseSequence(h.Get(native.HeaderNatsSequence))
 				if !ok || h.Get(native.HeaderNatsSubject) == "" {
@@ -2720,6 +2726,9 @@ func (r *liveRuleRun) gapSource(gap nativeclient.Gap) liveHostEvent {
 		}
 	}
 	if len(contexts) > 1 {
+		if cid := r.repeatedGapReceiver(gap, candidates); cid != "" {
+			return liveHostEvent{Receiver: cid, Stream: gap.MailboxStreamID}
+		}
 		r.rules.r.t.Errorf("host attribution: gap %s of %s has candidates %+v", gap.Kind, gap.MailboxSubject, candidates)
 		return liveHostEvent{}
 	}
@@ -2730,6 +2739,15 @@ func (r *liveRuleRun) gapSource(gap nativeclient.Gap) liveHostEvent {
 	for _, cid := range r.wireContexts {
 		contexts[cid] = true
 	}
+	if len(contexts) > 1 && gap.Kind == native.GapKindStreamReplaced {
+		for cid := range contexts {
+			streams := r.wireStreams[cid]
+			at := slices.Index(streams, gap.MailboxStreamID)
+			if at < 1 {
+				delete(contexts, cid)
+			}
+		}
+	}
 	if len(contexts) == 1 {
 		for cid := range contexts {
 			return liveHostEvent{Receiver: cid}
@@ -2737,6 +2755,75 @@ func (r *liveRuleRun) gapSource(gap nativeclient.Gap) liveHostEvent {
 	}
 	r.rules.r.t.Errorf("host attribution: gap %s of %s has no receiving context", gap.Kind, gap.MailboxSubject)
 	return liveHostEvent{}
+}
+
+func (r *liveRuleRun) repeatedGapReceiver(gap nativeclient.Gap, candidates []liveFrameIdentity) string {
+	var answered uint64
+	receiver := ""
+	for _, e := range r.rules.events.all() {
+		if e.Run != r.id || e.Kind != "reported" || e.Order < answered {
+			continue
+		}
+		if g := e.Gap; g.Kind == gap.Kind && g.RecordKey == gap.RecordKey && g.MailboxStreamID == gap.MailboxStreamID && g.MailboxSubject == gap.MailboxSubject && g.MailboxSeq == gap.MailboxSeq && g.FirstSeq == gap.FirstSeq {
+			answered, receiver = e.Order, e.Receiver
+		}
+	}
+	if receiver == "" {
+		return ""
+	}
+	later := map[string]bool{}
+	for _, key := range candidates {
+		if r.wireFrames[key].order > answered {
+			later[key.receiver] = true
+		}
+	}
+	if len(later) > 1 {
+		return ""
+	}
+	for cid := range later {
+		return cid
+	}
+	return receiver
+}
+
+func TestTheLiveGapAttributionFollowsAChangeOfScope(t *testing.T) {
+	t.Parallel()
+	const oldContext, newContext = "old", "new"
+	frame := func(conn int64, receiver string) liveFrameIdentity {
+		return liveFrameIdentity{conn: conn, receiver: receiver, mailbox: "mailbox", stream: "stream-a", digest: "digest", seq: 7}
+	}
+	retention := nativeclient.Gap{Kind: native.GapKindRetention, MailboxStreamID: "stream-a", FirstSeq: 7}
+	replaced := nativeclient.Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: "stream-b"}
+	reported := func(order uint64) []liveHostEvent {
+		return []liveHostEvent{{Kind: "reported", Run: 1, Order: order, Receiver: oldContext, Gap: &retention}}
+	}
+	for _, tc := range []struct {
+		name    string
+		gap     nativeclient.Gap
+		frames  map[liveFrameIdentity]liveFrameSource
+		streams map[string][]string
+		events  []liveHostEvent
+		want    string
+	}{
+		{name: "a report of the new context, whose frame came after the old one's answer", gap: retention,
+			frames: map[liveFrameIdentity]liveFrameSource{frame(1, oldContext): {order: 1, accepted: true}, frame(2, newContext): {order: 9, accepted: true}}, events: reported(5), want: newContext},
+		{name: "a report again with no later frame", gap: retention,
+			frames: map[liveFrameIdentity]liveFrameSource{frame(1, oldContext): {order: 1, accepted: true}, frame(2, newContext): {order: 2, accepted: true}}, events: reported(5), want: oldContext},
+		{name: "a replaced stream, which only the old context knew before", gap: replaced,
+			streams: map[string][]string{oldContext: {"stream-a", "stream-b"}, newContext: {"stream-b"}}, want: oldContext},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rules := &liveRules{r: &liveRig{t: t}, events: &recorded[liveHostEvent]{}}
+			for _, e := range tc.events {
+				rules.events.add(e)
+			}
+			run := &liveRuleRun{rules: rules, id: 1, wireContexts: map[int64]string{1: oldContext, 2: newContext}, wireFrames: tc.frames, wireStreams: tc.streams}
+			if got := run.gapSource(tc.gap).Receiver; got != tc.want {
+				t.Fatalf("the report is of context %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func liveHostScope(receiver, mailbox string) string {

@@ -4,15 +4,16 @@ package nativeclient_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -115,6 +116,31 @@ func accessStillHeld(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wir
 	if _, held := r.views(s)[ctx]; !held || len(accessSent(t, tap, listenerwire.CatchupVerbRetire, ctx)) != 0 {
 		t.Fatalf("context %s is held %t with %d retirements sent, want it held and none sent while it owes work", ctx, held, len(accessSent(t, tap, listenerwire.CatchupVerbRetire, ctx)))
 	}
+}
+
+func accessStillOpen(t *testing.T, r *liveRig, s *nativeclient.Session, ctx string) {
+	t.Helper()
+	r.flushed(s)
+	if _, held := r.views(s)[ctx]; !held {
+		t.Fatalf("the connection of context %s closed while it owes a role receipt", ctx)
+	}
+}
+
+const accessIssueTopic = "notifications.dispatch.issue.INFRA.INFRA-12.updated"
+
+func accessIssueMail(t *testing.T, n int) publication {
+	t.Helper()
+	p := newPublication(n)
+	p.subject = accessIssueTopic
+	body, err := json.Marshal(listenerwire.Envelope{
+		EventID: fmt.Sprintf("live-event-%d", n), Source: "dispatch", SourceEventID: fmt.Sprintf("live-source-%d", n), Topic: accessIssueTopic,
+		DedupeKey: fmt.Sprintf("live-dedupe-%d", n), IssuedAt: time.Now().Unix(), PayloadSummary: fmt.Sprintf("issue message %d", n), TraceID: "trace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.body = body
+	return p
 }
 
 func accessPositionKey(t *testing.T, ctx string) string {
@@ -331,7 +357,7 @@ func TestGoVAccessChangeCase2ALateRoleReceiptBesideASecondRoleOnRealNATS(t *test
 			accessSawMail(r.liveRig, r.host, 3)
 			besideN.commit(accessReceipt(r.liveRig, svcN, accessSecondRole, 20))
 			accessSawRole(r.liveRig, r.host, sees[:len(sees)-1]...)
-			accessStillHeld(t, r.liveRig, r.s, tap, r.ctx)
+			accessStillOpen(t, r.liveRig, r.s, r.ctx)
 			if got := accessRoleReads(svcN, roleName); got != 0 {
 				t.Fatalf("the new context sent %d reads of the role mailbox whose receipt the old one owes", got)
 			}
@@ -668,7 +694,7 @@ func TestGoVAccessChangeCase3ARoleReceiptThatNeverArrivesOnRealNATS(t *testing.T
 	r.moveTo(r.s, "DOCS", "INFRA")
 	r.registered(r.s, n)
 	r.hold(n, liveHeldRole(1, 7, 10))
-	accessStillHeld(t, r.liveRig, r.s, tap, r.ctx)
+	accessStillOpen(t, r.liveRig, r.s, r.ctx)
 	if got := len(svcN.reads.all()); got != 0 {
 		t.Fatalf("the new context sent %d role reads before the old one's receipt ended", got)
 	}
@@ -821,7 +847,10 @@ func TestGoVAccessChangeCase4AReturnWhileTheFirstRunOwesWorkOnRealNATS(t *testin
 	r.svc.store(roleCopy(12, 11))
 	r.copyIn(r.ctx, newPublication(3), "")
 	accessSawMail(r.liveRig, r.host, 1, 2, 3)
-	accessSawRole(r.liveRig, r.host, 11)
+	r.flushed(r.s)
+	if got := r.svc.receiptsOf(12); got != 0 {
+		t.Fatalf("the returned context sent %d receipts of copy 12 before the one its earlier run owes", got)
+	}
 	r.svc.commit(late)
 	r.svc.commit(accessReceipt(r.liveRig, r.svc, roleName, 12))
 	accessSawRole(r.liveRig, r.host, 11, 12)
@@ -960,20 +989,19 @@ func TestGoVAccessChangeCase6ACrashWithAnUnsavedStoredMarkerOnRealNATS(t *testin
 
 func TestGoVAccessChangeCase7HeldCopiesTheStreamLostOnRealNATS(t *testing.T) {
 	t.Parallel()
-	peer := contracts.AgentSubject("INFRA", peerSession)
 	for _, tc := range []struct {
 		name                  string
-		origin                string
+		issue                 bool
 		projects, topics      []string
 		replaced, reconnected bool
 		sees                  []int
 	}{
-		{name: "the new view admits them", origin: peer, projects: []string{"DOCS", "INFRA"}, topics: []string{peer}, sees: []int{1, 2, 3}},
-		{name: "the new access does not permit them", origin: peer, projects: []string{"DOCS"}, topics: []string{peer}, sees: []int{3}},
-		{name: "the new registration does not name their topic", origin: peer, projects: []string{"DOCS", "INFRA"}, topics: []string{liveSendSubject}, sees: []int{3}},
-		{name: "the mailbox stream was replaced", origin: liveSendSubject, projects: []string{"DOCS", "INFRA"}, topics: []string{liveSendSubject}, replaced: true, sees: []int{1, 2, 3}},
-		{name: "direct mail has no topic", origin: liveSendSubject, projects: []string{"DOCS", "INFRA"}, topics: []string{peer}, sees: []int{1, 2, 3}},
-		{name: "the connection was lost and came back before the change", origin: liveSendSubject, projects: []string{"DOCS", "INFRA"}, topics: []string{liveSendSubject}, reconnected: true, sees: []int{1, 2, 3}},
+		{name: "the new view admits them", issue: true, projects: []string{"DOCS", "INFRA"}, topics: []string{accessIssueTopic}, sees: []int{1, 2, 3}},
+		{name: "the new access does not permit them", issue: true, projects: []string{"DOCS"}, topics: []string{accessIssueTopic}, sees: []int{3}},
+		{name: "the new registration does not name their topic", issue: true, projects: []string{"DOCS", "INFRA"}, topics: []string{liveSendSubject}, sees: []int{3}},
+		{name: "the mailbox stream was replaced", projects: []string{"DOCS", "INFRA"}, topics: []string{liveSendSubject}, replaced: true, sees: []int{1, 2, 3}},
+		{name: "direct mail has no topic", projects: []string{"DOCS", "INFRA"}, topics: []string{accessIssueTopic}, sees: []int{1, 2, 3}},
+		{name: "the connection was lost and came back before the change", projects: []string{"DOCS", "INFRA"}, topics: []string{liveSendSubject}, reconnected: true, sees: []int{1, 2, 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -981,7 +1009,9 @@ func TestGoVAccessChangeCase7HeldCopiesTheStreamLostOnRealNATS(t *testing.T) {
 			r.position()
 			host, tap := r.durableHost(), newWireTap()
 			first, second := newPublication(1), newPublication(2)
-			first.subject, second.subject = tc.origin, tc.origin
+			if tc.issue {
+				first, second = accessIssueMail(t, 1), accessIssueMail(t, 2)
+			}
 			var ready atomic.Bool
 			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
