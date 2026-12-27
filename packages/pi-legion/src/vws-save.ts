@@ -398,7 +398,7 @@ function exchange(socket: string, request: Uint8Array, deadlineMs: number): Prom
     resolve(Buffer.concat(chunks, received));
     conn.destroy();
   });
-  conn.once("error", (error) => fail(`vwsd: ${error.message}`));
+  conn.on("error", (error) => fail(`vwsd: ${error.message}`));
   conn.once("close", () => fail("vwsd closed the socket before it answered"));
   return promise;
 }
