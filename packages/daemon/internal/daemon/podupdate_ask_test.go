@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"testing"
 	"time"
 
@@ -143,13 +142,13 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	row := askRow(t, runner, claim.RoleImplementer)
 	for _, cause := range []error{
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
-		notify.ErrPublishRefused{Status: http.StatusServiceUnavailable},
-		notify.ErrPublishRefused{Status: http.StatusRequestTimeout},
-		notify.ErrPublishRefused{Status: http.StatusTooManyRequests, Code: notify.ReasonSenderRateLimited},
+		notify.ErrRefusedByHolder{Holder: "ses_i"},
+		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
+		notify.ErrSenderRateLimited,
 	} {
 		publisher.err = fmt.Errorf("publish to the implementer's topic: %w", cause)
 		err := runner.execute(context.Background(), row)
-		if err == nil || !errors.Is(err, cause) {
+		if err == nil || !errors.Is(err, cause) || permanentRefusal(row, err) {
 			t.Fatalf("the ask answered %v = %v, want the answer as a failure, retried", cause, err)
 		}
 		t.Logf("%T: %v", cause, err)

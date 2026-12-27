@@ -143,14 +143,6 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		got := fault.EnvoyPublishFailure(op, http.StatusTooManyRequests, []byte(`{"reason":"sender_rate_limited"}`), limited)
 		checkFault(t, &got.Error, fault.EnvoyBoundary, op, fault.Transient, "429", limited)
 	}
-	for status, final := range map[int]bool{
-		200: false, 202: false, 307: false, 400: true, 401: true, 403: true, 404: true, 408: false,
-		409: true, 413: true, 429: false, 500: false, 503: false, 504: false,
-	} {
-		if got := fault.EnvoyPublishFinal(status); got != final {
-			t.Errorf("EnvoyPublishFinal(%d) = %v, want %v", status, got, final)
-		}
-	}
 	if got, want := fault.EnvoyStatePublishFailure(nil), (fault.Error{Boundary: fault.EnvoyBoundary, Op: fault.EnvoyStatePublish}); got != want {
 		t.Errorf("nil state publish error = %+v, want %+v", got, want)
 	}

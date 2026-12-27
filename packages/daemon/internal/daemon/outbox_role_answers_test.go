@@ -33,36 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every outbox kind that publishes a role message on the daemon's own behalf meets each answer the
-// listener's publish route gives: a 200 that stored the message and a 202 that kept it end the row
-// delivered; a 5xx, a 504 delivery_failed, a transport error, a 408, any 429 (no earlier than its
-// Retry-After floor) and a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation the
-// broker token transport invalidated send the row again under its own key
-// (record.OutboxPublishKey, and for an update ask the claim's and row's record.UpdateAskKey); a 404
-// that says no live session holds the role and nothing was kept keeps the kind's own answer and
-// ends no row with an ERROR; and a 409 stream_refused, like every other 4xx (including a
-// fixed-bearer or absent-credential coded 401), is final and ends the row with exactly one ERROR
-// line (and, for hook_prompt, also queues its undelivered issue message, but for a message the
-// listener refuses for itself, a 400 or a 413 with its own error, notify.ErrMessageRefused, which
-// ends with that one line and no follow-up of any kind).
-//
-// Each row is a row of the real store, run by the outbox's own drain (RunOnce) through the daemon's
-// own publisher (notify.HTTPPublisher) against a listener that answers as the real one writes each
-// answer, so a row turns on how the daemon reads the answer's status and body. The 409
-// stream_refused body uses listenerwire.CodeStreamRefused; only a listener that tells the stream's
-// refusal apart gives that answer.
-//
-// A final answer's ERROR line is logged by the finish that ends the row under its lease, once that
-// finish commits, never by a run whose finish did not land (terminal_refusal_commits_once).
-//
-// The test first walks every kind of every lane (record.OutboxLanes, record.LaneKinds), as
-// TestEveryOutboxKindIsInExactlyOneLane does, and fails a kind its tables name neither as a role
-// publisher nor as not one with the reason: a kind added later fails here until someone decides
-// which it is.
-//
-// Each flow's answers run in a top-level test of their own, named in flowTests, so that
-// daemon_test's shards share them out: together they take longer than one shard's deadline. This
-// test fails a flow of roleFlows that flowTests does not name.
 func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testing.T) {
 	t.Parallel()
 	flows := roleFlows()
@@ -271,7 +241,7 @@ const (
 	sentAgain
 	waitsForAHolder
 	endsUndelivered
-	endsWithOneError
+	endsWithTerminalLine
 )
 
 func (e answerEnd) String() string {
@@ -284,8 +254,8 @@ func (e answerEnd) String() string {
 		return "waits for the role's next holder, sent again under its own key with no ERROR"
 	case endsUndelivered:
 		return "ends undelivered at Info with no ERROR"
-	case endsWithOneError:
-		return "ends with exactly one ERROR line"
+	case endsWithTerminalLine:
+		return "ends with exactly one terminal line"
 	}
 	return fmt.Sprintf("answerEnd(%d)", int(e))
 }
@@ -365,31 +335,39 @@ var roleAnswers = []roleAnswer{
 			return noHolderBody(keep, role, noHolderLapsed, notify.StateUnresponsive)
 		}},
 
-	{name: "409_stream_refused", status: http.StatusConflict, end: endsWithOneError, namesStatus: true, names: []string{listenerwire.CodeStreamRefused}, body: jsonBody(streamRefusedBody)},
+	{name: "409_stream_refused", status: http.StatusConflict, end: endsWithTerminalLine, namesStatus: true, names: []string{listenerwire.CodeStreamRefused}, body: jsonBody(streamRefusedBody)},
 
-	{name: "400", status: http.StatusBadRequest, end: endsWithOneError, namesStatus: true, messageRefused: true,
+	{name: "400", status: http.StatusBadRequest, end: endsWithTerminalLine, namesStatus: true, messageRefused: true,
 		body: jsonBody(`{"error":"message is required","expected":["message"]}`)},
-	{name: "401_broker_token_not_active", status: http.StatusUnauthorized, end: endsWithOneError, namesStatus: true, names: []string{"BROKER_TOKEN_NOT_ACTIVE"},
+	{name: "401_broker_token_not_active", status: http.StatusUnauthorized, end: sentAgain,
 		body: jsonBody(`{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`)},
-	{name: "403_capability", status: http.StatusForbidden, end: endsWithOneError, namesStatus: true, names: []string{"capability"},
+	{name: "401_plain", status: http.StatusUnauthorized, end: sentAgain,
+		body: jsonBody(`{"error":"unauthorized"}`)},
+	{name: "403_reserved_key", status: http.StatusForbidden, end: sentAgain,
+		body: jsonBody(`{"error":"only the Legion daemon's own broker token may publish under this key","expected":["dedupe_key"]}`)},
+	{name: "400_proxy", status: http.StatusBadRequest, end: sentAgain, contentType: "text/html",
+		body: jsonBody("<html>400 Bad Request</html>")},
+	{name: "413_proxy", status: http.StatusRequestEntityTooLarge, end: sentAgain, contentType: "text/html",
+		body: jsonBody("<html>413 Request Entity Too Large</html>")},
+	{name: "403_capability", status: http.StatusForbidden, end: sentAgain, namesStatus: true, names: []string{"capability"},
 		body: jsonBody(`{"error":"the role's holder does not advertise the delivery mode","reason":"capability","holder":"ses-holder"}`)},
-	{name: "403_publish_denied", status: http.StatusForbidden, end: endsWithOneError, namesStatus: true,
+	{name: "403_publish_denied", status: http.StatusForbidden, end: sentAgain, namesStatus: true,
 		body: jsonBody(`{"error":"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses-holder\""}`)},
-	{name: "404_no_holder_reason", status: http.StatusNotFound, end: endsWithOneError, namesStatus: true, names: []string{"no_holder"},
+	{name: "404_no_holder_reason", status: http.StatusNotFound, end: sentAgain,
 		body: jsonBody(`{"error":"no holder","reason":"no_holder"}`)},
-	{name: "409_key_conflict", status: http.StatusConflict, end: endsWithOneError, namesStatus: true,
+	{name: "409_key_conflict", status: http.StatusConflict, end: sentAgain,
 		body: jsonBody(`{"error":"the key names another role's withdrawn forward; use a new key for a different message"}`)},
-	{name: "409_maybe_stored", status: http.StatusConflict, end: endsWithOneError, namesStatus: true, names: []string{"maybe_stored"},
+	{name: "409_maybe_stored", status: http.StatusConflict, end: sentAgain,
 		body: jsonBody(`{"code":"maybe_stored","error":"envoy: a conflict that is not the stream's refusal"}`)},
-	{name: "413", status: http.StatusRequestEntityTooLarge, end: endsWithOneError, namesStatus: true, messageRefused: true,
+	{name: "413", status: http.StatusRequestEntityTooLarge, end: endsWithTerminalLine, namesStatus: true, messageRefused: true,
 		body: jsonBody(`{"error":"bus: the message is larger than the message bus takes"}`)},
-	{name: "421", status: http.StatusMisdirectedRequest, end: endsWithOneError, namesStatus: true,
+	{name: "421", status: http.StatusMisdirectedRequest, end: sentAgain,
 		body: jsonBody(`{"error":"request Host \"listener.internal.example\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS"}`)},
-	{name: "422", status: http.StatusUnprocessableEntity, end: endsWithOneError, namesStatus: true,
+	{name: "422", status: http.StatusUnprocessableEntity, end: sentAgain,
 		body: jsonBody(`{"error":"unprocessable entity"}`)},
 	{name: "429_token_check", status: http.StatusTooManyRequests, end: sentAgain, header: map[string]string{"Retry-After": "60"},
 		body: jsonBody(`{"error":"too many access tokens checked from this address"}`)},
-	{name: "403_not_json", status: http.StatusForbidden, end: endsWithOneError, namesStatus: true, contentType: "text/html",
+	{name: "403_not_json", status: http.StatusForbidden, end: sentAgain, contentType: "text/html",
 		body: jsonBody("<html><head><title>403 Forbidden</title></head><body>403 Forbidden</body></html>")},
 }
 
@@ -417,6 +395,21 @@ type roleFlow struct {
 	keeps    bool
 	noHolder map[string]answerEnd
 	rig      func(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload)
+}
+
+func (flow roleFlow) answerEnd(answer roleAnswer) (answerEnd, slog.Level) {
+	if answer.status == http.StatusForbidden && (answer.name == "403_capability" || answer.name == "403_publish_denied") {
+		switch flow.name {
+		case "notice":
+			return endsWithTerminalLine, slog.LevelWarn
+		case "role_message":
+			if answer.name == "403_capability" {
+				return endsWithTerminalLine, slog.LevelInfo
+			}
+			return endsWithTerminalLine, slog.LevelError
+		}
+	}
+	return answer.end, slog.LevelError
 }
 
 var waitsOnEveryNoHolder = map[string]answerEnd{
@@ -668,7 +661,7 @@ func resetConnection(w http.ResponseWriter) {
 }
 
 func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
-	end := answer.end
+	end, level := flow.answerEnd(answer)
 	if answer.noHolder != "" {
 		var known bool
 		if end, known = flow.noHolder[answer.noHolder]; !known {
@@ -690,7 +683,7 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	first, _ := listener.answered()
 	queuedAfterFirst := outboxRowStands(t, rig.pool, id)
 	var hookMessages []string
-	if flow.kind == record.OutboxKindHookPrompt && end == endsWithOneError {
+	if flow.kind == record.OutboxKindHookPrompt && end == endsWithTerminalLine {
 		hookMessages = issueMessages(t, rig.pool)
 		if _, err := rig.pool.Exec(context.Background(), `delete from outbox where kind = $1`, string(record.OutboxKindNotice)); err != nil {
 			t.Fatalf("clear follow-up undelivered notice row: %v", err)
@@ -713,6 +706,16 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 		}
 	}
 	want := fmt.Sprintf("the answer %s %s", answer.name, end)
+	terminalLines := errorLines
+	if level != slog.LevelError {
+		terminalLines = loggedLines(t, logs.String(), `"level":"`+level.String()+`"`)
+		terminalLines = slices.DeleteFunc(terminalLines, func(line map[string]any) bool {
+			return line["row"] != float64(id) || !strings.Contains(fmt.Sprint(line["msg"]), "finished undelivered:")
+		})
+		if len(errorLines) != 0 {
+			t.Errorf("%s: ERROR lines %v, want none", want, errorLines)
+		}
+	}
 	switch end {
 	case endsDelivered, endsUndelivered:
 		if queuedAfterFirst {
@@ -740,23 +743,23 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 				t.Errorf("%s: ERROR line %v, want %s", want, line, allowed)
 			}
 		}
-	case endsWithOneError:
+	case endsWithTerminalLine:
 		if queuedAfterFirst {
 			t.Errorf("%s: the row is still queued after the answer (and queued after the next attempt: %t), want it ended: the answer is final", want, queuedAfterSecond)
 		}
 		if len(publishes) != 1 {
 			t.Errorf("%s: the row was published %d times, want once: the answer is final, and sending it again changes nothing", want, len(publishes))
 		}
-		if len(errorLines) != 1 {
-			t.Errorf("%s: ERROR lines %v, want exactly one", want, errorLines)
+		if len(terminalLines) != 1 {
+			t.Errorf("%s: %s lines %v, want exactly one", want, level, terminalLines)
 			return
 		}
-		if answer.namesStatus && !lineNames(errorLines[0], regexp.MustCompile(`\b`+strconv.Itoa(answer.status)+`\b`)) {
-			t.Errorf("%s: the ERROR line %v does not name the status %d", want, errorLines[0], answer.status)
+		if answer.namesStatus && !lineNames(terminalLines[0], regexp.MustCompile(`\b`+strconv.Itoa(answer.status)+`\b`)) {
+			t.Errorf("%s: the %s line %v does not name the status %d", want, level, terminalLines[0], answer.status)
 		}
 		for _, name := range answer.names {
-			if !lineNames(errorLines[0], regexp.MustCompile(regexp.QuoteMeta(name))) {
-				t.Errorf("%s: the ERROR line %v does not name the code %q", want, errorLines[0], name)
+			if !lineNames(terminalLines[0], regexp.MustCompile(regexp.QuoteMeta(name))) {
+				t.Errorf("%s: the %s line %v does not name the code %q", want, level, terminalLines[0], name)
 			}
 		}
 		if flow.kind == record.OutboxKindHookPrompt && answer.messageRefused {
@@ -895,6 +898,7 @@ type terminalCase struct {
 	id        int64
 	key       string
 	answer    roleAnswer
+	level     slog.Level
 	logs      *syncBuffer
 	sent      func() []string
 	committed func(t *testing.T)
@@ -902,15 +906,17 @@ type terminalCase struct {
 
 func (c *terminalCase) lines(t *testing.T) (terminal, recording, other []map[string]any) {
 	t.Helper()
-	for _, line := range loggedLines(t, c.logs.String(), `"level":"ERROR"`) {
+	for _, line := range loggedLines(t, c.logs.String(), `"level":`) {
 		failed := fmt.Sprint(line["error"])
+		message := fmt.Sprint(line["msg"])
 		switch {
-		case strings.Contains(failed, injectedFinishFailure), strings.Contains(failed, injectedDeleteRefusal),
-			strings.Contains(failed, record.ErrOutboxLeaseLost.Error()):
+		case line["level"] == "ERROR" && (strings.Contains(failed, injectedFinishFailure) ||
+			strings.Contains(failed, injectedDeleteRefusal) || strings.Contains(failed, record.ErrOutboxLeaseLost.Error())):
 			recording = append(recording, line)
-		case line["row"] == float64(c.id):
+		case line["row"] == float64(c.id) && strings.Contains(message, "finished undelivered:") &&
+			(c.answer.status == http.StatusForbidden || line["level"] == "ERROR"):
 			terminal = append(terminal, line)
-		default:
+		case line["level"] == "ERROR":
 			other = append(other, line)
 		}
 	}
@@ -942,6 +948,9 @@ func (c *terminalCase) endedOnce(t *testing.T, recorded int) {
 	terminal, recording, other := c.lines(t)
 	if len(terminal) != 1 {
 		t.Fatalf("row %d logged the terminal refusal lines %v, want exactly one, from the finish that committed", c.id, terminal)
+	}
+	if terminal[0]["level"] != c.level.String() {
+		t.Fatalf("row %d logged its terminal refusal at %v, want %s", c.id, terminal[0]["level"], c.level)
 	}
 	if c.answer.namesStatus && !lineNames(terminal[0], regexp.MustCompile(`\b`+strconv.Itoa(c.answer.status)+`\b`)) {
 		t.Fatalf("the terminal refusal line %v does not name the status %d", terminal[0], c.answer.status)
@@ -1124,7 +1133,8 @@ func flowCase(t *testing.T, flow roleFlow, answer roleAnswer) *terminalCase {
 	clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
 	rig.runner.now = clock.Now
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, clock.Now().Add(-time.Minute))
-	c := &terminalCase{runner: rig.runner, pool: rig.pool, clock: clock, id: id, key: rig.keyOf(t, id), answer: answer, logs: logs,
+	_, level := flow.answerEnd(answer)
+	c := &terminalCase{runner: rig.runner, pool: rig.pool, clock: clock, id: id, key: rig.keyOf(t, id), answer: answer, level: level, logs: logs,
 		sent: func() []string {
 			published, _ := listener.answered()
 			keys := make([]string, 0, len(published))
@@ -1210,7 +1220,7 @@ func standInCase(t *testing.T, listener *listenerStandIn, runner *outbox, id int
 	logs := &syncBuffer{}
 	runner.log, runner.now = jsonLogger(logs), clock.Now
 	return &terminalCase{runner: runner, pool: runner.pool, clock: clock, id: id, key: publishKey(t, runner.pool, id),
-		answer: roleAnswerNamed(t, "409_stream_refused"), logs: logs,
+		answer: roleAnswerNamed(t, "409_stream_refused"), level: slog.LevelError, logs: logs,
 		sent: func() []string {
 			var keys []string
 			for _, published := range listener.publishes() {
@@ -1472,19 +1482,27 @@ func runFixedBearerInactiveTokenRow(t *testing.T) {
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
 
 	drainAt(t, rig.runner, 0, "first fixed-bearer 401 attempt")
-	if outboxRowStands(t, rig.pool, id) {
-		t.Fatalf("fixed-bearer coded 401 left the row queued; want final refusal")
+	if !outboxRowStands(t, rig.pool, id) {
+		t.Fatal("fixed-bearer coded 401 ended the stored row, want it queued for retry")
 	}
-	drainAt(t, rig.runner, 2*time.Minute, "second drain after fixed-bearer final refusal")
+	drainAt(t, rig.runner, 2*time.Minute, "second fixed-bearer attempt after backoff")
+	if !outboxRowStands(t, rig.pool, id) {
+		t.Fatal("a second fixed-bearer coded 401 ended the stored row")
+	}
 	mu.Lock()
 	got := publishes
 	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("fixed-bearer publishes = %d, want 1", got)
+	if got != 2 {
+		t.Fatalf("fixed-bearer publishes = %d, want 2", got)
 	}
 	errorLines := loggedLines(t, logs.String(), `"level":"ERROR"`)
-	if len(errorLines) != 1 || !lineNames(errorLines[0], regexp.MustCompile(`\b401\b`)) || !lineNames(errorLines[0], regexp.MustCompile(`BROKER_TOKEN_NOT_ACTIVE`)) {
-		t.Fatalf("fixed-bearer ERROR lines = %v, want exactly 1 naming 401 and BROKER_TOKEN_NOT_ACTIVE", errorLines)
+	if len(errorLines) != 2 {
+		t.Fatalf("fixed-bearer ERROR lines = %v, want the two failed attempts", errorLines)
+	}
+	for _, line := range errorLines {
+		if line["msg"] != "outbox row failed" {
+			t.Fatalf("fixed-bearer terminal ERROR = %v, want only failed-attempt logs", line)
+		}
 	}
 }
 

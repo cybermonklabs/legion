@@ -431,6 +431,7 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 		t.Fatalf("the daemon's boot traded no token for %s", session)
 	}
 	readsFirst := flow.name == "controller_notice" && scenario.ExpectedStatus == http.StatusUnauthorized
+	final, level := rpDaemonEnd(flow, scenario)
 	clock := &rpResponseClock{}
 	rig, id, started := rpStartDaemonCase(t, control, flow, scenario, rpClockPublisher{outboxNotices: publisher, clock: clock}, logs)
 	key := rig.keyOf(t, id)
@@ -473,7 +474,10 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 			t.Fatalf("listener answered %d %q, want %d %q: %+v", got.Status, got.Code, scenario.ExpectedStatus, scenario.ExpectedCode, first)
 		}
 	}
-	followUp, followUpKey := rpHookFollowUp(t, rig, flow, !broker && !readsFirst)
+	followUp, followUpKey := rpHookFollowUp(t, rig, flow, final)
+	if !final {
+		rpNoHookFollowUp(t, rig, flow)
+	}
 	retriedAtFloor := false
 	retryAfter := 0
 	switch {
@@ -507,7 +511,7 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 			t.Fatal(err)
 		}
 		retriedAtFloor = true
-	case broker || readsFirst:
+	case !final:
 		if !standing {
 			t.Fatalf("the row the listener refused is finished, want it queued for its next permitted attempt; logs %s", logs.String())
 		}
@@ -571,11 +575,33 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 			t.Errorf("refused notice has copies: %+v", observed)
 		}
 	default:
+		if !final {
+			if !outboxRowStands(t, rig.pool, id) || len(observed.Sends) != 2 {
+				t.Fatalf("retryable refusal = %+v, want two sends and a queued row", observed)
+			}
+			for _, send := range observed.Sends {
+				if send.Status != scenario.ExpectedStatus || send.Code != scenario.ExpectedCode {
+					t.Errorf("retried answer = %+v, want %d/%s", send, scenario.ExpectedStatus, scenario.ExpectedCode)
+				}
+			}
+			if len(errorsLogged) != 2 {
+				t.Errorf("retry ERROR lines = %v, want the two failed attempts", errorsLogged)
+			}
+			for _, line := range errorsLogged {
+				if line["msg"] != "outbox row failed" {
+					t.Errorf("retry ERROR line = %v, want only a failed-attempt line", line)
+				}
+			}
+			if len(observed.Stored)+len(observed.Kept)+len(observed.Delivered) != 0 {
+				t.Errorf("refused notice has copies: %+v", observed)
+			}
+			break
+		}
 		if len(observed.Sends) != 1 || outboxRowStands(t, rig.pool, id) {
 			t.Errorf("final refusal = %+v, want one send and a finished row", observed)
 		}
-		if len(errorsLogged) != 1 {
-			t.Fatalf("final refusal ERROR lines = %v, want one", errorsLogged)
+		if len(errorsLogged) != 1 || errorsLogged[0]["level"] != level.String() {
+			t.Fatalf("final refusal lines = %v, want one at %s", errorsLogged, level)
 		}
 		if !lineNames(errorsLogged[0], regexp.MustCompile(`\b`+strconv.Itoa(scenario.ExpectedStatus)+`\b`)) {
 			t.Errorf("ERROR %v names no status %d", errorsLogged[0], scenario.ExpectedStatus)

@@ -320,6 +320,7 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 }
 
 func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
+	t.Parallel()
 	const sealed = `envoy: the message bus stream refused the message, and refuses it however often it is sent: bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream`
 	streamRefusedBody := `{"code":"` + listenerwire.CodeStreamRefused + `","error":"` + sealed + `"}`
 	for _, tc := range []struct {
@@ -330,8 +331,6 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 		refused       *ErrRefusedByHolder
 		denied        *ErrPublishDenied
 		streamRefused *ErrStreamRefused
-		final         bool
-		code          string
 	}{
 		{name: "the holder sent no receipt", status: http.StatusGatewayTimeout,
 			body:         `{"error":"role legion-demo-architect: event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:9","holder":"ses_a","attempts":2}`,
@@ -341,36 +340,39 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			notDelivered: &ErrNotDelivered{Reason: ReasonDeliveryFailed, EventID: "evt-2"}},
 		{name: "the holder does not advertise the delivery mode", status: http.StatusForbidden,
 			body:    `{"error":"session ses_a (architect) does not advertise prompt","reason":"capability","holder":"ses_a"}`,
-			refused: &ErrRefusedByHolder{Holder: "ses_a"}, final: true, code: "capability"},
+			refused: &ErrRefusedByHolder{Holder: "ses_a"}},
 		{name: "the listener's own grant denied the forward", status: http.StatusForbidden,
 			body:   `{"error":"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses_a\": nats: permissions violation: Permissions Violation for Publish to \"notifications.agent.ses_a\""}`,
-			denied: &ErrPublishDenied{Message: `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_a": nats: permissions violation: Permissions Violation for Publish to "notifications.agent.ses_a"`},
-			final:  true},
+			denied: &ErrPublishDenied{Message: `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_a": nats: permissions violation: Permissions Violation for Publish to "notifications.agent.ses_a"`}},
 		{name: "the stream refused the message", status: http.StatusConflict, body: streamRefusedBody,
-			streamRefused: &ErrStreamRefused{Message: sealed}, final: true, code: listenerwire.CodeStreamRefused},
+			streamRefused: &ErrStreamRefused{Message: sealed}},
 		{name: "a conflict with another error", status: http.StatusConflict,
-			body: `{"error":"role legion-demo-architect is held by another process","holder":"ses_a"}`, final: true},
-		{name: "a conflict that is not JSON", status: http.StatusConflict, body: sealed, final: true},
-		{name: "the stream's refusal words with no code", status: http.StatusConflict, body: `{"error":"` + sealed + `"}`, final: true},
+			body: `{"error":"role legion-demo-architect is held by another process","holder":"ses_a"}`},
+		{name: "a conflict that is not JSON", status: http.StatusConflict, body: sealed},
+		{name: "the stream's refusal words with no code", status: http.StatusConflict, body: `{"error":"` + sealed + `"}`},
 		{name: "the stream's refusal under another status", status: http.StatusServiceUnavailable, body: streamRefusedBody},
 		{name: "a gateway timeout that is not JSON", status: http.StatusGatewayTimeout, body: `upstream request timeout`},
 		{name: "a gateway timeout with no reason", status: http.StatusGatewayTimeout, body: `{"error":"gateway timeout"}`},
 		{name: "a gateway timeout with another reason", status: http.StatusGatewayTimeout, body: `{"error":"not confirmed","reason":"not_confirmed"}`},
-		{name: "a forbidden answer the listener does not write", status: http.StatusForbidden, body: `{"error":"forbidden"}`, final: true},
-		{name: "a forbidden answer that is not JSON", status: http.StatusForbidden, body: `forbidden`, final: true},
+		{name: "a forbidden answer the listener does not write", status: http.StatusForbidden, body: `{"error":"forbidden"}`},
+		{name: "a forbidden answer that is not JSON", status: http.StatusForbidden, body: `forbidden`},
 		{name: "a broker token the listener does not take", status: http.StatusUnauthorized,
-			body: `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`, final: true, code: "BROKER_TOKEN_NOT_ACTIVE"},
+			body: `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`},
+		{name: "a plain unauthorized answer", status: http.StatusUnauthorized, body: `{"error":"unauthorized"}`},
+		{name: "a reserved daemon key", status: http.StatusForbidden,
+			body: `{"error":"only the Legion daemon's own broker token may publish under this key","expected":["dedupe_key"]}`},
 		{name: "a host the listener does not serve", status: http.StatusMisdirectedRequest,
-			body: `{"error":"request Host \"listener.internal.example\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS"}`, final: true},
-		{name: "an unprocessable request", status: http.StatusUnprocessableEntity, body: `{"error":"unprocessable entity"}`, final: true},
+			body: `{"error":"request Host \"listener.internal.example\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS"}`},
+		{name: "an unprocessable request", status: http.StatusUnprocessableEntity, body: `{"error":"unprocessable entity"}`},
 		{name: "a sender the listener rate limits", status: http.StatusTooManyRequests,
 			body: `{"error":"Your sending is rate limited. This message was not sent. This listener lets one session send 60 messages a minute and 20 at once. You can send it again after 2 seconds.","reason":"sender_rate_limited","retry_after_seconds":2,"messages_per_minute":60,"burst":20}`},
 		{name: "another too-many-requests answer", status: http.StatusTooManyRequests,
 			body: `{"error":"too many access tokens checked from this address"}`},
-		{name: "a not-found answer with no reason", status: http.StatusNotFound, body: `{"error":"no holder"}`, final: true},
+		{name: "a not-found answer with no reason", status: http.StatusNotFound, body: `{"error":"no holder"}`},
 		{name: "a not-found answer with a reason that names no missing holder", status: http.StatusNotFound,
-			body: `{"error":"no holder","reason":"no_holder"}`, final: true, code: "no_holder"},
-		{name: "a bad request whose body is not JSON", status: http.StatusBadRequest, body: `<html><body>400 Bad Request</body></html>`, final: true},
+			body: `{"error":"no holder","reason":"no_holder"}`},
+		{name: "a bad request whose body is not JSON", status: http.StatusBadRequest, body: `<html><body>400 Bad Request</body></html>`},
+		{name: "a proxy size limit", status: http.StatusRequestEntityTooLarge, body: `<html>413 Request Entity Too Large</html>`},
 		{name: "a request timeout", status: http.StatusRequestTimeout, body: `{"error":"request timeout"}`},
 		{name: "an error of the listener's own", status: http.StatusInternalServerError,
 			body: `{"error":"envoy: the claim record of role legion-demo-architect is unreadable: unexpected end of JSON input"}`},
@@ -406,12 +408,9 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			if errors.Is(err, ErrNoHolder) {
 				t.Fatalf("errors.Is(%v, ErrNoHolder) = true, want a holder that exists", err)
 			}
-			refusal, final := FinalRefusal(err)
-			if final != tc.final {
-				t.Fatalf("FinalRefusal(%v) = %t, want %t: an answer of status %d is final where it is a 4xx other than 408, 429, no-holder 404, or a broker-invalidated 401", err, final, tc.final, tc.status)
-			}
-			if want := (ErrPublishRefused{Status: tc.status, Code: tc.code}); final && refusal != want {
-				t.Fatalf("FinalRefusal(%v) names %+v, want %+v: the status of the answer and the code its body names", err, refusal, want)
+			var messageRefused ErrMessageRefused
+			if errors.As(err, &messageRefused) || errors.Is(err, ErrHolderUnresponsive) {
+				t.Fatalf("publish error = %v, want no message refusal or unresponsive holder", err)
 			}
 		})
 	}
@@ -425,14 +424,13 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			if err == nil || holder != "" {
 				t.Fatalf("captured %s answered holder %q, error %v, want no holder and the listener's refusal", id, holder, err)
 			}
-			refusal, final := FinalRefusal(err)
 			var streamRefused ErrStreamRefused
 			if id == "409-stream-refused" {
-				if !errors.As(err, &streamRefused) || !final || refusal.Status != 409 || refusal.Code != listenerwire.CodeStreamRefused {
-					t.Fatalf("captured %s: error %v, final %+v/%t, want ErrStreamRefused and final 409 stream_refused", id, err, refusal, final)
+				if !errors.As(err, &streamRefused) {
+					t.Fatalf("captured %s: error %v, want ErrStreamRefused", id, err)
 				}
-			} else if errors.As(err, &streamRefused) || final || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
-				t.Fatalf("captured %s: error %v, final %+v/%t, want a retryable keep failure, not a final refusal or a no-holder wait", id, err, refusal, final)
+			} else if errors.As(err, &streamRefused) || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
+				t.Fatalf("captured %s: error %v, want an ordinary keep failure", id, err)
 			}
 		})
 	}
@@ -482,27 +480,10 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 				if err == nil {
 					t.Fatal("429 publish succeeded, want error")
 				}
-				if _, final := FinalRefusal(err); final {
-					t.Fatalf("FinalRefusal(%v) = true, want false: every HTTP 429 is retryable", err)
-				}
 				if got := RetryAfter(err, now); got != tc.wantWait {
 					t.Fatalf("%s: RetryAfter(%v) = %s, want %s", t.Name(), err, got, tc.wantWait)
 				}
 			})
-		}
-	})
-	t.Run("arbitrary_transport_coded_401_stays_final", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`)
-		}))
-		defer server.Close()
-		_, err := NewWithTransport(server.URL, server.Client().Transport).Publish(
-			context.Background(), "notifications.role.legion-demo-architect", "held", map[string]string{"kind": "held"}, "legion-outbox:9")
-		refusal, final := FinalRefusal(err)
-		if !final || refusal.Status != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
-			t.Fatalf("FinalRefusal(%v) = (%+v, %t), want final 401 BROKER_TOKEN_NOT_ACTIVE for arbitrary NewWithTransport", err, refusal, final)
 		}
 	})
 }

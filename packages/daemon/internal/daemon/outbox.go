@@ -315,48 +315,24 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 }
 
 type roleRefusal struct {
-	status int
-	code   string
-	stream bool
 	detail string
 	cause  error
 }
 
 func classifyRoleRefusal(err error) *roleRefusal {
-	var refused notify.ErrMessageRefused
-	if err == nil || errors.As(err, &refused) {
-		return nil
-	}
 	var stream notify.ErrStreamRefused
-	refusal := roleRefusal{cause: err}
-	if errors.As(err, &stream) {
-		refusal.status, refusal.code = http.StatusConflict, listenerwire.CodeStreamRefused
-		refusal.stream, refusal.detail = true, stream.Message
-	} else if answer, final := notify.FinalRefusal(err); final {
-		refusal.status, refusal.code = answer.Status, answer.Code
-	} else {
+	if !errors.As(err, &stream) {
 		return nil
 	}
-	return &refusal
+	return &roleRefusal{detail: stream.Message, cause: err}
 }
 
 func (f *roleRefusal) noticeOutcome() string {
-	if f == nil {
-		return "not delivered: the listener refuses the notice however often it is sent"
-	}
-	if f.stream {
-		return fmt.Sprintf("not delivered: the message bus stream refused the notice (%s)", storetext.FarSideError(f.detail))
-	}
-	answer := notify.ErrPublishRefused{Status: f.status, Code: f.code}
-	return fmt.Sprintf("not delivered: the listener refused the notice (%s)", answer.Error())
+	return fmt.Sprintf("not delivered: the message bus stream refused the notice (%s)", storetext.FarSideError(f.detail))
 }
 
 func (f *roleRefusal) hookWhy() string {
-	why := fmt.Sprintf("the Envoy listener refused it with status %d", f.status)
-	if f.code != "" {
-		why += " and code " + f.code
-	}
-	return why
+	return "the Envoy listener refused it with status 409 and code " + listenerwire.CodeStreamRefused
 }
 
 type roleRefusalEnd struct {
@@ -374,15 +350,8 @@ func (e *roleRefusalEnd) Error() string { return e.cause.Error() }
 func (e *roleRefusalEnd) Unwrap() error { return e.cause }
 
 func (r *outbox) roleRefusalEndOf(refusal *roleRefusal, noun string, fields ...any) *roleRefusalEnd {
-	line := "outbox " + noun + " finished undelivered: "
-	fields = append(slices.Clip(fields), "status", refusal.status, "code", refusal.code)
-	if refusal.stream {
-		line += "the message bus stream refused the message"
-		fields = append(fields, "refusal", refusal.detail)
-	} else {
-		line += "the listener refuses it however often it is sent"
-		fields = append(fields, "error", refusal.cause)
-	}
+	line := "outbox " + noun + " finished undelivered: the message bus stream refused the message"
+	fields = append(slices.Clip(fields), "status", http.StatusConflict, "code", listenerwire.CodeStreamRefused, "refusal", refusal.detail)
 	return newRoleRefusalEnd(refusal.cause, refusal.noticeOutcome(), func() { r.log.Error(line, fields...) })
 }
 
@@ -944,8 +913,7 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 }
 
 func storedNothing(cause error) bool {
-	var refused notify.ErrPublishRefused
-	return errors.As(cause, &refused) && refused.Status == http.StatusTooManyRequests && refused.Code == notify.ReasonSenderRateLimited
+	return errors.Is(cause, notify.ErrSenderRateLimited)
 }
 
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, retry record.OutboxRetry, cause error) error {
@@ -2384,7 +2352,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return nil
 	case errors.As(err, &refused):
 		return newRoleRefusalEnd(err, "", func() {
-			r.log.Error("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
+			r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
 				"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder, "error", err)
 		})
 	case errors.As(err, &denied):

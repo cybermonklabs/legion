@@ -137,12 +137,12 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return nil
 	case errors.As(published, &refused):
 		return newRoleRefusalEnd(published, "not delivered: its architect's session does not take the notice's delivery mode", func() {
-			r.log.Error("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
+			r.log.Warn("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
 				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
 		})
 	case errors.As(published, &denied):
 		return newRoleRefusalEnd(published, "not delivered: the listener's NATS grant denied the forward to its architect", func() {
-			r.log.Error("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
+			r.log.Warn("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
 				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message, "error", published)
 		})
 	case refusal != nil:

@@ -96,13 +96,14 @@ const (
 	readNotDelivered
 	readMessageRefused
 	readStreamRefused
-	readFinal
 	readRetried
 )
 
 func typedRefusal(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied
+	var message ErrMessageRefused
+	var stream ErrStreamRefused
 	switch {
 	case errors.Is(err, ErrNoHolder):
 		return "ErrNoHolder"
@@ -112,9 +113,10 @@ func typedRefusal(err error) string {
 		return "ErrRefusedByHolder"
 	case errors.As(err, &denied):
 		return "ErrPublishDenied"
-	}
-	if _, final := FinalRefusal(err); final {
-		return "FinalRefusal"
+	case errors.As(err, &message):
+		return "ErrMessageRefused"
+	case errors.As(err, &stream):
+		return "ErrStreamRefused"
 	}
 	return ""
 }
@@ -179,24 +181,10 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				if !errors.As(err, &messageRefused) || messageRefused.Status != fixture.Response.Status {
 					t.Fatalf("Publish answered %v, want ErrMessageRefused of %d", err, fixture.Response.Status)
 				}
-				if refusal, final := FinalRefusal(err); !final || refusal.Status != fixture.Response.Status {
-					t.Fatalf("FinalRefusal(%v) = %+v, %t, want a final refusal of %d", err, refusal, final, fixture.Response.Status)
-				}
 				return
 			case readStreamRefused:
 				if !errors.As(err, &streamRefused) {
 					t.Fatalf("Publish answered %v, want ErrStreamRefused", err)
-				}
-				if refusal, final := FinalRefusal(err); !final || refusal.Status != 409 || refusal.Code != "stream_refused" {
-					t.Fatalf("FinalRefusal(%v) = %+v, %t, want 409 stream_refused", err, refusal, final)
-				}
-				return
-			case readFinal:
-				if errors.As(err, &notDelivered) || errors.As(err, &messageRefused) || errors.As(err, &streamRefused) {
-					t.Fatalf("Publish answered %v, want a plain refusal", err)
-				}
-				if refusal, final := FinalRefusal(err); !final || refusal.Status != fixture.Response.Status || typedRefusal(err) != "FinalRefusal" {
-					t.Fatalf("FinalRefusal(%v) = %+v, %t, want a final refusal of %d, which finishes the row", err, refusal, final, fixture.Response.Status)
 				}
 				return
 			case readRetried:
@@ -205,7 +193,7 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				}
 			}
 			if named := typedRefusal(err); named != "" {
-				t.Fatalf("Publish answered %v, read as %s; want none of ErrNoHolder, ErrHolderUnresponsive, ErrRefusedByHolder, ErrPublishDenied and a final refusal", err, named)
+				t.Fatalf("Publish answered %v, read as %s; want an unclassified refusal", err, named)
 			}
 		})
 	}

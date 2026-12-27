@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1082,6 +1083,26 @@ func rpCall(t *testing.T, control, method, path string, input, output any) {
 
 func rpTransport() *http.Transport { return &http.Transport{Proxy: nil} }
 
+func rpDaemonEnd(flow roleFlow, scenario rpCase) (bool, slog.Level) {
+	switch scenario.ExpectedStatus {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		return true, slog.LevelError
+	case http.StatusConflict:
+		return scenario.ExpectedCode == listenerwire.CodeStreamRefused, slog.LevelError
+	case http.StatusForbidden:
+		name := ""
+		switch {
+		case scenario.ExpectedCode == "capability":
+			name = "403_capability"
+		case scenario.Variant == "403-publish-denied":
+			name = "403_publish_denied"
+		}
+		end, level := flow.answerEnd(roleAnswer{name: name, status: scenario.ExpectedStatus, end: sentAgain})
+		return end == endsWithTerminalLine, level
+	}
+	return false, slog.LevelError
+}
+
 func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) {
 	logs := &syncBuffer{}
 	transport := rpTransport()
@@ -1113,9 +1134,10 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 		}
 		rpCall(t, control, http.MethodPost, "/release", map[string]string{"id": started.ID}, nil)
 	}
+	final, level := rpDaemonEnd(flow, scenario)
 	refusedForItself := status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
-	followUp, followUpKey := rpHookFollowUp(t, rig, flow, (scenario.Row == "b" || scenario.Row == "c") && !refusedForItself)
-	if refusedForItself {
+	followUp, followUpKey := rpHookFollowUp(t, rig, flow, final && !refusedForItself)
+	if !final || refusedForItself {
 		rpNoHookFollowUp(t, rig, flow)
 	}
 	drainAt(t, rig.runner, 2*time.Minute, "the live row after its backoff")
@@ -1132,11 +1154,33 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 		}
 		rpDeliveredOnce(t, control, started, rig.holder)
 	case "b", "c":
+		if !final {
+			if !standing || !outboxRowStands(t, rig.pool, id) || len(observed.Sends) != 2 {
+				t.Fatalf("retryable refusal = %+v, queued after first %t, want two sends and a queued row", observed, standing)
+			}
+			for _, send := range observed.Sends {
+				if send.Status != scenario.ExpectedStatus || send.Code != scenario.ExpectedCode {
+					t.Errorf("retried answer = %+v, want %d/%s", send, scenario.ExpectedStatus, scenario.ExpectedCode)
+				}
+			}
+			if len(errorsLogged) != 2 {
+				t.Errorf("retry ERROR lines = %v, want the two failed attempts", errorsLogged)
+			}
+			for _, line := range errorsLogged {
+				if line["msg"] != "outbox row failed" {
+					t.Errorf("retry ERROR line = %v, want only a failed-attempt line", line)
+				}
+			}
+			if len(observed.Stored)+len(observed.Kept)+len(observed.Delivered) != 0 {
+				t.Errorf("refused notice has copies: %+v", observed)
+			}
+			break
+		}
 		if len(observed.Sends) != 1 || standing || outboxRowStands(t, rig.pool, id) {
 			t.Errorf("final refusal = %+v, queued after first %t, want one send and a finished row", observed, standing)
 		}
-		if len(errorsLogged) != 1 {
-			t.Fatalf("final refusal ERROR lines = %v, want one", errorsLogged)
+		if len(errorsLogged) != 1 || errorsLogged[0]["level"] != level.String() {
+			t.Fatalf("final refusal lines = %v, want one at %s", errorsLogged, level)
 		}
 		if scenario.Row == "b" {
 			var refusal struct {
@@ -1275,7 +1319,11 @@ func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, key, f
 	}
 	var errorsLogged []map[string]any
 	followErrors := 0
-	for _, line := range loggedLines(t, logs.String(), `"level":"ERROR"`) {
+	for _, line := range loggedLines(t, logs.String(), `"level":`) {
+		if line["level"] != "ERROR" && !(scenario.ExpectedStatus == http.StatusForbidden && line["row"] == float64(id) &&
+			strings.Contains(fmt.Sprint(line["msg"]), "finished undelivered:")) {
+			continue
+		}
 		switch line["row"] {
 		case float64(id):
 			errorsLogged = append(errorsLogged, line)

@@ -1,50 +1,52 @@
 kind: Fixed
 body: |-
-    The daemon now stops sending a role message that the Envoy listener refuses however often it is
-    sent. That is the 409 `stream_refused`, which only a listener that tells the stream's refusal
-    apart answers, when the message bus stream refuses the message itself (a sealed stream, or a
-    message past the stream's size limits), and
-    every other 4xx but a 408, any 429, a recoverable 401 `BROKER_TOKEN_NOT_ACTIVE`, and the 404 that says no
-    live session holds the role. Every outbox row that publishes to a role (the architect notice,
-    the role message, the conflict notice, the phase-ended notice, the hook and cap prompts, the
-    update ask, the controller notice, and the merge-queue removal) ends
-    undelivered at such an answer, with one ERROR line that names the row, its issue, the topic or
-    role, and the answer's status and code, including 409 `stream_refused`, with the stream's reason
-    when the stream refused it. A 5xx, a 504, a 408, any 429, a broker-invalidated 401 and a failed
-    connection are still sent again under the row's own key on its backoff, a 429 no earlier than
-    the `Retry-After` of its answer, and the no-holder 404 keeps each row's own answer to it.
-    A recoverable 401 is one whose broker-token presentation was
-    invalidated or already superseded; the next request uses the current token and trades only when it must.
-    A hook prompt the listener refuses however often it is sent also posts its issue message, as
-    a hook prompt's other undelivered ends do. Before, the daemon sent
-    the stream's refusal, which an older listener answered 503 or 504, again without end, and every
-    one of these rows sent every other 4xx again on its backoff too; the architect notice and the
-    role message ended only a 403 capability or publish denial. The phase-ended notice and the hook
-    and cap prompts, the rows that ask the listener to keep their message for a role with no live
-    holder, are answered `503` by a listener that runs with `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`
-    when that keep failed on the bus, with the maybe-stored code when the keep's publish went
-    unanswered, where an older listener answered `404`; the row is sent again on its backoff either
-    way. Without that setting the listener answers them
-    its no-source-session `404` before it tries a keep, since the daemon names no source session,
-    and the row waits for the role's next holder as before.
+    Every daemon outbox flow that publishes to a role now ends undelivered on the listener's
+    409 `stream_refused`: the architect notice, ordinary role message, conflict notice,
+    phase-ended notice, hook and cap prompts, update ask, controller notice and merge-queue
+    removal. A listener gives that answer when the message bus stream refuses the message
+    itself, such as a sealed stream or a message past its size limit. Each row ends with one
+    ERROR line naming the row, issue, topic or role, status, code and stream's reason.
+    A hook prompt that meets this answer also posts its undelivered issue message and queues
+    its architect notice. A message the listener refuses for its own content or size
+    (`400` or `413` with a JSON error) still ends every flow without that hook follow-up.
 
-    The refusal ERROR text now comes from the existing flow name, without its leading `the `.
+    Architect notices and ordinary role messages also keep their existing two 403 endings:
+    a holder that does not advertise the delivery mode, and a listener whose NATS grant denies
+    the forward. Both architect-notice answers log WARN. The ordinary role message logs INFO
+    for the capability refusal and ERROR for the denied forward. The other seven flows retry
+    both 403 answers.
+
+    Every other failure retries under the row's own key and existing backoff. This includes
+    every 401, the reserved-key 403, other 409 answers, unsupported methods and hosts, proxy
+    400/413 answers, 408, 429, 5xx and failed connections. Every 429 keeps its `Retry-After`
+    floor. A complete `401 BROKER_TOKEN_NOT_ACTIVE` still drops the broker transport's exact
+    refused presentation; the next request uses the current token and trades only when needed.
+    Fixed or absent credentials retry too, without a broker trade.
+    The no-holder 404 keeps each flow's existing wait or local end.
+
+    The phase-ended notice and hook and cap prompts name no source session. With
+    `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, a failed keep on the bus returns 503
+    (with `maybe_stored` when its answer is unknown), and these rows retry. Without that
+    setting, the listener answers its no-source-session 404 before trying a keep, and the
+    row waits for the role's next holder as before.
+
+    The stream-refusal ERROR text comes from the existing flow name, without its leading `the `.
     Architect and controller notices, hook and cap prompts, and update asks use the common
-    stream-refusal suffix `the message bus stream refused the message`; the other final-refusal
-    suffix is `the listener refuses it however often it is sent`.
+    stream-refusal suffix `the message bus stream refused the message`.
     The cap prompt's prefix is now `outbox review round cap's prompt`.
     Merge-queue removal and conflict prefixes now include their existing flow's issue:
     `outbox merge-queue removal of <issue>` and `outbox conflict notice for <issue>`.
     Ordinary role-message and phase-ended prefixes and suffixes are unchanged.
-    Status and code fields, stream detail under `refusal`, other final errors under `error`,
-    and durable no-reader outcomes are unchanged.
+    Status and code fields, stream detail under `refusal`, and durable no-reader outcomes
+    remain part of stream-refusal settlement.
     A continuation that finishes after its logical notice already ended now logs INFO
     `outbox notice finished: its logical notice already ended` after its finish commits, with
     `row`, `kind` and `issue` fields.
-    Each final refusal's ERROR line, and its kind's follow-up, comes only once the row's
-    lease-fenced finish commits: a run whose finish fails, rolls back or loses its lease to another
-    run logs no final refusal, so the run that does end the row logs the one line. An update ask
-    that met a final refusal is no longer counted an undelivered ask; its row ends on the answer.
+    Each stream-refusal ERROR line and each retained 403 terminal line, at its existing
+    WARN, INFO or ERROR level, comes only after the row's lease-fenced finish commits.
+    A run whose finish fails, rolls back or loses its lease logs no terminal refusal.
+    The same transaction commits its kind's follow-up, logical notice end and no-reader end.
+    An update ask that met a stream refusal is no longer counted as an undelivered ask.
 
     A state event the stream refuses now ends its row with an ERROR line naming the dropped
     sequence, as a denied publish or a message the listener refuses already did. It no longer

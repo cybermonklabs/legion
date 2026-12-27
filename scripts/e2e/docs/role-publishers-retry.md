@@ -4,11 +4,17 @@
 
   Runs the daemon's nine role-message flows over eight outbox kinds, the stall teller and the phase reminder against this checkout's listener and a three-server JetStream cluster.
   The conflict notice is a separate `role_message` flow; `conflict_confirm` publishes no message.
-  Rows a to e cover a stalled NATS publish and recovery under one key, a sealed stream's `409 stream_refused`, reachable final 4xx answers, sender-rate refusals, and each no-live-holder state.
+  Rows a to e cover a stalled NATS publish and recovery under one key, a sealed stream's `409 stream_refused`, per-publisher 4xx endings and retries, sender-rate refusals, and each no-live-holder state.
   Row d requires five sender-rate refusals followed by one stored copy and one delivery, not a four-refusal stop.
   The former row-c token-check 429 is now row f's `broker-429-recovers`: every 429 is retryable, so it is no longer a final-refusal case.
   Row f runs before row b, whose first case seals the stream for good.
   Each row-b case claims a role its holder already holds since row e's `/release`.
+  In daemon row c, a listener JSON error at 400 or 413 ends every flow.
+  A capability 403 or denied-forward 403 ends only `notice` and ordinary `role_message`.
+  The other seven daemon flows retry those 403s, and all daemon flows retry the row's 401, 405, other 409, 415 and 421.
+  Every retry retains the stored row and key; bounded TypeScript publishers keep their final 4xx outcomes.
+  Notice capability and denied-forward endings log WARN; ordinary role-message capability logs INFO and denied-forward logs ERROR.
+  Each such terminal line follows the successful lease-fenced finish, as does every stream-refusal ERROR.
 
   Row f uses the production constructors and credentials:
   the daemon's `settleCredentials`, `listenerCredentialOf` and listener publisher;
@@ -33,10 +39,15 @@
     No other case can finish or begin while the clock hold is outstanding.
     A missing clock hook or failed hold or release is reported as a scenario setup failure, separately from the publisher's unchanged 429 assertions.
 
-  - `fixed-401-final` and `absent-401-final`: the listener's plain 401 ends a publish without a trade or resend.
-    A controller notice's refused preflight keeps its row pending and publishes nothing, as that flow already specifies.
+  - `fixed-401-final` and `absent-401-final` keep their shared scenario names.
+    The bounded TypeScript publishers end without a trade or resend.
+    Every daemon flow instead stays queued and retries under the same key, without a broker trade.
+    A controller notice's refused preflight keeps its row pending and publishes nothing.
 
-  - `broker-403-final`: a request for a delivery mode its holder does not advertise reaches the listener under a valid broker credential and is refused with 403, without a resend or another trade.
+  - `broker-403-final` uses a valid broker credential and a delivery mode its holder does not advertise.
+    The bounded TypeScript publishers end without a resend or another trade.
+    The daemon's `notice` ends at WARN and ordinary `role_message` ends at INFO.
+    Its other seven flows keep their rows and retry under the same key and token, without another trade.
 
   Request faults and NATS state changes make the real listener write the answers; the gateway forwards responses without replacing them.
   The daemon names no source session and is not sender-rate limited.

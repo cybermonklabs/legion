@@ -133,7 +133,7 @@ func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
 	}
 }
 
-func TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder(t *testing.T) {
+func TestAHookPromptRetriesAnUnconfirmedDeliveryAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -143,25 +143,16 @@ func TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHo
 	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
-		name  string
-		err   error
-		final bool
+		name string
+		err  error
 	}{
 		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", final: true,
-			err: fmt.Errorf("%w (%w)", notify.ErrRefusedByHolder{Holder: "ses_t"}, notify.ErrPublishRefused{Status: http.StatusForbidden, Code: "capability"})},
-		{name: "a forward the listener's grant denies", final: true,
-			err: fmt.Errorf("%w (%w)", notify.ErrPublishDenied{Message: denial}, notify.ErrPublishRefused{Status: http.StatusForbidden})},
+		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
+		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher.err = fmt.Errorf("publish to the implementer's topic: %w", tc.err)
 			err := runner.execute(ctx, row)
-			if tc.final {
-				if !permanentRefusal(row, err) {
-					t.Fatalf("the hook prompt answered %v = %v, want *keptRoleMessageUndelivered (permanentRefusal) so finishRefused posts the issue message", tc.err, err)
-				}
-				return
-			}
 			if err == nil || !errors.Is(err, tc.err) || errors.Is(err, wait.ErrWaiting) || permanentRefusal(row, err) {
 				t.Fatalf("the hook prompt answered %v = %v, want the answer as a failure, retried", tc.err, err)
 			}

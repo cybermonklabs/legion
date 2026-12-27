@@ -59,34 +59,44 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 }
 
-func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
+func TestTokenTransportDropsOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 	t.Parallel()
-	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
-		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
-	})
 	const notActive = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`
 	for _, tc := range []struct {
-		name       string
-		status     int
-		body       string
-		cutBody    bool
-		usePlain   bool
-		tokenFile  bool
-		wantMarked bool
+		name      string
+		status    int
+		body      string
+		cutBody   bool
+		usePlain  bool
+		tokenFile bool
+		wantDrop  bool
 	}{
-		{name: "broker coded 401", status: http.StatusUnauthorized, body: notActive, wantMarked: true},
-		{name: "broker plain 401", status: http.StatusUnauthorized, body: `{"error":"unauthorized"}`, wantMarked: false},
-		{name: "broker 403", status: http.StatusForbidden, body: `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"forbidden"}`, wantMarked: false},
-		{name: "broker 200", status: http.StatusOK, body: `{"ok":true}`, wantMarked: false},
-		{name: "broker truncated 401", status: http.StatusUnauthorized, body: notActive, cutBody: true, wantMarked: false},
-		{name: "oversized complete JSON prefix", status: http.StatusUnauthorized, body: notActive + strings.Repeat(" ", refusalReadLimit), wantMarked: false},
-		{name: "plain transport coded 401", status: http.StatusUnauthorized, body: notActive, usePlain: true, wantMarked: false},
-		{name: "token-file coded 401", status: http.StatusUnauthorized, body: notActive, tokenFile: true, wantMarked: false},
+		{name: "broker coded 401", status: http.StatusUnauthorized, body: notActive, wantDrop: true},
+		{name: "broker plain 401", status: http.StatusUnauthorized, body: `{"error":"unauthorized"}`},
+		{name: "broker 403", status: http.StatusForbidden, body: `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"forbidden"}`},
+		{name: "broker 200", status: http.StatusOK, body: `{"ok":true}`},
+		{name: "broker truncated 401", status: http.StatusUnauthorized, body: notActive, cutBody: true},
+		{name: "oversized complete JSON prefix", status: http.StatusUnauthorized, body: notActive + strings.Repeat(" ", refusalReadLimit)},
+		{name: "plain transport coded 401", status: http.StatusUnauthorized, body: notActive, usePlain: true},
+		{name: "token-file coded 401", status: http.StatusUnauthorized, body: notActive, tokenFile: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			server := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+				return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
+			})
+			var mu sync.Mutex
+			var presented []string
+			server := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				presented = append(presented, r.Header.Get("Authorization"))
+				first := len(presented) == 1
+				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
+				if !first {
+					_, _ = io.WriteString(w, `{"ok":true}`)
+					return
+				}
 				if tc.cutBody {
 					w.Header().Set("Content-Length", "200")
 					w.WriteHeader(tc.status)
@@ -117,18 +127,36 @@ func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 				}
 				rt = NewTokenTransport(client, ownTransport(t))
 			}
-			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server+"/v1/messages/publish", nil)
-			if err != nil {
-				t.Fatal(err)
+			caller := &http.Client{Transport: rt}
+			for range 2 {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server+"/v1/messages/publish", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := caller.Do(req)
+				if err != nil {
+					t.Fatalf("request failed: %v", err)
+				}
+				_, _ = io.ReadAll(resp.Body)
+				resp.Body.Close()
 			}
-			resp, err := (&http.Client{Transport: rt}).Do(req)
-			if err != nil {
-				t.Fatalf("request failed: %v", err)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(presented) != 2 {
+				t.Fatalf("server received %d requests, want two caller-owned attempts", len(presented))
 			}
-			defer resp.Body.Close()
-			_, _ = io.ReadAll(resp.Body)
-			if got := TokenInvalidated(resp); got != tc.wantMarked {
-				t.Fatalf("TokenInvalidated(resp) = %t, want %t", got, tc.wantMarked)
+			if changed := presented[0] != presented[1]; changed != tc.wantDrop {
+				t.Fatalf("token presentation changed = %t, want %t", changed, tc.wantDrop)
+			}
+			wantTrades := 1
+			if tc.wantDrop {
+				wantTrades = 2
+			}
+			if tc.usePlain || tc.tokenFile {
+				wantTrades = 0
+			}
+			if got := len(broker.Requests()); got != wantTrades {
+				t.Fatalf("broker trades = %d, want %d", got, wantTrades)
 			}
 		})
 	}

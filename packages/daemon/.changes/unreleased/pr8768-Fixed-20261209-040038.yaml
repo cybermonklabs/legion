@@ -28,8 +28,11 @@ body: |-
   If the run's row is gone or another run holds its lease after the publish, `settleTold` returns `ErrOutboxLeaseLost` without settling.
   The current leased run reads the telling marker and settles the decisions.
 
-  A 401 `BROKER_TOKEN_NOT_ACTIVE` retries only when the daemon's listener credential uses the broker token transport and the refused presentation was invalidated or already superseded; the next request uses the current token and trades only when it must.
-  A fixed bearer, an absent credential, a generic 401 and a 403 still end the row.
+  Every daemon role-publishing flow retries HTTP 401 under its stored key and existing backoff, including fixed or absent credentials.
+  A complete `401 BROKER_TOKEN_NOT_ACTIVE` still makes the broker transport drop that exact presentation; the next request uses the current token and trades only when needed.
+  The daemon keeps each flow's existing final answers and adds only `409 stream_refused`.
+  The two typed 403 refusals end only architect notices and ordinary role messages, with their existing WARN/WARN and INFO/ERROR levels after the lease-fenced finish commits.
+  The other seven flows retry those 403s; every flow retries a reserved-key or plain 403.
 
   The cipher client's Retry-After parser moved to `internal/httpwait`.
   The notify publisher shares it, with saturating body-only wait conversion.

@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -111,14 +110,6 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 		result.Message = input.apiError.Error
 	}
 	return result
-}
-
-// EnvoyPublishFinal reports whether a publish refused with status is refused again however often
-// it is sent: a 4xx that is no outage (httpoutage.Is names the 408 and the 429). It reads the
-// status alone, so the refusals whose body or transport says another send can succeed are the
-// caller's to except.
-func EnvoyPublishFinal(status int) bool {
-	return status >= http.StatusBadRequest && !httpoutage.Is(status)
 }
 
 type envoyPublishInput struct {
