@@ -91,7 +91,7 @@ Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the firs
 A later `Start` in the same binary, for example under `-test.count`, clears the store.
 The `clickhouse` service starts empty and each test applies its migrations.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
-Production migrations keep the syncs that make acknowledged rows survive a crash.
+Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
 A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
 A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
@@ -106,6 +106,7 @@ These outputs do not contain a server's data directory, stored password hashes o
 On restart, the launcher replaces the private configuration files rather than writing into the old copies, which can inherit read-only modes from the declared inputs.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
+The test servers and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: with its default of 5, each Keeper write waits for the next flush, and a restore makes several of them for each table and view.
 The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.
 Merges can compact physical rows without losing logical data.
 The restorer resumes merges before publishing readiness.
