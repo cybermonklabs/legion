@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -284,10 +285,34 @@ func (a judgeAccessToken) Read() (string, error) { return string(a), nil }
 
 func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 	t.Parallel()
-	err := checkJudgeAccessAccount(testwait.Context(t), "http://127.0.0.1:1", "EX-42", "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", judgeAccessToken("access-token"), nil)
-	if err == nil || !strings.Contains(err.Error(), "did not return 401") {
-		t.Fatalf("the access-account reads of a Dispatch that does not answer = %v, want the control's own error", err)
+	var mu sync.Mutex
+	asked := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer access-token" {
+			mu.Lock()
+			asked[r.URL.Path]++
+			mu.Unlock()
+		}
+		if strings.HasSuffix(r.URL.Path, "/membership") {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"code":"UNAUTHORIZED"}`)
+	}))
+	defer server.Close()
+	_ = checkJudgeAccessAccount(testwait.Context(t), server.URL, "EX-42", "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", judgeAccessToken("access-token"), nil)
+	want := map[string]int{
+		"/api/v1/issues/EX-42":                              1,
+		"/api/v1/issues/EX-42/artifacts/spec/text":          1,
+		"/api/v1/asks/0ca0c519-0940-43a0-8d2d-ea8e99a2a34a": 1,
+		"/api/v1/projects/EX/membership":                    1,
 	}
+	testwait.Until(t, "Dispatch to be asked once for each access-account read", func() (map[string]int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(asked), maps.Equal(asked, want)
+	})
 }
 
 func TestAccessBodyRemainsArmedUntilItIsReadAndClosed(t *testing.T) {
