@@ -152,7 +152,7 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 		),
 		resolved (id, doc) as (
 			select s.id, case
-			               when s.own_doc is not null then case when s.own_visible then s.own_doc end
+			               when s.own_doc is not null then case when coalesce(s.own_visible, true) then s.own_doc end
 			               when s.reply_to is null and s.spec_visible then s.spec_doc
 			             end
 			from scoped s

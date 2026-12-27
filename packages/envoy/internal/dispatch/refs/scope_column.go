@@ -104,13 +104,14 @@ func (scope loaderScopeAccess) messageReadable(alias string) string {
 }
 
 func (scope loaderScopeAccess) documentAvailable(alias string) string {
-	return alias + `.id is not null and ` + scope.visible("artifact", alias+`.ref_key`) + ` and ` +
-		scope.accessRule(func(viewer string) string { return access.DocumentClause(alias, viewer) })
+	return `(` + alias + `.id is null or ` + scope.visible("artifact", alias+`.ref_key`) + ` and ` +
+		scope.accessRule(func(viewer string) string { return access.DocumentClause(alias, viewer) }) + `)`
 }
 
 func (scope loaderScopeAccess) document(id string) string {
-	return `(select scope_document.id from artifacts scope_document
-		where scope_document.id = ` + id + ` and ` + scope.documentAvailable("scope_document") + `)`
+	return `(select scope_operand.id from (select ` + id + ` as id) scope_operand
+		left join artifacts scope_document on scope_document.id = scope_operand.id
+		where ` + scope.documentAvailable("scope_document") + `)`
 }
 
 func (scope loaderScopeAccess) accessTested(test string) string {
