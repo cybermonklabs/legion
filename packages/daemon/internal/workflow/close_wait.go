@@ -79,8 +79,15 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}
-			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() {
-				view.facts.Unmerged = answer.Unmerged
+			if view.facts.ReadCounts() {
+				if len(answer.Unmerged) > 0 {
+					view.facts.Unmerged = answer.Unmerged
+				}
+				// A head an open pull request of the issue still holds is pending, not absent: the
+				// read classified it as neither, so it holds the close until a read classifies it.
+				if len(answer.InFlight) > 0 {
+					view.facts.InFlight = answer.InFlight
+				}
 			}
 		}
 	}

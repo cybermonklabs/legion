@@ -36,6 +36,7 @@ type CloseFacts struct {
 	NextChangeFollowsRepo string
 	Told                  []string
 	Unmerged              []UnmergedHead
+	InFlight              []UnmergedHead
 }
 
 func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
@@ -109,6 +110,7 @@ type CloseWait struct {
 	OpenChange            bool
 	Tell, Told            []string
 	Unmerged              []UnmergedHead
+	InFlight              []UnmergedHead
 }
 
 type UnmergedHead struct {
@@ -164,6 +166,7 @@ type CheckReadAnswer struct {
 	Approval         *CheckApproval         `json:"approval,omitempty"`
 	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
 	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
+	InFlight         []UnmergedHead         `json:"in_flight,omitempty"`
 	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
 }
 
@@ -201,6 +204,9 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 	}
 	if len(f.Unmerged) > 0 {
 		wait.Unmerged = f.Unmerged
+	}
+	if len(f.InFlight) > 0 {
+		wait.InFlight = f.InFlight
 	}
 	answer, counts := f.freshAnswer()
 	for _, defect := range f.Defects {
@@ -241,7 +247,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 func (w CloseWait) Done() bool {
 	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && len(w.Unlisted) == 0 &&
 		!w.Unapproved && !w.Unread && w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange &&
-		len(w.Unmerged) == 0
+		len(w.Unmerged) == 0 && len(w.InFlight) == 0
 }
 
 func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {

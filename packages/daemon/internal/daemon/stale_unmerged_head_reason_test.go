@@ -167,6 +167,17 @@ func TestACountedReadEndsALiveReasonItFindsHeld(t *testing.T) {
 			if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); (live == 0) != tc.ends {
 				t.Fatalf("after the read %s has %d live reasons, ends = %t", passed, live, tc.ends)
 			}
+			if proved, reason := endedReason(t, ctx, pool, issue.Key, passed); proved != tc.ends ||
+				(tc.ends && reason != record.DefectHeadMerged) {
+				t.Fatalf("after the read %s is proved = %t with withdraw reason %q; want proved = %t ending as %q",
+					passed, proved, reason, tc.ends, record.DefectHeadMerged)
+			}
+			// The reason the read answered opens no change, and the one it did not answer still does.
+			after := storedIssueOf(t, ctx, pool, records, issue.Key)
+			if opened := after.NextChange != 0; opened == tc.ends {
+				t.Fatalf("after the read %s stands at generation %d with change %d; want %s",
+					issue.Key, after.Generation, after.NextChange, map[bool]string{true: "no open change", false: "an open change"}[tc.ends])
+			}
 		})
 	}
 }
@@ -193,15 +204,29 @@ func applyRead(t *testing.T, ctx context.Context, pool *store.Pool, records reco
 	applyFact(t, pool, "github", "close-read", facts[0], engine, admission)
 }
 
+// openUnmergedReasons counts the reasons for the head that are open to the close gate, which is the
+// predicate record.OpenDefects reads and CloseWaitOf then counts: a proof timestamp alone would say
+// a reason had ended while the close still waited for it.
 func openUnmergedReasons(t *testing.T, ctx context.Context, pool *store.Pool, issue, head string) int {
 	t.Helper()
 	var open int
 	if err := pool.QueryRow(ctx, `select count(*) from defects
 		where issue = $1 and kind = 'unmerged_head' and head = $2
-		  and withdrawn_at is null and unmerged_head_proved_at is null`, issue, head).Scan(&open); err != nil {
+		  and withdrawn_at is null and merged_at is null`, issue, head).Scan(&open); err != nil {
 		t.Fatal(err)
 	}
 	return open
+}
+
+func endedReason(t *testing.T, ctx context.Context, pool *store.Pool, issue, head string) (bool, string) {
+	t.Helper()
+	var proved bool
+	var reason string
+	if err := pool.QueryRow(ctx, `select unmerged_head_proved_at is not null, coalesce(withdraw_reason, '')
+		from defects where issue = $1 and kind = 'unmerged_head' and head = $2`, issue, head).Scan(&proved, &reason); err != nil {
+		t.Fatal(err)
+	}
+	return proved, reason
 }
 
 // comparedPairs counts the distinct base...head comparisons a read asks GitHub for. One comparison

@@ -28,6 +28,9 @@ const RequesterPerson claim.Role = "person"
 
 const DefectClosedByPerson = "closed_by_person"
 
+// DefectHeadMerged ends an unmerged-head reason a counted read found held by a merged head.
+const DefectHeadMerged = "head_merged"
+
 type Defect struct {
 	ID             int64
 	Issue          string
@@ -141,14 +144,17 @@ func (s *Postgres) LiveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue strin
 
 // ProveUnmergedHeads ends each live unmerged-head reason whose head a counted read found held by a
 // merged head. The read's comparison is the whole evidence: no merge of a change and no person's
-// write ends one of these.
+// write ends one of these. The row is withdrawn as well as proved, because a reason a change does
+// not carry has no merge time and would otherwise stay open: open to the close wait, which then
+// closes nothing, and gone from the next change, which then opens for nothing.
 func (s *Postgres) ProveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, heads []string, at time.Time) error {
 	if len(heads) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $3
+	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $3,
+		withdrawn_at = coalesce(withdrawn_at, $3), withdraw_reason = case when withdrawn_at is null then $4 else withdraw_reason end
 		where issue = $1 and head = any($2) and `+liveUnmergedHead,
-		issue, heads, at); err != nil {
+		issue, heads, at, DefectHeadMerged); err != nil {
 		return fmt.Errorf("record containment of %s's task heads: %w", issue, err)
 	}
 	return nil

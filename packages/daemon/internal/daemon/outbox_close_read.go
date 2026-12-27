@@ -406,13 +406,13 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 		return record.CheckReadAnswer{Results: results}, err
 	}
 	answer.MergeAncestry = ancestry
-	if answer.Unmerged, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
+	if answer.Unmerged, answer.InFlight, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
 		return record.CheckReadAnswer{Results: results}, err
 	}
 	return answer, nil
 }
 
-func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, heldCarried []string, err error) {
+func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged, inFlight []record.UnmergedHead, heldCarried []string, err error) {
 	judged := make(map[string]bool, len(heads.candidates))
 	var github githubrest.Client
 	var repository ghrepo.Repository
@@ -421,40 +421,42 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		if _, seen := judged[candidate.Head]; seen {
 			continue
 		}
-		// An open pull request of this issue still holds the head. It is neither unmerged work nor
-		// evidence that a merge holds it, so this read says nothing about it: no reason is recorded
-		// for it, and a reason already recorded for it stays as it is until a read finds it held or
-		// finds the pull gone.
-		if slices.Contains(heads.openHeads, candidate.Head) {
-			continue
-		}
 		if len(heads.mergedHeads) > 0 && !commitid.Valid(candidate.Head) {
-			return nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
+			return nil, nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
 		}
 		held := slices.Contains(heads.mergedHeads, candidate.Head)
+		// A merged head of this issue is this head: that answers it, whatever else holds it open.
+		// Otherwise an open pull request of this issue still holding the head means the read says
+		// nothing about it: it is neither work no merge holds nor evidence that a merge holds it, so
+		// no reason is recorded for it and a reason already recorded stays as it is until a later
+		// read finds it held or finds the pull request gone. The comparison is skipped with it.
+		if !held && slices.Contains(heads.openHeads, candidate.Head) {
+			inFlight = append(inFlight, candidate)
+			continue
+		}
 		if !held && len(heads.mergedHeads) > 0 {
 			if reading == nil {
 				if r.tokens == nil {
-					return nil, nil, errors.New("the outbox has no GitHub App token manager")
+					return nil, nil, nil, errors.New("the outbox has no GitHub App token manager")
 				}
 				recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				repository = r.repositories.serving(recorded)
 				var cancel context.CancelFunc
 				reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
 				defer cancel()
 				if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 			}
 			for _, merged := range heads.mergedHeads {
 				if !commitid.Valid(merged) {
-					return nil, nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
+					return nil, nil, nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
 				}
 				if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				if held {
 					break
@@ -471,7 +473,7 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 			heldCarried = append(heldCarried, live.Head)
 		}
 	}
-	return unmerged, heldCarried, nil
+	return unmerged, inFlight, heldCarried, nil
 }
 
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {
