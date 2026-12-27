@@ -367,6 +367,7 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	parent := rig.issue(t, brokerTestProject, "Visible repaired issue", nil)
 	child := rig.issue(t, privateTestProject, "Private issue named in repair", nil)
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	rig.makePrivate(t)
 	for _, body := range []string{
 		fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.", child),
@@ -383,6 +384,34 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 		requireTaken(t, "read a repair comment without the named project", limited, http.StatusOK)
 		if got := decodeBody[commentRead](t, limited).Comment.Body; got != "Dispatch changed this issue because of an issue." {
 			t.Errorf("restricted repair text: %q", got)
+		}
+		requireTaken(t, "a person answers the repair comment", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments",
+			map[string]any{"body": "Which issue is it?", "reply_to": id}), http.StatusCreated)
+		requireTaken(t, "a person who may not see the issue answers it too", dispatchRequest(t, rig.handler, http.MethodPost,
+			"/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Which one?", "reply_to": id}, unlistedPerson), http.StatusCreated)
+		sessionComment(t, rig.handler, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "The one above.", "reply_to": id})
+		twin := id[:8] + "-0000-4000-8000-000000000001"
+		seedExec(t, rig.database, "a comment whose id starts as the repair comment's does", `
+			insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A twin.')`, twin, parent)
+		for _, read := range []struct {
+			path string
+			code int
+		}{
+			{"/api/v1/me/replies", http.StatusOK},
+			{"/api/v2/me/threads", http.StatusOK},
+			{"/api/v2/me/inbox", http.StatusOK},
+			{"/api/v1/comments/" + id[:8], http.StatusConflict},
+		} {
+			inside := rig.asPerson(t, http.MethodGet, read.path, nil)
+			requireTaken(t, "read "+read.path+" with both projects", inside, read.code)
+			if !strings.Contains(inside.Body.String(), child) {
+				t.Fatalf("%s does not name the private issue to its reader, so this case reads nothing: %s", read.path, inside.Body)
+			}
+			outside := dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, unlistedPerson)
+			requireTaken(t, "read "+read.path+" without the named project", outside, read.code)
+			if strings.Contains(outside.Body.String(), child) || !strings.Contains(outside.Body.String(), "because of an issue") {
+				t.Errorf("%s: want the repair comment without the private issue: %s", read.path, outside.Body)
+			}
 		}
 	}
 }

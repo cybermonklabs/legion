@@ -87,7 +87,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true, SeesStatusProject: statusProjectSeen(r.Context())}
 		if !resolved || viewerSeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
