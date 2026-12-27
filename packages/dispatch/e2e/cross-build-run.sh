@@ -44,6 +44,9 @@ export DISPATCH_E2E_PREVIOUS_PG_KEY="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_PREV
 export DISPATCH_E2E_PREVIOUS_PG_DIGEST="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST:?the target must declare its previous PostgreSQL digest}"
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
+if [[ -n ${DISPATCH_E2E_SELECTED_QUESTION_PART:-} || -n ${DISPATCH_E2E_SELECTED_QUESTION_PARTS:-} ]]; then
+  exec bun e2e/browser-run89-preflight.ts "$@"
+fi
 exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \
   --project=chromium --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results" \
   e2e/cross-build.multiprocess.e2e.ts "$@"

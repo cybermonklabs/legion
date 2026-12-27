@@ -12,6 +12,7 @@ E2E_READS = {
         "e2e/run-broker.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
     ],
+    "e2e/browser-run89-preflight.ts": ["e2e/browser-run89-feedback-population.json"],
     "e2e/chromium-network.ts": ["e2e/chromium-netlink.c"],
     "e2e/disk-stall.ts": ["e2e/fsync-stall.c"],
     "e2e/dispatch-cli.ts": ["//packages/envoy-client:dispatch_cli"],

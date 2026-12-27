@@ -1742,6 +1742,9 @@ var twoBuildCLIDir string
 const serverTag = "testhooks"
 
 func TestMain(m *testing.M) {
+	if marker, set := os.LookupEnv(selectedQuestionFixtureEnv); set {
+		os.Exit(runSelectedQuestionFixture(marker, os.Stdin, os.Stdout, os.Stderr))
+	}
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()

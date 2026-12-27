@@ -86,6 +86,15 @@ worker inherits, which is the only stack variable that hook writes, so
 no run shares a port with another and
 none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
+
+The selected-question reservation cases require `DISPATCH_E2E_SELECTED_QUESTION_FIXTURE_BIN` to name the test-only `dispatch-selected-question-fixture` binary from `//packages/envoy:dispatch_e2e_selected_question_fixture`.
+They use a Postgres cluster this run starts through `DISPATCH_E2E_PG_BIN` or `DISPATCH_E2E_PG_IMAGE`, not a caller-supplied `DATABASE_URL`, a reused server or a deployed endpoint.
+When that binary is configured, the harness records each worker's database, socket endpoint, port, cluster system identifier and data directory in its `DISPATCH_E2E_STACKS` entry.
+The one-shot fixture checks that identity, the selected node's exact issue and its stored user author before reserving it or restoring its original project visibility.
+The restoration receipt also binds the node's original source event; the fixture's visibility tuples carry no event, and the node keeps its original cause.
+The adapter keeps the reservation receipt until restoration succeeds; each case restores its targets in `finally`.
+The production server has no reservation entry point, and the fixture starts no server, migration or corpus seed.
+
 `DISPATCH_E2E_REUSE_SERVERS=1` says the ports name a harness you started
 yourself, and the hook then starts nothing. `e2e/harness-ports.ts` states that
 rule in full — the accepted values and what a bad or duplicated port does. The
@@ -388,11 +397,15 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
-stack starts from a copy of one template cluster. When the run names its server
+stack starts from a copy of one template cluster.
+Layout shards use `DISPATCH_E2E_LAYOUT_PG_TEMPLATE`, a prebuilt migrated archive.
+Cross-build targets use the earlier release's migrated archive, key and digest described below.
+Without a prebuilt archive, when the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
+build, or an IAP pair, migrates at each server's boot as before.
+Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -615,6 +628,19 @@ Each target restores its own copy, starts B, then runs A's migrations while B is
 loads in parallel, imports the built contracts without transforming them again, and runs its
 normal preflight against that target's stack. The launcher stops the stack on exit. Runs outside
 Bazel start from an empty database instead.
+
+The twelve `e2e_cross_build_feedback_part_*` targets each run one selected-question case with no retry.
+They use the same cross-build launcher, earlier-release database archive, prebuilt Chromium network library and reduced import closure as `e2e_cross_build_previous*`.
+Their feedback-only population pins `legion-envoy-v45.3.3` at `e06ac4375f79df032d0accb949df98e2e1619861`.
+Run them with `--repo_env=TWO_BUILDS_PREVIOUS=e06ac4375f79df032d0accb949df98e2e1619861`; the checked-in default is a different release and the preflight refuses it.
+Before starting that launcher, `e2e/browser-run89-preflight.ts` records both builds' identities and digests and writes the feedback-only population.
+It refuses a wrong earlier commit, a doubled case or a partition that exceeds one case.
+It starts no stack.
+The launcher starts the target's own pair beside Playwright.
+Playwright's global setup writes a separate project, issue and comment through that pair's earlier server.
+It reads that server's comments with `Dispatch-Trees: 1` and requires `question_document` to be absent before any browser step.
+The feedback-only raw response and read receipt remain in the target's undeclared outputs beside the feedback-only build identities and population.
+The row's normal database reset removes those writes before the case starts, so they cannot change its fixtures or request counts.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
 served by this tree's server. The walk opens the search bar's answer card, which needs the stand-in

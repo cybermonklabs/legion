@@ -502,6 +502,16 @@ static_binaries(
 )
 
 # keep
+static_binaries(
+    name = "dispatch_e2e_selected_question_fixture",
+    testonly = True,
+    binaries = {
+        "//packages/envoy/cmd/dispatch:dispatch_test_inner": "dispatch-selected-question-fixture",
+    },
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "reads_scripts_guides",
     srcs = ["AGENTS.md"],

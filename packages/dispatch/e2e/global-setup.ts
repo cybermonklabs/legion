@@ -28,6 +28,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { checkEarlierComment } from "./harness-start";
 import { controlPortVariable } from "./process-control";
 import { stubSelection } from "./stub/selection";
 
@@ -201,6 +202,10 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   for (const stack of stacks) await checkStack(stack, count);
   if (harnessProcessCount === 2 && harnessSignIn === "dev") {
     await requireOneCookieKey(baseUrlOf(environmentOf(stacks[0])));
+  }
+  const earlierCommentOutputs = process.env.DISPATCH_E2E_EARLIER_COMMENT_READ;
+  if (earlierCommentOutputs !== undefined) {
+    await checkEarlierComment(baseUrlOf(environmentOf(stacks[0])), earlierCommentOutputs, "b");
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);

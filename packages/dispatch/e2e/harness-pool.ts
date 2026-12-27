@@ -34,6 +34,11 @@ import {
   processLogVariable,
   type StartProcessOptions,
 } from "./process-control";
+import { sqlAt } from "./psql";
+import {
+  type SelectedQuestionDatabase,
+  selectedQuestionDatabaseVariable,
+} from "./selected-question-reservation";
 import { armsStopListener } from "./signal-ignores";
 
 const named = "e2e/harness-pool.ts";
@@ -482,6 +487,52 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         own.DISPATCH_E2E_STACK_COUNT = String(count);
         const url = database?.url ?? given;
         if (url !== "") own.DATABASE_URL = url;
+        own[selectedQuestionDatabaseVariable] = "";
+        if ((env.DISPATCH_E2E_SELECTED_QUESTION_FIXTURE_BIN ?? "").trim() !== "") {
+          if (database === undefined) {
+            throw new Error(
+              "selected-question reservation requires a Postgres cluster this browser run started"
+            );
+          }
+          const identity: unknown = JSON.parse(
+            await sqlAt(
+              database.url,
+              [
+                `select json_build_object(
+                  'port', current_setting('port')::integer,
+                  'database', current_database(),
+                  'system_identifier', system_identifier::text,
+                  'data_directory', current_setting('data_directory'))
+                 from pg_control_system()`,
+              ],
+              stopping.signal
+            )
+          );
+          if (typeof identity !== "object" || identity === null || Array.isArray(identity)) {
+            throw new Error(
+              "the selected-question fixture's Postgres returned no cluster identity"
+            );
+          }
+          const binding = identity as SelectedQuestionDatabase;
+          if (
+            binding.database !== "dispatch_e2e" ||
+            !Number.isInteger(binding.port) ||
+            binding.port < 1 ||
+            binding.port > 65535 ||
+            typeof binding.system_identifier !== "string" ||
+            !/^[1-9][0-9]{0,19}$/u.test(binding.system_identifier) ||
+            typeof binding.data_directory !== "string" ||
+            !isAbsolute(binding.data_directory)
+          ) {
+            throw new Error(
+              "the selected-question fixture's Postgres returned an invalid identity"
+            );
+          }
+          own[selectedQuestionDatabaseVariable] = JSON.stringify({
+            ...binding,
+            host: database.socketDirectory,
+          });
+        }
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
