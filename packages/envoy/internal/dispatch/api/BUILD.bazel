@@ -169,6 +169,7 @@ _TEST_MEMBERSHIP = {
         "norace",
         "norace_counted",
         "pg_stat",
+        "search_rerank",
         "source_guards",
     ]
 }
@@ -193,6 +194,7 @@ go_test(
         anchored(
             NO_DATABASE +
             _TEST_MEMBERSHIP["dispatch_cli"] +
+            _TEST_MEMBERSHIP["search_rerank"] +
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
@@ -479,17 +481,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored([
-            "TestSearchAddsAnIssueAboveItsOwnDocument",
-            "TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage",
-            "TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith",
-            "TestTheRerankFreshnessCheckAsksTheQueueAboutThePageAlone",
-            "TestSearchRerankKeepsNamedKeyConditions",
-            "TestSearchRerankKeepsNamedKeysAndOwnersAhead",
-            "TestSearchReranksBeforePaginationAndKeepsOrderOnFailure",
-            "TestSearchWithoutRerankerMatchesBaseline",
-            "TestStatusCommentRerankerReceivesVisibleText",
-        ]),
+        anchored(_TEST_MEMBERSHIP["search_rerank"]),
         "-test.v",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
