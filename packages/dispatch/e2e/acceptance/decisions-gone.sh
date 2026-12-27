@@ -477,7 +477,9 @@ step_admission() {
     packages/contracts/src/legion-roles.ts)
       [[ "$text" != *"GATED_STEPS ="* ]] || printf 'GATED_STEPS, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api-documents.ts)
-      [[ "$text" != *"DocumentRoleSchema ="* ]] || printf 'DocumentRoleSchema, kept for one release (contract-read-side)' ;;
+      [[ "$(enclosing_declaration "$path" "$number")" != DocumentRoleSchema ]] ||
+        ! word_only_in "$text" "[${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
+        printf 'DocumentRoleSchema, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api.generated.ts)
       [[ ! "$text" =~ steps?:\ (null\ \|\ \()?${dq}decisions${dq} ]] ||
         printf 'the generated step types, since the gated-steps write still admits the step (steps-write-admits)' ;;
@@ -515,6 +517,7 @@ readonly -a planted_step_paths=(
   packages/dispatch/web/src/features/refs/page-routes.ts
   packages/dispatch/web/src/features/issue/gated-steps.test.ts
   packages/contracts/src/dispatch-api-history.ts
+  packages/contracts/src/dispatch-api-documents.ts
   packages/dispatch/e2e/issue-page-q.e2e.ts
 )
 readonly planted_word="${dq}decisions${dq}"
@@ -563,6 +566,8 @@ plant_step packages/dispatch/e2e/decision-change-key.e2e.ts \
   "await openPreset(page, seeded.key, $planted_word); await registerGate(page, { steps: [$planted_word] });"
 plant_step packages/dispatch/e2e/issue-page-q.e2e.ts \
   "await registerGate(page, { steps: [$planted_word] }, presetPath(issue.key, $planted_word));"
+plant_step packages/contracts/src/dispatch-api-documents.ts \
+  "export const PlantedRoles = z.enum([${dq}verification${dq}, ${dq}plan${dq}, $planted_word]);"
 plant_step packages/contracts/src/dispatch-api-history.ts \
   "export const HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, $planted_word] as const; export const SENT_STEPS = [$planted_word];"
 git -C "$work/planted-step" init -q ||
