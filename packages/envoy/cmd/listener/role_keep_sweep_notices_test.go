@@ -13,19 +13,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestTheListenerSweepSkipsTheKeptDaemonLane holds the sweep's walk of the kept copies
+// TestTheListenerSweepSkipsTheKeptDaemonLane holds what the sweep takes from its walk
 // (walkKeptCopies) to the role copies alone. The stored notices to a project's daemon
-// (bus.KeptDaemonSubject) lie under the kept prefix the copies lie under, and the stream holds them
+// (bus.KeptDaemonSubject) lie under the kept prefix that the walk reads, and the stream holds them
 // beside the copies of two roles, on a default lane and on a keep-time lane: before the first copy,
-// between the copies, and after the newest one. The walk's own result names the role copies and
-// nothing else: how far it read (keptCopyWalk.readThrough), which is the newest role copy and no
-// notice, though a notice is stored after that copy; how many copies it read and the newest of
-// them; and each role's lanes with their copies in stream order.
+// between the copies, and after the newest one. The walk reads past each notice to the next copy,
+// and its result names no notice: each role's lanes hold their copies in stream order, and the count
+// and the newest copy, which the sweep's next pass starts after, are the role copies' own.
 //
-// It fails if the walk's scan is widened past the two families of role copies: a walk of the whole
-// kept prefix in place of bus.KeptRoleSubject(">") reads every message under it, and so reads
-// through the last notice stored, whatever keptLaneOf then drops; it also counts the keep-time copy
-// a second time when that copy's own family is read.
+// It fails if the walk takes a stored notice for a role copy, which would give the sweep a lane of
+// messages no session reads, or if it stops at one.
 func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -89,14 +86,6 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 	want := map[string]map[time.Duration][]uint64{
 		role:  {0: {defaultCopy}, 30 * time.Minute: {keepTimeCopy}},
 		other: {0: {otherCopy}},
-	}
-	for _, notice := range notices {
-		if walk.readThrough == notice.sequence {
-			t.Errorf("the walk read through %d, the notice on %s: it read past the role copies into the stored notices", walk.readThrough, notice.subject)
-		}
-	}
-	if walk.readThrough != otherCopy {
-		t.Errorf("the walk read through %d, want %d, the newest role copy", walk.readThrough, otherCopy)
 	}
 	if walk.copies != 3 || walk.last.seq != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
 		t.Errorf("the walk read %d copies, the newest at %d with window %s, on the lanes %v; want the three role copies, the newest at %d with window %s, on the lanes %v, and no notice of %v",

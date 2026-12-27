@@ -689,9 +689,10 @@ func KeptRoleForSubjects(role string) string {
 // KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
 // (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
 // register an interest reaching it, the publish route refuses a topic under it, and the kept-role
-// sweep, which reads KeptRoleSubject(">") alone, walks none of it. The daemon of project <P> reads
-// its own notices through a durable consumer it creates on the stream itself, filtered to
-// KeptDaemonPrefix + <P> + ".>", which no other project's notice matches.
+// sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
+// in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
+// the stream itself, filtered to KeptDaemonPrefix + <P> + ".>", which no other project's notice
+// matches.
 const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
 
 // KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
