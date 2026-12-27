@@ -141,7 +141,7 @@ func wantChartValues(authConf string) map[string]any {
 			"podMonitor": map[string]any{"enabled": false},
 			"merge":      map[string]any{"resources": appResources("50m", "128Mi")},
 		},
-		"service": map[string]any{"enabled": true, "name": "envoy-nats", "ports": ports},
+		"service": map[string]any{"enabled": true, "name": "example-nats", "ports": ports},
 		"podTemplate": map[string]any{
 			"configChecksumAnnotation": false,
 			"topologySpreadConstraints": map[string]any{"topology.kubernetes.io/zone": map[string]any{

@@ -82,16 +82,16 @@ fi
 scratch=$((${disk%Gi} - 2))Gi
 mapfile -t template_names < <(sed -nE 's/^ *- (\{name: |name: )"?([A-Z_][A-Z0-9_]*).*/\2/p' "$here/daemon-go-job.yaml")
 declare -A owned=() built=()
-for name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
+for owned_name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
   LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
   DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_PG_STAT_DATABASE_URL BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
   CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET "${template_names[@]}"; do
-  owned[$name]=1
+  owned[$owned_name]=1
 done
 build_json='[]'
 for pair in "${builds[@]}"; do
   [[ $pair =~ ^([A-Z_][A-Z0-9_]*)=([0-9a-f]{40})$ ]] || refuse "invalid --build-dispatch: $pair; it takes NAME=<a whole 40-hex commit>"
-  name=${BASH_REMATCH[1]} commit=${BASH_REMATCH[2]}
+  name=${pair%%=*} commit=${pair#*=}
   [[ -z ${owned[$name]:-} && $name != TESTNATS_SERVER_* ]] || refuse "runner-owned name: $name"
   [ -z "${built[$name]:-}" ] || refuse "--build-dispatch names $name twice"
   built[$name]=$commit
@@ -106,7 +106,10 @@ done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh pinned-toolchain.sh \
-    -C "$root" bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
+    daemon-go-ci-only-report.jq \
+    -C "$root" \
+    bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
+    .github/actions/setup-bazel/downloader.cfg \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
@@ -786,22 +789,12 @@ while IFS= read -r step; do
 done <<<"$check_steps"
 jq -r '.fixture_notice // empty' "$out/run.json"
 jq -r '(.build_dispatch // [])[] | "BUILD-DISPATCH \(.name) commit \(.commit) sha256 \(.sha256)"' "$out/run.json"
-ci_only_details=$(jq -r '
-  (.ci_only // [])[] |
-  ([
-    (.targets[].requires.tags[] |
-      if . == "requires-docker" then "Docker"
-      elif . == "requires-userns" then "an unprivileged user namespace"
-      else "the Bazel tag \(.)" end),
-    (.targets[].requires.services[] | "the Bazel service \(.)")
-  ] | unique | join(" and ")) as $need |
-  [.step, .test, .package, $need] | @tsv
-' "$out/run.json") || exit 3
+jq -r --argjson with_step false -f "$here/lib/daemon-go-ci-only-report.jq" "$out/run.json" || exit 3
+ci_only_details=$(jq -r '(.ci_only // [])[] | [.step, .test, .package] | @tsv' "$out/run.json") || exit 3
 declare -A ci_only_packages=()
 not_run_count=0
-while IFS=$'\t' read -r number name package need; do
+while IFS=$'\t' read -r number name package; do
   [ -n "$number" ] || continue
-  printf 'CI only, not run here: %s in %s. This Job lacks %s.\n' "$name" "$package" "$need"
   ci_only_packages["$number:$name:$package"]=1
   ((not_run_count+=1))
 done <<<"$ci_only_details"
@@ -829,7 +822,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     NOT_RUN)
       IFS=, read -r -a result_packages <<<"$packages"
       for package in "${result_packages[@]}"; do
-        if [[ ! ${ci_only_packages[$subtest_key:$package]:-} ]]; then
+        if [[ ! ${ci_only_packages["$subtest_key:$package"]:-} ]]; then
           printf 'Not run here: %s in %s requires an image helper.\n' "$name" "$package"
           ((not_run_count+=1))
         fi

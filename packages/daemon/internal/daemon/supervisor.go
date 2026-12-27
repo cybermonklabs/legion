@@ -757,7 +757,11 @@ func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtim
 	known := make([]runtime.Known, 0, max(0, len(claims)-len(unread)))
 	for _, c := range claims {
 		if !unread[c.Token] {
-			known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
+			entry := runtime.Known{Claim: c.Token, Locator: c.Locator}
+			if c.Locator != nil && c.Locator.Runtime == runtime.RuntimeTmux && c.SessionRun.Backend == runtime.BackendCodex {
+				entry.Backend, entry.Generation = c.SessionRun.Backend, c.Generation
+			}
+			known = append(known, entry)
 		}
 	}
 	return known

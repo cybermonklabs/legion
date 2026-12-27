@@ -66,6 +66,10 @@ API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommand
 runs focused command cases such as artifact uploads and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential
 refresh tests.
+`:bun_test_dispatch_cli` and `:bun_test_dispatch_proxy_process` each run part of
+one test file, `dispatch-cli.test.ts` and `dispatch-proxy-process.test.ts`. The
+targets that `envoy_bun_test_parts` names after them in `BUILD.bazel` run the
+file's other rows, so running a whole file takes them all.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
@@ -2450,12 +2454,12 @@ works (including its 14 s reserve at the end of the 60 s call bound and its retr
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.
 
-For a `dispatch` run that authenticates with a bearer (`dispatchFetch` in `dispatch-cli.ts`),
-`readingTokenExpiry` (`dispatch-http.ts`) inspects `Dispatch-Token-Expires` (`TOKEN_EXPIRES_HEADER`)
-on every answer: when the token's expiry is still in the future and within 7 days, the command
-prints one warning line on stderr — `dispatch: warning: this personal token expires at <RFC 3339
-time>; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.` — however
-many requests the run makes.
+For a `dispatch` run that authenticates with a bearer (`tokenExpiryWarningFetch` in
+`dispatch-token-expiry-warning.ts`), `readingTokenExpiry` (`dispatch-http.ts`) inspects
+`Dispatch-Token-Expires` (`TOKEN_EXPIRES_HEADER`) on every answer: when the token's expiry is still
+in the future and within 7 days, the command prints one warning line on stderr — `dispatch:
+warning: this personal token expires at <RFC 3339 time>; ask its owner for a new token (Dispatch,
+Settings, Agent tokens) before then.` — however many requests the run makes.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a

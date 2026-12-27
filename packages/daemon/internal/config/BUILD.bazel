@@ -31,7 +31,6 @@ go_library(
         "roles.go",
         "stage3.go",
         "tmux.go",
-        "watched_workflows.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/config",
     visibility = ["//packages/daemon:__subpackages__"],

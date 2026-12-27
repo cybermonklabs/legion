@@ -70,6 +70,10 @@ func (startup *startupState) openDatabase() {
 		case <-ctx.Done():
 			startup.exitBoot()
 		}
+		if _, err := database.DecideSearchRanking(ctx); err != nil {
+			slog.Error("dispatch: decide how keyword search ranks", "error", err)
+			startup.exitBoot()
+		}
 	} else {
 		database, err = openServerStore(ctx, boot)
 		if err != nil {
@@ -80,6 +84,10 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+	}
+	if err := settleSearchRanking(ctx, database); err != nil {
+		slog.Error("dispatch: settle how keyword search ranks", "error", err)
+		startup.exitBoot()
 	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
@@ -249,20 +257,11 @@ func explainMigrateError(err error) error {
 		return nil
 	}
 	s := store.ReadSQLState(err)
-	switch {
-	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
+	if s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`) {
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
-			err,
-		)
-	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
-		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
-		return fmt.Errorf(
-			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
-				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
-				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
 			err,
 		)
 	}
