@@ -1,0 +1,21 @@
+{
+  "purpose": "feedback-only; one writer-selected source-built pair, not the independent supported population or a qualifying result",
+  "earlierTag": "legion-envoy-v45.3.3",
+  "earlierCommit": "e06ac4375f79df032d0accb949df98e2e1619861",
+  "complete": true,
+  "evidence": ["feedback-only: dispatch://INFRA-9882/comment/bd47da77-9b2b-42e3-a273-a2ef670115f1", "feedback-only: dispatch://INFRA-9882/comment/593211e5-46c3-4ff0-9575-a944813d5d1d; the preflight records the exact source-built components and one direct earlier-server comment response"],
+  "cases": [
+    {"reader": "alice", "case": "missing"},
+    {"reader": "alice", "case": "malformed", "exception": "missing"},
+    {"reader": "alice", "case": "transport", "exception": "missing"},
+    {"reader": "alice", "case": "silent-decode", "exception": "missing"},
+    {"reader": "bob", "case": "missing"},
+    {"reader": "bob", "case": "malformed", "exception": "missing"},
+    {"reader": "bob", "case": "transport", "exception": "missing"},
+    {"reader": "bob", "case": "silent-decode", "exception": "missing"},
+    {"reader": "bob", "case": "denied"},
+    {"reader": "bob", "case": "malformed", "exception": "denied"},
+    {"reader": "bob", "case": "transport", "exception": "denied"},
+    {"reader": "bob", "case": "silent-decode", "exception": "denied"}
+  ]
+}
