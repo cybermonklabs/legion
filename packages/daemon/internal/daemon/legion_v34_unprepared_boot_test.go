@@ -54,7 +54,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtItsFirstStep(t *te
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, all[:cut+1])
+	applyMigrationsByHand(t, st, withPlanColumns(all[:cut+1], all))
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()
@@ -695,7 +695,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 // the boot just upgraded, and then migrates it forward again. It is the rollback of these two
 // migrations, not a return to legion-v34.1.0: the store also carries 20261224034600, 20261224053600
 // and 20261224055525, whose ways back it does not run, and none of the three touches the tables it
-// reads.
+// reads. The boot also dropped outbox.write_mark (20261225235303_stop_rule_marks_removed), whose
+// way back it does not run either, so each saved row is read back through today's columns: a value
+// lost in a column that still exists fails, and the dropped one is not compared.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
@@ -730,9 +732,10 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 			t.Fatalf("run the way back of the migration ending %s: %v", suffix, err)
 		}
 	}
-	for id, whole := range queuedBeforeBoot {
-		if got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
-			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
+	for id, saved := range queuedBeforeBoot {
+		want := textRows(t, pool, `select (jsonb_populate_record(null::outbox, $1::jsonb))::text`, saved)
+		if got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, want) {
+			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued in today's columns, %q", id, got, want)
 		}
 	}
 	for _, migration := range forward {
@@ -769,7 +772,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, all[:cut+1])
+	applyMigrationsByHand(t, st, withPlanColumns(all[:cut+1], all))
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()
@@ -935,9 +938,12 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 	}
 	recordOutboxWrites(t, pool)
+	// Keep each row as jsonb, by column name: the boot drops outbox.write_mark
+	// (20261225235303_stop_rule_marks_removed), so a row's composite text before the boot has a field
+	// that the same row's text after it does not, and comparing the two texts could never match.
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, o::text) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, to_jsonb(o)::text) from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,6 +140,7 @@ type trackedProcess struct {
 }
 
 func New(opts Options) (*Runtime, error) {
+	brokerOnly := opts.DispatchTokenBroker && opts.DispatchURL != "" && runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Keys(opts.Launchers)))
 	switch {
 	case opts.Project == "":
 		return nil, errors.New("tmux runtime: no project")
@@ -156,7 +158,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: the stop grace and probe interval must be positive")
 	case opts.Conns == nil:
 		return nil, errors.New("tmux runtime: no connection directory")
-	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
+	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == "") && !brokerOnly:
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
@@ -199,7 +201,7 @@ func New(opts Options) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != "", opts.DispatchTokenBroker); err != nil {
+	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchURL != "", opts.DispatchTokenBroker); err != nil {
 		return nil, err
 	}
 	var broker *paneBroker

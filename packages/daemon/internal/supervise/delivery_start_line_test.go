@@ -50,20 +50,20 @@ func TestOnlyTheStepThatPreparesTheNextChangeGetsBranchPreparation(t *testing.T)
 		t.Errorf("the tester was sent %q, want its task without a branch preparation command", sent)
 	}
 	planner := Delivery{Phase: phase.Planning, Task: "plan the next change", StartAt: nextChangeAt}
-	if sent, _ := planner.message(Claim{Role: claim.RolePlanner}); sent != planner.Task {
+	if sent, _ := planner.message(Claim{Role: claim.RolePlanner}, false); sent != planner.Task {
 		t.Errorf("the planner was sent %q, want its task without a branch preparation command", sent)
 	}
 	custom := Delivery{Phase: phase.Step, Task: "implement the next change", StartAt: nextChangeAt}
-	if sent, _ := custom.message(Claim{Role: "coder"}); sent != custom.Task {
+	if sent, _ := custom.message(Claim{Role: "coder"}, false); sent != custom.Task {
 		t.Errorf("the custom role was sent %q without a stored implementation mark", sent)
 	}
 	custom.StartAt.PreparesBranch = true
-	if sent, _ := custom.message(Claim{Role: "coder"}); !opensWith(sent, startLine) {
+	if sent, _ := custom.message(Claim{Role: "coder"}, false); !opensWith(sent, startLine) {
 		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", sent)
 	}
 	preparing := Delivery{Phase: phase.Testing, Task: "test the next change on its prepared branch", StartAt: nextChangeAt}
 	preparing.StartAt.PreparesBranch = true
-	if sent, _ := preparing.message(Claim{Role: claim.RoleTester}); !opensWith(sent, startLine) {
+	if sent, _ := preparing.message(Claim{Role: claim.RoleTester}, false); !opensWith(sent, startLine) {
 		t.Errorf("the tester that prepares its task's branch was sent %q, want the branch preparation command", sent)
 	}
 

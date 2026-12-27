@@ -7,8 +7,10 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -123,18 +125,39 @@ func TestPlanMergeVetoDefaultsOnUpgradeAndSurvivesRollForward(t *testing.T) {
 	execAll(t, st,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		 values ('LEGION-1', 1, 1, 'owner', 'plan-md', 'architect', now())`,
-		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
-		 values ('LEGION-1', 1, 'a', 1, 'Work', 'waiting')`)
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+		 values ('LEGION-1', 1, 'a', 1, 'Write a.', '{}', 'waiting'),
+		        ('LEGION-1', 1, 'b', 1, 'Check a.', '{a}', 'waiting')`)
 	if _, err := st.Pool().Exec(ctx, `select merge_veto from plan_tasks`); err == nil {
 		t.Fatal("the predecessor already has merge_veto")
 	}
 	applyVersion(t, st, version)
-	const query = `select merge_veto::text from plan_tasks where issue = 'LEGION-1' and task = 'a'`
-	if got := rowsAsText(t, st, query); !slices.Equal(got, []string{"false"}) {
-		t.Fatalf("the old task's veto after migration = %v, want false", got)
+	const vetoes = `select task || ':' || merge_veto::text from plan_tasks where issue = 'LEGION-1' order by task`
+	if got := rowsAsText(t, st, vetoes); !slices.Equal(got, []string{"a:false", "b:false"}) {
+		t.Fatalf("the upgraded tasks' vetoes = %v, want none: a plan written before the column vetoes no merge", got)
+	}
+	records := record.NewStore()
+	merging := func(when string) string {
+		t.Helper()
+		var merging string
+		var ok bool
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			stored, err := records.Plan(ctx, tx, "LEGION-1", 1)
+			if err != nil {
+				return err
+			}
+			merging, ok = stored.MergingTask()
+			return nil
+		}); err != nil {
+			t.Fatalf("read the plan %s: %v", when, err)
+		}
+		if !ok {
+			return "none"
+		}
+		return merging
 	}
 	applyVersion(t, st, preparationWaitVersion)
-	execAll(t, st, `update plan_tasks set merge_veto = true where issue = 'LEGION-1' and task = 'a'`,
+	execAll(t, st, `update plan_tasks set merge_veto = true where issue = 'LEGION-1' and task = 'b'`,
 		wayBackOf(t, preparationWaitVersion, "the release that waits for a preparation step"))
 	if n := timesRecorded(t, st, version); n != 1 {
 		t.Fatalf("the way back left %d records for the retained veto column, want one", n)
@@ -142,10 +165,20 @@ func TestPlanMergeVetoDefaultsOnUpgradeAndSurvivesRollForward(t *testing.T) {
 	if n := timesRecorded(t, st, preparationWaitVersion); n != 0 {
 		t.Fatalf("the way back left %d records for the preparation-wait migration, want none", n)
 	}
-	if n, err := st.Migrate(ctx); err != nil || n != 1 {
-		t.Fatalf("the roll-forward applied %d migrations, %v, want only the preparation-wait migration", n, err)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("roll the store forward through the embedded migrations: %v", err)
 	}
-	if got := rowsAsText(t, st, query); !slices.Equal(got, []string{"true"}) {
-		t.Fatalf("the old task's veto after roll-forward = %v, want true", got)
+	if n, err := st.Migrate(ctx); err != nil || n != 0 {
+		t.Fatalf("the roll-forward run again applied %d migrations, %v, want none: the first run left the store at the newest migration", n, err)
+	}
+	if got := rowsAsText(t, st, vetoes); !slices.Equal(got, []string{"a:false", "b:true"}) {
+		t.Fatalf("the tasks' vetoes after the roll-forward = %v, want b's stored choice kept", got)
+	}
+	if got := merging("after the roll-forward"); got != "none" {
+		t.Fatalf("the plan's merging task after the roll-forward = %q, want none: b is the only task no other task needs, and it vetoes its merge", got)
+	}
+	execAll(t, st, `update plan_tasks set merge_veto = false where issue = 'LEGION-1' and task = 'b'`)
+	if got := merging("with the veto taken off"); got != "b" {
+		t.Fatalf("the plan's merging task with the veto taken off = %q, want b: the control shows the veto, not the plan's shape, holds the merge", got)
 	}
 }
