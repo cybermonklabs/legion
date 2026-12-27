@@ -1,17 +1,17 @@
-// Package supersedecases records the rows and reviewed differences of superseding migrations.
+// Package supersedecases records the reviewed schema differences of superseding migrations.
 package supersedecases
 
 // Entries is keyed by the superseding migration's forward filename.
 var Entries = map[string]Entry{}
 
-// Entry describes old and new rows and the differences a supersede permits.
+// Entry holds one superseding migration's leftovers, and in Requires the landed migrations
+// without which the migration it supersedes cannot run.
 type Entry struct {
-	OldRows, NewRows, NoRowsReason string
-	Objects                        []Object
-	Losses                         []Loss
-	Sequences                      []Sequence
-	Exceptions                     []Exception
-	Requires                       []string
+	Objects      []Object
+	Requires     []string
+	NoRowsReason string
+	Losses       []Loss
+	Sequences    []Sequence
 }
 
 // Object is an inert leftover removed only for comparison.
@@ -29,17 +29,4 @@ type Loss struct {
 // Sequence names a stored sequence number whose numeric value can differ.
 type Sequence struct {
 	Name, Table, Column, Reason string
-}
-
-// Exception records the exact changed object and the supported old readers' evidence.
-type Exception struct {
-	Object, Review string
-	Releases       []string
-	Statements     []Statement
-}
-
-// Statement is an old reader's statement with exactly one expected result.
-// WantRows is a JSON array of row arrays in the query's result order.
-type Statement struct {
-	Name, SQL, SourceFile, SourceSymbol, WantRows, WantTag, WantSQLState string
 }

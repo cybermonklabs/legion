@@ -166,20 +166,8 @@ func supersedeRetentionChanges(beforeL, afterL, preN, postN supersedeCatalog) []
 }
 
 func checkSupersedeRetention(pair supersedePairCase, changes []string) error {
-	allowed := map[string]bool{}
-	for _, exception := range pair.entry.Exceptions {
-		if !slices.Contains(changes, exception.Object) {
-			return fmt.Errorf("retention for L %s N %s: exception names %s, not an exact changed protected object; changed objects: %s", pair.old.Name, pair.next.Name, exception.Object, strings.Join(changes, ", "))
-		}
-		if allowed[exception.Object] {
-			return fmt.Errorf("retention for L %s N %s: duplicate exception for %s", pair.old.Name, pair.next.Name, exception.Object)
-		}
-		allowed[exception.Object] = true
+	if len(changes) == 0 {
+		return nil
 	}
-	for _, name := range changes {
-		if !allowed[name] {
-			return fmt.Errorf("retention for L %s N %s: protected object %s was removed or changed without an evidenced exact-object exception", pair.old.Name, pair.next.Name, name)
-		}
-	}
-	return nil
+	return fmt.Errorf("retention for L %s N %s: N removed, changed or added what a release holding L relies on: %s", pair.old.Name, pair.next.Name, strings.Join(changes, ", "))
 }
