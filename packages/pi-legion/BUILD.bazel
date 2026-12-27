@@ -171,7 +171,7 @@ _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
 
 _CONTROLLER_P0_CASES = {
     "t36": _CONTROLLER_P0_SCORED_RUN_DATA,
-    "t37": _CONTROLLER_P0_DATA + ["//skills:reads_controller_p0"],
+    "t37": _CONTROLLER_P0_DATA + ["//skills:tree"],
     "t38": _CONTROLLER_P0_SCORED_RUN_DATA,
 }
 
