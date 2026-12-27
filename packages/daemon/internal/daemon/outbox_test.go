@@ -3996,6 +3996,76 @@ func (outboxSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpe
 	return runtime.SpawnSpec{}, nil
 }
 
+func TestOutboxClaimWritesLeaveTheStoredStepAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	stale := supervise.StepRecord{At: time.Unix(10, 0).UTC(), TurnStartedAt: time.Unix(9, 0).UTC(),
+		Tool: "read", CallID: "old-call", ArgsBytes: 12, ArgsHash: "old-hash",
+		StartedAt: time.Unix(9, 0).UTC(), EndedAt: time.Unix(10, 0).UTC()}
+	fresh := supervise.StepRecord{At: time.Unix(20, 0).UTC(), TurnStartedAt: time.Unix(19, 0).UTC(),
+		Tool: "bash", CallID: "new-call", ArgsBytes: 34, ArgsHash: "new-hash",
+		StartedAt: time.Unix(19, 0).UTC(), EndedAt: time.Unix(20, 0).UTC()}
+	t.Run("an absent row", func(t *testing.T) {
+		t.Parallel()
+		s := &outboxClaimStore{}
+		c := supervise.Claim{Token: "step-owner", Step: stale}
+		if _, err := s.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		inserted, known, err := s.ReadClaim(ctx, c.Token)
+		if err != nil || !known {
+			t.Fatalf("read the inserted claim = known %t, %v", known, err)
+		}
+		if inserted.Step != (supervise.StepRecord{}) {
+			t.Fatalf("the inserted claim's step = %+v, want zero: only the step writer owns it", inserted.Step)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		write func(*outboxClaimStore, supervise.Claim) (bool, error)
+	}{
+		{name: "ordinary claim", write: func(s *outboxClaimStore, c supervise.Claim) (bool, error) {
+			return s.PutClaim(ctx, c)
+		}},
+		{name: "claim and delivery", write: func(s *outboxClaimStore, c supervise.Claim) (bool, error) {
+			return s.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "delivery", Task: "work the phase"})
+		}},
+		{name: "retirement", write: func(s *outboxClaimStore, c supervise.Claim) (bool, error) {
+			return s.RetireDelivery(ctx, c, "delivery")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &outboxClaimStore{}
+			c := supervise.Claim{Token: "step-owner", State: supervise.StateReady}
+			if over, err := s.PutClaim(ctx, c); err != nil || over {
+				t.Fatalf("insert the claim = %t, %v, want false, nil", over, err)
+			}
+			if known, err := s.PutClaimStep(ctx, c.Token, fresh); err != nil || !known {
+				t.Fatalf("write the stored step = known %t, %v", known, err)
+			}
+			c.Step = stale
+			if err := s.PutDelivery(ctx, c.Token, supervise.Delivery{ID: "delivery", Task: "work the phase"}); err != nil {
+				t.Fatal(err)
+			}
+			c.State, c.Over = supervise.StateWorking, true
+			if over, err := tc.write(s, c); err != nil || !over {
+				t.Fatalf("write the claim = %t, %v, want true, nil", over, err)
+			}
+			stored, known, err := s.ReadClaim(ctx, c.Token)
+			if err != nil || !known {
+				t.Fatalf("read the updated claim = known %t, %v", known, err)
+			}
+			if stored.State != supervise.StateWorking || !stored.Over {
+				t.Fatalf("the stored claim = %+v, want its ordinary state and over mark updated", stored)
+			}
+			if stored.Step != fresh {
+				t.Fatalf("the stored step = %+v, want the narrow writer's %+v", stored.Step, fresh)
+			}
+		})
+	}
+}
+
 type outboxClaimStore struct {
 	mu         sync.Mutex
 	claims     map[claim.Token]supervise.Claim
@@ -4027,6 +4097,7 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) (bool,
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
+	c.Step = s.claims[c.Token].Step
 	held := s.claims[c.Token].PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if held.Matches(c.Locator) {
@@ -4443,7 +4514,9 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 		t.Fatalf("start the running architect for generation 2: %v", err)
 	}
 	told := catchUpReasons()
-	want := fmt.Sprintf("the tree of LEGION-208 at generation 2 as the daemon records it now; start or resume it as your role says launch=%d", launch)
+	want := fmt.Sprintf("the tree of LEGION-208 at generation 2 as the daemon records it now; start or resume it as your role says"+
+		"\n\nRegister only missing design-gate steps with `register_gate`. If you register both documents, register Verification before the spec. "+
+		"For a gated step, register the version sent for approval or already approved. launch=%d", launch)
 	if len(told) != 1 || told[0] != want || machine.Claim().State != supervise.StateReady {
 		t.Fatalf("after the generation 2 start, catch-ups %q with the architect %s; want one, %q, and the architect left running", told, machine.Claim().State, want)
 	}

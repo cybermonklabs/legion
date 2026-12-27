@@ -10,6 +10,7 @@ import {
   type PublishResult,
 } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
 import {
   rateLimitedReminderEntry,
@@ -221,6 +222,7 @@ function rig(options: {
   readonly retainsCards?: boolean;
   readonly publish?: EnvoyPublish;
   readonly owed?: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
+  readonly observeOwedWait?: (waitId: string | undefined) => void;
   readonly restore?: PhaseStallEntry;
   readonly reportNews?: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>;
   readonly task?: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>;
@@ -254,6 +256,7 @@ function rig(options: {
       asked += 1;
       return options.owed === undefined ? Promise.resolve(OWES) : options.owed(input, signal);
     },
+    ...(options.observeOwedWait === undefined ? {} : { observeOwedWait: options.observeOwedWait }),
     readTask: (input, signal) => {
       taskReads.push(input);
       return options.task === undefined ? Promise.resolve(NO_TASK) : options.task(input, signal);
@@ -1071,7 +1074,7 @@ test("a notice accepted after its run ended acknowledges nothing of the next run
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await reached.promise;
+  await settled("the architect notice to reach its publisher", reached.promise);
   const firstKey = published[0]?.idempotencyKey;
   expect(firstKey).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -1111,7 +1114,7 @@ test("a notice whose publisher was still being built when the run ended tells no
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await building.promise;
+  await settled("the architect notice to start building its publisher", building.promise);
 
   reminder.apply({ kind: "tool-call" });
   built.resolve();
@@ -1851,7 +1854,7 @@ test("a failed delivery arms nothing once a turn has started meanwhile", async (
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await writing.promise;
+  await settled("the reminder's delivery to reach sendReminder", writing.promise);
   reminder.turnStarted();
   write.reject(new Error("the bridge closed the socket"));
   await delivered;
@@ -2166,6 +2169,33 @@ test("an old news response cannot cancel a replacement declaration", async () =>
   expect(await reminder.settle(said("The replacement still waits."))).toBeUndefined();
   expect(entries.at(-1)?.waitId).toBe(replacement.id);
   expect(timers.map((timer) => timer.delayMs)).toEqual([WAKE_DELAY_MS]);
+});
+
+test("only the adopted owed reply records wait authority", async () => {
+  const reading = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<LegionOwed>();
+  const observations: Array<string | undefined> = [];
+  const replacement = { ...DECLARED_WAIT, id: "wait-b" };
+  let owedReply = delayed.promise;
+  const { reminder } = rig({
+    owed: () => {
+      reading.resolve();
+      return owedReply;
+    },
+    observeOwedWait: (waitId) => { observations.push(waitId); },
+    now: () => DECLARED_NOW,
+  });
+  const settling = reminder.settle(said("Waiting for CI."));
+  await reading.promise;
+  reminder.waitDeclared(replacement.id);
+  delayed.resolve({ ...OWES, wait: DECLARED_WAIT });
+  await settling;
+  expect(observations).toEqual([]);
+  owedReply = Promise.resolve({ ...OWES, wait: replacement });
+  await reminder.armResumeReminder();
+  owedReply = Promise.resolve(OWES);
+  await reminder.armResumeReminder();
+  expect(observations).toEqual([replacement.id, undefined]);
 });
 
 // If this test fails because it is brittle, delete it.

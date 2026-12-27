@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -94,7 +95,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		what: "the merge-queue removal of " + row.Issue, noun: "merge-queue removal of " + row.Issue,
 		message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed",
-		delivered:  "outbox merge-queue removal delivered to the merger"})
+		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: true})
 }
 
 type heldMessage struct {
@@ -107,6 +108,7 @@ type heldMessage struct {
 	claimEnded string
 	delivered  string
 	end        func(ctx context.Context, delivered bool, told uint64) error
+	mergeRules bool
 	reviews    bool
 }
 
@@ -157,13 +159,20 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
+	message := m.message
 	if m.reviews {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}
 	}
+	if r.supervisedClaim(m.token).Role == claim.RoleReviewer {
+		message += reviewround.Contract("", r.commentReviews())
+	}
+	if m.mergeRules {
+		message = supervise.MergingTask(message, row.Issue, r.commentReviews())
+	}
 	topic := notify.RoleTopicPrefix + string(m.token)
-	holder, published := r.publishTo(ctx, row, topic, m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	holder, published := r.publishTo(ctx, row, topic, message, message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
 	refusal := classifyRoleRefusal(published)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):

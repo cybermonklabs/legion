@@ -472,6 +472,8 @@ export type SetRoleInput = {
   readonly soft?: boolean;
   readonly previousSessionID?: string;
   readonly clientInstanceID?: string;
+  /** Cancels this role claim's request and retries without stopping the Envoy client. */
+  readonly signal?: AbortSignal | undefined;
 };
 
 export type SetRoleResult =
@@ -742,6 +744,7 @@ type RequestOptions = {
   readonly readsKeyTaken?: boolean;
   readonly lastWord?: boolean;
   readonly fenced?: () => boolean;
+  readonly signal?: AbortSignal | undefined;
 };
 
 type AttemptOutcome =
@@ -809,7 +812,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let response: Response;
     let unminted: unknown;
     let withoutNotice: (() => void) | undefined;
-    const deadline = AbortSignal.timeout(deadlineMs);
+    const timeout = AbortSignal.timeout(deadlineMs);
+    const deadline = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout;
     const waited = credentialDeadline(deadline, deadlineMs);
     let presented: Readonly<Record<string, string>> | undefined;
     try {
@@ -881,7 +885,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     const tries = options.retry === false ? 1 : attempts;
     const gated = STOP_GATE[call] === "refused";
     const refusedByStop = (): boolean =>
-      (gated && config.stopping?.() === true) || options.fenced?.() === true;
+      (gated && config.stopping?.() === true) ||
+      options.fenced?.() === true ||
+      options.signal?.aborted === true;
     let busUnanswered: EnvoyApiError | undefined;
     let sent = false;
     let unanswered = options.afterUnanswered === true;
@@ -987,7 +993,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       lastEnd = end;
       if (!lastAttempt) {
-        await waitForRetry(Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2));
+        await waitForRetry(
+          Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2),
+          options.signal
+        );
         continue;
       }
       throw end();
@@ -1006,6 +1015,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           ...(options?.readsKeyTaken === true ? { [READS_HEADER]: READS_KEY_TAKEN } : {}),
         },
         body: JSON.stringify(body),
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
       },
       options
     );
@@ -1245,7 +1255,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       let raw: string;
       try {
         if (input.retryUnansweredConditionally !== true || retryState.legacy) {
-          raw = await post("setRole", "/v1/roles/set", body, { actingSession: input.sessionID });
+          raw = await post("setRole", "/v1/roles/set", body, {
+            actingSession: input.sessionID,
+            signal: input.signal,
+          });
         } else {
           const ROUND_MS = 5_000;
           const ROUND_WAIT_MAX_MS = 2_000;
@@ -1264,6 +1277,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
                 {
                   actingSession: input.sessionID,
+                  signal: input.signal,
                   retry: false,
                   afterUnanswered,
                   afterReached,
@@ -1287,6 +1301,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 conditioned = false;
                 raw = await post("setRole", "/v1/roles/set", body, {
                   actingSession: input.sessionID,
+                  signal: input.signal,
                   afterReached,
                   afterUnanswered,
                 });
@@ -1305,7 +1320,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               }
               const left = deadline - performance.now();
               if (left <= 0) throw error;
-              await waitForRetry(Math.min(wait, left));
+              await waitForRetry(Math.min(wait, left), input.signal);
               if (performance.now() >= deadline) throw error;
               wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
             }
@@ -1362,10 +1377,18 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   return client;
 }
 
-function waitForRetry(delayMs: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, delayMs);
-  return promise;
+async function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, delayMs);
+  const abort = () => reject(signal?.reason);
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    await promise;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
 }
 
 function messageMetadata(input: MessageMetadataInput) {
