@@ -327,7 +327,15 @@ func commentDeliveriesShadow(cut string) string {
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
-		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
+		null::timestamptz as text_version,
+		null::boolean as text_version_set,
+		null::boolean as person_retry,
+		null::text as error_session_id,
+		null::boolean as shown_as_comment,
+		null::bigint as kept_sequence,
+		null::boolean as unknown_result,
+		null::bigint as retry_number
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
