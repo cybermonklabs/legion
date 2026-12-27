@@ -29,6 +29,7 @@ type commentRelay struct {
 	queuesUnknownSession bool
 	target               ResolvedMention
 	recorded             model.CommentDelivery
+	claimed              relayAttemptState
 	renewed              attemptClaim
 	send                 resolvedDelivery
 	// firstTry is whether this is the first try a relay that sends every post as a comment makes of
@@ -110,10 +111,11 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	var renewed time.Time
+	var firstTried *time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 			  and (`+intentClaimHeldHere("$4")+` or `+attemptTwinClaimSQL+`)`, "claimed_at", "$4"),
-		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
+		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held comment attempt has no claim time")
@@ -126,7 +128,10 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+	state := relayAttemptState{
+		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
+		connectedOnly: attempt.ConnectedOnly || isSessionSwitchComment(c.comment, attempt.Delivery),
+	}
 	switch {
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
@@ -138,6 +143,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = mentionSupersededError
 		c.superseded = true
 	}
+	c.claimed = state
 	return state, nil
 }
 
@@ -247,7 +253,7 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if (comment.IssueKey == nil && comment.ArtifactID == nil) || c.queuesUnknownSession {
 		wanted = contracts.ExpectsReplyOptional
 	}
-	connectedOnly := c.read.ConnectedOnly || isSessionSwitchComment(comment, target.Delivery)
+	connectedOnly := c.claimed.connectedOnly
 	var directSend *listenerwire.DirectSend
 	if !connectedOnly && comment.IssueKey == nil && comment.ArtifactID == nil && comment.BroadcastID == nil &&
 		comment.Author.Kind == "user" && comment.Author.Act == nil &&
@@ -280,7 +286,7 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
 }
 
-func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
+func (c *commentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
 func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error) {
 	c.repeatsMessageFrame = outcome.duplicate && c.firstTry && c.intent.PostKind != model.IntentPostComment
@@ -583,7 +589,7 @@ func (s *server) renewCommentIntentClaim(
 	err = tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$4"),
 		"claimed_at", "$4"),
-		intent.PostID, intent.Target, claim.attempt, intent.ID).Scan(&renewed.claimedAt)
+		intent.PostID, intent.Target, claim.attempt, intent.ID).Scan(&renewed.claimedAt, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, false, nil
 	}

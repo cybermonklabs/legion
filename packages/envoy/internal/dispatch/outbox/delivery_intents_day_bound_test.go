@@ -12,26 +12,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAnIntentPastItsBoundGivesUpAndTheLaterOnesGoOn: an intent the relay never tried keeps the
-// duplicate window's bound, 72 hours from the earlier of its commit and its attempt's creation
-// (model.DeliveryIntent.Bound, INFRA-187 v92), and an intent past it settles failed and holds
-// nothing back (dispatch://INFRA-7343, R2's Design; the architect's decision,
-// dispatch://INFRA-7343/comment/530b8023-68f1-43a3-9542-0c21ceb66558). An attempt-1 intent whose
-// event the outbox does not publish is its event's batch's to send, so the intent pass never
-// reads it, and every later intent of its lane waits behind it (earlierUnreadIntentSQL): without
-// the bound, an event the outbox can never publish would hold them for good.
+// TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn: the relay's bound on an intent no
+// relay tried is its window bound, model.IntentSendWindow (the stream's 72-hour duplicate window)
+// from the earlier of its commit and its attempt's creation, and an intent past it settles failed
+// and holds nothing back.
+// An attempt-1 intent whose event the outbox does not publish is its event's batch's to send, so
+// the intent pass never reads it, and every later intent of its lane waits behind it
+// (earlierUnreadIntentSQL): without the bound, an event the outbox can never publish would hold
+// them for good.
 //
 // Two direct messages to s-past-day, and one to s-day-tick, are written before the outbox runs.
 // The first message's event is held unpublished (backed off an hour) and the second's is recorded
 // published, as a batch that started later but ended sooner leaves them. s-day-tick's sends are
 // answered with an outage, so every pass ends by arming its back-off timer, which is how the test
 // reads that a pass has ended. After a full pass, the listener has taken no send under either
-// message's key. Then the first intent's commit and its attempt's creation are put 72 hours back,
-// which is how the database's clock moved that far ahead reads them, and the pass is woken: the
-// first intent and its attempt settle failed, saying its event was not published, with the
-// attempt's failed receipt and nothing sent under its key, and the second message is then sent,
-// once, and settles sent.
-func TestAnIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
+// message's key. Then the first intent's commit is put the bound back, which is how the
+// database's clock moved that far ahead reads it, and the pass is woken: the first intent and its
+// attempt settle failed, saying its event was not published, with the attempt's failed receipt
+// and nothing sent under its key, and the second message is then sent, once, and settles sent.
+func TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const session, ticker = "s-past-day", "s-day-tick"
@@ -80,7 +79,7 @@ func TestAnIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 		}
 	}
 
-	ageIntentPastItsBound(t, rig.database, intents[0].ID)
+	ageIntent(t, rig.database, intents[0].ID, model.IntentSendWindow)
 	outbox.signalIntents()
 	given := awaitIntentSettled(t, rig.database, intents[0].ID)
 	if given.State != model.IntentFailed || given.LastError == nil || !strings.Contains(*given.LastError, "its event was not published") {

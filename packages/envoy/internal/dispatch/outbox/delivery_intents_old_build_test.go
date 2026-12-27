@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -449,18 +450,19 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	}
 }
 
-// slowAdoptionRead is a statementTracer under which each adoption's read takes took of timers, and
-// fails while failing holds: pgx runs a statement under the context its tracer answers. A relay's
-// own statements name each table the adoption's read names, so a table taken away would fail both.
+// slowAdoptionRead is a storetest.StatementArgsRecorder under which each adoption's read takes took
+// of timers, and fails while failing holds: pgx runs a statement under the context its tracer
+// answers. A relay's own statements name each table the adoption's read names, so a table taken away
+// would fail both.
 type slowAdoptionRead struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	timers  *clocktest.Fake
 	took    time.Duration
 	failing atomic.Bool
 }
 
 func (s *slowAdoptionRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = s.statementTracer.TraceQueryStart(ctx, conn, data)
+	ctx = s.StatementArgsRecorder.TraceQueryStart(ctx, conn, data)
 	if !strings.Contains(data.SQL, adoptionRead) {
 		return ctx
 	}

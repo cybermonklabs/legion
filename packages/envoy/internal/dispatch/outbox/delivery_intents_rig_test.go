@@ -378,20 +378,14 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 	return intents
 }
 
-// ageIntentPastItsBound moves the commit of the delivery intent id, its first try and its attempt's
-// creation back by the duplicate window, the longest bound an intent has (model.DeliveryIntent.Bound).
-func ageIntentPastItsBound(t *testing.T, database *store.Store, id string) {
+func ageIntent(t *testing.T, database *store.Store, id string, age time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		with intent as (
-			update delivery_intents set created_at = created_at - $2::interval, first_tried_at = first_tried_at - $2::interval
-			where id = $1
-			returning post_id, target, attempt
-		)
-		update comment_deliveries d set created_at = d.created_at - $2::interval
-		from intent where d.comment_id = intent.post_id and d.target = intent.target and d.attempt = intent.attempt
-	`, id, contracts.DeliveryDuplicateWindow); err != nil {
-		t.Fatalf("move the delivery intent %s and its attempt back past its bound: %v", id, err)
+		update delivery_intents
+		set created_at = created_at - make_interval(secs => $2), first_tried_at = first_tried_at - make_interval(secs => $2)
+		where id = $1
+	`, id, age.Seconds()); err != nil {
+		t.Fatalf("move the commit and the first try of the delivery intent %s %s back: %v", id, age, err)
 	}
 }
 
