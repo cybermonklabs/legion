@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { StringCodec } from "nats";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../../../packages/envoy-client/src/consumer-delivery";
 import { Refusal } from "./host-records-options";
 import { PiListenerGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
@@ -10,16 +11,20 @@ import type { PiScenarios } from "./host-records-pi-scenarios";
 import { until, type Json } from "./host-records-runtime";
 
 export interface PiAccessPhase {
-  readonly listener: string; // where this start registers
-  readonly environment: Readonly<Record<string, string>>; // the session's credential variables (token files)
-  readonly projects: readonly string[]; // what the listener must record for the session afterwards
+  /** Where this start registers. */
+  readonly listener: string;
+  /** The session's credential variables, which name token files. */
+  readonly environment: Readonly<Record<string, string>>;
+  /** What the listener must record for the session afterwards. */
+  readonly projects: readonly string[];
 }
 export interface PiAccessFixture {
   readonly before: PiAccessPhase;
   readonly after: PiAccessPhase;
   readonly ownTopic: string;
   readonly roleTopic: string;
-  recordedProjects(session: string): Promise<readonly string[]>; // read from the listener, not from the fixture
+  /** Reads the listener, not the fixture. */
+  recordedProjects(session: string): Promise<readonly string[]>;
 }
 export type PiAccess = (session: string) => Promise<PiAccessFixture>;
 
@@ -27,7 +32,6 @@ type Roles = { role: string; own: string; roleOnly: string; environment: Readonl
 type Post = { words: string; topic: string };
 const codec = StringCodec();
 
-/** The role names a second topic and the session's own one, so its end must leave the own one. */
 function rolesFor(own: string, roleOnly: string, project?: string): Roles {
   const role = `${project === undefined ? "" : `${project}.`}host-records-${randomUUID().slice(0, 8)}`;
   return { role, own, roleOnly, environment: { ENVOY_ROLE_TOPICS: JSON.stringify({ [role]: [roleOnly, own] }) } };
@@ -49,20 +53,22 @@ async function startWithRole(scenarios: PiScenarios, dir: string, roles: Roles, 
   await scenarios.awaitFollow(host.id, roles.roleOnly, true);
   return host;
 }
-/** Another real session that takes the role by the same tool, as the last claim wins. */
 async function rival(scenarios: PiScenarios, dir: string, roles: Roles): Promise<PiHost> {
   const other = scenarios.pi(join(dir, "other"), { environment: roles.environment });
   await other.start();
   return other;
 }
-/** The role's topic is gone and a later post on it stays away, while the session's own topic goes on. */
 async function roleEnded(scenarios: PiScenarios, host: PiHost, roles: Roles): Promise<void> {
-  await scenarios.awaitFollow(host.id, roles.roleOnly, false);
-  await scenarios.awaitFollow(host.id, roles.own, true);
+  const endedAt = await until(`the recorded end of ${roles.roleOnly}`, async () =>
+    (await scenarios.records(host, "relay-position")).find((row) => row.payload.ended?.[roles.roleOnly] !== undefined)?.payload.ended[roles.roleOnly] as number | undefined, 120_000);
+  await Bun.sleep(Math.max(0, endedAt + FOLLOW_CLOCK_ALLOWANCE_MS - Date.now()) + 1_000);
   const late = await post(scenarios, host, roles.roleOnly, "after-role-end");
   const own = await post(scenarios, host, roles.own, "own-after-role-end");
   await shownOnce(scenarios, host, [own]);
+  await scenarios.relay.done(await scenarios.relay.delivery(host.id, late.words));
   assert.equal((await scenarios.rows(host, late.words)).length, 0, "A post on the topic of a role the session lost was shown");
+  await scenarios.awaitFollow(host.id, roles.roleOnly, false);
+  await scenarios.awaitFollow(host.id, roles.own, true);
 }
 async function roleStands(scenarios: PiScenarios, host: PiHost, roles: Roles): Promise<void> {
   await until("the session to hold its role again", async () => await scenarios.holder(roles.role) === host.id ? true : undefined, 120_000);
@@ -142,7 +148,6 @@ export async function roleMoved(scenarios: PiScenarios, dir: string): Promise<vo
 export async function roleReleased(scenarios: PiScenarios, dir: string): Promise<void> {
   const roles = rolesFor(teamTopic("own"), teamTopic("role"));
   const host = await startWithRole(scenarios, dir, roles);
-  // Without its connection the session cannot be shown the posts before it gives the role up.
   await host.nats(false);
   const owed = await owedPosts(scenarios, host, roles);
   await scenarios.takeRole(host, `host-records-${randomUUID().slice(0, 8)}`);
@@ -154,24 +159,23 @@ export async function roleReleased(scenarios: PiScenarios, dir: string): Promise
   await roleEnded(scenarios, host, roles);
 }
 
-/** Starts the stopped session while nobody holds its role, and keeps its claim back until `during` has ended. */
+const heldStart = (scenarios: PiScenarios): Record<string, string> => scenarios.rig.confirms ? {} : { ENVOY_HEARTBEAT_MS: "10000" };
 async function startUnheld(scenarios: PiScenarios, host: PiHost, gate: PiListenerGate, roles: Roles, during: () => Promise<void>): Promise<Post[]> {
   let owed: Post[] = [];
   let watching: Promise<void> | undefined;
   await scenarios.restart(host, async () => {
     owed = await owedPosts(scenarios, host, roles);
     const claims = await scenarios.relay.connection.jetstream().views.kv("envoy_roles", { bindOnly: true });
-    for await (const key of await claims.keys()) {
-      const entry = await claims.get(key);
-      if (entry?.operation === "PUT" && (JSON.parse(codec.decode(entry.value)) as Json).holder_session_id === host.id) await claims.purge(key);
-    }
+    const claim = await claims.get(roles.role);
+    assert(claim?.operation === "PUT" && (JSON.parse(codec.decode(claim.value)) as Json).holder_session_id === host.id, "The listener holds no claim of the stopped session");
+    await claims.purge(roles.role);
     await until("the role to have no holder", async () => await scenarios.holder(roles.role) === undefined ? true : undefined);
     const from = gate.calls.length;
     gate.hold("/v1/roles/set");
     watching = (async () => {
       try {
         await until("the session's held claim of its role", () => gate.calls.slice(from).some((call) => call.held === true) ? true : undefined, 180_000);
-        assert(gate.calls.slice(from).some((call) => call.method === "GET" && call.path.startsWith("/v1/roles/") && call.status === 404), "The start read no missing holder");
+        assert.equal(await scenarios.holder(roles.role), undefined, "Another session holds the role while the claim waits");
         await during();
       } finally { gate.release(); }
     })();
@@ -184,10 +188,11 @@ async function startUnheld(scenarios: PiScenarios, host: PiHost, gate: PiListene
 export async function roleWithoutHolder(scenarios: PiScenarios, dir: string): Promise<void> {
   const roles = rolesFor(teamTopic("own"), teamTopic("role"));
   const gate = new PiListenerGate(scenarios.rig.listener, join(scenarios.rig.work, "pi-listener-gate-no-holder.jsonl"));
-  const host = await startWithRole(scenarios, dir, roles, { listener: gate.url });
+  const host = await startWithRole(scenarios, dir, roles, { listener: gate.url, environment: heldStart(scenarios) });
   const owed = await startUnheld(scenarios, host, gate, roles, async () => {
     for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(250)) {
-      assert((await scenarios.topics(host.id)).includes(roles.roleOnly), "A read that found no holder ended the role's topic");
+      assert.equal(await scenarios.holder(roles.role), undefined);
+      assert((await scenarios.topics(host.id)).includes(roles.roleOnly), "A start that found nobody in the role ended its topic");
     }
   });
   await shownOnce(scenarios, host, owed);
@@ -197,7 +202,7 @@ export async function roleWithoutHolder(scenarios: PiScenarios, dir: string): Pr
 export async function roleClaimRefused(scenarios: PiScenarios, dir: string): Promise<void> {
   const roles = rolesFor(teamTopic("own"), teamTopic("role"));
   const gate = new PiListenerGate(scenarios.rig.listener, join(scenarios.rig.work, "pi-listener-gate-refused.jsonl"));
-  const host = await startWithRole(scenarios, dir, roles, { listener: gate.url });
+  const host = await startWithRole(scenarios, dir, roles, { listener: gate.url, environment: heldStart(scenarios) });
   const other = await rival(scenarios, dir, roles);
   const from = gate.calls.length;
   const owed = await startUnheld(scenarios, host, gate, roles, () => scenarios.takeRole(other, roles.role));

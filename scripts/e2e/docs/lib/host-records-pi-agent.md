@@ -5,8 +5,14 @@ It reads `HOST_RECORDS_LAUNCH_JSON`, checks the supplied executable's version wh
 Its only project import is a type, so the same source runs alone from a pod ConfigMap.
 
 The launch supplies private session directories, service and model URLs, storage mode, optional SQL DSN file and credential environment.
-The wrapper sets exclusive session ownership and does not use Claude configuration or `LEGION_CLAUDE_SESSION_ID`.
+The wrapper sets exclusive session ownership, so a second process is refused instead of going on in a sibling journal, and it does not use Claude configuration or `LEGION_CLAUDE_SESSION_ID`.
 A private loopback TCP gate lets `/nats` cut only this host's NATS connection.
+
+The session runs in omp's default profile below a private home, with its `envoy.json` named by `ENVOY_CONFIG_FILE`.
+A named profile would replace `PI_CODING_AGENT_DIR` with its own directory, where the plugin finds no `envoy.json` and stays off.
+
+`--tools` names the two Envoy tools that the schedules call, so the model is offered them directly and none of omp's own tools.
+`--no-tools` cannot take its place: from version 19 on, omp loads no extension with it and refuses it beside `--extension`.
 
 RPC responses, including chunked protocol frames, are matched by request ID with an 80-second answer bound.
 The wrapper waits for readiness and negotiates protocol version 2 before reporting its control endpoint.
@@ -16,4 +22,5 @@ Requests require `x-host-records-run` to match the run token.
 The endpoint reports which operation names occur in the packed bundle, and schedules refuse a requested control absent from that list.
 
 Raw stdout and stderr remain private evidence below the session root.
+The child's stderr goes to a descriptor opened for appending, since Bun opens a `Bun.file` target without truncating it, and a restart would overwrite the start of the earlier process's log.
 The parent host owns wrapper termination and durable journal reads.

@@ -57,6 +57,10 @@ No model credential is needed.
 - `HOST_RECORDS_PI_OMP_ARCHIVE` can point to a local copy of the pinned Oh My Pi Linux x64 release archive.
   The installer still verifies it against `OMP_SHA256` before extraction.
 
+- `HOST_RECORDS_PI_UNCONFIRMED=1` says that the pinned Oh My Pi release is from before the confirmed calls.
+  Each completion must then say `unconfirmed-host`, and a `confirmed` one fails the run; without the setting it is the other way round.
+  Such a run proves what the message flow does on that release, and no durable write.
+
 - Codex requires `XDG_CACHE_HOME` (or `$HOME/.cache`) outside `/tmp` and `$TMPDIR`, because Codex refuses helper links under a temporary directory.
 
 ## Selectors

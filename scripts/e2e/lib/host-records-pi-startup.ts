@@ -3,7 +3,6 @@ import { piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { until } from "./host-records-runtime";
 
-/** Startup holds each extension's message until its handlers return, so a handler that waited for its own message would wait for the harness's limit of 30 seconds. */
 const LONGER_MS = 10_000;
 
 /** A session that comes back to waiting mail starts as fast as one with none, and each message shows once. */
@@ -28,7 +27,6 @@ export async function waitingMail(scenarios: PiScenarios, dir: string): Promise<
   scenarios.note(host, "start-times", { quietMs, waitingMs });
   for (const words of waiting) {
     await scenarios.shown(host, words);
-    // The listener can send a frame to the stopped process too, and nothing answers that one.
     await until(`an answer to ${words}`, () =>
       relay.deliveries.slice(floor).some((frame) => frame.data.includes(words) && relay.answers(frame).some((row) => row.data === "done")) ? true : undefined
     , 120_000);
