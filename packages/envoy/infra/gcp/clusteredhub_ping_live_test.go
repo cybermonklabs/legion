@@ -156,6 +156,7 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 		t.Parallel()
 		pair := routeAToB(t, r, natsServer, withoutPin)
 		pair.publish(t, "load.elsewhere", routeBurst)
+		row167Stop(t, pair.b)
 		testwait.Span(t, 5*time.Second, "the servers' ping timers run on the wall clock, and no event marks a route they leave open; a burst gets an unpinned route closed within 3 to 4.2 s")
 		require.False(t, pair.stale(), "an idle route was closed as stale")
 	})

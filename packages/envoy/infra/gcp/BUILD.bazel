@@ -108,6 +108,7 @@ go_test(
         "clusteredhub_name_dns1035_test.go",
         "clusteredhub_own_listener_test.go",
         "clusteredhub_ping_live_test.go",
+        "forcing_row167_live_test.go",
         "clusteredhub_refusals_test.go",
         "clusteredhub_relabel_test.go",
         "clusteredhub_route_live_test.go",
