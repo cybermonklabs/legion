@@ -27,7 +27,7 @@ export function workCoverageLabel(partial: number, sessions?: number) {
 
 const count = z.int().nonnegative();
 const buckets = z.array(count).max(168);
-const timePartsSchema = z.strictObject({
+export const timePartsSchema = z.strictObject({
   work: count,
   waiting: count,
   stalled: count,
@@ -118,6 +118,7 @@ const evidence = z.enum([
   "parent",
   "claim",
   "experiment_path",
+  "experiment_repository",
   "trial_folder",
   "other",
 ]);
