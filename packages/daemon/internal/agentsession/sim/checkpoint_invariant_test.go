@@ -19,6 +19,11 @@ func (pairs checkpointPairs) reply(seq int64, items []event.Item) {
 			pairs[item.CallID] = &checkpointCall{opening: seq}
 		}
 	}
+	for _, item := range items {
+		if item.Type == event.ItemFunctionCallOutput {
+			pairs.result(seq, item.CallID)
+		}
+	}
 }
 
 func (pairs checkpointPairs) plan(seq int64, callID string) {
