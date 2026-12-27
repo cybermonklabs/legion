@@ -96,7 +96,7 @@
 //     by its path; a rule one judge runs on some of its own inline branches counts for all of them.
 //   - A judge's deny dropped after a shared read shows as a moved pin and names no rule.
 //   - READ-FIRST matches the read check by its name, not by its types.Func.
-//   - In a read-check helper, a bare call to an admitted function that takes the response writer
+//   - Before a read check, a bare call to an admitted function that takes the response writer
 //     counts as a refusal even when it returns a bool and its caller does not test that result.
 //   - A context a rendering method hands out in a tuple or stores as any, a go statement in a
 //     function literal of a package-level variable's value, a call through a struct field whose

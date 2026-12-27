@@ -20,10 +20,6 @@ const (
 	readFirstKey  = "readfirst "
 )
 
-func isReadCheck(name string) bool {
-	return name == readCheckName || name == "api.server.requireHandOnReadsV1"
-}
-
 type readOrder struct {
 	c           *checker
 	independent map[string]string
@@ -146,7 +142,7 @@ func (o *readOrder) worker(c *ast.CallExpr) bool {
 		return false
 	}
 	callee := o.c.nodeOf(fn)
-	return callee != nil && !isReadCheck(funcName(fn)) && len(o.function(callee).found) > 0
+	return callee != nil && funcName(fn) != readCheckName && len(o.function(callee).found) > 0
 }
 
 func (o *readOrder) routeFaults(handler *node) []finding {
@@ -154,7 +150,7 @@ func (o *readOrder) routeFaults(handler *node) []finding {
 	seen := map[*node]bool{}
 	var visit func(*node)
 	visit = func(n *node) {
-		if n == nil || !n.api || n.body == nil || isReadCheck(n.name) || seen[n] {
+		if n == nil || !n.api || n.body == nil || n.name == readCheckName || seen[n] {
 			return
 		}
 		seen[n] = true
@@ -451,12 +447,12 @@ func (o *readOrder) call(n *node, c *ast.CallExpr, flags []string) ([]string, []
 		}
 		what = "a call of " + name
 		callee := o.c.nodeOf(fn)
-		if callee != nil && !isReadCheck(name) {
+		if callee != nil && name != readCheckName {
 			if read := o.function(callee); len(read.found) > 0 {
 				return read.found, read.faults
 			}
 		}
-		if isReadCheck(name) || callee != nil && o.helper(callee) {
+		if name == readCheckName || callee != nil && o.helper(callee) {
 			return nil, []finding{{at: c.Pos(), check: checkRule, subject: n.function(), message: "it calls its read check " + name +
 				" outside a top-level `if …; return` of its own, so the READ-FIRST rule cannot tell that the check runs first on every path"}}
 		}
@@ -607,7 +603,7 @@ func nilGuard(guard ast.Expr, c *ast.CallExpr) bool {
 func (o *readOrder) readCheck(n *node, c *ast.CallExpr) string {
 	if fn := o.c.calledFunc(c); fn != nil {
 		name := funcName(fn)
-		if isReadCheck(name) {
+		if name == readCheckName {
 			return name
 		}
 		if helper := o.c.nodeOf(fn); helper != nil && o.helper(helper) {
@@ -645,7 +641,7 @@ func (o *readOrder) helperFirst(h *node) readFirstOf {
 	calls := func(node ast.Node) bool {
 		return slices.ContainsFunc(callsIn(node), func(c *ast.CallExpr) bool {
 			fn := o.c.calledFunc(c)
-			return fn != nil && isReadCheck(funcName(fn))
+			return fn != nil && funcName(fn) == readCheckName
 		})
 	}
 	if !calls(h.body) {
@@ -657,10 +653,10 @@ func (o *readOrder) helperFirst(h *node) readFirstOf {
 			in = o.statements(h, []ast.Stmt{statement}, in, &read)
 			continue
 		}
-		if check, before, faults, ok := o.checkStatement(h, statement); ok && isReadCheck(check) {
+		if check, before, faults, ok := o.checkStatement(h, statement); ok && check == readCheckName {
 			read.faults = append(read.faults, faults...)
 			read.faults = append(read.faults, o.before(h, before)...)
-			read.found = []string{h.name + " " + check}
+			read.found = []string{h.name + " " + readCheckName}
 			return read
 		}
 		returned, isReturn := statement.(*ast.ReturnStmt)
@@ -668,7 +664,7 @@ func (o *readOrder) helperFirst(h *node) readFirstOf {
 			var before []ast.Expr
 			for _, term := range conjuncts(returned.Results[0]) {
 				if c, isCall := ast.Unparen(term).(*ast.CallExpr); isCall {
-					if fn := o.c.calledFunc(c); fn != nil && isReadCheck(funcName(fn)) {
+					if fn := o.c.calledFunc(c); fn != nil && funcName(fn) == readCheckName {
 						for _, operand := range before {
 							faults := o.before(h, []ast.Node{operand})
 							if len(faults) == 0 && !o.refusedWhereFalse(operand, in.previous, in) {
@@ -677,7 +673,7 @@ func (o *readOrder) helperFirst(h *node) readFirstOf {
 							read.faults = append(read.faults, faults...)
 						}
 						read.faults = append(read.faults, o.operandFaults(h, c)...)
-						read.found = []string{h.name + " " + funcName(fn)}
+						read.found = []string{h.name + " " + readCheckName}
 						return read
 					}
 				}

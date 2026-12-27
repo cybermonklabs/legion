@@ -1561,7 +1561,7 @@ readfirst POST /api/v1/comments/{id}/reject	api.server.reopenCommentAs api.serve
 readfirst POST /api/v1/comments/{id}/reopen	api.server.reopenCommentAs api.server.requireCommentReads or api.server.commentActionAs api.server.requireCommentReads	1
 readfirst POST /api/v1/comments/{id}/resolve	api.server.reopenCommentAs api.server.requireCommentReads or api.server.commentActionAs api.server.requireCommentReads	1
 readfirst POST /api/v1/results/{id}/retract	api.server.retractCheckResultAs api.server.requireCallerReads	1
-readfirst PUT /api/v1/asks/{id}/asked-of	api.server.handAskOn api.server.requireCallerReads	1
+readfirst PUT /api/v1/asks/{id}/asked-of	api.server.putAskAskedOf api.server.requireCallerReads	1
 readfirst PUT /api/v2/asks/{id}/state	api.server.putAskStateV2 api.server.requireReadAskV2	1
 readfirst PUT /api/v2/comments/{id}/body	api.server.putCommentBodyV2 api.server.requireReadCommentV2	1
 readfirst PUT /api/v2/comments/{id}/state	api.server.putCommentStateV2 api.server.requireReadCommentV2	1
@@ -2431,7 +2431,7 @@ route POST /api/v2/issues docs.Ledger.CommitReading	docs.newerContent 409 DOC_NE
 route POST /api/v2/issues docs.Ledger.CommitReading	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues docs.Ledger.CommitReading	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues docs.documentOwner	caller docs.shownAskAnswers	1
-route POST /api/v2/issues graphstore.QueueCaused	caller the function literal #2 in api.server.createIssueFrom	2
+route POST /api/v2/issues graphstore.QueueCaused	caller the function literal #3 in api.server.createIssueFrom	2
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
@@ -2441,8 +2441,8 @@ route POST /api/v2/issues graphstore.QueueCaused	graphstore.pointerEnds.check 40
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route POST /api/v2/issues graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
 route POST /api/v2/issues graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
-route POST /api/v2/issues graphstore.QueueNodes	caller the function literal #1 in api.server.createIssueFrom	1
 route POST /api/v2/issues graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
+route POST /api/v2/issues graphstore.QueueNodes	caller the function literal #2 in api.server.createIssueFrom	1
 route POST /api/v2/issues graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -3193,7 +3193,7 @@ walk api.server.asOfGate	the function literal #1 in api.server.asOfGate 400 INVA
 walk api.server.goingIssueCommit	api.scanIssueRow 404 NOT_FOUND	1
 walk api.server.goingIssueCommit	caller the function literal #17 in api.server.writeIssueAttempt	1
 walk api.server.goingIssueCommit	caller the function literal #3 in api.server.writeIssueAttempt	1
-walk api.server.goingIssueCommit	caller the function literal #4 in api.server.createIssueFrom	1
+walk api.server.goingIssueCommit	caller the function literal #5 in api.server.createIssueFrom	1
 walk api.server.keyedWrites	api.actingPersonOf 403 ACTOR_SESSION_MISMATCH	1
 walk api.server.keyedWrites	api.artifactDeletedError 410 ARTIFACT_DELETED	1
 walk api.server.keyedWrites	api.externalRef 400 INVALID_ISSUE_REF	1

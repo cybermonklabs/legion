@@ -41,10 +41,10 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "the function literal #1 in api.server.judgeIssueWrite", Form: "documents != nil", Ordinal: 1}: {Reason: "the " +
 		"document work's pending at-call comes first in the write's order, so it is the step's at-call where it is held, before any found later", Code: "95ceee1bf6ae4cb5"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call is held until the rules after it in the " +
-		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "e9913fb1a5536508"},
+		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "8947118587307304"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.reopenAboveAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call of the issues the rule " +
 		"reopens above, read only where the issue's own document work holds none, is held as that one is, until the rules after it in the write's order are " +
-		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "e9913fb1a5536508"},
+		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "8947118587307304"},
 	{Function: "api.patchLabelsOf", Form: "api.labelsMergeRefusal", Ordinal: 1}: {Reason: "the cap only decides here whether the merge is written; the judge " +
 		"calls patchLabelsMergeRefusal right after patchLabelsOf, on the check's one read-only snapshot, and returns its refusal where the write refuses " +
 		"the merge, after the rules writeIssueAttempt runs before it, as the write does; patchLabelsMergeRefusal answers nil to a PATCH with no labels_add, " +
@@ -93,9 +93,9 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.seenByViewer":                                        "cc458832e7d472cb",
 			"api.seenConflictIssues":                                  "b2799377d3559771",
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
-			"api.server.judgeIssueWrite":                              "e9913fb1a5536508",
+			"api.server.judgeIssueWrite":                              "8947118587307304",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
-			"api.server.writeIssueAttempt":                            "6d4ad29794b1b8d0",
+			"api.server.writeIssueAttempt":                            "142194bc6c98a856",
 			"api.stringPointersEqual":                                 "472c0f4284304a57",
 			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
 			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
@@ -201,12 +201,12 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.refuseP0BeforeSettlement":                       "8330df29a72709bd",
 			"api.refusedRow.Scan":                                "b506e80239cf61e3",
 			"api.server.authorizeChildStatus":                    "c1d9493fe4a17ff5",
-			"api.server.judgeIssueWrite":                         "e9913fb1a5536508",
+			"api.server.judgeIssueWrite":                         "8947118587307304",
 			"api.server.readyPool":                               "0e4b43bdedfb4bc9",
 			"api.server.refuseUnauthorizedCloseBeforeSettlement": "0eb185fdeaa47093",
 			"api.server.settleIssueBeforeClose":                  "efd31b477a69d1c0",
 			"api.server.unauthorizedCloseRefusal":                "8d745be634a3d557",
-			"api.server.writeIssueAttempt":                       "6d4ad29794b1b8d0",
+			"api.server.writeIssueAttempt":                       "142194bc6c98a856",
 			"api.stringPointersEqual":                            "472c0f4284304a57",
 			"api.unreadTargetQueryer.QueryRow":                   "86c9225a9389683b",
 			"asof.Bind":                                          "4fc79d4865d1e764",
@@ -306,10 +306,10 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.server.judgeResultRetraction", Form: "err != nil && setter", Ordinal: 1}:                                          {Reason: "where the caller set the standing retraction and sends no reason, the refusal is answered at-call 409 RESULT_RETRACTED naming resultRetractionRefusal; any other error is returned", Code: "f4f56f8cc511a556"},
 	{Function: "api.server.judgeUpload", Form: "api.blankUploadRefusal", Ordinal: 1}:                                                  {Reason: "a blank upload's refusal is answered at-call where the call sends no content (blankUploadAtCall) and returned where it sends a blank one; content that is not blank makes no blank upload", Code: "67626bb9ec40a1b2"},
 	{Function: "api.server.resolveStepPrefixes", Form: "api.server.resolveShortIDs", Ordinal: 1}:                                      {Reason: "missing is the 404 of a prefix with no candidate visible to caller.viewer, answered as readable false, which judgeIDPrefixes answers in layerJudgement.unreadable; the resolution's error is returned", Code: "755103d5758bd272"},
-	{Function: "api.server.readIssueCreate", Form: "api.resolveIssueRef", Ordinal: 1}:                                                 {Reason: "an external link no issue holds is a new import, which the function goes on to judge; any other error is returned (if !errors.Is(err, pgx.ErrNoRows))", Code: "7e4bdef069bae7ec"},
-	{Function: "api.server.startCloseCheckRead", Form: "api.server.readCloseCheckInputs", Ordinal: 1}:                                 {Reason: "the inputs read's error is returned unchanged before any input is used; only a successful read is kept in closeCheckRead.inputs", Code: "d891553d42ae39f6"},
-	{Function: "api.server.startCloseCheckRead", Form: "api.server.proposedCloseBasis", Ordinal: 1}:                                   {Reason: "the proposed basis read's error is returned unchanged, except that refs.ErrIssueRepoTooDeep for a named parent calls refuseParentTooDeep; its PARENT_TOO_DEEP is kept in closeCheckRead.refusal, any other parent error is returned, and a nil parent error leaves the original error", Code: "d891553d42ae39f6"},
-	{Function: "api.server.startCloseCheckRead", Form: "api.refuseParentTooDeep", Ordinal: 1}:                                         {Reason: "after the proposed repository read returns refs.ErrIssueRepoTooDeep for a named parent, PARENT_TOO_DEEP is kept in closeCheckRead.refusal and returned with the read; any other parent error is returned unchanged, and nil leaves the original repository error", Code: "d891553d42ae39f6"},
+	{Function: "api.server.readIssueCreate", Form: "api.resolveIssueRef", Ordinal: 1}:                                                 {Reason: "an external link no issue holds is a new import, which the function goes on to judge; any other error is returned (if !errors.Is(err, pgx.ErrNoRows))", Code: "c88a36d68e6b3ce5"},
+	{Function: "api.server.startCloseCheckRead", Form: "api.server.readCloseCheckInputs", Ordinal: 1}:                                 {Reason: "the inputs read's error is returned unchanged before any input is used; only a successful read is kept in closeCheckRead.inputs", Code: "34acb1fcf41957a4"},
+	{Function: "api.server.startCloseCheckRead", Form: "api.server.proposedCloseBasis", Ordinal: 1}:                                   {Reason: "the proposed basis read's error is returned unchanged, except that refs.ErrIssueRepoTooDeep for a named parent calls refuseParentTooDeep; its PARENT_TOO_DEEP is kept in closeCheckRead.refusal, any other parent error is returned, and a nil parent error leaves the original error", Code: "34acb1fcf41957a4"},
+	{Function: "api.server.startCloseCheckRead", Form: "api.refuseParentTooDeep", Ordinal: 1}:                                         {Reason: "after the proposed repository read returns refs.ErrIssueRepoTooDeep for a named parent, PARENT_TOO_DEEP is kept in closeCheckRead.refusal and returned with the read; any other parent error is returned unchanged, and nil leaves the original repository error", Code: "34acb1fcf41957a4"},
 	{Function: "api.refuseIssueCreateWithoutScope", Form: "api.missingScopeError", Ordinal: 1}:                                        {Reason: "the scope refusal is returned with issue create's own code, ISSUE_CREATE_SCOPE_REQUIRED, set on it first", Code: "4030e39a70d2e1bf"},
 	{Function: "api.resolveIssueWaits", Form: "api.issueWaitsInput.code", Ordinal: 1}:                                                 {Reason: "the field's refusal code, which boundedIssueKeys gives the refusal of a list past its bound", Code: "742038f885eed301"},
 	{Function: "api.issueWaitsInput.notFound", Form: "api.issueWaitsInput.code", Ordinal: 1}:                                          {Reason: "the field's refusal code, which the function's own refusal takes (errorf)", Code: "37c4f8178124d049"},
@@ -443,7 +443,7 @@ var carryTranslations = map[SiteKey]Translation{
 
 var carryResults = map[SiteKey]ResultCarry{
 	{Function: "api.server.startCloseCheckRead", Form: "api.pooledOwnerRead", Ordinal: 1}: {Reason: "ownerRead is a func whose error is the issue row's read; " +
-		"issueStatus calls it and returns that error, which startCloseCheckRead returns (if err != nil)", Code: "d891553d42ae39f6"},
+		"issueStatus calls it and returns that error, which startCloseCheckRead returns (if err != nil)", Code: "34acb1fcf41957a4"},
 	{Function: "api.server.closedOwnerRefusal", Form: "api.pooledOwnerRead", Ordinal: 1}:                  {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "89a71cae4104722b"},
 	{Function: "api.server.correctedComment", Form: "api.pooledOwnerRead", Ordinal: 1}:                    {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "cf660a55fac776cb"},
 	{Function: "api.server.judgeCommentState", Form: "api.pooledOwnerRead", Ordinal: 1}:                   {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "a938d34add9213c8"},
@@ -467,18 +467,18 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "refs.PlanNewItemIndex", Form: "refs.itemBodySource", Ordinal: 1}: {Reason: "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand", Code: "0fcfe68eca794ff3"},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.server.planStatusChangeOn", Ordinal: 1}: {Reason: "statusChangePlan's conflict is the parent-status " +
 		"rule's refusal of the whole plan, which the judge returns (if plan.conflict != nil) after the plan's error and the close checks' at-call " +
-		"(closeChecksAtCall), as changeIssueStatusFrom answers it after the close checks (readClosingChecks) and before any step writes", Code: "359a819df77ee195"},
+		"(closeChecksAtCall), as changeIssueStatusFrom answers it after the close checks (readClosingChecks) and before any step writes", Code: "d21408bfd812cdcf"},
 	{Function: "api.server.closeChecksAtCall", Form: "api.server.startCloseCheckRead", Ordinal: 1}: {Reason: "startCloseCheckRead alone " +
 		"sets closeCheckRead.refusal to a changed close basis, or to refuseParentTooDeep's PARENT_TOO_DEEP after the proposed repository read returns " +
 		"refs.ErrIssueRepoTooDeep for a named parent. The judge returns that refusal after the read's own error, as readClosingChecks returns it " +
 		"and writeIssueAttempt answers it through validateIssueParent or confirmCloseCheckRead; " +
-		"the read's inputs, and then the approved Verification version they name, decide the at-call", Code: "6729eda03f02d4aa"},
+		"the read's inputs, and then the approved Verification version they name, decide the at-call", Code: "cfe05ef19637ce87"},
 
 	{Function: "api.server.closeSettlesAtCall", Form: "api.server.startCloseCheckRead", Ordinal: 1}: {Reason: "the judge asks of the read only " +
 		"whether the write settles, which it does for a read with no changed-basis or parent-depth refusal; closeChecksAtCall reads the same issue and " +
 		"edit again and returns that refusal, and judgeIssueWrite calls it after this call. Between them judgeIssueWrite only refuses: its two " +
 		"allowed returns are a status change's step that leaves its issue and a reopen already kept, and an update that closes at an " +
-		"expected_sequence is neither", Code: "64e3ed83d224c4a5"},
+		"expected_sequence is neither", Code: "3d780ae72316618c"},
 
 	{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: {Reason: "judgeStep tests the layer's error first; then it answers layerJudgement's refusal through " +
 		"refused (a carry helper), its inputRefusal at-call INPUT_REFUSED through inputRefused, and its atCall through atCallStep, each in its own case", Code: "626fe5a1daec873f"},
