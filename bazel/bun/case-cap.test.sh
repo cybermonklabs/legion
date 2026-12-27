@@ -25,6 +25,7 @@ chmod +x "$runfiles/check"
 printf 'test\nbun test --timeout 80000\n' > "$runfiles/script"
 ln -s "$TEST_SRCDIR/_main/bazel/bun/case-caps.ts" "$runfiles/_main/bazel/bun/case-caps.ts"
 ln -s "$TEST_SRCDIR/_main/bazel/bun/case-timeout.sh" "$runfiles/_main/bazel/bun/case-timeout.sh"
+ln -s "$TEST_SRCDIR/_main/bazel/bun/row-alarm.ts" "$runfiles/_main/bazel/bun/row-alarm.ts"
 runner="$TEST_SRCDIR/_main/bazel/bun/runner.sh"
 printf '%s\t2\n' '["pkg/mixed.test.ts","controltitle"]' \
   '["pkg/mixed.test.ts","dollar $afalse","body"]' \
@@ -197,17 +198,27 @@ if budget malformed "$clock" TEST_TIMEOUT=soon -- bun -e '' > "$scratch/malforme
   exit 1
 fi
 grep -F 'TEST_TIMEOUT is soon, not whole seconds above 0' "$scratch/malformed.log"
+# The fake date puts this run's end in 1970, so the runner's row-alarm.ts refuses the row, as it
+# must refuse any row that starts after the end. The fixture prints its end and its --timeout as
+# it loads, before any row, and the run fails by the refusal's own words.
 cat > "$runfiles/_main/held/budget.test.ts" <<'EOF'
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-test('budget', () => {
-  const args = readFileSync('/proc/self/cmdline', 'utf8').split('\0');
-  console.log(`budget: ${process.env.LEGION_DEADLINE_END} ${args.filter((arg) => arg.startsWith('--timeout')).join(' ')}`);
-});
+const args = readFileSync('/proc/self/cmdline', 'utf8').split('\0');
+console.log(`budget: ${process.env.LEGION_DEADLINE_END} ${args.filter((arg) => arg.startsWith('--timeout')).join(' ')}`);
+test('budget', () => console.log('the row ran'));
 EOF
 capped=(--junit --case-cap-checker check - _main/bazel/bun/case-caps.ts --)
-budget budget-run "$clock" TEST_TIMEOUT=30 "${capped[@]}" bun test budget.test.ts > "$scratch/budget-run.log" 2>&1
+if budget budget-run "$clock" TEST_TIMEOUT=30 "${capped[@]}" bun test budget.test.ts > "$scratch/budget-run.log" 2>&1; then
+  echo 'a row that started after the end of its target ran' >&2
+  exit 1
+fi
 grep -F 'budget: 1028 --timeout=25000' "$scratch/budget-run.log"
+grep -F "this row started after the end of the target's budget" "$scratch/budget-run.log"
+if grep -F 'the row ran' "$scratch/budget-run.log"; then
+  echo 'the refused row ran' >&2
+  exit 1
+fi
 
 # Each wait on Bun's fake clock ends at the end of the target's budget in real time, whether the
 # row has advanced the fake clock past that end or held it while real time ran: turnsUntil and
@@ -247,4 +258,38 @@ for held in advanced held; do
       exit 1
     fi
   done
+done
+
+# case-caps.ts keeps one entry per running row body, with its title, in a set row-alarm.ts reads. A
+# body that throws, rejects or resolves leaves it; a done-style row keeps its arity and leaves when
+# it calls done; a table row joins by its raw title; two concurrent bodies with one title keep an
+# entry each; and a row Bun fails at its own limit leaves at that limit. Both with no case caps and
+# with a fragment. The killed row is the run's one failure.
+cat > "$runfiles/_main/held/titles.test.ts" <<'EOF'
+import { expect, test } from 'bun:test';
+const titles = () => [...((globalThis as Record<symbol, Set<{ title: string }> | undefined>)[Symbol.for('legion.runningRowTitles')] ?? [])].map((row) => row.title);
+test('sees its own title', () => expect(titles()).toEqual(['sees its own title']));
+test.failing('throws', () => { throw new Error('thrown'); });
+test.failing('rejects', async () => { throw new Error('rejected'); });
+test('resolves', async () => {});
+test('done style', (done) => { expect(titles()).toEqual(['done style']); setImmediate(done); });
+test.each([[1]])('table row %p', () => expect(titles()).toEqual(['table row %p']));
+test.concurrent.each([[50], [400]])('one title', async (ms) => {
+  await Bun.sleep(ms);
+  if (ms === 400) expect(titles()).toEqual(['one title']);
+});
+test('killed by its own limit', () => new Promise(() => {}), 200);
+test('left by every body before it', async () => {
+  await Bun.sleep(50);
+  expect(titles()).toEqual(['left by every body before it']);
+});
+EOF
+for caps in default _main/fragment.tsv; do
+  if budget "titles-${caps##*/}" TEST_TIMEOUT=60 LEGION_CASE_CAPS=$caps "${capped[@]}" bun test titles.test.ts > "$scratch/titles.log" 2>&1; then
+    echo 'the row killed by its own limit passed' >&2
+    exit 1
+  fi
+  grep -F '(fail) killed by its own limit' "$scratch/titles.log"
+  grep -F ' 9 pass' "$scratch/titles.log" && grep -F ' 1 fail' "$scratch/titles.log" ||
+    { cat "$scratch/titles.log" >&2; exit 1; }
 done

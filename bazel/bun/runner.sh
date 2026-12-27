@@ -290,7 +290,9 @@ if [ "$junit" = true ]; then
   # shellcheck source=bazel/bun/case-timeout.sh
   source "${case_preload%/*}/case-timeout.sh"
   capped_command "$@" || exit $?
-  command+=(--preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
+  # row-alarm.ts fails a row still running 1 s after LEGION_DEADLINE_END, before the TERM, and
+  # refuses a row that starts after it; it reads that variable alone, so every capped run takes it.
+  command+=(--preload "$case_preload" --preload "${case_preload%/*}/row-alarm.ts" --reporter=junit "--reporter-outfile=$report")
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 

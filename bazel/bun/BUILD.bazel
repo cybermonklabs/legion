@@ -14,6 +14,7 @@ exports_files(
         "output.sh",
         "proof-sdk-offline.sh",
         "proof_sdk_offline.bzl",
+        "row-alarm.ts",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
@@ -36,6 +37,7 @@ tool_harness_test(
     data = [
         "case-caps.ts",
         "case-timeout.sh",
+        "row-alarm.ts",
         "runner.sh",
         "//bazel/casecap:check",
         "//packages/test-fixtures:srcs",
@@ -46,6 +48,19 @@ tool_harness_test(
         "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
     },
     tools = ["tar"],
+)
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = ["row-alarm.test.ts"],
+    bun_args = ["row-alarm.test.ts"],
+    data = [
+        "row-alarm.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    install = False,
+    script = None,
 )
 
 all_files()
