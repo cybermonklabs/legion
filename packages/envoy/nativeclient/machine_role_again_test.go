@@ -91,19 +91,6 @@ func TestARoleHeldAgainAfterAReplacedStreamReportsItAndReads(t *testing.T) {
 	}
 }
 
-func TestARoleHeldAgainGivesARefusedCopyOnce(t *testing.T) {
-	t.Parallel()
-	r, _, effects := busyRole(t)
-	r.answerRead(one[nativeclient.SendRoleCatchup](t, effects), 0, 10, nil)
-	d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
-	receipt := one[nativeclient.SendReceipt](t, r.host(d.Ticket, nativeclient.HostUnopened))
-	r.comeBack()
-	r.items, r.holdReads = []stored{roleCopy(11, 10), roleCopy(12, 11)}, false
-	none[nativeclient.Deliver](t, r.claim(1, 7, 10))
-	r.answer(receipt, success(11, 11))
-	r.wantShown("copy 12")
-}
-
 func TestARoleHeldAgainReadsPastARecordedGap(t *testing.T) {
 	t.Parallel()
 	r, _, effects := busyRole(t)

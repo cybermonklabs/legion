@@ -700,8 +700,7 @@ const GO_JSON_ESCAPE_BYTES = 6;
  * bytes each. Its other fields are a 32-character event id and trace id, the source, the dedupe
  * key (`catchupDeadLetterDedupeKey`) and the payload summary of a session id of
  * ENVOY_NATIVE_SESSION_ID_MAX_BYTES and a reason of CATCHUP_LIMITS.reason_bytes, and issued_at at
- * JSON_SEQUENCE_MAX. The notice of a message that ended UNOPENED_REASON names no session in its
- * summary and is shorter. The record, the payload and the envelope each encode below
+ * JSON_SEQUENCE_MAX. The record, the payload and the envelope each encode below
  * NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES;
  * `TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go builds the largest of each.

@@ -112,11 +112,6 @@
 // Pending host work and nonterminal dead-letter answers remain barriers.
 // A lost progress request leaves the same completed prefix reportable in a later tail check or
 // inherited read, including when the predecessor returns the excluded copy again.
-// A copy that the host ends as unopened (HostUnopened) takes the same path in its turn, with
-// native.UnopenedReason as its dead letter's reason: once that is stored, an own-session copy is
-// written with outcome gap and the source pair kept, and a predecessor's progress passes it. One
-// that has left the stream has no dead letter, and copy_not_found passes it as above. A role copy
-// ended so sends a refusal receipt of that reason under the pair the copy came under.
 //
 // A message that the host holds back does not hold up a change of scope. The old context ends its
 // open host calls and unsaved reports, and for at most two Periods.Heartbeat its owed position

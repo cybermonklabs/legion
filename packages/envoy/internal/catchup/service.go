@@ -452,7 +452,7 @@ func New(cfg Config) (*Service, error) {
 	s.unfinishedPasses.Declare()
 	s.retirementRecordFaults = s.registry.NewCounter(RetirementRecordFaultsSeries, "Store faults that a collection pass's retirement decision saw: a retirement's own record gone from ENVOY_NOTIFICATIONS before its age, each counted once by a replica.")
 	s.retirementRecordFaults.Declare()
-	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them, and none for a message that ended unopened.")
+	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.deadLetterRefusals = s.registry.NewCounter(DeadLetterRefusalsSeries, "Dead letters catch-up refused for good, by code: copy_not_found, whose copy the context was not sent or has passed, and bad_request, which catch-up could not read.")
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalCopyNotFound, listenerwire.CatchupRefusalBadRequest} {

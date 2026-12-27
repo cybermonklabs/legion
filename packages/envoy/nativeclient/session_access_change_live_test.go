@@ -21,8 +21,8 @@ import (
 
 const accessSecondRole = "reviewer"
 
-func accessWaits(h *standIn, waits func(nativeclient.Copy) bool) *unopenedHost {
-	return &unopenedHost{standIn: h, answer: func(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
+func accessWaits(h *standIn, waits func(nativeclient.Copy) bool) *answeringHost {
+	return &answeringHost{standIn: h, answer: func(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
 		return nativeclient.HostWait, waits(c)
 	}}
 }
@@ -264,7 +264,7 @@ func TestGoVAccessChangeCase1AWaitingRoleMessageOnRealNATS(t *testing.T) {
 				projects = append(projects, "INFRA")
 			}
 			n := contextOf(t, projects...)
-			svcN := unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
+			svcN := roleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
 			r.moveTo(r.s, projects...)
 			r.released(r.s, r.ctx, "the old context retired while the host's last answer is wait")
 			if got := len(r.svc.receipts.all()); got != 0 {
@@ -344,7 +344,7 @@ func TestGoVAccessChangeCase2ALateRoleReceiptBesideASecondRoleOnRealNATS(t *test
 			accessStoreRole(r, roleCopy(11, 10))
 			late := accessReceipt(r.liveRig, r.svc, roleName, 11)
 			n := contextOf(t, "DOCS", "INFRA")
-			svcN := unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
+			svcN := roleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
 			besideN := accessBesideRole(t, svcN, roleCopy(20, 10))
 			r.moveTo(r.s, "DOCS", "INFRA")
 			r.registered(r.s, n)
@@ -384,7 +384,7 @@ func accessOpenHandle(t *testing.T, fails bool) {
 	var cancelled atomic.Bool
 	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Host = &unopenedHost{standIn: host.run(nil), answer: func(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
+		cfg.Host = &answeringHost{standIn: host.run(nil), answer: func(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
 			if c.Envelope.EventID != "live-event-1" || calls.Add(1) != 1 {
 				return "", false
 			}
@@ -459,12 +459,12 @@ func accessOpenReport(t *testing.T, outcome nativeclient.HostOutcome) {
 	r.registered(s, n)
 	accessUnread(t, r, s, tap, n)
 	accessStillHeld(t, r, s, tap, r.ctx)
-	if cancelled.Load() || len(unopenedCopies(r.host.calls.all(), r.mailbox)) != 0 {
+	if cancelled.Load() || len(copiesOf(r.host.calls.all(), r.mailbox)) != 0 {
 		t.Fatalf("the change cancelled the open report (%t) or handed over %q", cancelled.Load(), shown(r.host.calls.all()))
 	}
 	close(gate)
 	r.copyIn(n, mailOf("DOCS", 3), "")
-	r.until("the later mail", func() bool { return len(unopenedCopies(r.host.calls.all(), mailboxOfLive(t, n))) > 0 })
+	r.until("the later mail", func() bool { return len(copiesOf(r.host.calls.all(), mailboxOfLive(t, n))) > 0 })
 	r.released(s, r.ctx, "the old context retired")
 	var events []string
 	told := 0
@@ -530,7 +530,7 @@ func TestGoVAccessChangeCase2AnUnsavedStreamLossBehindAWaitingMessageOnRealNATS(
 	before := len(r.host.calls.all())
 	saved.Store(true)
 	r.copyIn(n, mailOf("DOCS", 3), "")
-	r.until("the later mail", func() bool { return len(unopenedCopies(r.host.calls.all(), mailboxOfLive(t, n))) > 0 })
+	r.until("the later mail", func() bool { return len(copiesOf(r.host.calls.all(), mailboxOfLive(t, n))) > 0 })
 	calls := r.host.calls.all()[before:]
 	at := slices.IndexFunc(calls, func(c hostCall) bool { return c.gap != nil && c.gap.Kind == native.GapKindStreamReplaced })
 	var events []string
@@ -600,7 +600,7 @@ func TestGoVAccessChangeCase3AWriteWhoseAnswerIsLostOnRealNATS(t *testing.T) {
 	var calls atomic.Uint32
 	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Host = &unopenedHost{standIn: host.run(nil), answer: func(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
+		cfg.Host = &answeringHost{standIn: host.run(nil), answer: func(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, bool) {
 			if c.Envelope.EventID == "live-event-1" && calls.Add(1) == 1 {
 				close(entered)
 				select {
@@ -679,7 +679,7 @@ func TestGoVAccessChangeCase3ARoleReceiptThatNeverArrivesOnRealNATS(t *testing.T
 	accessStoreRole(r, roleCopy(11, 10))
 	r.heldBack("the old context's receipt", lost)
 	n := contextOf(t, "DOCS", "INFRA")
-	svcN := unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
+	svcN := roleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, []stored{roleCopy(11, 10), roleCopy(12, 11)})
 	r.moveTo(r.s, "DOCS", "INFRA")
 	r.registered(r.s, n)
 	r.hold(n, liveHeldRole(1, 7, 10))
@@ -716,13 +716,13 @@ func TestGoVAccessChangeCase3ALateRoleReceiptOnRealNATS(t *testing.T) {
 			r.clock.Advance(2 * sessionPeriods.Heartbeat)
 			if before {
 				r.svc.commit(late)
-				svcN := unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 11, items)
+				svcN := roleServiceFor(r.liveRig, liveSession, n, 1, 7, 11, items)
 				r.hold(n, liveHeldRole(1, 7, 11))
 				svcN.commit(accessReceipt(r.liveRig, svcN, roleName, 12))
 				svcN.wantWrites(12)
 				r.wantRepeats("copy 12")
 			} else {
-				svcN := unopenedRoleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, items)
+				svcN := roleServiceFor(r.liveRig, liveSession, n, 1, 7, 10, items)
 				r.hold(n, liveHeldRole(1, 7, 10))
 				again := accessReceipt(r.liveRig, svcN, roleName, 11)
 				r.svc.commit(late)

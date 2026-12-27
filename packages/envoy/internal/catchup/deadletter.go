@@ -52,8 +52,7 @@ const DeadLetterRefusalsSeries = "envoy_catchup_dead_letter_refusals_total"
 // the request subject's context refuses for good the copy at the request's mailbox sequence, and
 // is answered the sequence of the copy's dead-letter record once that record is durable and its
 // notice stored (deadLetter). Each request so answered is a permanent refusal a library reported,
-// and counts once on the refused series (RefusedSeries), a refusal sent again among them, but for a
-// message that ended as native.UnopenedReason, which nobody refused. A refusal
+// and counts once on the refused series (RefusedSeries), a refusal sent again among them. A refusal
 // that has no dead letter for good (refusedCopy, refusedPredecessorCopy) is answered copy_not_found
 // and counts on DeadLetterRefusalsSeries. One that the service cannot decide yet is answered
 // unavailable, and so is a dead letter whose reads or writes fail or do not end within
@@ -77,9 +76,7 @@ func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, 
 		}
 		return refuse(refusal)
 	}
-	if request.Reason != native.UnopenedReason {
-		s.refused.Inc()
-	}
+	s.refused.Inc()
 	return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: seq}}, true
 }
 
@@ -154,14 +151,9 @@ func (s *Service) deadLetter(ctx context.Context, sid, cid string, request liste
 		if stored.record.NoticeSubject == "" {
 			return stored.seq, nil
 		}
-		if stored.record.Reason == native.UnopenedReason && stored.at.IsZero() {
-			if stored.at, err = s.deadLetterTime(ctx, conn, subject, stored.seq); err != nil {
-				return 0, err
-			}
-		}
 		s.hooks.noticeDue(ctx, subject)
 		var outcome noticeOutcome
-		outcomes, forget := s.sendNotice(stored, refused.eventID)
+		outcomes, forget := s.sendNotice(stored.record, refused.eventID)
 		select {
 		case outcome = <-outcomes:
 		case <-ctx.Done():
@@ -310,26 +302,10 @@ func (s *Service) refusedPredecessorCopy(ctx context.Context, conn *bus.Client, 
 	}
 }
 
-// storedDeadLetter is a dead-letter record a subject holds, its sequence, and when the stream stored
-// it, the zero time where the store's acknowledgement alone is known (deadLetterTime).
+// storedDeadLetter is a dead-letter record a subject holds, and its sequence.
 type storedDeadLetter struct {
 	record listenerwire.CatchupDeadLetterRecord
 	seq    uint64
-	at     time.Time
-}
-
-// deadLetterTime is when ENVOY_NOTIFICATIONS stored the dead letter at seq of subject, read at the
-// stream's leader on conn. The notice of a message that ended unopened names it, and never the time
-// of its own send, so that a notice sent again says the same.
-func (s *Service) deadLetterTime(ctx context.Context, conn *bus.Client, subject string, seq uint64) (time.Time, error) {
-	msg, err := s.nextStored(ctx, conn, bus.Stream, subject, seq, ReadMissKey)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read the stored time of the dead letter at %d of %s: %w", seq, subject, err)
-	}
-	if msg.Sequence != seq {
-		return time.Time{}, fmt.Errorf("the dead letter at %d of %s reads as the message at %d", seq, subject, msg.Sequence)
-	}
-	return msg.Time, nil
 }
 
 func (s *Service) storeDeadLetter(ctx context.Context, conn *bus.Client, subject string, record listenerwire.CatchupDeadLetterRecord, taken string) (storedDeadLetter, error) {
@@ -425,12 +401,12 @@ func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject st
 			continue
 		}
 		if stored.MailboxSubject == record.MailboxSubject && stored.MailboxSeq == record.MailboxSeq && stored.MailboxStreamID == record.MailboxStreamID {
-			found = &storedDeadLetter{record: stored, seq: msg.Sequence, at: msg.Time}
+			found = &storedDeadLetter{record: stored, seq: msg.Sequence}
 		}
 	}
 }
 
-// publishNotice sends the notice of stored's record (noticeEnvelope, encoded once) on its NoticeSubject
+// publishNotice sends the notice of record (noticeEnvelope, encoded once) on record.NoticeSubject
 // until ENVOY_NOTIFICATIONS holds it, and reports whether it does. Each attempt goes on the pinned
 // connection that stands at it, with catch-up's notice id of record.NoticeNonce, the nonce the
 // stored record holds, as its Nats-Msg-Id (native.NoticeCatchupMessageID,
@@ -451,9 +427,8 @@ func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject st
 // (noticeAt); any other message took the id first, which reports false. A read that finds no
 // message there, a refusal that no resend changes and ctx's end are errors, and so is an envelope
 // past listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes, before any send.
-func (s *Service) publishNotice(ctx context.Context, stored storedDeadLetter, eventID string) (bool, error) {
-	record := stored.record
-	letter, err := noticeEnvelope(stored, eventID, s.now())
+func (s *Service) publishNotice(ctx context.Context, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
+	letter, err := noticeEnvelope(record, eventID, s.now())
 	if err != nil {
 		return false, err
 	}
@@ -550,7 +525,7 @@ func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.
 	return stored.Source == letter.Source && stored.DedupeKey == letter.DedupeKey, nil
 }
 
-// noticeEnvelope is the notice of stored's record to its sender, modelled on the kept role copy's dead letter
+// noticeEnvelope is record's notice to its sender, modelled on the kept role copy's dead letter
 // (cmd/listener, keptRoleDeadLetter): an envelope from source
 // listenerwire.CatchupDeadLetterNoticeSource on record's notice subject, with no source_session of
 // its own, under the dedupe key listenerwire.CatchupDeadLetterDedupeKey of the recipient's
@@ -564,11 +539,8 @@ func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.
 // none or a longer one, so the largest legal notice encodes at
 // listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes and every notice validates; its payload is
 // the record's listenerwire.CatchupDeadLetterNotice: the refused message's identity, its recipient
-// and why, and no copy of its payload. Its summary says that the recipient refused the message for
-// good, but for one that ended as native.UnopenedReason, whose result is not known
-// (native.UnopenedNotice). issued_at is now, the service's clock at the publish.
-func noticeEnvelope(stored storedDeadLetter, eventID string, now time.Time) (listenerwire.Envelope, error) {
-	record := stored.record
+// and why, and no copy of its payload. issued_at is now, the service's clock at the publish.
+func noticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {
 	key, err := listenerwire.CatchupDeadLetterDedupeKey(record.RecipientSessionID, record.RecipientContextID, record.PublicationDigest)
 	if err != nil {
 		return listenerwire.Envelope{}, err
@@ -589,10 +561,6 @@ func noticeEnvelope(stored storedDeadLetter, eventID string, now time.Time) (lis
 	if eventID == "" || len(eventID) > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes {
 		eventID = record.PublicationDigest
 	}
-	summary := "Session " + record.RecipientSessionID + " refused your message for good: " + record.Reason + "."
-	if record.Reason == native.UnopenedReason {
-		summary = native.UnopenedNotice(stored.at)
-	}
 	letter := listenerwire.Envelope{
 		EventID:        record.NoticeNonce,
 		Source:         listenerwire.CatchupDeadLetterNoticeSource,
@@ -600,7 +568,7 @@ func noticeEnvelope(stored storedDeadLetter, eventID string, now time.Time) (lis
 		Topic:          record.NoticeSubject,
 		DedupeKey:      key,
 		IssuedAt:       now.UnixMilli(),
-		PayloadSummary: summary,
+		PayloadSummary: "Session " + record.RecipientSessionID + " refused your message for good: " + record.Reason + ".",
 		Payload:        string(payload),
 		TraceID:        id.New(),
 	}

@@ -176,12 +176,6 @@ const (
 // agentInputRefusalCases is every case, in AGENT_INPUT_REFUSAL_CASES's order.
 var agentInputRefusalCases = []string{AgentInputRefusalRoleMailbox, AgentInputRefusalOtherSession, AgentInputRefusalProjectMismatch, AgentInputRefusalUnsupportedVersionOrKind, AgentInputRefusalMalformed}
 
-// UnopenedReason is the reason of the dead letter, or of the role's refusal receipt, of a message
-// that the agent never opened after a crash in which it may already have run. The result is not
-// known, so no reader counts the message as refused or as handled, or tells its sender either
-// (UnopenedNotice). Generated from UNOPENED_REASON.
-const UnopenedReason = "unopened"
-
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = "envoy-context-v1"
