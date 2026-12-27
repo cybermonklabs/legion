@@ -95,6 +95,11 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 				t.Fatalf("the declared next release does not embed the text this row edits %s to", file.release.Name)
 			}
 		}
+		for _, migration := range set {
+			if slices.Contains(leftOut, migration.Name) && bytes.Contains(binary, []byte(migration.SQL)) {
+				t.Fatalf("the declared next release embeds the baseline %s, which this row leaves out", migration.Name)
+			}
+		}
 		return current, files
 	}
 	dir := t.TempDir()
