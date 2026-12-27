@@ -257,7 +257,7 @@ func (l Leg) Select(m Model) Model {
 	case PartHold:
 		keepProperty = func(p Property) bool { return p.Kind == "hold" && p.ChecksStage("simulate") }
 	case PartWitness:
-		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.ChecksStage("inductive") }
+		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.Kind == "hold" }
 	case PartScripted:
 		keepFault = Fault.InTest
 	case PartFaults:
@@ -443,7 +443,7 @@ func runnerDepth(o object) Depth {
 		}
 		sim := o.obj("simulate")
 		base, _ := ParseSeed(sim.text("seed"))
-		total, _ := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
+		total, _ := strconv.ParseUint(shardedSamples(sim).String(), 10, 64)
 		for i := range legs {
 			leg := &legs[i]
 			if leg.Part.sharded() {

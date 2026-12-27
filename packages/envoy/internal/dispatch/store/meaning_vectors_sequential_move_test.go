@@ -7,7 +7,7 @@ import (
 
 func TestMeaningVectorReembedMovesExistingVectorToNamedPartition(t *testing.T) {
 	t.Parallel()
-	db := openLabelTestStore(t)
+	db := openProjectMoveTestStore(t)
 	ctx := context.Background()
 	execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {

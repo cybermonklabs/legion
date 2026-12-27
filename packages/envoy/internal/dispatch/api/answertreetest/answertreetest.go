@@ -3,10 +3,10 @@
 // ID_AMBIGUOUS's candidates): where the answer holds it, in the notation of the text-read
 // inventory of internal/dispatch/api (text_read_inventory_test.go), which of its members hold a
 // display tree, and whether it names a text's document (question_document,
-// ask_question_document). The coverage step of that package's TestEachTextReadNamesItsDocument
-// reads the committed documents through it. It imports nothing of internal/dispatch/api, so it and
-// its tests build without that package. It is an ordinary package rather than a _test.go file
-// because Go cannot share test-only code across packages (see internal/ordertest).
+// ask_question_document). TestScopedReadInventoryAndCostBudgetMatchParts in that package reads
+// the committed documents through it. It imports nothing of internal/dispatch/api, so it and its
+// tests build without that package. It is an ordinary package rather than a _test.go file because
+// Go cannot share test-only code across packages (see internal/ordertest).
 package answertreetest
 
 import (
