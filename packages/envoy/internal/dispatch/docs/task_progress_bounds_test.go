@@ -297,11 +297,12 @@ type lifetimeRig struct {
 	test    *taskProgressTest
 	logs    *storetest.LockedLog
 
-	mu      sync.Mutex
-	records []*taskProgressTransaction
-	parked  *parkedTaskProgressPublish
-	sampled []*workerTransaction
-	stop    func() []*workerTransaction
+	mu        sync.Mutex
+	records   []*taskProgressTransaction
+	parked    *parkedTaskProgressPublish
+	idleEnded []*idleEndedPublish
+	sampled   []*workerTransaction
+	stop      func() []*workerTransaction
 }
 
 type parkedTaskProgressPublish struct {
@@ -310,6 +311,62 @@ type parkedTaskProgressPublish struct {
 	index             int
 	transaction, idle time.Duration
 	setupErr, ended   error
+}
+
+type idleEndedPublish struct {
+	pid   uint32
+	index int
+	ended error
+}
+
+func (r *lifetimeRig) parkUntilIdleEnds(t *testing.T, publish *parkOnce) func(*pgconn.PgConn) {
+	return func(conn *pgconn.PgConn) {
+		if publish.taken.Load() {
+			return
+		}
+		parked := &idleEndedPublish{pid: conn.PID()}
+		r.mu.Lock()
+		parked.index = len(r.records)
+		r.idleEnded = append(r.idleEnded, parked)
+		r.mu.Unlock()
+		publish.park(parked.pid)
+		readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
+		defer cancel()
+		var ended error
+		for ended == nil {
+			message, err := conn.ReceiveMessage(readCtx)
+			if response, ok := message.(*pgproto3.ErrorResponse); ok {
+				ended = pgconn.ErrorResponseToPgError(response)
+			} else if err != nil {
+				ended = err
+			}
+		}
+		r.mu.Lock()
+		parked.ended = ended
+		r.mu.Unlock()
+	}
+}
+
+func (r *lifetimeRig) requireEndedByTheIdleBound(t *testing.T, records []*taskProgressTransaction, parks int) {
+	t.Helper()
+	r.mu.Lock()
+	parked := make([]idleEndedPublish, 0, len(r.idleEnded))
+	for _, publish := range r.idleEnded {
+		parked = append(parked, *publish)
+	}
+	r.mu.Unlock()
+	if len(parked) != parks {
+		t.Fatalf("the row parked %d publishes until the server ended them, want %d", len(parked), parks)
+	}
+	for _, publish := range parked {
+		if state := store.ReadSQLState(publish.ended); !state.Is(pgerrcode.IdleInTransactionSessionTimeout) {
+			t.Errorf("PostgreSQL ended the publish parked on backend %d with %v, want the idle bound's SQLSTATE %s",
+				publish.pid, publish.ended, pgerrcode.IdleInTransactionSessionTimeout)
+		}
+		if publish.index >= len(records) || records[publish.index].pid != publish.pid || records[publish.index].phase != "publish" || records[publish.index].err == nil {
+			t.Errorf("the worker recorded no failed publish for backend %d at record %d", publish.pid, publish.index)
+		}
+	}
 }
 
 func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func(context.Context, pgx.Tx) {
@@ -375,6 +432,15 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	r.mu.Lock()
 	records := slices.Clone(r.records)
 	parked := r.parked
+	type parkedAt struct {
+		index int
+		pid   uint32
+	}
+	idleEnded, idleEndedPids := map[parkedAt]bool{}, map[int64]bool{}
+	for _, publish := range r.idleEnded {
+		idleEnded[parkedAt{publish.index, publish.pid}] = true
+		idleEndedPids[int64(publish.pid)] = true
+	}
 	r.sampled = sampled
 	r.mu.Unlock()
 	if len(records) == 0 {
@@ -384,6 +450,9 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	var ownCount, sampledCount int
 	for i, record := range records {
 		if parked != nil && i == parked.index && record.pid == parked.pid && record.phase == "publish" {
+			continue
+		}
+		if idleEnded[parkedAt{i, record.pid}] && record.phase == "publish" {
 			continue
 		}
 		ownCount++
@@ -396,6 +465,9 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	}
 	for _, transaction := range sampled {
 		if parked != nil && transaction.pid == int64(parked.pid) && transaction.xactStart.Equal(parked.started) && !transaction.ended.IsZero() {
+			continue
+		}
+		if idleEndedPids[transaction.pid] && transaction.endedWithSession {
 			continue
 		}
 		sampledCount++
@@ -416,10 +488,11 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 }
 
 type workerTransaction struct {
-	pid       int64
-	xactStart time.Time
-	ended     time.Time
-	waits     map[string]bool
+	pid              int64
+	xactStart        time.Time
+	ended            time.Time
+	endedWithSession bool
+	waits            map[string]bool
 }
 
 func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() []*workerTransaction) {
@@ -434,7 +507,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 		select clock_timestamp(), a.pid, a.xact_start, coalesce(a.wait_event_type, ''), coalesce(a.wait_event, '')
 		from (select 1) as one
 		left join pg_stat_activity a
-		  on a.datname = current_database() and a.application_name = $1 and a.xact_start is not null`
+		  on a.datname = current_database() and a.application_name = $1`
 	type key struct {
 		pid   int64
 		start time.Time
@@ -448,6 +521,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 	go func() {
 		defer close(done)
 		open := map[key]*workerTransaction{}
+		last := map[int64]*workerTransaction{}
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -460,6 +534,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 			}
 			var at time.Time
 			now := map[key]bool{}
+			present := map[int64]bool{}
 			for rows.Next() {
 				var pid *int64
 				var start *time.Time
@@ -471,7 +546,11 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 					}
 					return
 				}
-				if pid == nil || start == nil {
+				if pid == nil {
+					continue
+				}
+				present[*pid] = true
+				if start == nil {
 					continue
 				}
 				k := key{pid: *pid, start: *start}
@@ -482,6 +561,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 					open[k] = transaction
 					seen = append(seen, transaction)
 				}
+				last[*pid] = transaction
 				if waitType != "" {
 					transaction.waits[waitType+"/"+waitEvent] = true
 				}
@@ -497,6 +577,12 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 				if !now[k] {
 					transaction.ended = at
 					delete(open, k)
+				}
+			}
+			for pid, transaction := range last {
+				if !present[pid] {
+					transaction.endedWithSession = true
+					delete(last, pid)
 				}
 			}
 			samples.Add(1)
