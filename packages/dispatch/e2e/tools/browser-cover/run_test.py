@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import json
 import os
 from pathlib import Path
@@ -7,11 +8,11 @@ import sys
 import tempfile
 import unittest
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 SHA = "a" * 40
 
-# A disposable Kubernetes API at the kubectl boundary. No cloud or repository
-# credentials are available to the launcher.
 KUBECTL = """#!/usr/bin/env python3
 import json, os, pathlib, sys
 import base64, gzip
@@ -88,22 +89,53 @@ class BrowserCoverTest(unittest.TestCase):
         )
 
     def test_operator_inputs_reach_server_dry_run_without_cloud_credentials(self):
+        self.env.update(BS_NAMESPACE="off", BS_STORAGE_CLASS="null")
         result = self.run_shard()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][:6], [
-            "--context", "example-manager-read-write", "-n", "example-sandbox",
+            "--context", "example-manager-read-write", "-n", self.env["BS_NAMESPACE"],
             "create", "--dry-run=server",
         ])
-        manifest = self.manifest.read_text()
-        for value in (
-            'owner: &owner "example-owner"', 'project: &project "example-project"',
-            'storageClassName: example-volume', 'runtimeClassName: "example-sandbox-runtime"',
-            'nodeSelector: {"capacity.example/type":"batch"}',
-            "operator.example/kind: legion-browser-cover",
-        ):
-            self.assertIn(value, manifest)
+        job = yaml.safe_load(self.manifest.read_text())
+        self.assertEqual(job["metadata"]["namespace"], self.env["BS_NAMESPACE"])
+        template = job["spec"]["template"]
+        labels = template["metadata"]["labels"]
+        pod = template["spec"]
+        self.assertEqual(labels["owner"], self.env["BS_JOB_OWNER"])
+        self.assertEqual(labels["project"], self.env["BS_JOB_PROJECT"])
+        self.assertEqual(labels["operator.example/kind"], "legion-browser-cover")
+        self.assertEqual(pod["runtimeClassName"], self.env["BS_RUNTIME_CLASS"])
+        self.assertEqual(pod["nodeSelector"], json.loads(self.env["BS_NODE_SELECTOR"]))
+        volume = next(v for v in pod["volumes"] if v["name"] == "work")
+        self.assertEqual(volume["ephemeral"]["volumeClaimTemplate"]["spec"]["storageClassName"],
+                         self.env["BS_STORAGE_CLASS"])
+
+    def test_rendered_payload_assembles_javascript_and_go_coverage_for_the_same_row(self):
+        result = self.run_shard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pod = yaml.safe_load(self.manifest.read_text())["spec"]["template"]["spec"]
+        check = next(c for c in pod["containers"] if c["name"] == "check")
+        payload = next(v["value"] for v in check["env"] if v["name"] == "BS_PLANTS")
+        plants = self.directory / "plants"
+        plants.mkdir()
+        subprocess.run(["tar", "-xz", "-C", plants], input=base64.b64decode(payload), check=True)
+        work = self.directory / "res"
+        bucket = work / "gocover/c/server"
+        bucket.mkdir(parents=True)
+        (bucket / "both~row1.files").write_text("handler.go\n")
+        (work / "meta.json").write_text("{}")
+        (work / "js-map.json").write_text(json.dumps({
+            "files": ["unused.ts", "view.ts"], "rows": [{"key": "row1", "jsFiles": [1]}],
+            "chunks": {}, "unmatched": [], "mismatched": [], "distFiles": [],
+        }))
+        output = self.directory / "result.json"
+        subprocess.run([sys.executable, plants / "assemble.py", work, output], check=True)
+        report = json.loads(output.read_text())
+        row, = report["rows"]
+        self.assertEqual([report["files"][index] for index in row["js"]], ["view.ts"])
+        self.assertEqual([report["files"][index] for index in row["goRow"]], ["handler.go"])
 
     def test_reads_coverage_on_the_assigned_worker_and_cleans_up_on_the_manager(self):
         del self.env["BS_DRY_RUN"]

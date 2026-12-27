@@ -2,7 +2,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   generateName: legion-browser-cover-
-  namespace: @NAMESPACE@
+  namespace: "@NAMESPACE@"
   labels:
     owner: &owner "@OWNER@"
     project: &project "@PROJECT@"
@@ -42,7 +42,7 @@ spec:
           volumeClaimTemplate:
             spec:
               accessModes: ["ReadWriteOnce"]
-              storageClassName: @STORAGE_CLASS@
+              storageClassName: "@STORAGE_CLASS@"
               resources:
                 requests:
                   storage: 80Gi

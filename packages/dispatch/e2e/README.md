@@ -1270,6 +1270,10 @@ Both use the operator's kubeconfig and the same environment:
 - Set `BS_DRY_RUN=1` to check admission without creating Jobs. The manager must set `spec.managedBy` to `kueue.x-k8s.io/multikueue`.
 - If worker logs also go to Google Cloud Logging, set `BS_LOG_PROJECT` to enable that fallback with the operator's existing logging access.
 
+On exit, the launcher asks the manager to delete the Job without waiting for deletion.
+If the request fails, the launcher prints a cleanup command and preserves the shard's exit status.
+
+Before replay, set `BS_REPO` to a local clone of `cybermonklabs/legion` that contains the historical commit `c89f1689fdcb5c82da5b73da42e5a3df68f4e2a0`.
 `python3 e2e/tools/browser-cover/replay.py <coverage dir> e2e/tools/replay/rows.tsv e2e/tools/replay/changes.json <out dir> e2e/tools/replay/defects.json` then finds, for each recorded change, the spec files its paths reach, and the rows and row-seconds those specs hold.
 
 ## Module-loading timing evidence

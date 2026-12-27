@@ -31,7 +31,7 @@ node_selector=$(jq -cse '
   || { echo "render.sh: set BS_NODE_SELECTOR to a JSON object of node labels, or {} for no selector" >&2; exit 2; }
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title="legion Dispatch browser lane coverage per row (BrowserSelect)"
-plants=$(cd -- "$here/plant" && tar --transform 's/\.plant$//' -czf - -- *.plant | base64 -w0)
+plants=$(cd -- "$here/plant" && tar --dereference --transform 's/\.plant$//' -czf - -- assemble.py *.plant | base64 -w0)
 BS_S1=$sha BS_S2=$stack BS_S3=$shard BS_S4=$shards BS_D=$deadline BS_F=$filter BS_RT=$run_timeout BS_SE=$session \
 BS_TI=${title//\'/\'\'} BS_PL=$plants BS_C=$cpu BS_M=$mem BS_NS=$namespace BS_SC=$storage_class BS_LD=$label_domain \
 BS_OWNER=$BS_JOB_OWNER BS_PROJECT=$BS_JOB_PROJECT BS_RUNTIME=$runtime_class BS_SELECTOR=$node_selector \
