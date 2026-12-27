@@ -39,6 +39,8 @@ type explainedStatement struct {
 	plan explainedPlan
 }
 
+var taskProgressControl = map[string]bool{"begin isolation level read committed": true, taskProgressLimits.settings(): true, "commit": true, "rollback": true}
+
 type loopTracer struct {
 	control map[string]bool
 	armed   atomic.Bool
@@ -248,7 +250,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	keys := seedCountedIssues(t, database, 1000)
 	requireTaskOwed(t, database, "once the counted issues have committed,")
 
-	tracer := &loopTracer{control: map[string]bool{"begin isolation level read committed": true, taskProgressLimits.settings(): true, "commit": true, "rollback": true}}
+	tracer := &loopTracer{control: taskProgressControl}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 	conn, err := traced.Pool.Acquire(context.Background())
 	if err != nil {
@@ -340,7 +342,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 			t.Fatalf("explaining the statements of the wake with nothing owed failed: %v", failures)
 		}
 		if len(idle) != 1 {
-			t.Fatalf("a wake with nothing owed sent %d statements besides its begin and commit, want the owed table's read alone: %v", len(idle), idle)
+			t.Fatalf("a wake with nothing owed sent %d statements besides its begin, its settings and its commit, want the owed table's read alone: %v", len(idle), idle)
 		}
 		if read := idle[0].plan.relationsRead(); !slices.Equal(read, []string{"task_progress_owed"}) {
 			t.Errorf("a wake with nothing owed read %v, want task_progress_owed alone: %s\n%s", read, idle[0].sql, idle[0].plan.text)
@@ -365,7 +367,7 @@ func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze task_progress_owed`); err != nil {
 		t.Fatalf("read the owed rows' statistics: %v", err)
 	}
-	tracer := &loopTracer{control: map[string]bool{"begin isolation level read committed": true, taskProgressLimits.settings(): true, "commit": true, "rollback": true}}
+	tracer := &loopTracer{control: taskProgressControl}
 	service, _ := taskProgressService(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }))
 	tracer.armed.Store(true)
 	passed := make(chan bool, 1)
@@ -430,7 +432,7 @@ func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *test
 	if err := database.Pool.QueryRow(ctx, `select count(distinct issue_key) from task_progress_owed`).Scan(&owed); err != nil || owed != 600 {
 		t.Fatalf("after the step %d issues are owed (%v), want the 600 a stamp of another rule vouches for", owed, err)
 	}
-	control := map[string]bool{"begin isolation level read committed": true, taskProgressLimits.settings(): true, "commit": true, "rollback": true}
+	control := taskProgressControl
 	var pages []loopStatement
 	for _, statement := range tracer.statements() {
 		if !control[statement.sql] {

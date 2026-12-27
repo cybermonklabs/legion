@@ -761,7 +761,6 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 		statement = namedCopyStatement(table, columns)
 	}
 	if fault := t.fault(statement.SQL, Copy); fault != "" {
-		t.state.sent = true
 		_, err := t.inner.Exec(driverCtx, conflictSQL(fault))
 		t.state.attempt.refused(err, AtStatement)
 		return 0, err

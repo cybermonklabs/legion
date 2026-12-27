@@ -174,6 +174,7 @@ After the vacuum, the run applies, in version order, each file the baseline does
 Every other database never runs the baseline's statements: it applies each file it lacks, as before, and records the baseline once it records every file the baseline names.
 A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) starts from the baseline only where the list holds the baseline, every file it names and each older baseline, since the baseline records all of them; a copy of a database that records no baseline row applies the files one by one.
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
+`cmd/sqlfunctions` skips a baseline when it lists the functions that write or lock: it reads the files that the baseline names.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
@@ -345,6 +346,7 @@ The last local owner or waiter removes its key's entry.
 The callback receives only a context.
 `Begin`, `BeginTx` and `Snapshot` on the owning `Pool` use the lock-owning session through the existing classed transaction path.
 Each transaction keeps its attempt, statement record, commit steps, observation, cut, options and poolguard hold, and must end before external preparation resumes.
+`ImportSnapshot` lets a Snapshot read what another transaction exported, as its first statement alone: it refuses any other transaction, a savepoint and a read at a cut.
 A retry after its transaction rolled back uses that same session and still holds the key.
 The transaction and lock share a backend, so terminating the backend prevents its next `BEGIN` or rolls back its uncommitted writes; the store never reconnects or falls back to the shared pool for them.
 Commit steps recover the transaction's scoped binding even when the caller gives `Commit` another context.

@@ -102,6 +102,18 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		served = storetest.Reopened(t, database, wire)
 	}
 	sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
+	link := GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback}
+	return linkCompletionRig{
+		handler:     newLinkRouter(t, served, sessions, link, server.URL, before),
+		cookies:     signedInAt(t, linkGeneration),
+		sessions:    sessions,
+		connections: store.NewGitHubConnections(database.Pool, testSigningKey),
+		github:      github,
+	}
+}
+
+func newLinkRouter(t *testing.T, served *store.Store, sessions auth.SessionStore, link GitHubLink, apiBase string, before func(*http.Request, int) error) http.Handler {
+	t.Helper()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     newMemoryPeople(),
@@ -110,8 +122,8 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}},
 		ServerURL:        linkOrigin,
 		ServedOrigins:    []string{linkServedOrigin},
-		GitHubLink:       GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
-		GitHubAPIBase:    server.URL,
+		GitHubLink:       link,
+		GitHubAPIBase:    apiBase,
 		Store:            served,
 		Lifetime:         t.Context(),
 		TestHooksEnabled: before != nil,
@@ -122,13 +134,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	ctx.apiDeps.BeforeWriteAttemptForTest = before
 	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
-	return linkCompletionRig{
-		handler:     handler,
-		cookies:     signedInAt(t, linkGeneration),
-		sessions:    sessions,
-		connections: store.NewGitHubConnections(database.Pool, testSigningKey),
-		github:      github,
-	}
+	return handler
 }
 
 func signedInAt(t *testing.T, generation int64) []*http.Cookie {

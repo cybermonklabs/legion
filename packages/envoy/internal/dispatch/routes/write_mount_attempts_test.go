@@ -11,7 +11,6 @@ import (
 	"testing/iotest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,25 +52,7 @@ func mountConflictRouter(t *testing.T, attempts *mountAttempts) (http.Handler, *
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
 	}
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
-		SigningKey: testSigningKey,
-		People:     newMemoryPeople(),
-		Sessions:   sessions,
-		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}},
-		ServerURL:        linkOrigin,
-		GitHubLink:       linkSettings,
-		Store:            database,
-		Lifetime:         t.Context(),
-		TestHooksEnabled: true,
-	}))
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	ctx.apiDeps.BeforeWriteAttemptForTest = attempts.before
-	handler, background := New(ctx)
-	cleanupRouterBackground(t, background)
-	return handler, sessions, signedInAt(t, generation)
+	return newLinkRouter(t, database, sessions, linkSettings, "", attempts.before), sessions, signedInAt(t, generation)
 }
 
 func postAt(handler http.Handler, target string, body io.Reader, cookies []*http.Cookie) *httptest.ResponseRecorder {
