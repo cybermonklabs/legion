@@ -89,9 +89,6 @@ func (c *steppedClock) now() time.Time {
 
 var registryClocks sync.Map
 
-// registryNow is one clock for every registry of a test, a millisecond later at each read. A write
-// then carries a later time than the record it replaces, whichever registry wrote that one, and no
-// result depends on how fast the machine is.
 func registryNow(t testing.TB) func() time.Time {
 	t.Helper()
 	test, _, _ := strings.Cut(t.Name(), "/")

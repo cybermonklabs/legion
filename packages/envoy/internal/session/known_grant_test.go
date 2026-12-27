@@ -114,7 +114,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	open := make(chan opened, 1)
 	openings := make(chan *countedOpening, 1)
 	unanswered := &lockedWriter{}
-	// The store's other timers fall on whole minutes, so only the retry is due this long after a move.
 	const retryAfter = time.Hour + time.Second
 	retry := clocktest.New(time.Now())
 	go func() {
@@ -234,7 +233,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		if counted.Opened() {
 			return true, true
 		}
-		// The retry is armed only between attempts, so a slow attempt keeps its time.
 		retry.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			due := now.Add(retryAfter)
 			return due, slices.ContainsFunc(armed, due.Equal)
