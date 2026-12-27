@@ -160,7 +160,7 @@ func TestOpenReadsWhichEndsTheModelWasGivenFromItsOwnFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	given, err := launch.GivenEnds()
+	given, err := launch.Uptake()
 	if err != nil {
 		t.Fatal(err)
 	}

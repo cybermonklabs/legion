@@ -97,9 +97,9 @@ func title(env []string) string {
 // its children.
 func (l *Launch) Lock() *os.File { return l.prepared.Lock() }
 
-// GivenEnds reads which ends of background work this launch's model was given.
-func (l *Launch) GivenEnds() (*GivenEnds, error) {
-	return OpenGivenEnds(l.prepared.Transcript, l.commands)
+// Uptake reads what reaches this launch's model from now on.
+func (l *Launch) Uptake() (*Uptake, error) {
+	return OpenUptake(l.prepared.Transcript, l.commands)
 }
 
 // Wakes decides when this launch's agent needs a turn that no message starts.

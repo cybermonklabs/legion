@@ -171,9 +171,9 @@ func TestAnUnreadableChildThreadIsReportedOnceAndItsUpdatesStillCount(t *testing
 	c.requireRunning(t, false)
 }
 
-func TestGivenEndsTakesOrdinaryMailOfAChildForNoAnswer(t *testing.T) {
+func TestUptakeTakesOrdinaryMailOfAChildForNoAnswer(t *testing.T) {
 	t.Parallel()
-	given, transcript, _ := givenFixture(t)
+	given, transcript, _ := uptakeFixture(t)
 	answers := recorded(t, "rollout-0.171.0-child-given.jsonl")
 	appendTo(t, transcript, strings.ReplaceAll(answers, "Message Type: FINAL_ANSWER", "Message Type: MESSAGE"))
 	wantGiven(t, given)
