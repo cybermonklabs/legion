@@ -107,7 +107,10 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Queue(clear); err != nil {
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		queuePendingAttemptLocks(b, comment.ID, schema.witness)
+		return clear(b)
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
