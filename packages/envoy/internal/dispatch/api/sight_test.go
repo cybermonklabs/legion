@@ -229,7 +229,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	body := map[string]any{"body": "A write that reaches nothing."}
 	bearerOnly := 0
 	for _, route := range fixture.rig.served.routes() {
-		if route.Caller.Kind != callerBearer || route.Sight != sightPath {
+		if route.Caller.auth() != "bearer" || route.Sight != sightPath {
 			continue
 		}
 		bearerOnly++
