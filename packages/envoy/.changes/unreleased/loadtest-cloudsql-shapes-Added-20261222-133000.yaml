@@ -156,9 +156,11 @@ body: |-
   and resourceVersion, and journals confirmation and pending receipt publication separately.
   It neither runs from ordinary cleanup nor removes the prepared-execution custody refusal.
   `campaign -recall-launcher` requires `-recall-root-issue` and its own `-issue`, which the
-  campaign state keeps. Before any deletion intent and on each resume, `recall-dispose` reads
-  Dispatch and refuses a root that is not the top of `-issue`'s tree or is `-issue` itself, a
-  last-use reference that is not a live ask or comment on the root, and any failed read.
+  campaign state keeps. Before any deletion intent, and before a resume sends the delete,
+  `recall-dispose` reads Dispatch and refuses a root that is not the top of `-issue`'s tree or
+  is `-issue` itself, a last-use reference that is neither a comment on the root that is not
+  deleted nor an ask on it that a person answered, and any failed read; a resume after the delete
+  was sent confirms and publishes without it.
   A dry run's prepared recall check is cancelled with SIGINT at its `-recall-time` from its
   start, given a 10-minute stop reserve that its Job, schedule and fit hold, and recorded as
   `incomplete_at_limit` with its elapsed time and completed units; no rerun starts for it.

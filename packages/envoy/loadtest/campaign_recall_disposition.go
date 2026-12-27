@@ -170,10 +170,12 @@ source files, identities, complete non-private outcome and collection receipts a
 outside the claim first. Private rows, raw stdout/stderr and executable bytes are not inputs.
 A JSON assertion is not proof that these records exist or that this worker is authorized.
 root_issue must be the campaign's -recall-root-issue, other than its -issue. Before any deletion
-intent, and again on each resume, the command reads Dispatch through 'dispatch api': the top of
--issue's tree (its project's highest issue with the legion label on its chain of parents) must be
-root_issue, and root_last_use must name a live ask or comment on it. Any failed or unexpected
-read refuses. root_last_use binds its exact ask/comment URI
+intent, and again before a resume sends the delete, the command reads Dispatch through 'dispatch
+api': the top of -issue's tree (its project's highest issue with the legion label, in any letter
+case, on its chain of parents) must be root_issue, and root_last_use must name a comment on it that
+is not deleted, or an ask on it that a person answered (state answered, with its answer); an open,
+resolved or unknown ask refuses. Any failed or unexpected read refuses. A resume after the delete
+was sent confirms and publishes without reading Dispatch. root_last_use binds its exact ask/comment URI
 and content_sha256 read back by the worker; it takes no artifact version. Public artifacts take
 their actual positive versions. artifact_inventory records explicit presence/absence of the
 retained files and must match the collected outcome/artifacts manifest and file hashes.
@@ -367,9 +369,11 @@ type recallDispositionIssueRecord struct {
 }
 
 type recallDispositionRootRecord struct {
-	ID        string  `json:"id"`
-	IssueKey  string  `json:"issue_key"`
-	DeletedAt *string `json:"deleted_at"`
+	ID        string    `json:"id"`
+	IssueKey  string    `json:"issue_key"`
+	DeletedAt *string   `json:"deleted_at"`
+	State     string    `json:"state"`
+	Answer    *struct{} `json:"answer"`
 }
 
 func recallDispositionDispatchRead(ctx context.Context, path string, value any) error {
@@ -403,7 +407,7 @@ func recallDispositionTreeTop(ctx context.Context, own string) (string, error) {
 		if issue.Project != project {
 			return top, nil
 		}
-		if slices.Contains(issue.Labels, "legion") {
+		if slices.ContainsFunc(issue.Labels, func(label string) bool { return strings.EqualFold(label, "legion") }) {
 			top = key
 		}
 		if issue.Parent == nil {
@@ -426,26 +430,28 @@ func recallDispositionRoot(ctx context.Context, state string, a recallDispositio
 	if !recallDispositionIssue.MatchString(own) {
 		return errors.New("the campaign recorded no own issue (-issue), so its tree's root cannot be read from Dispatch; preserve the volume")
 	}
-	if st.Config.RecallRootIssue != a.RootIssue {
+	root := st.Config.RecallRootIssue
+	if root != a.RootIssue {
 		return errors.New("the attestation's root issue is not the root issue the campaign recorded at its start (-recall-root-issue); only that root's recorded last use permits disposal")
 	}
-	if a.RootIssue == own {
+	if root == own {
 		return errors.New("the recorded root issue is the campaign's own issue; only the top of its tree records last use")
 	}
 	top, err := recallDispositionTreeTop(ctx, own)
 	if err != nil {
 		return fmt.Errorf("the top of %s's tree cannot be read from Dispatch (%v); preserve the volume", own, err)
 	}
-	if top != a.RootIssue {
-		return fmt.Errorf("the top of %s's tree in Dispatch, its project's highest issue with the legion label, is %q, not the recorded root %s; preserve the volume", own, top, a.RootIssue)
+	if top != root {
+		return fmt.Errorf("the top of %s's tree in Dispatch, its project's highest issue with the legion label, is %q, not the recorded root %s; preserve the volume", own, top, root)
 	}
 	parts := strings.Split(strings.TrimPrefix(a.RootLastUse.URI, "dispatch://"), "/")
-	answer := map[string]recallDispositionRootRecord{}
+	answer := map[string]json.RawMessage{}
 	if err := recallDispositionDispatchRead(ctx, "/api/v1/"+parts[1]+"s/"+parts[2], &answer); err != nil {
 		return fmt.Errorf("the root's last-use record cannot be read from Dispatch (%v); preserve the volume", err)
 	}
-	if record, ok := answer[parts[1]]; !ok || record.ID != parts[2] || record.IssueKey != a.RootIssue || record.DeletedAt != nil {
-		return fmt.Errorf("the root's last-use record %s %s is not a live record on %s in Dispatch; preserve the volume", parts[1], parts[2], a.RootIssue)
+	var record recallDispositionRootRecord
+	if err := json.Unmarshal(answer[parts[1]], &record); err != nil || record.ID != parts[2] || record.IssueKey != root || record.DeletedAt != nil || (parts[1] == "ask" && (record.State != "answered" || record.Answer == nil)) {
+		return fmt.Errorf("the root's last-use record %s %s is not a live comment or an answered ask on %s in Dispatch; preserve the volume", parts[1], parts[2], root)
 	}
 	return nil
 }
@@ -788,12 +794,10 @@ func recallDispose(ctx context.Context, state, operator, publicationPath string,
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("operator journal cannot be read; preserve it and do not retry with a new operator directory")
 	}
-	if err == nil {
+	resumed := err == nil
+	if resumed {
 		if journal.Schema != "recall-disposition-journal-v1" || journal.InputSHA256 != inputHash || !reflect.DeepEqual(journal.Attestation, att) || journal.Terminal.validate(att.Identity) != nil || journal.RequestedAt.IsZero() || (journal.Phase != "delete-requested" && journal.Phase != "delete-accepted" && journal.Phase != "confirmed" && journal.Phase != "published") {
 			return errors.New("operator state belongs to another attestation or is invalid; never reuse it for a replacement")
-		}
-		if err := recallDispositionRoot(ctx, state, att); err != nil {
-			return fmt.Errorf("resuming: %w", err)
 		}
 	} else {
 		if err := recallDispositionRoot(ctx, state, att); err != nil {
@@ -832,6 +836,11 @@ func recallDispose(ctx context.Context, state, operator, publicationPath string,
 			}
 			if err := recallDispositionUnused(ctx, att.Identity); err != nil {
 				return err
+			}
+			if resumed {
+				if err := recallDispositionRoot(ctx, state, att); err != nil {
+					return fmt.Errorf("resuming: %w", err)
+				}
 			}
 			if err := deleteRecallDispositionClaim(ctx, att.Identity); err != nil {
 				return err

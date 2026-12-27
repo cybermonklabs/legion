@@ -196,8 +196,10 @@ The strict attestation object has these fields:
 - `root_issue`: the campaign's `-recall-root-issue`, which the existing worker verified; any other key is refused.
 - `root_last_use`: `{"uri":"dispatch://<ROOT-ISSUE>/comment/<record>","content_sha256":"<64 lowercase hex>"}` or an exact root ask reference.
   The URI must belong to `root_issue`; the digest binds the content the worker read back.
-  Before any deletion intent, and again on each resume, `recall-dispose` reads Dispatch through `dispatch api`: the top of `-issue`'s tree, its project's highest issue with the `legion` label on its chain of parents, must be `root_issue`, and the URI must name a live ask or comment on it.
+  Before any deletion intent, and again before a resume sends the delete, `recall-dispose` reads Dispatch through `dispatch api`: the top of `-issue`'s tree, its project's highest issue with the `legion` label in any letter case on its chain of parents, must be `root_issue`, and the URI must name a comment on it that is not deleted, or an ask on it whose `state` is `answered` with its answer present.
+  An open or resolved ask, and an ask state the command does not know, refuse.
   A root that is the campaign's own issue, and any failed or unexpected read, refuse.
+  A resume after the delete was sent confirms the deletion and publishes its receipt without reading Dispatch.
   Comments and asks do not have artifact version numbers, so a root `version` is refused.
 - `last_use`: `recorded-all-consumers`.
 - `consumers`: an object with exactly `testing`, `review`, `diagnosis`, `comparison`, `collection_retry` and `acceptance`, all `true`.
