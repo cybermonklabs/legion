@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -20,12 +21,14 @@ import (
 
 // TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts checks the build's lock_timeout
 // (templateBounds, testdb.LockTimeoutUntil): a lock held past production's lock_timeout, but less
-// than the give-up, is waited out in one wait, and the build passes; at production's value the
-// runner ends each wait after 5 s and waits again, within its retry budget. A holder that never
-// lets go fails the build at the give-up, with an error that names it: the build's
-// statement_timeout, testwait.CleanupShare later, ends no such wait first. The test cannot wait for
-// its own binary's give-up, so that case gives the clock, the lock_timeout, the statement_timeout
-// and the retry budget one give-up a few seconds ahead, as the build gives them the binary's.
+// than the give-up, is waited out in one wait, and the run passes; at production's value the
+// runner ends each wait after 5 s and waits again, within its retry budget. The one-wait case
+// applies only the two migrations the lock is between, since the rest of the build decides nothing
+// in it. A holder that never lets go fails the build at the give-up, with an error that names it:
+// the build's statement_timeout, testwait.CleanupShare later, ends no such wait first. The test
+// cannot wait for its own binary's give-up, so that case gives the clock, the lock_timeout, the
+// statement_timeout and the retry budget one give-up a few seconds ahead, as the build gives them
+// the binary's.
 func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 	t.Parallel()
 	t.Run("one wait outlasts production attempts", func(t *testing.T) {
@@ -37,11 +40,19 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		database, holder, _ := holdAsksForTemplateBuild(t, ctx)
+		set := fstest.MapFS{}
+		for _, name := range []string{"migrations/0001_init.up.sql", "migrations/0002_ask_custom.up.sql"} {
+			text, err := fs.ReadFile(store.Migrations(), name)
+			if err != nil {
+				t.Fatalf("read the embedded migration: %v", err)
+			}
+			set[name] = &fstest.MapFile{Data: text}
+		}
 		end, bounded := testwait.GiveUpAt(t)
 		c := templateClock(end, bounded)
 		lockTimeout, statementTimeout := templateBounds(end, bounded)
 		result := make(chan error, 1)
-		go func() { result <- migrateTemplate(ctx, database, c, lockTimeout, statementTimeout) }()
+		go func() { result <- database.MigrateSetOn(ctx, set, c, lockTimeout, statementTimeout) }()
 
 		type lockWait struct {
 			pid     uint32
@@ -82,6 +93,13 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		}
 		if err := testwait.Receive(t, "the template build to finish after releasing asks", result); err != nil {
 			t.Fatalf("template build after one wait of %s on asks: %v", last.elapsed, err)
+		}
+		var applied []int64
+		if err := database.Pool.QueryRow(ctx, "select array_agg(version order by version) from schema_migrations").Scan(&applied); err != nil {
+			t.Fatalf("read the migrations the build recorded: %v", err)
+		}
+		if want := []int64{1, 2}; !slices.Equal(applied, want) {
+			t.Errorf("the build recorded migrations %v; want %v", applied, want)
 		}
 	})
 	t.Run("a holder that never lets go fails the build at the give-up", func(t *testing.T) {
