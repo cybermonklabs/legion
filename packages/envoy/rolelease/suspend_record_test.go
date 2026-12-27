@@ -25,8 +25,13 @@ func suspendForm(n uint64, roles ...rolelease.SuspendedRole) rolelease.SuspendFo
 	return rolelease.SuspendForm{Owner: "legion", BindingGeneration: 2, N: n, Roles: append([]rolelease.SuspendedRole{}, roles...)}
 }
 
+// suspendRecord is a record of recSession; a lost one has INFRA.reviewer vacated.
 func suspendRecord(state rolelease.SuspendState, form rolelease.SuspendForm, last *rolelease.SuspendForm) rolelease.SuspendRecord {
-	return rolelease.SuspendRecord{Session: recSession, State: state, Form: form, Last: last, MadeAt: recNow}
+	record := rolelease.SuspendRecord{Session: recSession, State: state, Form: form, Last: last, MadeAt: recNow}
+	if state == rolelease.SuspendLost {
+		record.Vacated = []string{recRole}
+	}
+	return record
 }
 
 func largestSuspendForm(session string, roles int) rolelease.SuspendForm {
@@ -154,10 +159,16 @@ func TestTheSuspendRecordsCodecIsStrict(t *testing.T) {
 		older := suspendForm(4, leaving)
 		noted := suspendRecord(rolelease.SuspendComplete, suspendForm(5), nil)
 		noted.AbsentSince = recAt(time.Hour)
+		unnamed := suspendRecord(rolelease.SuspendLost, older, nil)
+		unnamed.Vacated = []string{"INFRA.author", recRole}
 		long := strings.Repeat("s", native.NativeSessionIDMaxBytes)
 		largest := func(roles int) rolelease.SuspendRecord {
 			last := largestSuspendForm(long, roles)
-			return rolelease.SuspendRecord{Session: long, State: rolelease.SuspendIncomplete, Form: last, Last: &last, MadeAt: recNow, AbsentSince: recNow}
+			record := rolelease.SuspendRecord{Session: long, State: rolelease.SuspendLost, Form: last, Last: &last, MadeAt: recNow, AbsentSince: recNow}
+			for _, role := range last.Roles {
+				record.Vacated = append(record.Vacated, role.Role)
+			}
+			return record
 		}
 		values := map[string][]byte{}
 		for _, named := range []struct {
@@ -167,6 +178,7 @@ func TestTheSuspendRecordsCodecIsStrict(t *testing.T) {
 			{"complete", suspendKey, suspendRecord(rolelease.SuspendComplete, suspendForm(5, leaving, unknown), nil)},
 			{"made-again", suspendKey, suspendRecord(rolelease.SuspendIncomplete, suspendForm(5, leaving), &older)},
 			{"lost", suspendKey, suspendRecord(rolelease.SuspendLost, older, nil)},
+			{"lost-for-a-role-that-no-form-names", suspendKey, unnamed},
 			{"of-no-role-with-the-note", suspendKey, noted},
 			{"largest-with-one-role", "suspended." + long, largest(1)},
 		} {
@@ -183,14 +195,23 @@ func TestTheSuspendRecordsCodecIsStrict(t *testing.T) {
 		}
 		one, two := size(1), size(2)
 		vectors.Sizes = []recSize{
-			{Name: "each further role in both forms", Bytes: two - one},
+			{Name: "each further role in both forms and vacated", Bytes: two - one},
 			{Name: "the largest record of the most roles", Bytes: size(rolelease.MaxSuspendedRoles)},
 		}
 		if _, err := rolelease.EncodeSuspendRecord("suspended."+long, largest(rolelease.MaxSuspendedRoles+1)); recDecodeError(err, rolelease.KindSuspended) != nil {
 			t.Errorf("a record of %d roles encodes: %v", rolelease.MaxSuspendedRoles+1, err)
 		}
 
-		complete, again := values["complete"], values["made-again"]
+		tooMany := suspendRecord(rolelease.SuspendLost, older, nil)
+		tooMany.Vacated = nil
+		for n := range rolelease.MaxSuspendedRoles + 1 {
+			tooMany.Vacated = append(tooMany.Vacated, fmt.Sprintf("INFRA.r%03d", n))
+		}
+		if _, err := rolelease.EncodeSuspendRecord(suspendKey, tooMany); recDecodeError(err, rolelease.KindSuspended) != nil {
+			t.Errorf("a record of %d vacated roles encodes: %v", len(tooMany.Vacated), err)
+		}
+
+		complete, again, lost := values["complete"], values["made-again"], values["lost"]
 		refuses := func(name string, value []byte) { vectors.malformed(name, suspendKey, string(value)) }
 		inRole := func(value []byte, form string, n int, edit func(role map[string]any)) []byte {
 			var doc map[string]any
@@ -247,6 +268,13 @@ func TestTheSuspendRecordsCodecIsStrict(t *testing.T) {
 		}))
 		refuses("a-malformed-earlier-form", inRole(again, "last_complete", 0, func(role map[string]any) { delete(role, "holder_epoch") }))
 		refuses("a-null-earlier-form", recSet(t, complete, "last_complete", nil))
+		refuses("a-lost-record-that-names-no-vacated-role", recSet(t, lost, "vacated", recDelete))
+		refuses("a-lost-record-with-an-empty-list", recSet(t, lost, "vacated", []any{}))
+		refuses("a-complete-record-with-a-vacated-role", recSet(t, complete, "vacated", []any{recRole}))
+		refuses("an-incomplete-record-with-a-vacated-role", recSet(t, again, "vacated", []any{recRole}))
+		refuses("vacated-roles-out-of-order", recSet(t, lost, "vacated", []any{recRole, "INFRA.author"}))
+		refuses("a-role-vacated-twice", recSet(t, lost, "vacated", []any{recRole, recRole}))
+		refuses("a-vacated-role-that-is-no-key", recSet(t, lost, "vacated", []any{"INFRA.a.b"}))
 		vectors.malformed("a-key-of-two-sessions", "suspended.ses_a.ses_b", string(complete))
 		refuses("empty", nil)
 		recCheckVectors(t, vectors, func(key string, value []byte) ([]byte, error) {

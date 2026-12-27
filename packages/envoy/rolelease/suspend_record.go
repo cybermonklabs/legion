@@ -13,8 +13,8 @@ import (
 type SuspendState string
 
 // The states of a suspend record. Incomplete is one whose leases are not all written again yet. Complete
-// says which roles the session holds. Lost is one that named a role as leaving when a recovery had to give
-// that role a vacant lease: nobody knows whether the take was committed, so the session is woken.
+// says which roles the session holds. Lost is one for which a recovery had to give a role a vacant lease:
+// nobody knows whether another session's take was committed, so the session is woken.
 const (
 	SuspendIncomplete SuspendState = "incomplete"
 	SuspendComplete   SuspendState = "complete"
@@ -49,14 +49,16 @@ type SuspendForm struct {
 
 // SuspendRecord is the record of a suspended session at suspended.<sid> of envoy_role_succession, a bucket
 // apart from the leases, so that it can give the roles back after a loss of them. Form is the latest
-// making. Last is the last complete one, kept while Form is made again. MadeAt is when Form was made, the
-// record's own time. AbsentSince is the note that the session's mark first read absent then with no end
-// ever read, zero for none.
+// making. Last is the last complete one, kept while Form is made again. Vacated names, exactly on a lost
+// record, each role that a recovery left vacant because of this record, in the order of their keys. Neither
+// form need name such a role. MadeAt is when Form was made, the record's own time. AbsentSince is the note
+// that the session's mark first read absent then with no end ever read, zero for none.
 type SuspendRecord struct {
 	Session     string
 	State       SuspendState
 	Form        SuspendForm
 	Last        *SuspendForm
+	Vacated     []string
 	MadeAt      time.Time
 	AbsentSince time.Time
 }

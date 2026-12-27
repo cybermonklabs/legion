@@ -585,7 +585,7 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 			plan, err := rcMoveCopy(copy, movingAck, listing, at)
 			var kept []rolelease.Batch
 			for _, batch := range plan.Batches {
-				if lease, err := rolelease.DecodeLease(batch.Ops[0].Key, batch.Ops[0].Value); err == nil && lease.Active.PendingImport != nil {
+				if lease, err := rolelease.DecodeLease(batch.Ops[0].Key, batch.Ops[0].Value); err == nil && lease.Active != nil && lease.Active.PendingImport != nil {
 					plan.Aborted = append(plan.Aborted, batch.Ops[0].Key)
 					continue
 				}

@@ -199,7 +199,7 @@ func lifeClaim(ctx context.Context, b *leasetest.Bucket, presence rolelease.Pres
 	default:
 		return rolelease.ClaimDecision{}, err
 	}
-	d, err := rolelease.DecideClaim(ctx, read, req, presence, leasetest.NoMarkOf(read), time.Now(), false)
+	d, err := rolelease.DecideClaim(ctx, read, req, presence, leasetest.NoMarkOf(read), noSuspendRecord(read), rolelease.ProjectUnread, time.Now(), false)
 	if err != nil {
 		return d, err
 	}
@@ -290,7 +290,7 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 			decide func() (*rolelease.Batch, error)
 		}{
 			{"the reap of the holder with no presence", func() (*rolelease.Batch, error) {
-				d, err := rolelease.DecideReap(ctx, w.read(), w.presence, leasetest.NoMark(s2Holder), time.Now())
+				d, err := rolelease.DecideReap(ctx, w.read(), w.presence, leasetest.NoMark(s2Holder), noSuspendRecord(w.read()), time.Now())
 				if err == nil && d.Outcome != rolelease.ReapReaped {
 					err = fmt.Errorf("the reap answers %q", d.Outcome)
 				}
@@ -298,7 +298,7 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 			}},
 			{"the claim of the vacant role", func() (*rolelease.Batch, error) {
 				w.presence.Heartbeat(s2Holder, s2Proc, time.Now())
-				d, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, rolelease.MarkEvidence{}, time.Now(), false)
+				d, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, rolelease.MarkEvidence{}, noSuspendRecord(w.read()), rolelease.ProjectUnread, time.Now(), false)
 				if err == nil && d.Outcome != rolelease.ClaimGranted {
 					err = fmt.Errorf("the claim answers %q", d.Outcome)
 				}
@@ -306,7 +306,7 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 			}},
 			{"the holder's release", func() (*rolelease.Batch, error) {
 				pair := w.lease().Active.Pair
-				d, err := rolelease.DecideRelease(ctx, w.read(), rolelease.ReleaseRequest{Session: s2Holder, ClientInstanceID: s2Proc, Pair: &pair, NamesLaneTopic: true}, w.presence)
+				d, err := rolelease.DecideRelease(ctx, w.read(), rolelease.ReleaseRequest{Session: s2Holder, ClientInstanceID: s2Proc, Pair: &pair, NamesLaneTopic: true}, w.presence, noSuspendRecord(w.read()))
 				if err == nil && d.Outcome != rolelease.ReleaseReleased {
 					err = fmt.Errorf("the release answers %q", d.Outcome)
 				}

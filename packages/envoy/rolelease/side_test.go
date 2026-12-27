@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -666,7 +667,7 @@ func holderTransitionPreservesUncertainty(ops leaseOps) error {
 	} {
 		r := newClaimRig(ops)
 		r.put(fullEvidenceLease(rolelease.SideRoleService))
-		before := r.lease()
+		before, at := r.lease(), time.Now()
 		if err := row.change(r); err != nil {
 			return err
 		}
@@ -683,6 +684,9 @@ func holderTransitionPreservesUncertainty(ops leaseOps) error {
 		}
 		want := vacatedLease(before)
 		want.Active.Holder = after.Active.Holder
+		if row.holder != "" {
+			want.Active.OwedLinks = append(slices.Clone(before.Active.OwedLinks), rolelease.OwedLink{Successor: row.holder, Predecessor: "ses-a", ClaimedAt: rolelease.RecordTime(at.UTC().Round(0))})
+		}
 		if !reflect.DeepEqual(after, want) {
 			return fmt.Errorf("%s changed more than the holder, the count, K and O: %+v, want %+v", row.name, *after.Active, *want.Active)
 		}

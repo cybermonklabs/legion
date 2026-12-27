@@ -370,7 +370,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					{"another project's receipt", func() error { _, err := w.receipt(ctx, w.req(bravo), false); return err }},
 					{"a holder change", func() error { return w.takeOver(ctx, "ses-b", "proc-b", 2) }},
 					{"a release", func() error {
-						d, err := rolelease.DecideRelease(ctx, w.read(), laneRelease("ses-b", "proc-b", w.lease().Active.Pair), w.presence)
+						d, err := rolelease.DecideRelease(ctx, w.read(), laneRelease("ses-b", "proc-b", w.lease().Active.Pair), w.presence, noSuspendRecord(w.read()))
 						if err != nil {
 							return err
 						}
