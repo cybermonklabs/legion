@@ -811,7 +811,7 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
     // expires from ENVOY_NOTIFICATIONS, so the session's own retirement finds no record to answer
     // with; the second's head is collected. A retirement the service answers unavailable while it
     // proves the head landed again goes again after its interval.
-    test("ending a session whose one retirement catch-up refuses retired with no position and another's refused unknown registers neither again, reports no gap and writes nothing more for either", async () => {
+    test("ending a session whose one retirement catch-up refuses retired with no position and another's refused unknown registers neither again, reports no gap and writes nothing more for either, and leaves each head as catch-up held it", async () => {
       const clock = drivenClock(START_MS);
       const { sessions: contexts, traces, hosts } = await begin(REFUSED, clock);
       const first = present(REFUSED[0], "the first context");
@@ -819,6 +819,9 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
       const elsewhere = await retiredElsewhere(first.user);
       await collectHead(harness(), second.user, COLLECTED_MARKER_TTL);
       await expireThrough(harness(), elsewhere.seq);
+      const heads = await Promise.all(REFUSED.map(({ user }) => readHead(harness(), user)));
+      // A read that fails gives no head, which would match one that failed after the end.
+      expect(heads.map(({ head }) => head?.status)).toEqual(["retired", undefined]);
       const publishedBefore = traces.map((trace) => trace.published.length);
       const registeredBefore = REFUSED.map(
         ({ user }) => service.requestsOf("register", user).length
@@ -851,6 +854,7 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
         expect(present(hosts[index], "a context's host").reports()).toHaveLength(
           reportedBefore[index] ?? 0
         );
+        expect(await readHead(harness(), user)).toEqual(present(heads[index], "a context's head"));
       }
     });
   }

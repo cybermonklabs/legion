@@ -85,6 +85,7 @@ import {
   type HostCrashPoint,
   type HostStandIn,
   hostStandIn,
+  shown,
 } from "../../test/native/host-stand-in";
 import {
   dropHeadRecordsAbove,
@@ -98,9 +99,11 @@ import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds"
 import {
   clusterHooks,
   PROJECT,
+  positionWhen,
   readPosition,
   requestsAnswered,
   START_MS,
+  type StoredCopy,
   sessionOptions,
   sessionUser,
   startSession,
@@ -150,9 +153,12 @@ const ASKED = sessionUser("sess-rbr-asked");
 const KEPT = sessionUser("sess-rbr-kept");
 const COLLECTED = sessionUser("sess-rbr-collected");
 const FULL = sessionUser("sess-rbr-full");
+const INDEPENDENT = sessionUser("sess-rbr-independent");
+const NEVER_REPORTS = sessionUser("sess-rbr-never-reports");
 const CRASHES = (
   ["before-effect", "after-effect-before-record", "after-record-before-receipt"] as const
 ).map((point) => ({ point, user: sessionUser(`sess-rbr-crash-${point}`) }));
+const AFTER_SUCCESS = sessionUser("sess-rbr-after-success");
 const COMMIT_LOST = sessionUser("sess-rbr-commit-lost");
 const PARTS = { sid: "sess-rbr-parts", ctx: tokenAnswerContextId(LARGE_TOKEN, "sess-rbr-parts") };
 const RETRIED = sessionUser("sess-rbr-retried");
@@ -265,7 +271,10 @@ interface BeginOptions {
         KEPT,
         COLLECTED,
         FULL,
+        INDEPENDENT,
+        NEVER_REPORTS,
         ...CRASHES.map(({ user }) => user),
+        AFTER_SUCCESS,
         COMMIT_LOST,
         PARTS,
         RETRIED,
@@ -764,9 +773,15 @@ interface BeginOptions {
       }
     });
 
-    test("(13) an acknowledged registration that the full store answers unavailable is sent again after its interval under the same change id and commits once", async () => {
+    test("(13) an acknowledged registration that the full store answers unavailable is sent again after its interval under the same change id and commits once while an independent session's copies continue, and an independent session keeps receiving while another session never reports", async () => {
       await registerFirst(FULL);
-      await loseHead(harness, FULL, "kept");
+      const lost = await loseHead(harness, FULL, "kept");
+      await registerFirst(NEVER_REPORTS);
+      await loseHead(harness, NEVER_REPORTS, "kept");
+      const independent = await begin(INDEPENDENT);
+      await until("independent registered", () => commits(INDEPENDENT).length === 1);
+      await activated(INDEPENDENT, independent.clock);
+      await requestsAnswered(independent.clock, periods);
       const before = registrations(FULL).length;
       const { clock, host } = await begin(FULL, {
         prepare: (stand) => stand.answerReports(["wait"]),
@@ -774,6 +789,7 @@ interface BeginOptions {
       await until("the report", () => steps(host, "gap", "called").length === 1);
       const free = await fillRecords(harness);
       let refusal: EnvoyContextRefusal;
+      let duringFull: StoredCopy;
       try {
         await pass(clock, periods.hostRetryMs, "the report's retry");
         refusal = await until("the acknowledged registration refused", () =>
@@ -781,6 +797,15 @@ interface BeginOptions {
             .map((request) => answerAs(request, decodeEnvoyContextRefusal))
             .find((answer) => answer !== undefined)
         );
+        expect((await readHead(harness, FULL)).revision).toBe(lost.revision);
+        duringFull = await storeCopy(cluster, harness, INDEPENDENT, { label: "while bucket full" });
+        await positionWhen(
+          harness,
+          INDEPENDENT,
+          "independent copy handled while bucket full",
+          (p) => p.mailbox_seq === duringFull.seq
+        );
+        expect(shown(independent.host, INDEPENDENT.sid)).toEqual([duringFull.digest]);
       } finally {
         await free();
       }
@@ -791,6 +816,30 @@ interface BeginOptions {
       expect(changeOf(again)).toBe(changeOf(refused));
       expect(acknowledgesOf(again)).toEqual(acknowledgesOf(refused));
       expect(registrations(FULL, before)).toHaveLength(3);
+
+      const silentBefore = registrations(NEVER_REPORTS).length;
+      const silent = await begin(NEVER_REPORTS, {
+        prepare: (stand) => stand.answerReports(["silent"]),
+      });
+      await until(
+        "unanswered report called",
+        () => steps(silent.host, "gap", "called").length === 1
+      );
+      const duringSilent = await storeCopy(cluster, harness, INDEPENDENT, {
+        label: "while another never reports",
+      });
+      await positionWhen(
+        harness,
+        INDEPENDENT,
+        "independent copy handled while another never reports",
+        (p) => p.mailbox_seq === duringSilent.seq
+      );
+      expect(shown(independent.host, INDEPENDENT.sid)).toEqual([
+        duringFull.digest,
+        duringSilent.digest,
+      ]);
+      expect(acknowledged(NEVER_REPORTS, silentBefore)).toEqual([]);
+      expect(commits(NEVER_REPORTS)).toHaveLength(1);
     });
 
     for (const { point, user } of CRASHES) {
@@ -842,6 +891,44 @@ interface BeginOptions {
         expect(registrations(user, before)).toHaveLength(3);
       });
     }
+
+    test("(5) a crash after the host answered success and before the acknowledged registration commits leaves the context unregistered, and the restarted library reports again before it registers", async () => {
+      await registerFirst(AFTER_SUCCESS);
+      await loseHead(harness, AFTER_SUCCESS, "kept");
+      const directory = hostDirectory();
+      const before = registrations(AFTER_SUCCESS).length;
+      const gate = connectionGate();
+      gate.hold("register", {
+        which: (body) => new TextDecoder().decode(body).includes("acknowledges"),
+      });
+      const first = await begin(AFTER_SUCCESS, { directory, connect: gate.connect });
+      await until(
+        "the acknowledged registration held after the host's success",
+        () => gate.held("register").length === 1
+      );
+      expect(steps(first.host, "gap", "recorded")).toHaveLength(1);
+      expect(steps(first.host, "gap", "answered").map((event) => event.outcome)).toEqual([
+        "applied",
+      ]);
+      expect(acknowledged(AFTER_SUCCESS, before)).toEqual([]);
+      expect(commits(AFTER_SUCCESS)).toHaveLength(1);
+      forget(first.session);
+      await first.session.close();
+
+      const restarted = await begin(AFTER_SUCCESS, {
+        directory,
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      await until("the restarted run's report", () => restarted.host.reports().length === 1);
+      await reportRetryArmed(restarted.clock, AFTER_SUCCESS, before);
+      expect(acknowledged(AFTER_SUCCESS, before)).toEqual([]);
+      expect(commits(AFTER_SUCCESS)).toHaveLength(1);
+      await pass(restarted.clock, periods.hostRetryMs, "the restarted report's retry");
+      await until("registered after restart", () => commits(AFTER_SUCCESS).length === 2);
+      expect(acknowledged(AFTER_SUCCESS, before)).toHaveLength(1);
+      expect(steps(restarted.host, "gap", "recorded").length).toBeGreaterThanOrEqual(1);
+      expect(restarted.host.reports()).toHaveLength(2);
+    });
 
     test("(5) the acknowledged registration's commit answer lost before a restart: the restarted library registers over the registered head and reports no gap again", async () => {
       await registerFirst(COMMIT_LOST);
