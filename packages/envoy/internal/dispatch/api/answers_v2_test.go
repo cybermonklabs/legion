@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func personOrNone(person *string) string {
@@ -212,5 +213,36 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 		if got, _ := json.Marshal(paged); string(got) != want || pagedTotal != total {
 			t.Fatalf("the page at offset %d = %s with total %d, want %s with the whole read's total %d", offset, got, pagedTotal, want, total)
 		}
+	}
+}
+
+// A read of /api/v2's answers reads its page and the caller's marks on it in one snapshot: a mark
+// alice commits after the page read and before the marks read is not on that read's page, and is
+// on the next read's.
+func TestTheAnswersReadOnAPIV2ReadsItsPageAndItsMarksInOneSnapshot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	commits := storetest.NewCommitBetweenReads(" as waiting_on_person")
+	reader, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+	writer, _, _ := newTestServer(t, testServerOptions{store: database})
+	issue := createInteractionIssue(t, writer, "SNAP", "The answers read's snapshot", "A spec")
+	ask := openAskAs(t, writer, issue.Key, "session-asking", "Read in one snapshot?")
+	browserAnswer(t, writer, ask, "alice", "Yes", nil)
+	event := answerEventIDsOf(t, database, ask)[0]
+	commits.Arm(func() { agreeWith(t, writer, "alice", ask, event, true) })
+	items, _ := v2AnswerPage(t, v2AnswersRead(t, reader, "alice", ""))
+	if !commits.Fired() {
+		t.Fatal("UNKNOWN: no mark was committed between the page read and the marks read, so the read was not put to the test")
+	}
+	if len(items) != 1 {
+		t.Fatalf("UNKNOWN: alice's page holds %d items, want her one answer: %v", len(items), items)
+	}
+	if got := itemMember[*v2Agreement](t, items[0], "agreement"); got != nil {
+		t.Fatalf("the read whose page was read before alice marked answer event %d carries her mark %+v: "+
+			"its page and its marks are not one snapshot", event, *got)
+	}
+	items, _ = v2AnswerPage(t, v2AnswersRead(t, reader, "alice", ""))
+	if len(items) != 1 || itemMember[*v2Agreement](t, items[0], "agreement") == nil {
+		t.Fatalf("UNKNOWN: the next read carries no mark on answer event %d either, so the mark never landed: %v", event, items)
 	}
 }

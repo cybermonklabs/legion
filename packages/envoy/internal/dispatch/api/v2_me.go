@@ -263,12 +263,12 @@ func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query page
 	}
 	defer tx.Rollback(ctx)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	answers, err := s.readMyAnswers(ctx, tx, caller, query.Limit, query.Offset, historyFilters{}, reader)
+	answers, err := readMyAnswers(ctx, tx, caller, query.Limit, query.Offset, historyFilters{}, reader)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(answers.Rows) == 0 && query.Offset > 0 {
-		first, err := s.readMyAnswers(ctx, tx, caller, 1, 0, historyFilters{}, nil)
+		first, err := readMyAnswers(ctx, tx, caller, 1, 0, historyFilters{}, nil)
 		if err != nil {
 			return nil, 0, err
 		}

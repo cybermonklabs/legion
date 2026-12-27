@@ -57,7 +57,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	response, err := s.readMyAnswers(r.Context(), s.deps.Store.Pool, caller, limit, offset, filters, reader)
+	response, err := readMyAnswers(r.Context(), s.deps.Store.Pool, caller, limit, offset, filters, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -69,7 +69,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-func (s *server) readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, offset int, filters historyFilters, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
+func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, offset int, filters historyFilters, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := q.Query(ctx, `
