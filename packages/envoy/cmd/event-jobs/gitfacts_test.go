@@ -848,7 +848,6 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both files sit in a directory whose name holds a single quote, so the script's quoting is tested on every run.
 	dir := filepath.Join(t.TempDir(), "it's")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -899,8 +898,6 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	}
 }
 
-// shellQuote quotes s as one POSIX shell word: inside single quotes, each single quote of s closes the quote,
-// adds an escaped quote and opens a new one.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

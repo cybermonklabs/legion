@@ -425,17 +425,6 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	return token
 }
 
-// mayBeRawName says whether the next name may stand where Lean's grammar takes a rawIdent, which
-// reads a keyword such as sorry as a name. Lean's grammar takes one in these places:
-//   - ctor, a constructor's name, after a | or after the constructor's modifiers and attributes.
-//     A | also starts a match arm, a tactic's alternative and the text of a syntax quotation.
-//   - eraseAttr, an attribute to remove, as in attribute [-sorry].
-//   - proj, a field, as in (f x).sorry. l.afterField covers it.
-//   - pipeProj, a field after a pipe, as in x |>.sorry. l.afterField covers it.
-//   - dotIdent, a name after a dot, as in (.sorry : T). l.afterLoose covers it.
-//   - role and ArgVal.ident, in the text of a documentation comment, which is blank here.
-//
-// A file's own syntax can take one too, so a name that ends in rawIdent leaves the file uncertain.
 func (l *leanLexer) mayBeRawName() bool {
 	return l.last == leanBar || l.last == leanModifier ||
 		l.last == leanMinus && (l.beforeLast == leanListStart || l.beforeLast == leanBar)
