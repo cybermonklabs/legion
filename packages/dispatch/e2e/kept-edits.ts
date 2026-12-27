@@ -232,6 +232,30 @@ export async function pendingEditRows(page: Page, artifactId: string): Promise<P
   }));
 }
 
+/** rowsOnALostHistory builds one saved row for each of `texts`, as the page typed them one after
+ *  the other on a history no store holds, so a page that restores the rows parks every one. */
+export function rowsOnALostHistory(id: string, texts: readonly string[]): StoredEditRow[] {
+  const doc = new Y.Doc();
+  doc.clientID = 4_000_000_011;
+  const paragraph = new Y.XmlElement("paragraph");
+  doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
+  const line = new Y.XmlText();
+  paragraph.insert(0, [line]);
+  line.insert(0, "A history no store holds. ");
+  return texts.map((text, index) => {
+    const before = Y.encodeStateVector(doc);
+    line.insert(line.length, text);
+    return {
+      artifactId: keptKey(id),
+      at: Date.now(),
+      clientId: doc.clientID,
+      login: "alice",
+      seq: index + 1,
+      update: [...Y.encodeStateAsUpdate(doc, before)],
+    };
+  });
+}
+
 export function olderBuildCopies(
   id: string,
   rows: readonly StoredEditRow[],
