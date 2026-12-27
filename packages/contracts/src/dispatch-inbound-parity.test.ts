@@ -1383,13 +1383,13 @@ const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
   }),
   "carried direct post": directPostFrame({
     id: "99999999-9999-4999-8999-999999999999",
-    author: USER,
+    author: PERSON,
     body: "Sent before the release.",
     mode: "steer",
     createdAt: "2026-12-20T23:00:00Z",
     header: { id: 0, seq: 0, notify: false, createdAt: "2026-12-20T23:00:00Z" },
     attempted: true,
-    requestedBy: USER,
+    requestedBy: PERSON,
   }),
 };
 
