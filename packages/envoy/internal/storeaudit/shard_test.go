@@ -98,12 +98,8 @@ func runShard(harness func(run func() int) int, run func() int) int {
 			return 1
 		}
 		for i, c := range shardClusters {
-			fresh := ""
-			if c.Fresh {
-				fresh = ", after a fresh start"
-			}
-			fmt.Fprintf(os.Stderr, "storeaudit: the cluster %s with %d run accounts began its start %s after the test binary did and was ready at %s, %s after its start began; its members elected their meta leader %s after they were ready%s\n",
-				c.name, accounts[i], c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.UTC().Format(time.RFC3339Nano), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond), fresh)
+			fmt.Fprintf(os.Stderr, "storeaudit: the cluster %s with %d run accounts began its start %s after the test binary did and was ready at %s, %s after its start began; its members elected their meta leader %s after they were ready (%s)\n",
+				c.name, accounts[i], c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.UTC().Format(time.RFC3339Nano), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond), c.Election)
 		}
 		return run()
 	})

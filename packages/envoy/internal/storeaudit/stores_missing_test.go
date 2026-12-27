@@ -162,6 +162,7 @@ func (c *cluster) fillNeeded(t testing.TB, list storesites.List, acc *runAccount
 		}
 	}
 	did := append(c.makeStores(t, list, acc, stores, 3), c.removeStore(t, acc, missing))
+	did = append(did, c.durableOf(t, acc, p, slices.DeleteFunc(slices.Clone(stores), func(store string) bool { return store == missing }))...)
 	held := c.streamsOf(t, acc)
 	for _, store := range probedOnly {
 		_, has := held[store]

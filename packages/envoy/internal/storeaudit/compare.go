@@ -301,8 +301,8 @@ func checkStart(start StartReport, build Build, required RunRequirements, barrie
 			}
 		}
 	}
-	if build != Tagged && len(start.Gates) > 0 {
-		return fmt.Errorf("the %s build has no recorder, and the start reports its gate: %+v", build, start.Gates)
+	if build != Tagged && (len(start.Gates) > 0 || start.StopGate != nil) {
+		return fmt.Errorf("the %s build has no recorder, and the start reports its gate: %+v, %+v", build, start.Gates, start.StopGate)
 	}
 	for _, gate := range start.Gates {
 		previous := time.Time{}

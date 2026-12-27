@@ -1152,6 +1152,52 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatalf("the candidates open at the bound are %q", got)
 		}
 	})
+	t.Run("a stop waits for the requests that are open, then lets the process send its last ones", func(t *testing.T) {
+		const open = `{"id":1,"event":"candidate","subject":"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS","store":"ENVOY_NOTIFICATIONS","local_addr":"127.0.0.1:40001","remote_addr":"127.0.0.1:4222"}`
+		const ended = `{"id":1,"event":"confirmed"}`
+		const named = "ENVOY_NOTIFICATIONS ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) on 127.0.0.1:40001 to 127.0.0.1:4222"
+		for _, row := range []struct {
+			name, script, record, open string
+			bound                      time.Duration
+		}{
+			{"a request that ends after the stop began, in a process that the signal kills",
+				`echo "$OPEN" >> "$RECORD"; echo ready; sleep 0.3; echo "$ENDED" >> "$RECORD"; while :; do sleep 0.1; done`,
+				open + "\n" + ended + "\n", "", 10 * time.Second},
+			{"a request that a process sends as it stops",
+				`trap 'while [ -e "$RECORD.gate" ]; do sleep 0.01; done; echo "$OPEN" >> "$RECORD"; echo "$ENDED" >> "$RECORD"; exit 0' TERM; echo ready; while :; do sleep 0.1; done`,
+				open + "\n" + ended + "\n", "", 10 * time.Second},
+			{"a request that never ends",
+				`echo "$OPEN" >> "$RECORD"; echo ready; while :; do sleep 0.1; done`,
+				open + "\n", named, 300 * time.Millisecond},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "sites.jsonl")
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command("/bin/sh", "-c", row.script)
+				cmd.Env = append(os.Environ(), "RECORD="+path, "OPEN="+open, "ENDED="+ended)
+				s := &started{Process: cmdtest.Start(t, row.name, cmd), began: time.Now()}
+				s.WaitForOutput(t, "ready")
+				exited, held, still := s.stopRecorded(t, path, row.bound)
+				if exited {
+					t.Fatal("the process exited before the rig stopped it")
+				}
+				if got := describeCandidates(still); got != row.open {
+					t.Errorf("the requests open at the bound are %q, want %q", got, row.open)
+				}
+				if got := string(recordFile(t, path)); got != row.record {
+					t.Errorf("the record holds\n%s\nwant\n%s", got, row.record)
+				}
+				if drained := held.Drained != ""; drained != (row.open == "") || held.Closed == "" || held.Opened == "" {
+					t.Errorf("the recorder's gate before the stop was %+v", held)
+				}
+				if _, err := os.Stat(path + ".gate"); err == nil {
+					t.Error("the gate stayed after the stop")
+				}
+			})
+		}
+	})
 	t.Run("a driven session's consumer is no bind of the process", func(t *testing.T) {
 		fixedName, _ := bus.SessionConsumerName(ciFollower)
 		otherName, _ := bus.SessionConsumerName("another-session")
@@ -1793,6 +1839,7 @@ func boundStoredReports(t *testing.T) {
 		{"own-hub serving shorter than the registered probe floor", list, func(r stored) {
 			both(r, own, func(report *audit.Report) {
 				report.Floor = "1ns"
+				report.Starts[0].Observation.Served = 18 * time.Second
 				report.Starts[1].Observation.Served = 11 * time.Second
 			})
 		}, "start 2: the start ran on 11s after its serving point, less than 12s"},

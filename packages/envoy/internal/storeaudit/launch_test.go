@@ -384,15 +384,46 @@ func (s *started) exited() bool {
 
 func (s *started) stop(t testing.TB) bool {
 	t.Helper()
+	exited := s.terminate(t)
+	s.WaitExit(t, "SIGTERM at the end of its run")
+	return exited
+}
+
+func (s *started) terminate(t testing.TB) bool {
+	t.Helper()
 	s.ended = time.Now()
 	exited := s.exited()
 	if !exited {
 		s.signalled, s.atSignal = true, len(s.Output.String())
 		s.Terminate(t)
 	}
-	s.WaitExit(t, "SIGTERM at the end of its run")
 	return exited
 }
+
+func (s *started) stopRecorded(t testing.TB, path string, bound time.Duration) (exited bool, held audit.RecorderGate, open []siteRecord) {
+	t.Helper()
+	if s.exited() {
+		return s.stop(t), held, nil
+	}
+	signalled := false
+	held, open = gatedKick(t, path, bound, func() {
+		signalled, exited = true, s.terminate(t)
+		select {
+		case <-s.Exited:
+		case <-time.After(killSettle):
+		}
+	})
+	if !signalled {
+		exited = s.terminate(t)
+	}
+	s.WaitExit(t, "SIGTERM at the end of its run")
+	return exited, held, open
+}
+
+const (
+	stopDrain  = 5 * time.Second
+	killSettle = 100 * time.Millisecond
+)
 
 func (s *started) beforeStop() string {
 	out := s.Output.String()

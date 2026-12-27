@@ -61,11 +61,13 @@ type Config struct {
 	// AdminSeed is the seed of a static user whose account has JetStream and who may publish
 	// $JS.API.> and subscribe _INBOX.>: the wait for the cluster reads and probes JetStream as it.
 	AdminSeed string
-	// ElectionBound, where set, bounds the wait for the members' first JetStream meta leader once
-	// each member is ready, each /jsz read of that wait included: a start whose members elect none
-	// within it is logged and started afresh, once, and the fresh start's members electing none
-	// within it fails the start, naming that wait. Unset, that wait gives up with the test's other
-	// waits.
+	// ElectionBound, where set, starts two clusters at once, which share no port, route or store
+	// directory. The hub is the one whose members elect a JetStream meta leader first, and the other
+	// is killed before Start goes on. It bounds the wait for that leader once each member is ready,
+	// each /jsz read of that wait included: a start whose clusters elect none within it is logged and
+	// started afresh, once, and the fresh start's clusters electing none within it fails the start,
+	// naming that wait and both elections. Unset, the hub starts one cluster, and that wait gives up
+	// with the test's other waits.
 	ElectionBound time.Duration
 }
 
@@ -79,10 +81,11 @@ type Hub struct {
 	URLs, Monitors, Confs []string
 	Members               []*cmdtest.Process
 	// Elected is how long after the members were ready they elected their first meta leader, and
-	// Fresh whether that took a fresh start (Config.ElectionBound), for a caller's report of its
-	// cluster's start.
+	// Election says which of the start's clusters that was, whether the other had elected and
+	// whether it took a fresh start (Config.ElectionBound), for a caller's report of its cluster's
+	// start.
 	Elected       time.Duration
-	Fresh         bool
+	Election      string
 	adminSeed     string
 	electionBound time.Duration
 	callout       *cmdtest.Process
@@ -101,11 +104,12 @@ var ErrCalloutRuns = errors.New("a calloutd of this hub still runs")
 // connect, so its meta group's first campaign can reach no peer, and a brand-new group, whose
 // members' logs are empty, elects only on every member's vote, so two members that campaign at once
 // both lose: either way the election waits out raft's election timeout, 4 to 9 s, and a start
-// elects in under a second or after one or more such waits. JetStream turned on later by a
-// configuration reload would start the group with the routes up, but nats-server 2.15.4 records a
-// server's own node only where its configuration has JetStream at start (NewServer), so a member
-// whose JetStream a reload starts never names itself: as meta leader its /jsz names no leader and
-// lists itself offline, and placement reads the same record.
+// elects in about a second or after one or more such waits. About three clusters in ten lose their
+// first vote, and one started afresh loses it as often, so an ElectionBound starts two at once.
+// JetStream turned on later by a configuration reload would start the group with the routes up, but
+// nats-server 2.15.4 records a server's own node only where its configuration has JetStream at
+// start (NewServer), so a member whose JetStream a reload starts never names itself: as meta leader
+// its /jsz names no leader and lists itself offline, and placement reads the same record.
 func Start(t testing.TB, config Config) *Hub {
 	t.Helper()
 	h := &Hub{Binaries: config.Binaries, Dir: t.TempDir(), adminSeed: config.AdminSeed, electionBound: config.ElectionBound, ctx: testwait.Context(t)}
@@ -127,63 +131,43 @@ func Start(t testing.TB, config Config) *Hub {
 		}
 	})
 	for fresh := false; ; fresh = true {
-		h.startMembers(t, config)
-		if h.elected(t, fresh) {
+		clusters := []*Hub{h}
+		if h.electionBound > 0 {
+			spare := *h
+			clusters = append(clusters, &spare)
+		}
+		startMembers(t, config, clusters)
+		won := elected(t, clusters, fresh)
+		for i, cluster := range clusters {
+			if i != won {
+				cluster.killMembers(t, "a cluster that elected no meta leader first")
+			}
+		}
+		if won >= 0 {
+			*h = *clusters[won]
 			break
 		}
-		h.killMembers(t, "a start whose members elected no meta leader")
 	}
 	h.awaitCluster(t)
 	return h
 }
 
-func (h *Hub) startMembers(t testing.TB, config Config) {
+func startMembers(t testing.TB, config Config, clusters []*Hub) {
 	t.Helper()
 	err := testport.RetryAddressInUse(func() error {
-		host, ports, err := testport.LoopbackPorts(9)
+		host, ports, err := testport.LoopbackPorts(9 * len(clusters))
 		if err != nil {
 			return err
 		}
-		h.URLs, h.Monitors, h.Confs, h.Members = nil, nil, nil, nil
-		address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
-		var routes []string
-		for i := range 3 {
-			routes = append(routes, strconv.Quote("nats-route://"+address(ports[3*i+1])))
-		}
-		attempt := filepath.Join(h.Dir, rand.Text())
-		for i := range 3 {
-			dir := filepath.Join(attempt, fmt.Sprintf("n%d", i+1))
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			conf := fmt.Sprintf(`server_name: "n%d"
-listen: %q
-http: %q
-jetstream { store_dir: %q, max_file_store: %d }
-cluster {
-  name: %q
-  listen: %q
-  no_advertise: true
-  routes: [ %s ]
-}
-%s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-				int64(testnats.LargeFileStoreLimit), config.Name, address(ports[3*i+1]), strings.Join(routes, ", "), config.Authorization)
-			path := filepath.Join(dir, "nats.conf")
-			if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			h.Confs = append(h.Confs, path)
-			h.URLs = append(h.URLs, "nats://"+address(ports[3*i]))
-			h.Monitors = append(h.Monitors, "http://"+address(ports[3*i+2]))
-			cmd := exec.Command(h.Server, "-c", path)
-			cmd.Env = CleanEnvironment()
-			t.Logf("$ %s", cmd.String())
-			h.Members = append(h.Members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
+		var members []*cmdtest.Process
+		for i, h := range clusters {
+			h.launch(t, config, host, ports[9*i:])
+			members = append(members, h.Members...)
 		}
 		var failure error
 		testwait.Until(t, "every member to log that its server is ready", func() (string, bool) {
 			ready := 0
-			for _, p := range h.Members {
+			for _, p := range members {
 				out := p.Output.String()
 				if strings.Contains(out, "address already in use") {
 					failure = errors.New(out)
@@ -199,49 +183,112 @@ cluster {
 					ready++
 				}
 			}
-			return fmt.Sprintf("%d of %d members ready", ready, len(h.Members)), ready == len(h.Members)
+			return fmt.Sprintf("%d of %d members ready", ready, len(members)), ready == len(members)
 		})
 		if failure != nil {
-			h.killMembers(t, "a failed cluster start")
+			for _, h := range clusters {
+				h.killMembers(t, "a failed cluster start")
+			}
 		}
 		return failure
 	})
 	if err != nil {
-		t.Fatalf("start three external nats-server processes: %v", err)
+		t.Fatalf("start %d external nats-server processes: %v", 3*len(clusters), err)
+	}
+}
+
+func (h *Hub) launch(t testing.TB, config Config, host string, ports []int) {
+	t.Helper()
+	h.URLs, h.Monitors, h.Confs, h.Members = nil, nil, nil, nil
+	address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
+	var routes []string
+	for i := range 3 {
+		routes = append(routes, strconv.Quote("nats-route://"+address(ports[3*i+1])))
+	}
+	attempt := filepath.Join(h.Dir, rand.Text())
+	for i := range 3 {
+		dir := filepath.Join(attempt, fmt.Sprintf("n%d", i+1))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		conf := fmt.Sprintf(`server_name: "n%d"
+listen: %q
+http: %q
+jetstream { store_dir: %q, max_file_store: %d }
+cluster {
+  name: %q
+  listen: %q
+  no_advertise: true
+  routes: [ %s ]
+}
+%s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
+			int64(testnats.LargeFileStoreLimit), config.Name, address(ports[3*i+1]), strings.Join(routes, ", "), config.Authorization)
+		path := filepath.Join(dir, "nats.conf")
+		if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.Confs = append(h.Confs, path)
+		h.URLs = append(h.URLs, "nats://"+address(ports[3*i]))
+		h.Monitors = append(h.Monitors, "http://"+address(ports[3*i+2]))
+		cmd := exec.Command(h.Server, "-c", path)
+		cmd.Env = CleanEnvironment()
+		t.Logf("$ %s", cmd.String())
+		h.Members = append(h.Members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
 	}
 }
 
 const electionWait = "one JetStream meta leader holding every member current and online"
 
-func (h *Hub) elected(t testing.TB, fresh bool) bool {
+func elected(t testing.TB, clusters []*Hub, fresh bool) int {
 	t.Helper()
-	began := time.Now()
+	h, began, won := clusters[0], time.Now(), -1
 	election, reads := t, h.ctx
-	if h.electionBound > 0 {
-		var cancel context.CancelFunc
-		reads, cancel = context.WithDeadline(h.ctx, began.Add(h.electionBound))
-		defer cancel()
-		giveUp, bounded := testwait.GiveUpAt(t)
-		if !fresh && (!bounded || began.Add(h.electionBound).Before(giveUp)) {
-			var reading string
-			if !testwait.Holds(h.electionBound, testwait.Poll, func() bool {
-				var holds bool
-				reading, holds = h.metaLeader(reads)
-				return holds
-			}) {
-				t.Logf("the members elected no %s within %s of being ready (%s): starting the cluster afresh, once", electionWait, h.electionBound, reading)
-				return false
+	poll := func() (string, bool) {
+		var readings []string
+		for i, cluster := range clusters {
+			reading, holds := cluster.metaLeader(reads)
+			if holds {
+				won = i
+				return reading, true
 			}
-			h.Elected, h.Fresh = time.Since(began), fresh
-			t.Logf("%s, %s after the members were ready", reading, h.Elected.Round(time.Millisecond))
-			return true
+			readings = append(readings, fmt.Sprintf("cluster %d: %s", i+1, reading))
 		}
+		return strings.Join(readings, "; "), false
+	}
+	again := false
+	if h.electionBound > 0 {
+		end := began.Add(h.electionBound)
+		giveUp, limited := testwait.GiveUpAt(t)
+		again = !fresh && (!limited || end.Before(giveUp))
+		var cancel context.CancelFunc
+		reads, cancel = context.WithDeadline(h.ctx, end)
+		defer cancel()
 		election = within(t, h.electionBound)
 	}
-	reading := testwait.Until(election, electionWait, func() (string, bool) { return h.metaLeader(reads) })
-	h.Elected, h.Fresh = time.Since(began), fresh
-	t.Logf("%s, %s after the members were ready", reading, h.Elected.Round(time.Millisecond))
-	return true
+	var reading string
+	if !again {
+		reading = testwait.Until(election, electionWait, poll)
+	} else if !testwait.Holds(h.electionBound, testwait.Poll, func() bool {
+		var holds bool
+		reading, holds = poll()
+		return holds
+	}) {
+		t.Logf("no cluster elected %s within %s of being ready (%s): starting afresh, once", electionWait, h.electionBound, reading)
+		return -1
+	}
+	h = clusters[won]
+	h.Elected, h.Election = time.Since(began), fmt.Sprintf("cluster %d of %d", won+1, len(clusters))
+	for i, other := range clusters {
+		if i != won {
+			_, holds := other.metaLeader(reads)
+			h.Election += fmt.Sprintf(", the other's leader elected by then %t", holds)
+		}
+	}
+	if fresh {
+		h.Election += ", after a fresh start"
+	}
+	t.Logf("%s, %s after the members were ready (%s)", reading, h.Elected.Round(time.Millisecond), h.Election)
+	return won
 }
 
 func (h *Hub) metaLeader(ctx context.Context) (string, bool) {

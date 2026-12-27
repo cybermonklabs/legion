@@ -264,7 +264,25 @@ func (c *cluster) fillControl(t testing.TB, list storesites.List, acc *runAccoun
 			stores = append(stores, store)
 		}
 	}
-	return c.makeStores(t, list, acc, stores, replicasOf(run))
+	return append(c.makeStores(t, list, acc, stores, replicasOf(run)), c.durableOf(t, acc, p, stores)...)
+}
+
+func (c *cluster) durableOf(t testing.TB, acc *runAccount, p string, held []string) []string {
+	t.Helper()
+	if p != storesites.Dispatch || !slices.Contains(held, bus.Stream) {
+		return nil
+	}
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("make ClickHouse's durable %s on %s: %v", durable.Durable, acc.name, err)
+	}
+	return []string{fmt.Sprintf("admin made ClickHouse's durable %s, for which Dispatch's stop waits, on %s", durable.Durable, bus.Stream)}
 }
 
 func (c *cluster) fillApplied(t testing.TB, list storesites.List, acc *runAccount) []string {

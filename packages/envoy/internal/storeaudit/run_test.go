@@ -85,19 +85,11 @@ func (r run) window(list storesites.List) time.Duration {
 	return audit.ObservationWindow(list, r.process.Name, r.settings)
 }
 
-// planned is how long start i is observed. Starts that must serve share the run's floor from their
-// serving points, and the first takes the larger part: the events it drives there come before its
-// window. Other starts have no such point, so the last one's window makes up the floor.
-func (r run) planned(list storesites.List, i int) audit.ObservationPlan {
-	plan, last := r.required.Plan(false), i == audit.RunStarts-1
-	plan.Window = r.window(list)
-	switch first := r.floor * 3 / 5; {
-	case r.required.Serves && last:
-		plan.Serving = max(plan.Serving, r.floor-first)
-	case r.required.Serves:
-		plan.Serving = max(plan.Serving, first)
-	case last:
-		plan.Window = max(plan.Window, r.floor-time.Duration(i)*plan.Window)
+func (r run) planned(i int) audit.ObservationPlan {
+	plan := r.required.Plan(false)
+	if r.required.Serves {
+		first := r.floor * 3 / 5
+		plan.Serving = max(plan.Serving, [audit.RunStarts]time.Duration{first, r.floor - first}[i])
 	}
 	return plan
 }
@@ -175,8 +167,8 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		grant = "release"
 	}
 	res := &result{Report: audit.Report{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
-		Cluster: fmt.Sprintf("%s, whose start began %s after the test binary did and was ready %s later, its meta leader elected %s after its members were ready",
-			c.name, c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond)),
+		Cluster: fmt.Sprintf("%s, whose start began %s after the test binary did and was ready %s later, its meta leader elected %s after its members were ready (%s)",
+			c.name, c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond), c.Election),
 		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes},
 		written: map[string]map[storeVerb]bool{}, startsServe: r.required.Serves, readsJudged: r.required.Read, floor: r.floor}
 	if r.floor > 0 {
@@ -276,7 +268,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			}
 			res.Events, res.remade, res.Sessions, report.Gates = drove.events, drove.remade, drove.sessions, drove.gates
 		}
-		plan, reached := r.planned(list, i), s.began
+		plan, reached := r.planned(i), s.began
 		if !served.IsZero() {
 			reached = time.Now()
 		}
@@ -285,11 +277,8 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		observed := audit.Observation{Barrier: audit.ObservationBarrier(!served.IsZero(), !completed.IsZero(), false), Plan: plan}
 		end := reached.Add(observed.Plan.Window)
-		if shared := from.Add(plan.Serving); r.floor > 0 && !served.IsZero() && shared.After(end) {
+		if shared := from.Add(plan.Serving); !served.IsZero() && shared.After(end) {
 			end = shared
-		}
-		if floored := from.Add(r.floor - lasted); i == audit.RunStarts-1 && r.floor > 0 && floored.After(end) {
-			end = floored
 		}
 		wait := time.NewTimer(time.Until(end))
 		samples := time.NewTicker(sampleEvery)
@@ -408,7 +397,19 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 				report.FirstRead, report.LastRead = read.first.UTC().Format(time.RFC3339Nano), read.last.UTC().Format(time.RFC3339Nano)
 			}
 		}
-		report.Exited = s.stop(t)
+		if r.build == storeaudit {
+			exited, gate, open := s.stopRecorded(t, recordPath, stopDrain)
+			report.Exited = exited
+			if gate.Closed != "" {
+				gate.Event = "stop"
+				report.StopGate = &gate
+			}
+			if len(open) > 0 {
+				t.Errorf("%s start %d: %d requests had not ended %s after the recorder's gate closed before the stop: %s", r.process.Name, i+1, len(open), stopDrain, describeCandidates(open))
+			}
+		} else {
+			report.Exited = s.stop(t)
+		}
 		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
 		report.PeriodCapLine = periodCapLine(s.beforeStop(), l.timing)
 		lasted += s.ended.Sub(from)

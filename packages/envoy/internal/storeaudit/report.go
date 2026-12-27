@@ -153,6 +153,10 @@ type StartReport struct {
 	// Gates are the intervals the recorder held the start's requests, which no observation window
 	// holds: only the storeaudit build has any.
 	Gates []RecorderGate `json:"recorder_gates,omitempty"`
+	// StopGate is the interval the recorder held the start's requests before the rig stopped it, once
+	// its observation window had ended. It opens again as the process stops, so the record holds the
+	// requests that the process sends then.
+	StopGate *RecorderGate `json:"stop_gate,omitempty"`
 }
 
 // EndedItsStart is whether the process ended by itself before it served.

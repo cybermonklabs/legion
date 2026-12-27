@@ -97,11 +97,11 @@ func TestTheElectionBoundEndsAMonitorReadThatNeverAnswers(t *testing.T) {
 	h := &Hub{http: &http.Client{Transport: &http.Transport{}}, ctx: testwait.Context(t), electionBound: 300 * time.Millisecond,
 		Monitors: []string{monitor.URL, monitor.URL, monitor.URL}}
 	t.Cleanup(h.http.CloseIdleConnections)
-	var elected bool
+	won := 0
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		elected = h.elected(t, false)
+		won = elected(t, []*Hub{h}, false)
 	}()
 	t.Cleanup(func() {
 		close(release)
@@ -113,7 +113,7 @@ func TestTheElectionBoundEndsAMonitorReadThatNeverAnswers(t *testing.T) {
 	case <-time.After(h.electionBound + slack):
 		t.Fatalf("the wait for the first meta leader still ran %s after it began, past its bound of %s, on /jsz reads that never answer", h.electionBound+slack, h.electionBound)
 	}
-	if elected {
+	if won >= 0 {
 		t.Fatalf("the wait answered a meta leader from monitors that never answered")
 	}
 }
