@@ -58,7 +58,7 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
-A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
+A row the intake writes stays open until the next quiet check closes it; while it is open, a further finding of the same stream epoch extends it where the two meet, and a finding the rows of that epoch already hold whole writes and changes nothing.
 A prefix that left the stream before the intake read it is a finding too, less every part of it that rows of the same stream epoch already hold: an open row, or the row of a purge that `envoy-dispatch ci-purge` marked once its purge succeeded.
 The intake writes a row for each part left, and none, so no gap's end moves, where those rows hold the whole prefix; a part extends the open row only where it meets that row, so no row spans messages a purge's row already holds.
 A closed row the intake wrote holds no later loss: a consumer re-creation or an oldest-uncommitted finding writes a one-sequence row for the next sequence, and the loss of that message after the row closed is a new finding.
@@ -74,7 +74,7 @@ A process that loses the hold sets all three to 0, so the largest value across D
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold (`envoy-infra hold`).
-`--seq <n>` removes every copy before sequence `<n>`.
+`--seq <n>` removes every copy before sequence `<n>`, capped at one past the last sequence the command reads when it inspects the stream.
 `--all` removes every copy the stream holds when the command inspects it.
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.
 Every consumer of `ENVOY_CI_COPIES` loses those copies. The command does not purge `ENVOY_NOTIFICATIONS`.
@@ -87,7 +87,7 @@ Only the held phase allows the stream's stored-message get and its purge; outsid
 Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records one closed gap row, from the first such copy to the last sequence it purges, with the server's time, before it sends the purge request;
 the span can include messages acknowledged out of order.
 The command marks that row as a purge only after the purge succeeds. A command that fails after it records the row leaves the row unmarked and exits 1 naming the cause.
-Where the floor already reaches the cutoff, no copy it purges can be unread, and it purges without a gap row.
+Where the floor already reaches the cutoff, or the stream holds no copy above the floor and below the cutoff, no copy it purges can be unread, and it purges without a gap row.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 
