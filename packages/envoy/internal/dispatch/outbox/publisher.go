@@ -1253,11 +1253,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
 	for _, result := range outcomes {
-		// Every batch that tries an unpublished event again leaves the subject out again, so only the
-		// batch that publishes the event names it.
-		if result.state != published {
-			continue
-		}
+		// Logged whatever the event's state: the batch that publishes it may send the role nothing.
 		for _, role := range result.unrecorded {
 			deps.log().Warn("dispatch outbox: a role's subject is too long for published_destinations, so the event's record leaves it out; the role was sent its copy",
 				"event_id", result.id, "reason", role.reason, "bytes", len(role.subject))
