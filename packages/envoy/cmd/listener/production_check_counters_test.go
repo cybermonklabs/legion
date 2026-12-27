@@ -273,13 +273,13 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		{name: "consumer repair rewrites", run: runRepairCounterRows},
 		{name: "reap known writes", run: runReapCounterRows},
 		{name: "edge session writes", run: runEdgeCounterRows},
+		{name: "separate write terms", run: runCounterZeroRow},
 	} {
 		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()
 			group.run(t)
 		})
 	}
-	t.Run("separate write terms", runCounterZeroRow)
 }
 
 func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
