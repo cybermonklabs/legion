@@ -498,7 +498,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
 				if change != nil {
-					if change.heldTodo {
+					if change.heldTodo && change.Seq < fact.Seq {
 						fact.Status, fact.Seq, fact.Links, fact.LinksKnown = "todo", change.Seq, nil, false
 					}
 					fact.DaemonActor = change.DaemonActor
