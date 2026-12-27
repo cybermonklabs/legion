@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1128,54 +1129,69 @@ func TestACloseConfirmsDirectMergeProofProvenDuringComparison(t *testing.T) {
 	t.Parallel()
 	const merge = "1111111111111111111111111111111111111111"
 	const descendant = "2222222222222222222222222222222222222222"
-	var issue string
-	var prove atomic.Bool
-	prove.Store(true)
 	github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
 		func(base, head string) (int, string) {
-			if base == "main" && head == descendant || base == descendant && head == merge {
+			if base == descendant && head == merge {
 				return http.StatusOK, "behind"
 			}
 			return http.StatusOK, "diverged"
-		},
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
-			if r.PathValue("number") != "12" || !prove.Load() {
-				http.Error(w, "pull request detail unavailable", http.StatusBadGateway)
-				return
-			}
-			fmt.Fprintf(w, `{"number":12,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/12",
-				"state":"closed","merged":true,"merged_at":"2026-11-20T12:00:00Z","merge_commit_sha":%q,
-				"updated_at":"2026-11-20T12:00:00Z","commits":1,
-				"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","sha":%q}}`,
-				issue+" merged work", merge, merge, headCommit)
-		}},
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, commitListAt(merge))
-		}})
+		})
 	handler, database, _, served := newRegisteredTestServer(t, github)
 	settlement := &afterCloseSettlementDocs{API: served.deps.Docs}
 	served.deps.Docs = settlement
-	issue = issueInRepository(t, handler, "MRGPROOF", closeCheckRepo, "Direct merge proof must survive to commit").Key
+	issue := issueInRepository(t, handler, "MRGPROOF", closeCheckRepo, "Direct merge proof must survive to commit").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
-	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
-	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
-		set event_at = '2026-11-20T12:00:00Z', attribution_source = 'commit_message',
-			attribution_complete = false, attribution_whole_read_at = null
-		where repo = $1 and number = 12`, closeCheckRepo); err != nil {
+	mergedAt := mergedHeadsAt
+	head := delivery.PullRequestHead{
+		Repo: closeCheckRepo, Number: 12, HeadSHA: merge, HeadRef: "legion/work", BaseRef: "main",
+		State: "merged", IssueKey: &issue, AttributionSource: "commit_message", AttributionComplete: true,
+		Title: issue + " merged work", URL: "https://github.com/" + closeCheckRepo + "/pull/12",
+		MergedAt: &mergedAt, MergeCommitSHA: merge,
+	}
+	put := func(ctx context.Context) error {
+		return delivery.UpsertPullRequestHead(ctx, database.Pool, nil, head)
+	}
+	if err := put(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	writeResultsDefaultBranch(t, database, closeCheckRepo, "main")
+	writeResultsBranchMembership(t, database, closeCheckRepo, "main", descendant, []string{merge, descendant}, nil)
 	recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
-	settled := false
-	settlement.after = func() {
-		settled = true
+	loseProof := func() {
 		if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
 			set attribution_complete = false, attribution_whole_read_at = null
 			where repo = $1 and number = 12`, closeCheckRepo); err != nil {
 			t.Fatal(err)
 		}
-		prove.Store(false)
+	}
+	loseProof()
+	before, err := served.readCloseCheckInputs(t.Context(), database.Pool, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before.basis.heads) != 1 || before.basis.heads[0].proven {
+		t.Fatalf("the first snapshot holds %+v, want one unproven direct merge", before.basis)
+	}
+	proof := newRestampAtFirstRead(verificationDocumentOfReadQuery)
+	proof.arm(func(ctx context.Context) (int64, error) {
+		return 1, put(ctx)
+	})
+	served.deps.Store = storetest.TracedStore(t, database, proof)
+	settled := false
+	settlement.after = func() {
+		settled = true
+		loseProof()
+		stampStoredHead(t, database, closeCheckRepo, 12, "merge-reconcile", "pull request detail unavailable", time.Now())
+		after, err := served.readCloseCheckInputs(t.Context(), database.Pool, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !before.equal(after) {
+			t.Fatalf("losing the merge proof changed the close inputs: before %+v, after %+v", before, after)
+		}
 	}
 	response := closeCheckPatch(t, handler, issue, "done")
+	proof.requireRestamped(t, "the close comparison", 1)
 	if !settled {
 		t.Fatal("close did not reach the settlement boundary")
 	}

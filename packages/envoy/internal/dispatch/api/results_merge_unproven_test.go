@@ -365,12 +365,17 @@ func TestALinkedPassAtTheDecidingCommitKeepsAnUncertainOwnFailure(t *testing.T) 
 			closeCheckDocument(t, handler, issue, ciCheckBlock("k6", `when="`+when+`"`))
 			linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
 			writeKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "main", afterMergeM)
-			storeIssueMerge(t, database, own, issue, issueMerge{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour})
+			for _, repo := range []string{own, linked} {
+				writeResultsDefaultBranch(t, database, repo, "main")
+				writeResultsBranchMembership(t, database, repo, "main", afterMergeM, []string{afterMergeM}, nil)
+			}
 			fail := recordAfterMerge(t, handler, issue, "k6", "tester", "fail", afterMergeM)
 			pass := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", afterMergeM)
 			if _, err := database.Pool.Exec(t.Context(), `update check_results set commit_repo = $2 where id = $1::uuid`, pass, linked); err != nil {
 				t.Fatal(err)
 			}
+			storeIssueMerge(t, database, own, issue, issueMerge{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour})
+			stampStoredHead(t, database, own, 70, "merge-reconcile", "GitHub answered 500", time.Now())
 			read := readAfterMerge(t, handler, issue)["k6"]
 			if result := read.result(t, fail); result.CommitStands.Answer != "unknown" {
 				t.Fatalf("own failure stands %+v, want unknown before judging the aggregate", result.CommitStands)
@@ -399,10 +404,7 @@ func TestACloseRevalidatesAStoredHeadItExcluded(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" },
-				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, _ *http.Request) {
-					http.Error(w, "discovery unavailable", http.StatusBadGateway)
-				}})
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			handler, database, _, served := newRegisteredTestServer(t, options)
 			settlement := &afterCloseSettlementDocs{API: served.deps.Docs}
 			served.deps.Docs = settlement
@@ -426,6 +428,7 @@ func TestACloseRevalidatesAStoredHeadItExcluded(t *testing.T) {
 						where repo = $1 and number = 63`, closeCheckRepo); err != nil {
 						t.Fatal(err)
 					}
+					stampStoredHead(t, database, closeCheckRepo, 63, "head-reconcile", "discovery unavailable", time.Now())
 				}
 			}
 			response := closeCheckPatch(t, handler, issue, "done")

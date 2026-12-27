@@ -1159,13 +1159,15 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Keep the refresh after an answer error").Key
 			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
 			closeCheckStoredMerge(t, database, issue)
+			standIn.fake.answers(openPullAt(91, issue))
 			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != "" {
+				t.Fatalf("the result writer left a whole-read request for %q before the answer error", asked)
+			}
 			seedExec(t, database, "an earlier result stamp", `
 				update check_results set check_version = check_version - 1, check_sha256 = repeat('0', 64)
 				where issue_key = $1 and check_block_id = 'manual'
 			`, issue)
-			standIn.fake.answers(openPullAt(91, issue))
-			forgetCommitPullReads(t, served)
 			checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
 			fault := &failingStatement{marker: "select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3"}
 			served.deps.Store = storetest.TracedStore(t, database, fault)
