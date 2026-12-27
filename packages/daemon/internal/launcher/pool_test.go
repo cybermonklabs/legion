@@ -461,6 +461,75 @@ func TestPoolLauncherConfigRefusals(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it changes the whole process's working directory.
+func TestACredentialUpdateIsWrittenOnlyToTheSlotsOwnGHDirectoryAndRefusedWithoutOne(t *testing.T) {
+	update := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{"acme/config.yml": "second"}}
+	t.Run("a launcher with no roles directory refuses and writes nothing where it runs", func(t *testing.T) {
+		cwd := t.TempDir()
+		relative := filepath.Join(cwd, "implementer", RoleGHDir)
+		if err := os.MkdirAll(relative, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(cwd)
+		m := &manager{cfg: Config{Token: "t", Role: "implementer", PrivateDir: t.TempDir()}, role: "implementer"}
+		answer := m.refreshGitHub(update)
+		if answer.OK || !strings.Contains(answer.Error, "--roles-dir") {
+			t.Errorf("the update of a launcher with no roles directory answered %+v, want a refusal naming --roles-dir", answer)
+		}
+		if written := filesUnder(t, relative); len(written) != 0 {
+			t.Errorf("the update wrote %v under the relative path %s/%s of the launcher's working directory, want nothing", written, "implementer", RoleGHDir)
+		}
+	})
+	t.Run("a single-role launcher with a gh directory writes the slot's file there", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		gh := t.TempDir()
+		m := &manager{cfg: Config{Token: "t", Role: "implementer", PrivateDir: t.TempDir(), GHDir: gh}, role: "implementer"}
+		if answer := m.refreshGitHub(update); !answer.OK || answer.ID != "refresh" {
+			t.Fatalf("the update of a launcher with a gh directory answered %+v, want it acknowledged", answer)
+		}
+		if got, err := os.ReadFile(filepath.Join(gh, "acme", "config.yml")); err != nil || string(got) != "second" {
+			t.Errorf("the slot's gh directory holds %q (%v) after the update, want %q", got, err, "second")
+		}
+	})
+	t.Run("a relative gh directory is refused and nothing is written", func(t *testing.T) {
+		cwd := t.TempDir()
+		relative := filepath.Join(cwd, "gh")
+		if err := os.MkdirAll(relative, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(cwd)
+		m := &manager{cfg: Config{Token: "t", Role: "implementer", PrivateDir: t.TempDir(), GHDir: "gh"}, role: "implementer"}
+		if answer := m.refreshGitHub(update); answer.OK || answer.Error == "" {
+			t.Errorf("the update of a launcher whose gh directory is the relative %q answered %+v, want a refusal", "gh", answer)
+		}
+		if written := filesUnder(t, relative); len(written) != 0 {
+			t.Errorf("the update wrote %v under the relative gh directory, want nothing", written)
+		}
+	})
+	t.Run("a roles-dir launcher writes only its own slot's gh directory", func(t *testing.T) {
+		roles := t.TempDir()
+		for _, role := range []string{"implementer", "planner"} {
+			if err := os.MkdirAll(filepath.Join(roles, role, RoleGHDir, "acme"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(roles, role, RoleGHDir, "acme", "config.yml"), []byte(role+"-first"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sibling := filesUnder(t, filepath.Join(roles, "planner", RoleGHDir))
+		m := &manager{cfg: Config{RolesDir: roles, Roles: []string{"implementer", "planner"}}, role: "implementer", namespaced: true}
+		if answer := m.refreshGitHub(update); !answer.OK {
+			t.Fatalf("the update of a roles-dir launcher answered %+v, want it acknowledged", answer)
+		}
+		if got, err := os.ReadFile(filepath.Join(roles, "implementer", RoleGHDir, "acme", "config.yml")); err != nil || string(got) != "second" {
+			t.Errorf("the joining slot's gh file reads %q (%v), want %q", got, err, "second")
+		}
+		if after := filesUnder(t, filepath.Join(roles, "planner", RoleGHDir)); !maps.Equal(sibling, after) {
+			t.Errorf("the other slot's gh files went from %v to %v, want them untouched", sibling, after)
+		}
+	})
+}
+
 func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
