@@ -141,11 +141,11 @@ echo "inbox-thread-parity-launch: the positive control's seed and chosen pairs, 
 cat "$out/chosen.json"
 
 if [[ -n "$pairs" ]]; then
-  sizes=(--cpu-request 2 --mem-request 7680Mi --work-disk 14Gi)
+  sizes=(--cpu-request 2 --mem-request 7680Mi --work-disk 32Gi)
   timing=(--untimed)
 else
-  sizes=(--cpu-request 6 --mem-request 12Gi --work-disk 16Gi)
-  timing=(--held "cpu, memory, ephemeral-storage: the thread comparison's decisive run keeps the shape (6 CPU, 12Gi, 16Gi work disk) its controls and earlier runs were measured in; frame timings moved with node load, so a smaller request that admits neighbours would change what it measures")
+  sizes=(--cpu-request 6 --mem-request 12Gi --work-disk 32Gi)
+  timing=(--held "cpu, memory: the thread comparison's decisive run keeps the shape (6 CPU, 12Gi) its controls and earlier runs were measured in; frame timings moved with node load, so a smaller request that admits neighbours would change what it measures")
 fi
 dirs=()
 for ((j = 1; j <= jobs; j++)); do
