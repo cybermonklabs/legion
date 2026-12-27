@@ -171,10 +171,10 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}
 	s.lane = &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
-	// The topology's dispatch-ci delivers every message on the copy stream, so R0, with its suite and
-	// workflow run, reaches the record before the server binds. Each carries the times GitHub's
-	// payloads carry: a run with no source time holds its head as made before the lane's
-	// activation, and a suite the record does not hold reads as still running.
+	// R0, its suite and its workflow run are published before the server binds. The topology's
+	// dispatch-ci delivers every message on the copy stream, so the server consumes them once it
+	// binds. Each carries the times GitHub's payloads carry: a run with no source time holds its head
+	// as made before the lane's activation, and a suite the record does not hold reads as still running.
 	s.lane.workflowRun(bootReadsWorkflowRunObject(bootReadsH1, bootReadsWorkflowZ, bootReadsSuiteZ, 1, "success",
 		s.base, s.base.Add(time.Minute)))
 	preBind := bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
@@ -675,10 +675,16 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 		answer := repairs[0]
 		read := answer.read
+		// The boundary is a sequence of the copy stream, in its epoch; the answer is a message of the
+		// notification stream, so the copy stream, not the answer's sequence, bounds it.
+		copies, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
+		if err != nil {
+			t.Fatalf("read the copy stream: %v", err)
+		}
 		if read.Kind != contracts.GithubCheckRun || read.ObjectID != bootReadsRunR2 || read.Repo != bootReadsRepo ||
 			read.HeadSHA != bootReadsH1 || read.Status != http.StatusOK ||
-			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary >= answer.seq {
-			t.Fatalf("unexpected repair answer at sequence %d: %+v", answer.seq, read)
+			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary > copies.State.LastSeq {
+			t.Fatalf("unexpected repair answer at sequence %d: %+v (the copy stream ends at %d)", answer.seq, read, copies.State.LastSeq)
 		}
 		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
 		if stored := rows[fmt.Sprintf("check_run %d", bootReadsRunR2)]; stored.delivery != answer.id {
@@ -714,7 +720,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 				t.Fatalf("decode the copy that wrote %s: %v", key, err)
 			}
-			if msg.Subject != contracts.GithubSubject(bootReadsOwner, bootReadsName, suffix) ||
+			if msg.Subject != contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubSubject(bootReadsOwner, bootReadsName, suffix)) ||
 				envelope.SourceEventID != row.delivery || !strings.HasPrefix(row.delivery, "results-rules-") {
 				t.Errorf("%s carries %+v, but message %d is %s (delivery %q), want its signed webhook copy", key, row, row.seq, msg.Subject, envelope.SourceEventID)
 			}
