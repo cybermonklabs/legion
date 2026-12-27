@@ -53,6 +53,13 @@ var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
 // generic plan (api's closureSettings), which explaintest.PlanCacheModes holds beside the plan
 // made for the values, so each test reads the plan the route runs on its shape: this one
 // blockyShape, and the two below it linkedShape and sparseShape.
+//
+// seedReferencesShape writes with the deferred triggers that keep the comment lists' storage (api's
+// commentListStorageSQL) and issue_resolved off, and turns each back to the mode it holds before
+// its commit: neither the references read nor its loaders read either, and at the commit those
+// triggers take about 1.5 ms for each comment, ask and message written, 4 ms for each document and
+// 1 ms for each issue, which would put the dense shapes past the case time cap
+// (docs/testing/running-tests-with-bazel.md).
 func TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt(t *testing.T) {
 	t.Parallel()
 	requireInStatementReadsOnlyWhereLinksEnd(t, blockyShape)

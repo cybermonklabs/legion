@@ -25,6 +25,11 @@ var (
 )
 
 const referencesShapeSQL = `
+alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks;
+alter table asks disable trigger asks_scope_marks;
+alter table messages disable trigger messages_scope_marks;
+alter table artifacts disable trigger artifacts_scope_marks;
+alter table issues disable trigger issues_issue_resolved_insert;
 insert into projects (key, name, default_assignee) values ('SHAPE', 'SHAPE', 'alice'), ('NEAR', 'NEAR', 'alice') on conflict do nothing;
 insert into issues (key, project_key, number, title, created_by, rank)
   values ('{key}', 'SHAPE', {number}, 'The issue', '{"kind":"user","id":"alice"}', 'U');
@@ -156,6 +161,12 @@ insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, 
 insert into refs (from_kind, from_id, to_kind, to_id, kind)
   select 'artifact', md5('{key}-own-doc-' || n)::uuid::text, 'artifact', 'NEAR-' || ((n % greatest({citedocs}, 1) + 1) % {near} + 1) || '/{key}-cite' || (n % greatest({citedocs}, 1) + 1), 'mentions'
   from generate_series(1, {docs}) n where {citedocs} > 0;
+set constraints all immediate;
+alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks;
+alter table asks enable always trigger asks_scope_marks;
+alter table messages enable always trigger messages_scope_marks;
+alter table artifacts enable always trigger artifacts_scope_marks;
+alter table issues enable trigger issues_issue_resolved_insert;
 `
 
 func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int, shape referencesShape) {
