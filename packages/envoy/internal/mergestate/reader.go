@@ -120,15 +120,6 @@ func freshFirstTopics(recs []Record) []Record {
 			topics = append(topics, rec)
 		}
 	}
-	slices.SortStableFunc(topics, func(a, b Record) int {
-		switch {
-		case a.needsFreshToken() == b.needsFreshToken():
-			return 0
-		case a.needsFreshToken():
-			return -1
-		}
-		return 1
-	})
 	return topics
 }
 
