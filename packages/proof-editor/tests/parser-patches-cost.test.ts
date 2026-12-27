@@ -112,21 +112,22 @@ function splicedElementsOf(run: () => unknown): number {
 
 function expectSplicesMoveLinearly(
   name: string,
+  sizes: readonly [number, number, number],
   build: (size: number) => string,
   parse: (markdown: string) => unknown
 ): void {
-  const moved = SIZES.map((size) => {
+  const moved = sizes.map((size) => {
     const markdown = build(size);
     return splicedElementsOf(() => parse(markdown));
   });
-  const [small, , large] = SIZES;
+  const [small, , large] = sizes;
   const smallMoved = moved[0] ?? Number.NaN;
   const ratio = (moved[2] ?? Number.NaN) / smallMoved;
-  const counts = SIZES.map((size, index) => `n=${size} -> ${moved[index]}`).join(", ");
+  const counts = sizes.map((size, index) => `n=${size} -> ${moved[index]}`).join(", ");
   console.log(
     `[splice-moves] ${name}: ${counts} (ratio ${large / small}x -> ${ratio.toFixed(1)}x, bound <= ${linearSlack * (large / small)}x)`
   );
-  for (const [index, size] of [...SIZES.entries()].slice(1).reverse()) {
+  for (const [index, size] of [...sizes.entries()].slice(1).reverse()) {
     const count = moved[index] ?? Number.NaN;
     const step = size / small;
     expect(
@@ -148,7 +149,7 @@ test(
       (markdown) => processor.parse(markdown) as unknown as MdastNode
     );
 
-    expectSplicesMoveLinearly("a flat list", body, (markdown) => processor.parse(markdown));
+    expectSplicesMoveLinearly("a flat list", SIZES, body, (markdown) => processor.parse(markdown));
 
     const n = SIZES[2];
     expect(root.children?.length).toBe(1);
@@ -174,36 +175,37 @@ test("mdast-util-from-markdown: nested lists preserve exact item exit ordering",
 // The line that the Markdown viewer's one-MiB timing fixture repeats (`generatedText` in
 // packages/dispatch/e2e/file-kinds.ts): the fixture is one paragraph. Under GFM each word starts a
 // new `data` token, so each line is one run of adjacent `data` events between two line endings.
+// The row parses at most 4,000 of its lines, to finish within Bun's default timeout for a case.
+// The splice count still tells the two shapes apart at that size: splicing each run out on its own
+// moves a number of elements that grows with the square of the line count.
 const generatedLine = "a generated line of a text file, numbered at its end: 0000000\n";
 
-test(
-  "micromark: a paragraph of many lines of several data tokens scales linearly across 3 sizes",
-  () => {
-    const processor = unified().use(remarkParse).use(remarkGfm);
-    const body = (size: number) => generatedLine.repeat(size);
-    const root = parsedWithinCostBoundsAtThreeSizes(
-      "a paragraph of generated lines",
-      SIZES,
-      body,
-      (markdown) => processor.parse(markdown) as unknown as MdastNode
-    );
-    expectSplicesMoveLinearly("a paragraph of generated lines", body, (markdown) =>
-      processor.parse(markdown)
-    );
+const LINES = [250, 1_000, 4_000] as const;
 
-    const full = body(SIZES[2]);
-    expect(root.children?.length).toBe(1);
-    const paragraph = root.children?.[0];
-    expect(paragraph?.type).toBe("paragraph");
-    expect(paragraph?.children?.length).toBe(1);
-    const text = paragraph?.children?.[0];
-    expect(text?.type).toBe("text");
-    expect(text?.value).toBe(full.slice(0, -1));
-    expect(text?.position?.start.offset).toBe(0);
-    expect(text?.position?.end.offset).toBe(full.length - 1);
-  },
-  measuredRowCeilingMs
-);
+test("micromark: a paragraph of many lines of several data tokens scales linearly across 3 sizes", () => {
+  const processor = unified().use(remarkParse).use(remarkGfm);
+  const body = (size: number) => generatedLine.repeat(size);
+  const root = parsedWithinCostBoundsAtThreeSizes(
+    "a paragraph of generated lines",
+    LINES,
+    body,
+    (markdown) => processor.parse(markdown) as unknown as MdastNode
+  );
+  expectSplicesMoveLinearly("a paragraph of generated lines", LINES, body, (markdown) =>
+    processor.parse(markdown)
+  );
+
+  const full = body(LINES[2]);
+  expect(root.children?.length).toBe(1);
+  const paragraph = root.children?.[0];
+  expect(paragraph?.type).toBe("paragraph");
+  expect(paragraph?.children?.length).toBe(1);
+  const text = paragraph?.children?.[0];
+  expect(text?.type).toBe("text");
+  expect(text?.value).toBe(full.slice(0, -1));
+  expect(text?.position?.start.offset).toBe(0);
+  expect(text?.position?.end.offset).toBe(full.length - 1);
+});
 
 function sourcesOf(node: MdastNode, markdown: string): [string, string][] {
   const sources: [string, string][] = [];

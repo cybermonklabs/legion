@@ -137,11 +137,12 @@ test("a long Markdown file preserves its paragraphs and reference links", async 
     await expect(boundary).toBeVisible();
     await expect(view.getByText("<b>raw html stays text</b>", { exact: true })).toBeVisible();
     await expect(view.locator("b")).toHaveCount(0);
-    await expect(view.locator("em", { hasText: "emphasis across" })).toHaveCount(1);
-    await expect(view.locator("code", { hasText: "inline" })).toHaveCount(1);
+    await expect(view.locator("em", { hasText: /^emphasis across the lines$/u })).toHaveCount(1);
+    await expect(view.locator("code", { hasText: /^inline code$/u })).toHaveCount(2);
     await expect(view.locator("li")).toHaveCount(2);
-    const paragraphs = await view.locator("p", { hasText: "wrapped" }).count();
-    expect(paragraphs).toBe(1);
+    const paragraph = view.locator("p", { hasText: "A soft wrapped paragraph" });
+    await expect(paragraph).toHaveCount(1);
+    await expect(paragraph.locator("code", { hasText: /^inline code$/u })).toBeVisible();
   });
 });
 
