@@ -1,19 +1,24 @@
 // -*- mode: Bluespec; -*-
 /// One held item to one agent. After a try with no answer, a marker under the try's own message id settles
-/// it: the stream says that the copy is stored, or it stores the marker and then stores no late copy for as
-/// long as it keeps the marker. Each publish of the item also expects the item's own subject to be empty.
-/// Only a seal is written there: after a restore, and before Dispatch reads an item as unknown. It refuses
-/// each publish of the item that is still on its way, whatever its try. A publish stays on its way for a day
-/// at most, and it can cross a restore. A restore leaves a record, which Dispatch works off in a step of its own. The host is the worst one: it remembers no key. Time: 24-hour units.
+/// it. Each publish of the item also expects the item's own subject to be empty, and only a seal is written
+/// there. A restore of the stream stops every server first, so no publish crosses it. A restore of
+/// Dispatch's database stops no server, so a publish can cross it: Dispatch seals the subject and takes a new
+/// one for the next try. If the backup is younger than the stream's window, and the stream is the same one,
+/// a copy that is not there was never stored, and the item goes out again. The host is the worst one: it
+/// remembers no key. Time: 24-hour units.
 module settle {
   const RULES: {
     marker: bool,     // an unanswered try is settled by a marker, not by a read
     seal: bool,       // a restore seals each item that a publish on its way could still reach
-    reseal: bool,     // a restore of the stream seals again what was unknown, or tried or sealed within a day
+    fullStop: bool,   // a restore of the stream stops every server, and drops each publish on its way
+    allSubjects: bool, // a restore seals under each subject that an earlier restore gave
+    unknownStays: bool, // an item that the backup shows as unknown is not held
+    newSubject: bool, // after a restore of the database, the next try expects a subject of its own
+    young: bool,      // the item goes out again only if the backup and the try are younger than the window
+    sameStream: bool, // and only if the stream was not restored since the backup
     short: bool,      // a publish is on its way for a day at most
     gate: bool,       // while a restore's record is not worked off, Dispatch sends and settles nothing
     sealState: bool,  // the row says that the item is being sealed before the seal goes out
-    early: bool,      // no publish lands in a restored stream before Dispatch has worked the record off
     stopped: bool,    // no answer of an old process crosses a restore: each Dispatch is stopped first
     inWindow: bool,   // a marker is believed only while the stream remembers the try's id
     newId: bool,      // the next try gets a message id of its own
@@ -33,19 +38,20 @@ module settle {
   /// `st`: "held", "open" (a try has no answer), "stored", "unknown", "told". `at`: the try's start.
   type Row = { st: str, try: int, at: int }
   /// `id`: the message id.
-  type Copy = { at: int, id: int, try: int }
+  type Copy = { at: int, id: int, try: int, subj: int }
   /// `seals`: since when the item's own subject holds a seal.
-  type Stream = { copies: Set[Copy], markers: Set[{ at: int, id: int }], seals: Set[int] }
+  type Stream = { copies: Set[Copy], markers: Set[{ at: int, id: int }], seals: Set[{ at: int, subj: int }] }
   var now: int
   var row: Row
   var stream: Stream
   var flight: Set[Copy]
   var note: str
-  var env: { up: bool, nats: bool, disp: bool, restored: bool, dbRec: bool, streamRec: bool }
+  var env: { up: bool, nats: bool, disp: bool, restored: bool, dbRec: bool, streamRec: bool, subj: int, gen: int, done: int, known: int }
+  /// `gen`: the stream's restores so far. `done`: the last one that Dispatch worked off, which its database holds.
   /// Answers that a slow process of Dispatch holds and has not yet written: a try, and what it became.
   var slow: Set[{ try: int, st: str }]
   var truth: { tries: int, stored: Set[int], shown: Set[int], opened: bool, afterOpen: bool }
-  var dbCopy: List[Row]
+  var dbCopy: List[{ row: Row, at: int, gen: int, subj: int }]
   var streamCopy: List[Stream]
   var left: str -> int
 
@@ -53,11 +59,11 @@ module settle {
   def has(k: str): bool = left.get(k) > 0
   pure def live(s: Stream, t: int): Set[Copy] = s.copies.filter(c => t - c.at < WINDOW)
   pure def aged(s: Stream, t: int): Stream =
-    { ...s, copies: s.copies.filter(c => t - c.at < WINDOW), markers: s.markers.filter(m => t - m.at < WINDOW), seals: s.seals.filter(a => t - a < WINDOW) }
+    { ...s, copies: s.copies.filter(c => t - c.at < WINDOW), markers: s.markers.filter(m => t - m.at < WINDOW), seals: s.seals.filter(a => t - a.at < WINDOW) }
   /// The stream takes a copy if it remembers no message under its id and the item is not sealed.
   pure def takes(s: Stream, c: Copy, t: int): bool = and {
     not(live(s, t).exists(o => o.id == c.id)), not(s.markers.exists(m => m.id == c.id and t - m.at < WINDOW)),
-    not(s.seals.exists(a => t - a < WINDOW)),
+    not(s.seals.exists(a => a.subj == c.subj and t - a.at < WINDOW)),
   }
   action keepBackups = all { dbCopy' = dbCopy, streamCopy' = streamCopy }
   action keepSlow = slow' = slow
@@ -66,10 +72,11 @@ module settle {
   /// No record of a restore waits, or nobody looks.
   val free = not(RULES.gate) or not(env.dbRec or env.streamRec)
   pure def idOf(n: int, own: bool): int = if (own) n else 1
+  val sealed = stream.seals.exists(a => a.subj == env.subj)
 
   action init = all {
     now' = 0, row' = { st: "held", try: 0, at: 0 }, stream' = { copies: Set(), markers: Set(), seals: Set() }, flight' = Set(),
-    note' = "none", env' = { up: false, nats: true, disp: true, restored: false, dbRec: false, streamRec: false }, slow' = Set(),
+    note' = "none", env' = { up: false, nats: true, disp: true, restored: false, dbRec: false, streamRec: false, subj: 0, gen: 0, done: 0, known: 0 }, slow' = Set(),
     truth' = { tries: 0, stored: Set(), shown: Set(), opened: false, afterOpen: false },
     dbCopy' = [], streamCopy' = [], left' = BUDGET,
   }
@@ -77,9 +84,9 @@ module settle {
   /// Dispatch marks the row, and publishes the item while the session is there. The answer can be
   /// lost, the copy can be on its way for any time, or it never left.
   action send = all {
-    row.st == "held", env.up, env.nats, env.disp, has("try"), stream.seals == Set(), free,
+    row.st == "held", env.up, env.nats, env.disp, has("try"), sealed == false, free,
     val n = truth.tries + 1
-    val c = { at: now, id: idOf(n, RULES.newId), try: n }
+    val c = { at: now, id: idOf(n, RULES.newId), try: n, subj: env.subj }
     val dup = live(stream, now).exists(o => o.id == c.id) or stream.markers.exists(m => m.id == c.id and now - m.at < WINDOW)
     nondet way = Set("answered", "lost", "late", "never").oneOf()
     all {
@@ -96,7 +103,6 @@ module settle {
   }
 
   action land = all {
-    not(RULES.early and env.streamRec),
     nondet c = flight.oneOf()
     nondet told = Set(true, false).oneOf()
     val lands = env.nats and (RULES.short implies now - c.at <= 1) and takes(stream, c, now)
@@ -152,17 +158,17 @@ module settle {
   /// answer of a marker counts.
   action startSeal = all {
     row.st == "open", env.nats, env.disp, free, now >= row.at + WINDOW,
-    RULES.sealState or not(stream.seals.exists(a => a == now)),
+    RULES.sealState or not(stream.seals.exists(a => a.subj == env.subj and a.at == now)),
     row' = if (RULES.sealState) { ...row, st: "sealing" } else row,
-    stream' = if (RULES.sealState or not(RULES.sealFirst)) stream else { ...stream, seals: stream.seals.union(Set(now)) },
+    stream' = if (RULES.sealState or not(RULES.sealFirst)) stream else { ...stream, seals: stream.seals.union(Set({ at: now, subj: env.subj })) },
     now' = now, flight' = flight, note' = note, env' = env, left' = left, truth' = truth, keepBackups,
     keepSlow,
   }
   /// It seals, and then looks for the copy. A copy that is there is stored. Otherwise nobody knows, and the
   /// item never goes out again.
   action sealAndSearch = all {
-    row.st == "sealing" or (not(RULES.sealState) and row.st == "open" and stream.seals != Set()), env.nats, env.disp, free,
-    stream' = if (RULES.sealFirst) { ...stream, seals: stream.seals.union(Set(now)) } else stream,
+    row.st == "sealing" or (not(RULES.sealState) and row.st == "open" and sealed), env.nats, env.disp, free,
+    stream' = if (RULES.sealFirst) { ...stream, seals: stream.seals.union(Set({ at: now, subj: env.subj })) } else stream,
     row' = if (RULES.sealFirst and live(stream, now).exists(c => c.try == row.try)) { ...row, st: "stored" } else { ...row, st: "unknown" },
     now' = now, flight' = flight, note' = note, env' = env, left' = left, truth' = truth, keepBackups,
     keepSlow,
@@ -201,45 +207,47 @@ module settle {
 
   action backUp = all {
     any {
-      all { has("dbRestore"), dbCopy == [], dbCopy' = [row], streamCopy' = streamCopy },
+      all { has("dbRestore"), dbCopy == [], dbCopy' = [{ row: row, at: now, gen: env.done, subj: env.subj }], streamCopy' = streamCopy },
       all { has("streamRestore"), streamCopy == [], streamCopy' = [stream], dbCopy' = dbCopy },
     },
     now' = now, row' = row, stream' = stream, flight' = flight, note' = note, env' = env, truth' = truth, left' = left,
     keepSlow,
   }
   action restoreDb = all {
-    has("dbRestore"), dbCopy != [], left' = spend(left, "dbRestore"), row' = dbCopy[0],
-    env' = { ...env, restored: true, dbRec: RULES.restored }, now' = now, stream' = stream, flight' = flight, note' = note, truth' = truth, keepBackups,
+    has("dbRestore"), dbCopy != [], left' = spend(left, "dbRestore"), row' = dbCopy[0].row,
+    env' = { ...env, restored: true, dbRec: RULES.restored, known: dbCopy[0].subj }, now' = now, stream' = stream, flight' = flight, note' = note, truth' = truth, keepBackups,
     slow' = if (RULES.stopped) Set() else slow,
   }
   action restoreStream = all {
     has("streamRestore"), streamCopy != [], left' = spend(left, "streamRestore"), stream' = aged(streamCopy[0], now),
-    env' = { ...env, restored: true, streamRec: RULES.restored }, now' = now, row' = row, flight' = flight, note' = note, truth' = truth, keepBackups,
+    env' = { ...env, restored: true, streamRec: RULES.restored, gen: env.gen + 1 }, now' = now, row' = row, flight' = if (RULES.fullStop) Set() else flight, note' = note, truth' = truth, keepBackups,
     slow' = if (RULES.stopped) Set() else slow,
   }
   def found(at: int): Row = if (live(stream, now) != Set()) { st: "stored", try: live(stream, now).fold(0, (a, c) => c.try), at: at } else { ...row, st: "unknown", at: at }
-  /// The stream is whole. Each item that the backup does not show as stored is sealed, and never goes out
-  /// again. The row takes the seal's time.
+  /// The stream is whole, and a publish can still be on its way. Dispatch seals the item's subject, looks,
+  /// and sends the item again under a new subject where a missing copy proves that none was stored.
   action workOffDb = all {
     env.dbRec, env.nats, env.disp,
+    val b = dbCopy[0]
     val covered = row.st != "stored" and (RULES.neverTried or row.st != "held" or row.try != 0)
+    val open = row.st == "open" or row.st == "sealing"
+    val proves = and {
+      RULES.unknownStays implies row.st != "unknown", RULES.sameStream implies b.gen == env.gen,
+      RULES.young implies (now - b.at < WINDOW and (open implies now - row.at < WINDOW)),
+    }
     all {
-      row' = if (covered) found(now) else row,
-      stream' = if (covered and RULES.seal) { ...stream, seals: stream.seals.union(Set(now)) } else stream,
+      row' = if (not(covered)) row else if (live(stream, now) == Set() and proves) { ...row, st: "held", at: now } else found(now),
+      stream' = if (covered and RULES.seal) { ...stream, seals: stream.seals.union(if (RULES.allSubjects) 0.to(env.subj).map(x => { at: now, subj: x }) else Set({ at: now, subj: env.known })) } else stream,
+      env' = { ...env, dbRec: false, subj: if (RULES.newSubject) env.subj + 1 else env.subj, known: if (RULES.newSubject) env.subj + 1 else env.subj },
     },
-    env' = { ...env, dbRec: false }, now' = now, flight' = flight, note' = note, truth' = truth, left' = left, keepBackups, keepSlow,
+    now' = now, flight' = flight, note' = note, truth' = truth, left' = left, keepBackups, keepSlow,
   }
-  /// The stream forgot markers, seals and copies. Dispatch's row is whole. An item whose last try or seal is
-  /// within a day can still have a publish on its way, so it is sealed, and never goes out again.
+  /// No publish crossed the restore. An item whose try was proved never stored, or that was never tried, is
+  /// still held. An open try whose copy is not there may have been stored and shown before the loss.
   action workOffStream = all {
     env.streamRec, not(env.dbRec), env.nats, env.disp,
-    val open = row.st == "open" or row.st == "sealing"
-    val recent = open or (RULES.reseal and (row.st == "unknown" or ((row.try > 0 or row.st == "stored") and now - row.at <= 1)))
-    all {
-      stream' = if (recent and RULES.seal) { ...stream, seals: stream.seals.union(Set(now)) } else stream,
-      row' = if (open or (row.st == "held" and recent)) found(row.at) else row,
-    },
-    env' = { ...env, streamRec: false }, now' = now, flight' = flight, note' = note, truth' = truth, left' = left, keepBackups, keepSlow,
+    row' = if (row.st == "open" or row.st == "sealing") found(row.at) else row,
+    env' = { ...env, streamRec: false, done: env.gen }, now' = now, stream' = stream, flight' = flight, note' = note, truth' = truth, left' = left, keepBackups, keepSlow,
   }
 
   /// Dispatch settles an open try as soon as it can, so no day passes while it still could.
@@ -270,10 +278,12 @@ module settle {
   /// Without a restore, "unknown" needs an outage of Envoy or of Dispatch: an agent that is away is not enough.
   val unknownNeedsOutage = (row.st == "unknown" and not(env.restored)) implies (left.get("outage") < BUDGET.get("outage") or left.get("down") < BUDGET.get("down"))
   /// An item that waits for its next try is not sealed, or no try would ever be stored.
-  val heldIsOpen = row.st == "held" implies stream.seals == Set()
+  val heldIsOpen = row.st == "held" implies not(sealed)
   /// What the row says is true once each record is worked off. What the agent sees holds at every moment.
   val safe = shownOnce and neverAfterOpen and ((env.dbRec or env.streamRec) or (unknownNeedsOutage and storedIsTrue and heldIsTrue and unknownIsRare and heldIsOpen))
 
+  /// A witness: the words went out again after a restore of the database.
+  val wordsAfterDb = not(env.dbRec) and env.subj > 0 and truth.shown.exists(n => n > 1)
   val resentWhole = truth.shown.exists(n => n > 1)
   val settledAway = row.st == "held" and row.try > 0 and not(env.up)
   val lateRefused = row.st == "held" and flight != Set()
