@@ -117,7 +117,7 @@ var (
 	values = map[string][]string{"race": {`"auto"`, `"off"`, `"on"`}, "gc_goopts": {""}}
 	joined = map[string]bool{
 		"args": true, "env": true, "env_inherit": true, "flaky": true, "local": true, "service": true, "services": true, "shard_count": true,
-		"size": true, "srcs": true, "tags": true, "test": true, "timeout": true, "x_defs": true,
+		"size": true, "srcs": true, "tags": true, "test": true, "test_package": true, "timeout": true, "x_defs": true,
 	}
 	inert = map[string]string{
 		"data":                   "files that the test gets, and account puts each file that the test gets into its place",

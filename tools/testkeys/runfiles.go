@@ -149,7 +149,7 @@ func (r repositories) origin(label string) (from origin, file string) {
 // at the end of an edge, below bazel/go, or in a Bazel module or the Go toolchain.
 var hides = map[string][]string{
 	"alias": nil, "config_setting": nil, "filegroup": nil, "string_flag": nil, "int_flag": nil, "sh_binary": nil,
-	"go_binary": nil, "go_library": nil, "go_test_binary": nil, "go_srcs": nil, "go_module_command": nil,
+	"go_binary": nil, "go_library": nil, "go_test_binary": nil, "go_test_package": nil, "go_srcs": nil, "go_module_command": nil,
 	"go_sdk_tool": nil, "go_sdk_command": nil, "go_coverage_test_binary": nil,
 	"go_module_proxy": {"bazel/tools/go-module-pinned.sh"},
 	"itest_service":   nil, "itest_service_group": nil,
