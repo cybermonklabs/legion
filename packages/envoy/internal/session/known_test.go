@@ -372,7 +372,7 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func()
 	// A bus client reports a refusal immediately and selects the no-grant backoff.
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(first),
+		bus.WithCopiedBucketNoGrantBackoff(2*first),
 		bus.WithReconnectErrClock(clientNow),
 	)...)
 	conn := bustest.Fixture(client.Conn)
@@ -464,7 +464,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(bus.CopiedBucketNoGrantBackoffOf(conn)))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(testwait.Context(t), conn); err != nil {
@@ -474,7 +474,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if moved == before {
 		t.Fatal("the move that succeeded left the watcher on the handle it had")
 	}
-	fake.Advance(5 * time.Second)
+	fake.Advance(bus.CopiedBucketNoGrantBackoffOf(conn))
 	awaitKnown(t, "the retry to end after a move that succeeded", func() bool {
 		return !repairRunning(known)
 	})
@@ -486,6 +486,8 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	}
 }
 
+// A refused move arms the retry at the grant's backoff and not at the store's own first wait.
+// knownOverGrant gives the two different lengths, so the armed time tells which of them it was.
 func TestAStopEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -502,7 +504,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(bus.CopiedBucketNoGrantBackoffOf(conn)))
 
 	known.StopWatch()
 	awaitKnown(t, "the retry to end at the stop", func() bool {

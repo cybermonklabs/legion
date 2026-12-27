@@ -34,6 +34,20 @@ func TestDefaultRegistryWindowKeepsARegistrationLiveForFiveMinutes(t *testing.T)
 	}
 }
 
+// The listener that ships passes a request wait of 0, which leaves the store its default. An open on
+// a machine that holds an answer back for longer than that sends its request again.
+func TestASessionRegistryGivenNoRequestWaitHasTenSeconds(t *testing.T) {
+	t.Parallel()
+	registry, err := OpenSessionRegistry(t.Context(), setupNATS(t).Conn, WithSessionReplicas(1), WithSessionRequestWait(0))
+	if err != nil {
+		t.Fatalf("open the session registry with no request wait of its own: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	if got, handle := registry.watch().RequestWait(), registry.watch().KV().DefaultWait(); got != 10*time.Second || handle != 10*time.Second {
+		t.Fatalf("a registry given no request wait has %s for its watcher and %s for its handle, want 10s for both", got, handle)
+	}
+}
+
 func TestStartGuardKeepsAbsoluteGiveUp(t *testing.T) {
 	t.Parallel()
 	t.Run("delayed arm", func(t *testing.T) {
