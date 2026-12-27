@@ -83,6 +83,9 @@ func TestTheSoleAttestingReviewerReachesTheMergeDecision(t *testing.T) {
 		session: "ses-another-session", entry: 2})
 	independent := soleReviewerArm(t, soleReviewCase{name: "independent arm", key: "j", readStands: true})
 	refused := soleReviewerArm(t, soleReviewCase{name: "control: the joiner's read does not stand", key: "j"})
+	taken := soleReviewerArm(t, soleReviewCase{name: "measurement: b's own pull request is already merged", key: "k",
+		readStands: true, pullMerged: true})
+	t.Logf("MEASUREMENT, the merged-pull path with a same-author pass: %s", taken.describe())
 	for _, arm := range []soleReviewArm{author, fresh, independent, refused} {
 		t.Logf("%s (reviewer key %q): %s", arm.name, arm.key, arm.describe())
 	}
@@ -116,6 +119,7 @@ type soleReviewCase struct {
 	readStands bool
 	session    string
 	entry      int64
+	pullMerged bool
 }
 
 func passesOver(evidence []workflow.Attestation, task string) int {
@@ -126,6 +130,20 @@ func passesOver(evidence []workflow.Attestation, task string) int {
 		}
 	}
 	return passes
+}
+
+// mergeSoleReviewPull records b's own pull request as merged at the head it was opened on, which
+// is what Dispatch's pull record presents to the core once the merge has happened.
+func mergeSoleReviewPull(t *testing.T, r *rig) {
+	t.Helper()
+	none := 0
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: issueKey, Task: "b", Repo: "sjawhar/legion",
+			Number: 42, Branch: claim.IssueBranch(issueKey), HeadSHA: soleReviewHead, State: record.PullRequestMerged,
+			MergeSHA: "merged-" + soleReviewHead, MergedAt: epoch, MergeState: record.MergeStateClean,
+			Mergeability: record.MergeabilityMergeable, HeadChecks: record.HeadChecksConcluded, ReviewsRequested: &none,
+			StateReadAt: epoch, EvidenceReadAt: epoch, HeadUpdatedAt: epoch.Add(-time.Hour), Generation: 7, Failing: []string{}})
+	})
 }
 
 func soleReviewerArm(t *testing.T, c soleReviewCase) soleReviewArm {
@@ -186,6 +204,18 @@ func soleReviewerArm(t *testing.T, c soleReviewCase) soleReviewArm {
 		t.Logf("%s: after the reviewer's report %s; effects %v", name, describeTasks(r.load(workflow.NewSettle(0))), kindsOf(workflowEffects(result.Effects)))
 	}
 
+	if c.pullMerged {
+		mergeSoleReviewPull(t, r)
+		merged := workflow.PullRequest{State: workflow.PullRequestMerged, Head: soleReviewHead, Repo: "sjawhar/legion",
+			Number: 42, Task: "b", Branch: claim.IssueBranch(issueKey), MergeState: workflow.MergeStateClean}
+		for _, again := range []string{"first", "again"} {
+			result := r.apply(name+":pull:"+again, workflow.NewPullRequest(400, workflow.PullRequestEvent{Task: "b", PullRequest: merged}))
+			read := r.load(workflow.NewSettle(0))
+			t.Logf("%s: the merged pull event, %s: %s; effects %v; evidence %s; b's pull %q at %q", name, again,
+				describeTasks(read), kindsOf(workflowEffects(result.Effects)), describeEvidence(read.Evidence),
+				read.Tasks[1].PullState, read.Tasks[1].PullHead)
+		}
+	}
 	r.apply(name+":settle:2", workflow.NewSettle(300))
 	after := r.load(workflow.NewSettle(0))
 	arm.state, arm.b = after, after.Tasks[1]
