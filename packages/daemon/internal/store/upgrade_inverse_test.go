@@ -458,10 +458,10 @@ func widenedReviewHead(object schemaObject) bool {
 // with that column. The one difference is the head checks of 20261224171038, whose header keeps
 // them widened. The reference is a store at 6ca8f1c4's versions built from 6ca8f1c4's own migration
 // files, byte for byte the ones this build embeds for those versions. It leaves out by construction
-// what the design and 6ca8f1c4 keep outside the migrated schema: claims_architect, which 6ca8f1c4
-// builds concurrently while it serves (6ca8f1c4 store/claim_indexes.go:21-23, and
-// 20261225235304_claims_over.up.sql:65-66), is in neither store, and the archive the downgrade keeps
-// (upgrade_cutover, the capture tables, writer_retirements and the consumed holds, design line 313)
+// what 6ca8f1c4 keeps outside the migrated schema: claims_architect, which 6ca8f1c4 builds
+// concurrently while it serves (20261225235304_claims_over.up.sql:65-66), is in neither store, and
+// the archive the downgrade keeps (upgrade_cutover, the capture tables, writer_retirements and the
+// consumed holds)
 // is on no table 6ca8f1c4 writes, so it is no residue. The controls are the converted store, and the
 // downgraded store with a 6ca8f1c4 column made not null and another one made nullable, an index of
 // claims dropped and a check constraint added to close_comments, which each differ.

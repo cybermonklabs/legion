@@ -523,10 +523,11 @@ func (e *inverseRefusedError) Error() string {
 
 // DowngradeTo6ca8f1c4 takes the store pool serves back to the schema and the stored facts the
 // 6ca8f1c4 daemon reads, with no daemon of project running. A REPEATABLE READ READ ONLY
-// transaction first refuses, writing nothing, where a version has no way back, where the
-// conversion's capture is gone, where a standing hold could not be put back, or where the store
-// holds a fact 6ca8f1c4 cannot keep; where the writer census cannot tell that another project's
-// writer is gone, it answers unknown naming that project. One transaction then takes the
+// transaction first refuses, writing nothing, where the conversion's capture is gone, where a
+// standing hold could not be put back, or where the store holds a fact 6ca8f1c4 cannot keep; it
+// answers unknown, writing nothing, where a version has no way back or this build does not embed
+// it, and where the writer census cannot tell that another project's writer is gone, naming that
+// project or the lock it cannot name. One transaction then takes the
 // conversion's locks, checks again, runs each recorded version's way back newest first, restores
 // each captured fact still owed, fences every epoch under the admission contract, retires the
 // repair and commits; it commits all of that or none of it. A way back whose guard raises refuses
