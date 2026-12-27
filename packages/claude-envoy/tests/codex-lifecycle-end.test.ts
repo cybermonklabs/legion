@@ -1,0 +1,69 @@
+import { expect, test } from "bun:test"
+import { mkdir, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { databaseIn, startLifecycle } from "./codex-lifecycle-fixture"
+import { codexRoleFixture, registration, threadId } from "./codex-role-fixture"
+
+const { scratch } = codexRoleFixture()
+const ended = "legion: The Codex phase reminder could not use the bridge's turn events: "
+
+test("a lifecycle that a broken phase database ends names SQLite's error", async () => {
+  const home = scratch()
+  await using role = await startLifecycle(home)
+  await role.handled()
+  await writeFile(databaseIn(home), "this is no database\n".repeat(256))
+  await role.send({ event: "probe" })
+  expect(await role.finish()).toEqual({ code: 1, stderr: `${ended}file is not a database\n` })
+})
+
+test("a lifecycle that ends on a refused turn outcome names the daemon's answer and withholds its secret", async () => {
+  await using role = await startLifecycle(scratch(), {
+    "turn-outcome": () =>
+      Response.json(
+        { code: "INVALID_SECRET", error: `claim is stale: ${registration.secret}` },
+        { status: 403 },
+      ),
+  })
+  await role.send({ event: "turn-started" }, { event: "turn-ended", outcome: { sequence: 1 } })
+  const { code, stderr } = await role.finish()
+  expect(code).toBe(1)
+  expect(stderr).toStartWith(`${ended}The Codex turn outcome did not reach the daemon: `)
+  expect(stderr).toEndWith("403 INVALID_SECRET: claim is stale: <withheld>\n")
+})
+
+test("a lifecycle that ends on an event it does not know names the fault and withholds a secret in it", async () => {
+  await using role = await startLifecycle(scratch())
+  await role.send({ event: "probe", [registration.secret]: 1 })
+  const { code, stderr } = await role.finish()
+  expect(code).toBe(1)
+  expect(stderr).toStartWith(ended)
+  expect(stderr).toContain("Unrecognized key")
+  expect(stderr).toContain("<withheld>")
+  expect(stderr).not.toContain(registration.secret)
+})
+
+test("a lifecycle that ends on a line that is not JSON repeats none of it", async () => {
+  await using role = await startLifecycle(scratch())
+  await role.sendLine('{"event":"turn-input","text":a_token_a_person_typed}')
+  expect(await role.finish()).toEqual({
+    code: 1,
+    stderr: `${ended}invalid JSON (its text is withheld)\n`,
+  })
+})
+
+test("a lifecycle that ends because its state was not saved names the write's error", async () => {
+  const home = scratch()
+  await using role = await startLifecycle(home)
+  await role.handled()
+  const state = join(home, `phase-${threadId}.json`)
+  await rm(state, { force: true })
+  await mkdir(state, { mode: 0o700 })
+  await role.send(
+    { event: "turn-started", text: "Implement the change." },
+    { event: "turn-ended", lastAssistantText: "The change is ready." },
+  )
+  const { code, stderr } = await role.finish()
+  expect(code).toBe(1)
+  expect(stderr).toContain("legion: could not persist the Codex phase reminder state: EISDIR")
+  expect(stderr).toEndWith(`${ended}The Codex phase state was not saved\n`)
+})

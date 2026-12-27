@@ -211,6 +211,10 @@ export async function startPhaseFixture(options: {
       role.stdin.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""))
       await role.stdin.flush()
     },
+    async sendLine(line: string) {
+      role.stdin.write(`${line}\n`)
+      await role.stdin.flush()
+    },
     async handled() {
       const expected = `ready\n${"handled\n".repeat(sent)}`
       await until("the Codex lifecycle to acknowledge its events", () =>

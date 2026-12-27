@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join } from "node:path"
 import { createInterface, type Interface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import type { LegionOwed } from "@legion/contracts/legion-api"
-import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import { createEnvoyClient, withoutCredentialOncePerSession } from "@legion/envoy-client/transport"
 import {
@@ -12,11 +12,7 @@ import {
   withBound,
 } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
-import {
-  createPhaseReminder,
-  OWED_READ_BOUND_MS,
-  readOwedWithin,
-} from "@legion/pi-shared/phase-reminder"
+import { createPhaseReminder, OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
 import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { z } from "zod"
@@ -119,7 +115,8 @@ export async function runCodexPhaseLifecycle(deps: {
     },
   )
   const { claim, daemon } = deps
-  const phaseSource = { home: deps.home, ...claim }
+  const stopping = new AbortController()
+  const phaseSource = { home: deps.home, ...claim, signal: stopping.signal }
   const restoredState = typeof restored === "object" && restored !== null ? restored : undefined
   let observedWaitId =
     restoredState !== undefined &&
@@ -129,7 +126,6 @@ export async function runCodexPhaseLifecycle(deps: {
       : undefined
   const initialEntry = phaseStallEntryFrom(restoredState)
   let currentEntry: PhaseStallEntry = initialEntry ?? { state: "active", count: 0, reported: false }
-  const stopping = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let writing = Promise.resolve()
   let stateWriteFailed = false
@@ -175,9 +171,9 @@ export async function runCodexPhaseLifecycle(deps: {
         await writeAtomicStateFile(deps.stateFile, contents)
         stateWriteFailed = false
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         stateWriteFailed = true
-        warn("legion: could not persist the Codex phase reminder state")
+        warn(`legion: could not persist the Codex phase reminder state: ${messageFor(error)}`)
       })
   }
   const stateSaved = async (): Promise<void> => {
@@ -187,7 +183,10 @@ export async function runCodexPhaseLifecycle(deps: {
   const readOwed = async (request: OwedInput, signal: AbortSignal, reconcilePublished = false) => {
     const { publication, wait, confirmedId } = await readCodexWaitBeforeOwed(phaseSource)
     const bound = AbortSignal.any([stopping.signal, signal])
-    const answer = await daemon.owed(request, { signal: bound })
+    const answer = await withBound(
+      (late) => daemon.owed(request, { signal: AbortSignal.any([bound, late]) }),
+      OWED_READ_BOUND_MS,
+    )
     if (bound.aborted) return answer
 
     // An empty reply for a retained terminal session does not inspect the wait record.
@@ -293,7 +292,9 @@ export async function runCodexPhaseLifecycle(deps: {
         observeWait(declaration.id, declaration.wakeAt)
       return declaration.id
     }
-    const answer = await readOwedWithin(readOwed, claim, OWED_READ_BOUND_MS).catch(() => {
+    const { claimToken, sessionID: sessionId, secret } = claim
+    const request = { claimToken, sessionId, secret }
+    const answer = await readOwed(request, stopping.signal).catch(() => {
       warn("legion: the pending Codex wait declaration could not be reconciled")
       return undefined
     })
@@ -464,6 +465,7 @@ export async function runCodexPhaseLifecycle(deps: {
     }
     const { sequence, providerError } = outcome.data
     if (sequence <= reportedSequence) return
+    let failure: unknown
     for (let attempt = 1; attempt <= TURN_OUTCOME_ATTEMPTS; attempt += 1) {
       try {
         await withBound(
@@ -488,6 +490,7 @@ export async function runCodexPhaseLifecycle(deps: {
         return
       } catch (error: unknown) {
         if (stopping.signal.aborted) return
+        failure = error
         if (
           error instanceof LegionDaemonApiError &&
           error.status === 409 &&
@@ -505,7 +508,7 @@ export async function runCodexPhaseLifecycle(deps: {
           await delay(100 * attempt, undefined, { signal: stopping.signal })
       }
     }
-    throw new Error("The Codex turn outcome did not reach the daemon")
+    throw new Error(`The Codex turn outcome did not reach the daemon: ${messageFor(failure)}`)
   }
   let events: Interface | undefined
   try {
@@ -569,8 +572,10 @@ export async function runCodexPhaseLifecycle(deps: {
       await stateSaved()
       process.stdout.write("handled\n")
     }
-  } catch {
-    throw new Error("The Codex phase reminder could not use the bridge's turn events")
+  } catch (error) {
+    const cause =
+      error instanceof SyntaxError ? "invalid JSON (its text is withheld)" : messageFor(error)
+    throw new Error(`The Codex phase reminder could not use the bridge's turn events: ${cause}`)
   } finally {
     events?.close()
     stopping.abort()
