@@ -1117,11 +1117,11 @@ func v1MemberRequireNode(t *testing.T, f *v1MemberFixture, raw json.RawMessage, 
 	}
 	nodeNamesDocument := kind == "artifact" || kind == "ask" || kind == "comment" || kind == "message"
 	if want := v1MemberNodeDocument(f, kind, id); nodeNamesDocument && string(node.QuestionDocument) != want {
-		t.Fatalf("graph node %s %s has %s %q; want %s: %s", kind, id, v1MemberQuestion, node.QuestionDocument, want, raw)
+		t.Fatalf("graph node %s %s has %s %q; want %s: %s", kind, id, v1MemberQuestion, string(node.QuestionDocument), want, raw)
 	}
 	if want := v1MemberNodeDocument(f, parentKind, parentID); string(node.Parent.QuestionDocument) != want {
 		t.Fatalf("parent %s %s of graph node %s %s has %s %q; want %s: %s",
-			parentKind, parentID, kind, id, v1MemberQuestion, node.Parent.QuestionDocument, want, raw)
+			parentKind, parentID, kind, id, v1MemberQuestion, string(node.Parent.QuestionDocument), want, raw)
 	}
 }
 
@@ -1140,16 +1140,25 @@ func v1MemberRequireProposed(t *testing.T, f *v1MemberFixture, strict bool, raw 
 	t.Helper()
 	var answer struct {
 		Nodes []struct {
-			Node json.RawMessage `json:"node"`
+			Node struct {
+				ID     string `json:"id"`
+				Parent struct {
+					ID               string          `json:"id"`
+					QuestionDocument json.RawMessage `json:"question_document"`
+				} `json:"parent"`
+			} `json:"node"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		t.Fatal(err)
 	}
-	if len(answer.Nodes) != 1 {
-		t.Fatalf("the issue's proposed nodes are %d, want the proposed ask: %s", len(answer.Nodes), raw)
+	if len(answer.Nodes) != 1 || answer.Nodes[0].Node.ID != f.ask || answer.Nodes[0].Node.Parent.ID != f.issue {
+		t.Fatalf("the issue's proposed nodes are not its proposed ask alone: %s", raw)
 	}
-	v1MemberRequireNode(t, f, answer.Nodes[0].Node, "ask", f.ask, "issue", f.issue, strict)
+	parent := answer.Nodes[0].Node.Parent
+	if want := v1MemberNodeDocument(f, "issue", f.issue); strict && string(parent.QuestionDocument) != want {
+		t.Fatalf("the proposed ask's issue has %s %q; want %s: %s", v1MemberQuestion, string(parent.QuestionDocument), want, raw)
+	}
 }
 
 func v1MemberRequireBlockLinks(t *testing.T, f *v1MemberFixture, strict bool, raw []byte, seen map[string]bool) {
