@@ -343,6 +343,15 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
+func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
+}
+
 func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
 	t.Helper()
 	actor, human, err := served.optionalActor(request)
