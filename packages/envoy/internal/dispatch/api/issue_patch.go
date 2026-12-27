@@ -1097,18 +1097,27 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	// R36's cross-project half. The transaction this runs in opens at `pool.BeginTx` (:330) and
-	// commits at `ledger.CommitReading` (:1041); every statement between them, this one included,
+	// R36's cross-project half. The transaction this runs in opens at `pool.BeginTx` (:410) and
+	// commits at `ledger.CommitReading` (:1275); every statement between them, this one included,
 	// commits or rolls back together, so a daemon of another project is never told of a stop that
-	// did not happen. It sits **after** the stopping event is queued (:919, appended at :934)
+	// did not happen. It sits **after** the stopping event is queued (:1084, appended above)
 	// because the notification's `by_seq` is that event's own sequence, read from the stopped
-	// issue's row when the notification inserts.
+	// issue's row when the notification inserts. The line numbers are this base's and move with
+	// any rebase; they are measured again on the base a change is offered against.
 	//
 	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
-	// write and nothing else: by the time it runs, a status move has passed `statusAuthority` and
-	// a label removal has passed `checkLegionLabelRemoval`, so a write that was refused never
-	// reaches here and a write that was permitted is not judged a second time.
-	if cause, stops := stopCauseOf(before, after, false); stops {
+	// write, and the close disposition this same write records on its `issue.closed` event, and
+	// nothing else. By the time it runs, a status move has passed `statusAuthority`, a label
+	// removal has passed `checkLegionLabelRemoval`, and a close has passed its own authorization:
+	// `judgeVerifiedClose` for a reasoned close, `authorizeChildFold` for a fold. So a write that
+	// was refused never reaches here, and a write that was permitted is not judged a second time.
+	//
+	// Cancellation is read from the recorded disposition rather than from `call.close.cancelled`
+	// because two writers cancel a close here and only one of them sets that flag: a fold carries
+	// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
+	// descendants of a reasoned cancellation and leave a folded child's running.
+	cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
+	if cause, stops := stopCauseOf(before, after, cancelled); stops {
 		stopEvents, err := s.queueCrossProjectStops(ctx, tx, ledger, actor, after, cause)
 		if err != nil {
 			return issueWriteResult{}, err
