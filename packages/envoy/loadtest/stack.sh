@@ -11,8 +11,7 @@
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
 #                           that names no commit is refused before any build; the commit wins over
-#                           the checkout). Writes the sign-in client's secret
-#                           $LOADTEST_ROOT/issuer/signin-client.secret once (random, mode 600).
+#                           the checkout).
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
@@ -36,8 +35,7 @@
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
 #                           and the listener. Run migrate before capable builds; start Dispatch
-#                           (its log to LOG) with LOADTEST_SIGNIN's identity and wait for /readyz
-#                           on those builds, then /healthz.
+#                           (its log to LOG) and wait for /readyz on those builds, then /healthz.
 #   stack.sh reset --replay [LOG]
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
@@ -135,10 +133,6 @@
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
-# LOADTEST_SIGNIN, header (the default) or cookie, any other value refused: how the Dispatch that
-# reset or start-dispatch starts names a person, by the trusted identity header or by the session
-# cookie of a person signed in at dev-oidc-issuer (launch_dispatch); stack.json records it as
-# signin, restart-dispatch keeps it, and seed's Dispatch always takes the header;
 # LOADTEST_DISPATCH_COMMIT (setup, above); LOADTEST_GOMAXPROCS, Dispatch's GOMAXPROCS (default: the
 # number of CPUs in LOADTEST_SERVER_CPUS when it is set, else nproc; common.sh gomaxprocs);
 # LOADTEST_REPLAY_ISSUE, the issue the replay's parts are file artifacts of (replay-get, above);
@@ -155,8 +149,6 @@
 # DISPATCH_URL, ENVOY_URL, ENVOY_NATS_URL, AWS_*, HOME and XDG_* never reach it, and every process is
 # stopped by the pid in its pidfile ($LOADTEST_ROOT/run/<name>.pid), never by name. replay-get alone
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
-# The sign-in client's secret reaches Dispatch as its file's path, which a shell past env -i reads: an
-# assignment given to env -i shows its value to every user who can list this machine's processes.
 #
 # setup, start, seed, reset, restart-dispatch, start-dispatch, stop, replay-seed-patch-check,
 # replay-seed, replay-get and replay-prepare take the root's run lock (common.sh) for their run,
@@ -192,15 +184,6 @@ PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
 PROCESSES=(dispatch envoy_proxy listener issuer nats proxy postgres)
 ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
-SIGNIN_CLIENT_ID=loadtest
-SIGNIN_SECRET_FILE=$ROOT/issuer/signin-client.secret
-SIGNIN_GROUP=loadtest-people
-# shellcheck disable=SC2016
-WITH_SIGNIN_SECRET='{ [ -f "$1" ] && DISPATCH_SIGNIN_CLIENT_SECRET=$(sed -n -e "$2" -- "$1"); } ||
-  { echo "cannot read the sign-in client secret in $1" >&2; exit 1; }
-export DISPATCH_SIGNIN_CLIENT_SECRET
-shift 2
-exec "$@"'
 START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
 
 # shellcheck source=packages/envoy/loadtest/replay.sh
@@ -645,13 +628,11 @@ issuer_url() { grep -o 'issuer listening url=[^ ]*' "$LOGS/issuer.out" | tail -n
 start_listener() {
   running listener && return 0
   check_port listener listener
-  [ -s "$SIGNIN_SECRET_FILE" ] || die "no sign-in client secret at $SIGNIN_SECRET_FILE; run stack.sh setup, which writes it"
   # shellcheck disable=SC2034
   local issuer_env=("${base_env[@]}")
   stop_one issuer
   spawn issuer "$LOGS/issuer.out" issuer_env "$BIN/dev-oidc-issuer" \
-    --token "$ISSUER_AUDIENCE=$ISSUER_PRINCIPAL=$ISSUER_TOKEN_FILE" \
-    --code-flow "$SIGNIN_CLIENT_ID=$SIGNIN_SECRET_FILE=http://127.0.0.1:$(port dispatch)/auth/callback"
+    --token "$ISSUER_AUDIENCE=$ISSUER_PRINCIPAL=$ISSUER_TOKEN_FILE"
   wait_for "dev-oidc-issuer to report its URL" 30 issuer "$LOGS/issuer.out" issuer_url
   set_pid issuer "$(pid_of issuer)"
   local log=$LOGS/listener.out
@@ -703,20 +684,11 @@ start_dispatch() {
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz_seconds"
 }
 
-signin_mode() {
-  local mode=${LOADTEST_SIGNIN:-header}
-  case $mode in
-    header | cookie) printf '%s\n' "$mode" ;;
-    *) die "LOADTEST_SIGNIN is '$mode'; set header (the default) or cookie" ;;
-  esac
-}
-
 launch_dispatch() {
   local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 append=()
   [ "${7:-}" = --append ] && append=(--append)
-  local procs signin
+  local procs
   procs=$(gomaxprocs) || exit 1
-  signin=$(signin_mode) || exit 1
   check_port dispatch dispatch
   check_port dispatch pprof
   check_port dispatch metrics
@@ -746,23 +718,11 @@ launch_dispatch() {
   fi
   local webdist=$ROOT/webdist
   mkdir -p -- "$webdist" "$STACK_HOME"
-  local identity_env=("DISPATCH_IDENTITY=header:X-Dispatch-User" "DISPATCH_IDENTITY_HEADER_TRUSTED=1")
-  local secret_file="" secret_line=p
-  if [ "$signin" = cookie ]; then
-    local issuer
-    issuer=$(issuer_url)
-    { running issuer && [ -n "$issuer" ]; } || die "LOADTEST_SIGNIN=cookie: dev-oidc-issuer is not running or has reported no URL in $LOGS/issuer.out; stack.sh start starts it"
-    [ -s "$SIGNIN_SECRET_FILE" ] || die "LOADTEST_SIGNIN=cookie: no sign-in client secret at $SIGNIN_SECRET_FILE; run stack.sh setup, which writes it"
-    identity_env=("DISPATCH_IDENTITY=cookie"
-      "DISPATCH_SIGNIN_ISSUER=$issuer"
-      "DISPATCH_SIGNIN_CLIENT_ID=$SIGNIN_CLIENT_ID"
-      "DISPATCH_SIGNIN_GROUP=$SIGNIN_GROUP")
-    secret_file=$SIGNIN_SECRET_FILE
-  fi
   local dispatch_env=("${base_env[@]}"
     "DATABASE_URL=postgres://postgres@127.0.0.1:$pg_port/$db?sslmode=disable"
     "DISPATCH_AGENT_TOKEN=$(jq -r .dispatch_token "$STACK")"
-    "${identity_env[@]}"
+    "DISPATCH_IDENTITY=header:X-Dispatch-User"
+    "DISPATCH_IDENTITY_HEADER_TRUSTED=1"
     "DISPATCH_LISTEN_HOST=127.0.0.1"
     "DISPATCH_PORT=$(port dispatch)"
     "DISPATCH_SERVER_URL=http://127.0.0.1:$(port dispatch)"
@@ -778,22 +738,13 @@ launch_dispatch() {
   fi
   if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
     [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
-    local line number=0
+    local line
     while IFS= read -r line; do
-      number=$((number + 1))
-      case $line in
-        '' | '#'*) continue ;;
-        DISPATCH_SIGNIN_CLIENT_SECRET=*)
-          secret_file=$LOADTEST_DISPATCH_ENV secret_line="${number}s/^[^=]*=//p"
-          continue
-          ;;
-      esac
+      case $line in '' | '#'*) continue ;; esac
       [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
       dispatch_env+=("$line")
     done <"$LOADTEST_DISPATCH_ENV"
   fi
-  local -a serve=("$binary")
-  [ -z "$secret_file" ] || serve=(/bin/sh -c "$WITH_SIGNIN_SECRET" sh "$secret_file" "$secret_line" "$binary")
   if [ "$migrate_step" = true ]; then
     local -a pin
     mapfile -t pin < <(pin_words "${LOADTEST_SERVER_CPUS:-}")
@@ -801,7 +752,7 @@ launch_dispatch() {
     if [ "${#append[@]}" = 0 ]; then : >"$log"; fi
     note "running $binary migrate on database $db; log: $log"
     local status=0
-    env -i "${dispatch_env[@]}" "${pin[@]}" "${serve[@]}" migrate >>"$log" 2>&1 </dev/null 9>&- || status=$?
+    env -i "${dispatch_env[@]}" "${pin[@]}" "$binary" migrate >>"$log" 2>&1 </dev/null 9>&- || status=$?
     if ((status != 0)); then
       tail -n 40 -- "$log" >&2 || true
       die "$binary migrate failed (exit $status); log: $log"
@@ -810,11 +761,11 @@ launch_dispatch() {
     append=(--append)
     note "starting $binary with DISPATCH_MIGRATE_STEP=on"
   fi
-  spawn "${append[@]}" dispatch "$log" dispatch_env "${serve[@]}"
+  spawn "${append[@]}" dispatch "$log" dispatch_env "$binary"
   set_pid dispatch "$(pid_of dispatch)"
-  # shellcheck disable=SC2016
-  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s | .signin = $si' \
-    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds" --arg si "$signin"
+  # shellcheck disable=SC2016 # jq expands the filter's variables.
+  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s' \
+    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds"
   if [ "$migrate_step" = true ]; then
     wait_for "Dispatch /readyz" 30 dispatch "$log" dispatch_ready
     note "Dispatch /readyz returned 200"
@@ -823,7 +774,7 @@ launch_dispatch() {
   if [ "$migrate_step" = true ]; then
     note "Dispatch /healthz reported ok and NATS"
   fi
-  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs, $signin sign-in) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
+  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
 
 
@@ -936,10 +887,6 @@ cmd_setup() {
   postgres_version=$("$PGBIN/postgres" --version)
   note "$postgres_version"
   mkdir -p -- "$BIN" "$RUN" "$LOGS" "$PGDIR/log" "$STACK_HOME" "$ROOT/tmp" "$ROOT/runs"
-  if [ ! -s "$SIGNIN_SECRET_FILE" ]; then
-    (umask 077 && mkdir -p -- "${SIGNIN_SECRET_FILE%/*}" && random_hex 24 >"$SIGNIN_SECRET_FILE")
-    note "wrote the sign-in client's secret to $SIGNIN_SECRET_FILE"
-  fi
   [ -f "$PGDATA/PG_VERSION" ] || compile_pg_locale
 
   if [ -n "$commit" ]; then
@@ -1059,7 +1006,7 @@ seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=
 seed_step() {
   case $1 in
     start-dispatch)
-      LOADTEST_SIGNIN=header LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
+      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
       ;;
     seed)
       note "seeding through Dispatch (historical PG16 timing: 14 to 27 min on 2 vCPU); log $LOGS/seed.log"
@@ -1235,7 +1182,7 @@ cmd_reset() {
 
 cmd_restart_dispatch() {
   need_stack
-  local old log direct rtt binary db healthz signin started=$SECONDS
+  local old log direct rtt binary db healthz started=$SECONDS
   old=$(pid_of dispatch) || die "Dispatch is not running; stack.sh reset starts it"
   log=$(jq -r '.dispatch_log // empty' "$STACK")
   [ -n "$log" ] || die "$STACK records no dispatch_log; stack.sh reset starts Dispatch with one"
@@ -1244,10 +1191,9 @@ cmd_restart_dispatch() {
   binary=$(jq -r --arg d "$BIN/envoy-dispatch" '.dispatch_binary // $d' "$STACK")
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
-  signin=$(jq -r '.signin // "header"' "$STACK")
   stop_one dispatch
   printf '\nstack.sh: restart-dispatch: pid %s stopped at %s; starting again\n\n' "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
-  LOADTEST_SIGNIN=$signin launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append
+  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
@@ -1318,9 +1264,6 @@ case ${1:-} in
 esac
 case ${1:-} in
   seed | reset | restart-dispatch | start-dispatch | replay-seed | replay-prepare) gomaxprocs >/dev/null ;;
-esac
-case ${1:-} in
-  seed | reset | replay-seed | replay-prepare) signin_mode >/dev/null ;;
 esac
 case ${1:-} in
   setup) cmd_setup ;;

@@ -5,7 +5,6 @@ import {
   type Listing,
   multiprocessSpecs,
   outOfDefaultProjectNames,
-  pageCaptureSpecs,
   rowsOfListing,
   stubProjectNames,
   verifiedGithubSpecs,
@@ -124,7 +123,6 @@ const unused = Object.entries(declarations)
     ([file, { choice }]) =>
       choice === "real" &&
       !multiprocessSpecs.test(file) &&
-      !pageCaptureSpecs.test(file) &&
       !verifiedGithubSpecs.test(`/${file}`) &&
       !realFileSet.has(file)
   )

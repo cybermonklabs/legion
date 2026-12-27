@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"os"
@@ -31,15 +30,6 @@ func readPollFixture(t *testing.T) *pollsSeed {
 		AnswersSessionEmpty: []string{"ses-lg-0001"},
 		AnswersSessionFull:  []string{"ses-lg-0000"},
 	}
-	graph, err := parsePageGraph(pageGraphJSON)
-	if err != nil {
-		t.Fatalf("parsePageGraph: %v", err)
-	}
-	fixture.Page = &pollsPageSeed{GraphSHA256: sha256Hex(pageGraphJSON), Project: graph.Project.Key, IssueKey: "CORE-1", Writer: pollsPageWriter, IDs: map[string]string{}}
-	for i, id := range graph.syntheticIDs() {
-		fixture.Page.IDs[id] = fmt.Sprintf("77777777-7777-4777-8777-%012d", i)
-	}
-	fixture.Page.IDs[graph.Issue.ID] = fixture.Page.IssueKey
 	raw, err := json.Marshal(fixture)
 	if err != nil {
 		t.Fatal(err)
@@ -51,9 +41,6 @@ func readPollFixture(t *testing.T) *pollsSeed {
 	ps, err := readPollsSeed(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if err := ps.Page.check(graph, pageGraphJSON); err != nil {
-		t.Fatalf("the fixture's page key: %v", err)
 	}
 	return ps
 }

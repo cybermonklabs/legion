@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type renameArtifactInput struct {
@@ -69,7 +68,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false
 	}
-	slug := text.ArtifactSlug(name)
+	slug := model.ArtifactSlug(name)
 	if role := documentRole(target, artifact.Kind, slug); role != nil && !documentPlays(artifact, *role) {
 		s.writeHandlerError(w, r, renameRoleNameRefusal(name, slug, *role))
 		return model.Artifact{}, false

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -70,7 +69,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	upload := func(t *testing.T, prefix string) {
 		key := issue(t)
 		const name = "Plain notes"
-		slug := text.ArtifactSlug(name)
+		slug := model.ArtifactSlug(name)
 		request(t, http.MethodPost, prefix+"/issues/"+key+"/artifacts", map[string]any{
 			"name": name, "content": "# Notes\n", "summary": sent,
 		}, http.StatusCreated, "upload the notes")

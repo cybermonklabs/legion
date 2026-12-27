@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -180,7 +179,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 					return document, true
 				}
 			case model.GatedStepCriteria:
-				if document.Role == text.ArtifactRoleVerification {
+				if document.Role == model.ArtifactRoleVerification {
 					return document, true
 				}
 			}

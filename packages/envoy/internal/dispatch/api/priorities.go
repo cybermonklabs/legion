@@ -633,6 +633,7 @@ func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id 
 	}
 }
 
+// title refusePriorityTitle allows derives an id, and the title itself is written whole. The
 func priorityIDFromTitle(title string) string {
 	if !strings.ContainsFunc(title, func(character rune) bool {
 		return ('a' <= character && character <= 'z') ||
@@ -641,7 +642,7 @@ func priorityIDFromTitle(title string) string {
 	}) {
 		return priorityIDHash(title)
 	}
-	id := priorityIDCut(text.ArtifactSlug(title))
+	id := priorityIDCut(model.ArtifactSlug(title))
 	if id == noAdvancesFilter || id == anyAdvancesFilter {
 		return priorityIDHash(title)
 	}

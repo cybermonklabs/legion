@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const seedFinishPoll = 2 * time.Second
@@ -54,44 +56,14 @@ type pgSession interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-type searchCoverage struct {
-	Identity   *string                    `json:"identity"`
-	Place      *string                    `json:"place"`
-	Model      *string                    `json:"model"`
-	Total      searchCoverageCounts       `json:"total"`
-	Kinds      searchCoverageKinds        `json:"kinds"`
-	NotIndexed []searchCoverageNotIndexed `json:"not_indexed"`
-}
-
-type searchCoverageKinds struct {
-	Issue         searchCoverageCounts `json:"issue"`
-	DocumentBlock searchCoverageCounts `json:"document_block"`
-	CommentBlock  searchCoverageCounts `json:"comment_block"`
-	MessageBlock  searchCoverageCounts `json:"message_block"`
-	AskPart       searchCoverageCounts `json:"ask_part"`
-}
-
-type searchCoverageNotIndexed struct {
-	Kind  string `json:"kind"`
-	Items int64  `json:"items"`
-}
-
-type searchCoverageCounts struct {
-	Items                int64  `json:"items"`
-	Current              int64  `json:"current"`
-	Lacking              int64  `json:"lacking"`
-	Failed               int64  `json:"failed"`
-	OldestLackingSeconds *int64 `json:"oldest_lacking_seconds"`
-}
-
 type coverageReader interface {
-	readCoverage(ctx context.Context) (searchCoverage, error)
+	readCoverage(ctx context.Context) (model.SearchCoverage, error)
 }
 
 type dispatchCoverage struct{ a *api }
 
-func (c dispatchCoverage) readCoverage(ctx context.Context) (searchCoverage, error) {
-	var coverage searchCoverage
+func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverage, error) {
+	var coverage model.SearchCoverage
 	res := c.a.call(ctx, http.MethodGet, searchCoveragePath, who{}, nil)
 	switch {
 	case res.err != nil:
@@ -302,9 +274,9 @@ type coverageRecord struct {
 }
 
 type coveragePoll struct {
-	At    time.Time             `json:"at"`
-	Total *searchCoverageCounts `json:"total"`
-	Error string                `json:"error,omitempty"`
+	At    time.Time                   `json:"at"`
+	Total *model.SearchCoverageCounts `json:"total"`
+	Error string                      `json:"error,omitempty"`
 }
 
 func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
@@ -375,10 +347,10 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 
 type coverageKind struct {
 	name   string
-	counts searchCoverageCounts
+	counts model.SearchCoverageCounts
 }
 
-func coverageKinds(kinds searchCoverageKinds) []coverageKind {
+func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
 	return []coverageKind{
 		{"issue", kinds.Issue}, {"document_block", kinds.DocumentBlock},
 		{"comment_block", kinds.CommentBlock}, {"message_block", kinds.MessageBlock},
@@ -386,7 +358,7 @@ func coverageKinds(kinds searchCoverageKinds) []coverageKind {
 	}
 }
 
-func coverageFailed(kinds searchCoverageKinds) string {
+func coverageFailed(kinds model.SearchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Failed > 0 {
@@ -396,7 +368,7 @@ func coverageFailed(kinds searchCoverageKinds) string {
 	return strings.Join(named, ", ")
 }
 
-func coverageLacking(kinds searchCoverageKinds) string {
+func coverageLacking(kinds model.SearchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Lacking > 0 {

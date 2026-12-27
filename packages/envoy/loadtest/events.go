@@ -401,7 +401,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 	rec := writeRec{Marker: p.marker, Kind: p.kind, Issue: is.Key, Mentions: len(p.mentions)}
 	id := who{}
 	if p.human {
-		id.person = routePerson(p.session % routePeople)
+		id.person = fmt.Sprintf("person-%d", p.session%7)
 	}
 	tag := markerTag(w.nonce, p.marker)
 	r := rand.New(rand.NewPCG(uint64(p.marker), 7))

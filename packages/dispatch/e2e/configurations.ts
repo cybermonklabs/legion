@@ -80,8 +80,6 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
-export const pageCaptureSpecs = /(^|\/)question-map-capture\.e2e\.ts$/;
-
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",

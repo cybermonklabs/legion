@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type specFormQuery struct {
@@ -52,8 +51,8 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case isSpecDocument(artifact):
 		plays = "spec"
-	case documentPlays(artifact, text.ArtifactRoleVerification):
-		plays = text.ArtifactRoleVerification
+	case documentPlays(artifact, model.ArtifactRoleVerification):
+		plays = model.ArtifactRoleVerification
 	}
 	root, held, list, err := specFormAnswerFor(r.Context(), pool, artifact.ID, document.root, document.findings, document.list)
 	if err != nil {

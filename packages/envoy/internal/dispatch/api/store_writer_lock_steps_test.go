@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -958,7 +957,7 @@ func (r *storeWriterRig) documentUpload() storeWriter {
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			name := r.fresh("Lock steps upload")
 			return storeWriterRun{
-				made: r.heldBlockNode(graphstore.ArtifactRefKey(r.issue, "", "", text.ArtifactSlug(name))),
+				made: r.heldBlockNode(graphstore.ArtifactRefKey(r.issue, "", "", model.ArtifactSlug(name))),
 				write: func() error {
 					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 						"name": name, "content": "# " + name + "\n\n" + heldBlockMarkdown("What the upload indexes."),

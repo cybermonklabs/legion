@@ -210,7 +210,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const requests = recordMapRequests(page, { includeCarried: true });
+    const requests = recordMapRequests(page);
     const traffic = watchTraffic(page);
     const events = recordFeedEvents(page);
     const assets = recordAssets(page);
@@ -700,7 +700,7 @@ test("a page load reads one question map for each shown document", async ({ brow
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const requests = recordMapRequests(page, { includeCarried: true });
+    const requests = recordMapRequests(page);
     const traffic = watchTraffic(page);
     await uncachedQuestionMaps(page);
     const stripped = await stripQuestionDocuments(page, strippedKinds());
@@ -773,7 +773,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const requests = recordMapRequests(page, { includeCarried: true });
+    const requests = recordMapRequests(page);
     const events = recordFeedEvents(page);
     const traffic = watchTraffic(page);
     await uncachedQuestionMaps(page);
@@ -981,7 +981,7 @@ async function openResumePage(browser: Browser, olderAnswers: boolean) {
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   await page.clock.install();
-  const requests = recordMapRequests(page, { includeCarried: true });
+  const requests = recordMapRequests(page);
   const events = recordFeedEvents(page);
   const sockets = recordResumeSockets(page);
   const traffic = watchTraffic(page);

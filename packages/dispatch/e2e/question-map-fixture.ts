@@ -12,13 +12,6 @@ import {
 import { expectTimeout } from "./expect-timeout";
 import { expect, type Locator, type Page, type Request } from "./test";
 
-type ApiOptions = NonNullable<Parameters<typeof createProject>[1]>;
-
-interface SeedWriter {
-  readonly api: ApiOptions;
-  readonly defaultAssignee: string;
-}
-
 export interface Shape {
   readonly comments: number;
   readonly candidates: number;
@@ -95,15 +88,14 @@ export function commentBody(shape: Shape, index: number): string {
     : `Note ${index}: the fix landed in #${6224 + before}.`;
 }
 
-/** Records reads at send time and marks them answered only after their response is decoded.
- *  Carried reads are opt-in because the page-capture trace matches physical requests only. */
-export function recordMapRequests(page: Page, { includeCarried = false } = {}): MapRequest[] {
+/** Records reads at send time and marks them answered only after their response is decoded. */
+export function recordMapRequests(page: Page): MapRequest[] {
   const sent: MapRequest[] = [];
   const byRequest = new Map<Request, { entry: MapRequest; index: number | null }[]>();
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    const carried = includeCarried && url.pathname === "/api/v1/reference-reads";
+    const carried = url.pathname === "/api/v1/reference-reads";
     if (!carried && url.pathname !== "/api/v1/references/questions") return;
     const paths = carried ? url.searchParams.getAll("read") : [`${url.pathname}${url.search}`];
     const reads = paths.flatMap((read, index) => {
@@ -195,12 +187,8 @@ export function questionBlock(id: string): string {
 }
 
 /** Wait on the real server, not the page clock: a version can precede its settled block asks. */
-export async function settledQuestions(
-  document: string,
-  blocks: readonly string[],
-  options: ApiOptions = {}
-) {
-  const read = async () => (await getDocumentQuestions(document, options)).questions ?? [];
+export async function settledQuestions(document: string, blocks: readonly string[]) {
+  const read = async () => (await getDocumentQuestions(document)).questions ?? [];
   await expect
     .poll(
       async () => {
@@ -224,103 +212,39 @@ interface ShownText {
   readonly href: string;
 }
 
-const PAGE_GRAPH_SOURCE =
-  "9c298aaebc611c192b0af36ad3aacf0806eebdfa:packages/dispatch/e2e/question-map-load.e2e.ts";
-
-interface PageGraphBinding {
-  readonly document: string;
-  readonly block: string;
-}
-
-interface PageGraphDocument {
-  readonly id: string;
-  readonly role: "primary_spec" | "artifact";
-  readonly name?: string;
-  readonly content: string;
-  readonly blocks: readonly string[];
-}
-
-interface PageGraphWrite {
-  readonly id: string;
-  readonly kind: SourceKind;
-  readonly body?: string;
-  readonly question?: string;
-  readonly anchor?: { readonly document: string; readonly quote: string };
-  readonly binds?: PageGraphBinding;
-}
-
-interface PageGraph {
-  readonly schema: 1;
-  readonly source: string;
-  readonly project: { readonly key: string; readonly name: string };
-  readonly issue: { readonly id: string; readonly title: string };
-  readonly documents: readonly PageGraphDocument[];
-  readonly writes: readonly PageGraphWrite[];
-}
-
 const SECOND_QUOTE = "The second document keeps its own ledger.";
 
-/** Writes the page graph and answers what it wrote: issue A and its second document, the four
- *  texts the page draws with their settled ask links (`texts`), each object's real id or key by
- *  its synthetic id (`ids`: A, A_spec, A_second, c00 to c23 and k0 to k3 in the CI shape, the four
- *  sources and the settled asks q1, q2, q3 and n1), and the graph in `map-page-seed.json`'s shape
- *  (`graph`). `writer` names who writes it, where that is not the default person. */
-export async function seedQuestionPage(ciShape: boolean, writer?: SeedWriter) {
+/** Writes issue A and its second document, and answers the four texts the page draws with their
+ *  settled ask links (`texts`). `ciShape` adds the CI shape's comments and plain asks first. */
+export async function seedQuestionPage(ciShape: boolean) {
   const shape = SHAPES.ci;
-  const options = writer?.api ?? {};
-  const project = { key: "CORE", name: "Core" };
-  await createProject(
-    writer === undefined ? project : { ...project, default_assignee: writer.defaultAssignee },
-    options
-  );
+  await createProject({ key: "CORE", name: "Core" });
   const spec = specOf("Issue A", shape.specBytes, A_BLOCKS);
-  const a = await createIssue({ project: "CORE", spec, title: "Issue A" }, options);
-  const ids: Record<string, string> = { A: a.key, A_spec: a.primary_artifact_id };
-  const writes: PageGraphWrite[] = [];
+  const a = await createIssue({ project: "CORE", spec, title: "Issue A" });
   if (ciShape) {
     for (let index = 0; index < shape.comments; index += 1) {
-      const body = commentBody(shape, index);
-      const id = `c${String(index).padStart(2, "0")}`;
-      ids[id] = (await createComment(a.key, { body }, options)).id;
-      writes.push({ body, id, kind: "comment" });
+      await createComment(a.key, { body: commentBody(shape, index) });
     }
     for (let index = 0; index < shape.asks; index += 1) {
-      const question = `Open question ${index}: which reader goes first?`;
-      const id = `k${index}`;
-      ids[id] = (await createAsk(a.key, { question }, options)).id;
-      writes.push({ id, kind: "ask", question });
+      await createAsk(a.key, { question: `Open question ${index}: which reader goes first?` });
     }
   }
-  const secondContent = `# Review notes\n\n${SECOND_QUOTE}\n\n${questionBlock("n1")}\n`;
-  const { artifact: second } = await createIssueArtifact(
-    a.key,
-    { content: secondContent, name: "review-notes.md" },
-    options
-  );
-  ids.A_second = second.id;
-  const commentText = "Comment reference: see #q1.";
-  const askText = "Ask reference: what follows #q2?";
-  const messageText = "Message reference: see #q3.";
-  const anchoredText = "Second document reference: see #n1.";
-  const comment = await createComment(a.key, { body: commentText }, options);
-  const ask = await createAsk(a.key, { question: askText }, options);
-  const message = await createMessage(a.key, { body: messageText }, options);
-  const anchored = await createComment(
-    a.key,
-    { anchor: { artifact: second.slug, quote: SECOND_QUOTE }, body: anchoredText },
-    options
-  );
+  const { artifact: second } = await createIssueArtifact(a.key, {
+    content: `# Review notes\n\n${SECOND_QUOTE}\n\n${questionBlock("n1")}\n`,
+    name: "review-notes.md",
+  });
+  const comment = await createComment(a.key, { body: "Comment reference: see #q1." });
+  const ask = await createAsk(a.key, { question: "Ask reference: what follows #q2?" });
+  const message = await createMessage(a.key, { body: "Message reference: see #q3." });
+  const anchored = await createComment(a.key, {
+    anchor: { artifact: second.slug, quote: SECOND_QUOTE },
+    body: "Second document reference: see #n1.",
+  });
   expect(anchored.anchor?.artifact_id, "the issue comment is anchored to the second document").toBe(
     second.id
   );
-  ids.s_comment_q1 = comment.id;
-  ids.s_ask_q2 = ask.id;
-  ids.s_message_q3 = message.id;
-  ids.s_anchored_n1 = anchored.id;
-  const links = await settledQuestions(a.primary_artifact_id, A_BLOCKS, options);
-  const secondLinks = await settledQuestions(second.id, ["n1"], options);
-  for (const block of A_BLOCKS) ids[block] = askIdOf(links[block]);
-  ids.n1 = askIdOf(secondLinks.n1);
+  const links = await settledQuestions(a.primary_artifact_id, A_BLOCKS);
+  const secondLinks = await settledQuestions(second.id, ["n1"]);
   const text = (kind: SourceKind, id: string, block: string, lead: string): ShownText => {
     const reference = (block === "n1" ? secondLinks : links)[block];
     return { block, href: askHref(a.key, reference), id, kind, lead, reference };
@@ -331,51 +255,7 @@ export async function seedQuestionPage(ciShape: boolean, writer?: SeedWriter) {
     text("message", message.id, "q3", "Message reference:"),
     text("comment", anchored.id, "n1", "Second document reference:"),
   ];
-  const graph: PageGraph = {
-    documents: [
-      { blocks: [...A_BLOCKS], content: spec, id: "A_spec", role: "primary_spec" },
-      {
-        blocks: ["n1"],
-        content: secondContent,
-        id: "A_second",
-        name: "review-notes.md",
-        role: "artifact",
-      },
-    ],
-    issue: { id: "A", title: "Issue A" },
-    project,
-    schema: 1,
-    source: `${PAGE_GRAPH_SOURCE} seedQuestionPage(${ciShape})`,
-    writes: [
-      ...writes,
-      {
-        binds: { block: "q1", document: "A_spec" },
-        body: commentText,
-        id: "s_comment_q1",
-        kind: "comment",
-      },
-      {
-        binds: { block: "q2", document: "A_spec" },
-        id: "s_ask_q2",
-        kind: "ask",
-        question: askText,
-      },
-      {
-        binds: { block: "q3", document: "A_spec" },
-        body: messageText,
-        id: "s_message_q3",
-        kind: "message",
-      },
-      {
-        anchor: { document: "A_second", quote: SECOND_QUOTE },
-        binds: { block: "n1", document: "A_second" },
-        body: anchoredText,
-        id: "s_anchored_n1",
-        kind: "comment",
-      },
-    ],
-  };
-  return { a, graph, ids, second, texts };
+  return { a, second, texts };
 }
 
 /** The href of the one `reference` link `scope` draws, or null where the wait ends with no such

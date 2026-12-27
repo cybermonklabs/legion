@@ -39,13 +39,10 @@ type runConfig struct {
 	allowForeign                     bool
 	name, out                        string
 	seedPath                         string
-	signin                           string
-	signInExtra                      []string
 	loopSeedPath                     string
 	loop                             *loopSeed
 	pollsSeedPath                    string
 	polls                            *pollsSeed
-	pageScenario                     *pageReplaySetup
 	bothSeeds                        bool
 	loopMix                          eventMix
 	baselineRoutes                   routeMix
@@ -142,9 +139,7 @@ func runLoad(args []string) error {
 	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-tokens writes, and loadgen seed-lists runs it too); read only when a route mix holds such a route")
 	issueListCorpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders of a route take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes); read only when a route mix holds such a placeholder")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
-	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder or -page-scenario is given)")
-	pageScenarioPath := fs.String("page-scenario", "", "the question page's frozen scenario.json (loadgen page-scenario-build) to replay beside the load: its ten clients, signed in by cookie before the window, each open the page at every opening inside the window; its requests go to scenario-summary.json alone (needs stack.json's signin cookie and polls-seed.json's page key)")
-	scenarioCheckVersion := fs.String("scenario-check-version", pageScenarioUnapproved, "with -page-scenario: the version of the approved check the scenario step answers, which scenario-summary.json records as check_version")
+	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
 	unitStarts := fs.Float64("unit-starts", 0, "unit sessions started per second: the spec loop's short-lived sessions, each following one proposal for -unit-life (0 runs the flat -sessions population alone, as a step always has)")
@@ -195,13 +190,6 @@ func runLoad(args []string) error {
 	ep, err := ef.resolve()
 	if err != nil {
 		return err
-	}
-	signin, err := readSignInMode(ep.stack, ef.allowForeign)
-	if err != nil {
-		return err
-	}
-	if replay && signin == signInCookie {
-		return fmt.Errorf("-source replay sends as the replay roster's people, whom loadgen run does not sign in: under stack.json's signin %s, run a replay on a stack started with LOADTEST_SIGNIN=%s", signInCookie, signInHeader)
 	}
 	mix, err := parseEventMix(*mixFlag)
 	if err != nil {
@@ -380,7 +368,7 @@ func runLoad(args []string) error {
 			if err := checkRouteMixSeed(baselineRoutes, nil); err != nil {
 				return err
 			}
-			if baselineRoutes.usesPolls() || *pollsSeedPath != "" || *pageScenarioPath != "" {
+			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
 				if *pollsSeedPath == "" {
 					*pollsSeedPath = filepath.Join(loadtestRoot(), "polls-seed.json")
 				}
@@ -417,27 +405,6 @@ func runLoad(args []string) error {
 			return err
 		}
 	}
-	var page *pageReplaySetup
-	switch {
-	case *pageScenarioPath == "" && given["scenario-check-version"]:
-		return fmt.Errorf("-scenario-check-version names the check a scenario step answers; it applies only with -page-scenario")
-	case *pageScenarioPath == "":
-	case signin != signInCookie:
-		return fmt.Errorf("-page-scenario replays the page as ten people signed in by cookie, and stack.json's signin is %s: run the step on a stack whose Dispatch was started with LOADTEST_SIGNIN=%s", signin, signInCookie)
-	case *scenarioCheckVersion == "":
-		return fmt.Errorf("-scenario-check-version is empty: it is the approved check's version, or %s", pageScenarioUnapproved)
-	default:
-		if page, err = readPageReplaySetup(*pageScenarioPath, polls, *scenarioCheckVersion); err != nil {
-			return err
-		}
-		if len(pageReplayOpenings(page.scenario, *duration)) == 0 {
-			return fmt.Errorf("-page-scenario: the window (-duration %s) holds none of the scenario's openings, the first %d s into it", *duration, page.scenario.Openings[0].OffsetS)
-		}
-	}
-	var extraNames []string
-	if page != nil {
-		extraNames = page.clientNames()
-	}
 	if *editors > 0 && *editorDocs > len(sf.Issues) {
 		return fmt.Errorf("-editor-docs %d is more than the seed's %d specs", *editorDocs, len(sf.Issues))
 	}
@@ -459,9 +426,9 @@ func runLoad(args []string) error {
 		return err
 	}
 	return execute(runConfig{
-		ep: ep, allowForeign: ef.allowForeign, signin: signin, name: *name, out: *out, seedPath: *seedPath,
+		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
 		loopSeedPath: *loopSeedPath, loop: loop,
-		pollsSeedPath: *pollsSeedPath, polls: polls, pageScenario: page, signInExtra: extraNames,
+		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
@@ -740,16 +707,7 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 	}
-	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
-	if cfg.signin == signInCookie {
-		people, err := signInRun(ctx, cfg, a, lg)
-		if err != nil {
-			lg.Print(err)
-			return err
-		}
-		a.people = people
-	}
-	dashboard, dashURL, err := probeDashboard(ctx, cfg.ep.dispatch, a.people)
+	dashboard, dashURL, err := probeDashboard(ctx, cfg.ep.dispatch)
 	if err != nil {
 		return err
 	}
@@ -774,11 +732,11 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
-	st.people = a.people
 	for _, p := range st.pops {
 		lg.Printf("population %s: seed %s, %g events/s with mix %s, %g requests/s over %s, streams %d and %d",
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
+	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -786,11 +744,6 @@ func execute(cfg runConfig, sf seedFile) error {
 		meta.Replay = &st.replay.meta
 	} else if err := a.primeConditionalRoutes(ctx, st); err != nil {
 		return err
-	}
-	if ps := cfg.pageScenario; ps != nil {
-		st.page = newPageReplay(ps, pageReplayOpenings(ps.scenario, cfg.duration), lg)
-		lg.Printf("page scenario %s (sha256 %s, check %s): %d requests a page, sent by %d clients signed in by cookie at %d of its %d openings, those inside the window; %s counts them, summary.json the mix alone",
-			ps.path, ps.sha256, ps.checkVersion, len(ps.scenario.Requests), len(ps.scenario.Clients), len(st.page.openings), len(ps.scenario.Openings), pageScenarioSummaryFile)
 	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
@@ -811,7 +764,18 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
 
 	live := st.startDashboard(ctx, dashURL, a)
-	generators := st.startGenerators(ctx, a)
+	var generators []<-chan struct{}
+	for _, p := range st.pops {
+		p.wr = newWriter(a, p.sf, p.loop, nonce, lg)
+		generators = append(generators, st.runEvents(ctx, p))
+		var done <-chan struct{}
+		if cfg.replay != nil {
+			p.reqs, done = st.runReplay(ctx, a)
+		} else {
+			p.reqs, done = st.runRequests(ctx, a, p)
+		}
+		generators = append(generators, done)
+	}
 	if ed != nil {
 		ed.startTyping(ctx, st)
 	}
@@ -858,9 +822,6 @@ func execute(cfg runConfig, sf seedFile) error {
 	sum := st.buildSummary(ns, lp, reg, live, ed, pr)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
-	if st.page != nil {
-		st.page.write(cfg.out)
-	}
 	end := readPGClock(context.Background(), cfg.ep.pg)
 	logPGClock(lg, "end", end)
 	meta.PGClock.End = &end
@@ -884,11 +845,6 @@ func execute(cfg runConfig, sf seedFile) error {
 	if sum.SetAside != nil {
 		lg.Printf("step %s SET ASIDE, neither a pass nor a failure: %s (summary.json set_aside, arrivals.json)", cfg.name, sum.SetAside.Why)
 	}
-	if name := a.people.refusedName(); name != "" {
-		err := fmt.Errorf("step %s tried to send as %s, whom it never signed in; nothing was sent in that name, so the step's load is short of its configuration", cfg.name, name)
-		lg.Print(err)
-		return err
-	}
 	if err := stepFailure(sum); err != nil {
 		lg.Print(err)
 		return err
@@ -910,8 +866,6 @@ type step struct {
 	consumers               streamConsumers
 	restart                 *restarter
 	replay                  *replayRun
-	page                    *pageReplay
-	people                  *personAuth
 }
 
 const (
@@ -1102,7 +1056,6 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 	d.sockets = &liveSockets{
 		url:    url,
 		dialer: &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true},
-		people: st.people,
 		nonce:  st.nonce, retry: time.Second, seed: st.cfg.rngSeed,
 		resume: st.cfg.liveResume, stale: st.cfg.liveStale,
 		head:         d.head.read,
@@ -1123,11 +1076,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 	client := &http.Client{}
 	for i := range st.cfg.live {
 		if st.cfg.dashboard == dashboardSSE {
-			header, err := st.people.header(viewerName(i), http.MethodGet)
-			if err != nil {
-				continue
-			}
-			header.Set("Accept", "text/event-stream")
+			header := http.Header{"X-Dispatch-User": {viewerName(i)}, "Accept": {"text/event-stream"}}
 			d.done.Go(func() {
 				followSSE(ctx, client, url, header, st.nonce, time.Second, onFrame, func(n int64) { d.sockets.bytes.Add(n) })
 			})
@@ -1165,25 +1114,6 @@ func openLoop(ctx context.Context, rngSeed, stream uint64, plan []rateSegment, w
 		fire(r, next, in)
 		return true
 	})
-}
-
-func (st *step) startGenerators(ctx context.Context, a *api) []<-chan struct{} {
-	var generators []<-chan struct{}
-	for _, p := range st.pops {
-		p.wr = newWriter(a, p.sf, p.loop, st.nonce, st.lg)
-		generators = append(generators, st.runEvents(ctx, p))
-		var done <-chan struct{}
-		if st.cfg.replay != nil {
-			p.reqs, done = st.runReplay(ctx, a)
-		} else {
-			p.reqs, done = st.runRequests(ctx, a, p)
-		}
-		generators = append(generators, done)
-	}
-	if st.page != nil {
-		generators = append(generators, st.page.run(ctx, a, &st.inflight, st.winStart, st.winEnd))
-	}
-	return generators
 }
 
 func (st *step) runEvents(ctx context.Context, p *population) (done <-chan struct{}) {
