@@ -183,8 +183,7 @@ export function PlanFilterBody({
   }, [entries, inView, root]);
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
-  // A drawing the page must place again is a landing of the chart's too (`../drawing.tsx`): the
-  // chart reads the page's count rather than watching for drawings of its own.
+  // A drawing the page must place again is a landing of the chart's too (`../drawing.tsx`).
   const drawing = useDrawing();
   const landedIn = useRef(drawing);
   if (landedIn.current !== drawing) {

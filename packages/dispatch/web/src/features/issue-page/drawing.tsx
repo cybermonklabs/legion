@@ -179,8 +179,9 @@ export function useDrawing(): number {
   return useContext(Drawings).count;
 }
 
-/** Answers true once for the drawing a destination is placing for: it is read as the placing
- *  runs, since the reader may have acted since the drawing was counted. */
+/** Takes the drawing's one placing for a destination whose placing it is, answering the signal
+ *  that ends it, or null. Read as the placing runs: the reader may have acted since the drawing
+ *  was counted. */
 export function useDrawingClaim(): (placing: Placing) => AbortSignal | null {
   return useContext(Drawings).claim;
 }

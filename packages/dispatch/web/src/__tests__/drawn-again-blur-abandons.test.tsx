@@ -8,8 +8,8 @@ import { nextFrame } from "./frames";
 afterEach(releaseDrawnAgain);
 
 test("a later drawing gives back nothing the reader deliberately left", async () => {
-  // The two browser rows that caught this blur the page's focus to the page itself and then let
-  // a later drawing happen; the page must not hand the row they left back to them.
+  // A blur of the reader's own, from a row the page still draws, chooses no place: a later drawing
+  // must not hand that row back to them.
   shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, "asks", "machine");
 
   await screen.findByTestId("issue-column");

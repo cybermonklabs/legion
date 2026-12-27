@@ -15,7 +15,7 @@ export function useLandingLifecycle({
   find,
   id,
   place,
-  settled = true,
+  settled,
 }: {
   acts: RefObject<AbortController | undefined> | undefined;
   /** One word for each row drawn now, so that a row arriving later is landed on as it arrives. */
@@ -23,8 +23,9 @@ export function useLandingLifecycle({
   find: (id: string) => HTMLElement | null;
   id: string | undefined;
   place: (row: HTMLElement) => void;
-  /** Whether the view has said if the item is there: until then a missing row is still loading. */
-  settled?: boolean;
+  /** Whether the view's reads have answered: until then a row not drawn is still loading, and the
+   *  view lands on nothing, since its rows are not all there yet. */
+  settled: boolean;
 }): void {
   const following = useFollowing();
   const drawing = useDrawing();
@@ -38,7 +39,7 @@ export function useLandingLifecycle({
     id === undefined ? undefined : present === true ? "ready" : settled ? "missing" : "pending"
   );
   useEffect(() => {
-    if (id === undefined) return;
+    if (id === undefined || !settled) return;
     const landingKey = `${drawing}:${following}:${id}`;
     if (taken.current === landingKey) return;
     const row = find(id);
@@ -49,7 +50,7 @@ export function useLandingLifecycle({
     taken.current = landingKey;
     if (acts?.current?.signal.aborted === true) return;
     place(row);
-  }, [acts, claimDrawing, drawing, drawn, find, following, id, place]);
+  }, [acts, claimDrawing, drawing, drawn, find, following, id, place, settled]);
 }
 
 /** For a view whose rows are tree items: `landOnRow` scrolls the row and holds it on screen, and
@@ -58,11 +59,13 @@ export function useAddressLanding({
   acts,
   drawn,
   id,
+  settled,
   tree,
 }: {
   acts: RefObject<AbortController | undefined> | undefined;
   drawn: string;
   id: string | undefined;
+  settled: boolean;
   tree: RefObject<HTMLElement | null>;
 }): RefObject<AbortController | undefined> {
   const held = useRef<AbortController | undefined>(undefined);
@@ -74,7 +77,7 @@ export function useAddressLanding({
     },
     [acts]
   );
-  useLandingLifecycle({ acts, drawn, find, id, place });
+  useLandingLifecycle({ acts, drawn, find, id, place, settled });
   return held;
 }
 

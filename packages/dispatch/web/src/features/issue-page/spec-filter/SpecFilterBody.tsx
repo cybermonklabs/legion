@@ -383,7 +383,8 @@ export function SpecFilterBody({
   const landingHold = useAddressLanding({
     acts: addressActs,
     drawn,
-    id: readsSettled ? reveal : undefined,
+    id: reveal,
+    settled: readsSettled,
     tree,
   });
 

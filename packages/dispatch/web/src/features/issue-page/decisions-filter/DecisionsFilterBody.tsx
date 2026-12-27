@@ -282,6 +282,7 @@ export function DecisionsFilterBody({
     find: findRow,
     id: reveal,
     place: placeRow,
+    settled: readsHeld,
   });
   useLayoutEffect(() => {
     if (onRevealDrawn === undefined) return;

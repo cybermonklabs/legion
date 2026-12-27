@@ -195,7 +195,13 @@ export function VerificationFilterBody({
   }
   const tabIndexFor = (id: string): 0 | -1 => (id === rovingId ? 0 : -1);
   const tree = useRef<HTMLDivElement>(null);
-  useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow, tree });
+  useAddressLanding({
+    acts: addressActs,
+    drawn: rows.join(" "),
+    id: reveal,
+    settled: readsSettled,
+    tree,
+  });
   const [presses, setPresses] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   if (presses.size > 0 && [...presses.keys()].some((id) => !rows.includes(id))) {
     setPresses(new Map([...presses].filter(([id]) => rows.includes(id))));

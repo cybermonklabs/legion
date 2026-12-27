@@ -26,7 +26,8 @@ test("the view opens on its own row again when the control the reader left canno
   const row = askRow() as HTMLElement;
   // The reader goes on to a control of their own, which is gone by the time they come back.
   const gone = document.createElement("button");
-  document.body.append(gone);
+  // Inside the page's main element, where the page keeps the reader's place.
+  (document.querySelector('[data-testid="main-content"]') ?? document.body).append(gone);
   await act(async () => gone.focus());
   expect(document.activeElement, "the reader's move left the control for nothing").toBe(gone);
   gone.remove();

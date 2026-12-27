@@ -60,8 +60,7 @@ export function askRow(): Element | null {
 
 /** The shell at `at`, signed in as alice, with the code of the route at `holds` held back: every
  *  route of the navigation loads on demand (`route-data.ts`), so a move to it leaves this page
- *  hidden under the shell's fallback until the row lets that code through. A row of this file
- *  holds a route of its own, since the loader keeps what it has loaded for the whole process. */
+ *  hidden under the shell's fallback until the row lets that code through. */
 export function shellAt(
   at: string,
   reads: "asks" | "foot" | "threads",
