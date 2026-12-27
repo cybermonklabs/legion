@@ -43,6 +43,9 @@
     "kind": {
       "type": "string"
     },
+    "parent_issue_key": {
+      "type": "string"
+    },
     "project": {
       "type": "string"
     },

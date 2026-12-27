@@ -13,8 +13,6 @@ import {
 import { scrollFadeTrailing } from "../theme/classes";
 import { useScrollEnds } from "./useScrollEnds";
 
-// Each strip here is sized by its test, and the observer stub is the box changing: what the strip
-// observes, and what a narrower viewport fires.
 let sizes: ResizeControl;
 
 beforeEach(() => {
@@ -25,8 +23,6 @@ afterEach(() => {
   sizes.restore();
 });
 
-/** A strip laid out before the hook first measures it, as a browser lays out before the layout
- *  effect runs. */
 function Strip({ box }: { box: ScrollBox }) {
   const { fade, ref } = useScrollEnds();
   const sized = useCallback(
@@ -104,7 +100,6 @@ test("a box that narrows, and content that arrives, are measured with no render 
     sizes.resize();
     expect(strip).not.toHaveClass(scrollFadeTrailing);
 
-    // Content a child component draws later, which this owner never renders for.
     box.scroll = 480;
     const later = document.createElement("span");
     later.textContent = "a label that arrived";
@@ -116,10 +111,6 @@ test("a box that narrows, and content that arrives, are measured with no render 
   }
 });
 
-// A strip that is gone keeps no part of the hook alive: its size observer is let go, and neither
-// a scroll of the detached strip nor a child added to it is measured. Each measure reads the
-// strip's scroll width, so the reads are counted; the same two events, while it is mounted, show
-// the count does see them.
 test("an unmounted strip leaves no observer or listener behind", async () => {
   const view = render(<Strip box={{ client: 300, scroll: 420 }} />);
   const strip = screen.getByTestId("strip");

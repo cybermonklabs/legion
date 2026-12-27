@@ -10,27 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames: the two moves k21 drives
-// (dispatch://INFRA-2916's verification), each in a tree the sampler never saw, where the event
-// log alone draws every hour. A root's architect files the tree's children and hands each one to
-// Legion, so its session wrote on its reviewed child as well as on its root. A session's newest
-// title decides which issue each of its events works (legion.PhaseWorkKeys), so a new title naming
-// the reviewed child moves the architect's events off the root and onto that child.
-//
-// The root keeps its planner's and its merger's work, so it loses part of its work time and not
-// all of it: the hours its work start moves by, from its architect's first event to its planner's.
-// The child gains the hours from its hand-over to its implementer's first event. The hours from its
-// filing in `triage` to its hand-over stay out of the workflow (metrics' outOfWorkflowByStatus), so
-// a hand-over at the first worker event would leave nothing to gain. The first move gives the
-// session its new title through an event on another issue of the tree, the implemented child. The
-// second gives it through an event on the project, which carries no issue of its own, so the closed
-// child gains its work through an event that names no issue. After each move's pass, every issue
-// the move touched holds the row a computation of it answers.
-//
-// It runs over two histories: the rig's own, with two of its three trees unobserved, and a richer
-// one (half of the trees unobserved, queued roots, backlog and icebox time, merges and filings),
-// at 16 finished issues. So a defect that drops the gained hours fails here, and not only in a
-// re-run of the check.
 func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T) {
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	for _, shape := range []struct {
@@ -45,16 +24,13 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 			fixture := legiontest.Seed(t, database.Pool, shape.spec)
 			run := startConsumer(history{database: database, fixture: fixture, now: now}, testBuild, now)
 			run.pass(t)
-			// The oldest Spec.Unobserved trees are the ones the sampler never saw.
 			unobserved := fixture.Roots[len(fixture.Roots)-shape.spec.Unobserved:]
 			if len(unobserved) < 2 {
 				t.Fatalf("%s holds %d unobserved trees, and the two moves need one each", fixture.Project, len(unobserved))
 			}
 			for _, move := range []struct {
-				what string
-				root string
-				// onChild writes the event on the tree's implemented child; otherwise it is on
-				// the project.
+				what    string
+				root    string
 				onChild bool
 			}{
 				{"an event on the tree's implemented child", unobserved[0], true},
@@ -110,8 +86,6 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 				}
 				for _, key := range touched {
 					fresh := computedPlacement(t, run, key)
-					// The moment a row was written is no fact: a row whose values did not move
-					// keeps the one an earlier pass wrote.
 					fresh.UpdatedAt = after[key].UpdatedAt
 					if difference := rowDifference(after[key], fresh); difference != "" {
 						t.Errorf("%s's stored row stands apart from its computation after the move: %s", key, difference)
@@ -127,8 +101,6 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 	}
 }
 
-// childrenByTitle is the children of a root, keyed by the title the rig gave each
-// (legiontest's tree).
 func childrenByTitle(t *testing.T, run *consumer, root string) map[string]string {
 	t.Helper()
 	rows, err := run.database.Pool.Query(t.Context(), `select title, key from issues where parent_key = $1`, root)
@@ -150,7 +122,6 @@ func childrenByTitle(t *testing.T, run *consumer, root string) map[string]string
 	return children
 }
 
-// observationsOfTree is how many observations the sampler recorded of a root and its children.
 func observationsOfTree(t *testing.T, run *consumer, root string) int {
 	t.Helper()
 	var count int
@@ -162,7 +133,6 @@ func observationsOfTree(t *testing.T, run *consumer, root string) int {
 	return count
 }
 
-// sessionOf is the session id an actor's JSON names.
 func sessionOf(t *testing.T, actor string) string {
 	t.Helper()
 	var session struct {

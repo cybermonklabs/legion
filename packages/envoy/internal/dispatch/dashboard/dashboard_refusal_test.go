@@ -16,7 +16,7 @@ func TestAPublishAtOwnerLockProtocolZeroIsRefused(t *testing.T) {
 		"index.html":         page(entry, "current"),
 		"assets/index-a1.js": []byte("export const dashboard = true"),
 	})
-	current, err := Publish(t.Context(), pool, dist, "current")
+	current, err := Publish(t.Context(), pool, dist)
 	if err != nil {
 		t.Fatalf("publish with this build's owner-lock protocol: %v", err)
 	}

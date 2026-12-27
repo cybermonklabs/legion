@@ -2,11 +2,6 @@ package codesurvival
 
 import "strings"
 
-// replay applies a branch's first-parent patches in chain order and carries the lines of the
-// commits it tracks as places, each shifted by the hunks after it; the commit whose hunk drops a
-// line's place removed it. A line's place moves only by the hunks of later commits, so the lines
-// of commits it does not track need not be held, no tree is needed, and its memory grows with the
-// tracked lines alone.
 type replay struct {
 	track   map[string]struct{}
 	index   map[string]int32
@@ -20,12 +15,8 @@ type origin struct {
 	removals []Removal
 }
 
-// pathLines is held by pointer so that a change of its lines leaves the map's key, a string of the
-// replay's own, in place.
 type pathLines struct{ lines []line }
 
-// line is a tracked line: its place in its file now, its commit (an index of origins) and its line
-// number in that commit's own patch.
 type line struct{ at, origin, id int32 }
 
 func newReplay() *replay {
@@ -38,13 +29,6 @@ func (r *replay) trackSHA(shas ...string) {
 	}
 }
 
-// apply replays one commit's file diffs in their order. A binary file and a submodule hold no line:
-// a binary change removes, as this commit's, every line the text it replaces held, and git's patch
-// gives no line of a binary change's new side, text or not; a copy adds its new path; a delete
-// removes every line its path holds; a rename moves its old path's lines to its new path, and the
-// lines the new path held, which git never gives a rename's target, are dropped with no removal.
-// Each hunk removes the tracked lines of its removed range and shifts the lines after it by its
-// delta. A commit's index for its removals is the number of commits applied before it.
 func (r *replay) apply(sha string, files []FileDiff) {
 	by := r.applied
 	r.applied++
@@ -60,8 +44,6 @@ func (r *replay) apply(sha string, files []FileDiff) {
 	}
 }
 
-// applyFile replays one file diff of the commit at chain index by, whose lines are origin from, or
-// -1 for a commit not tracked.
 func (r *replay) applyFile(by int, from int32, file *FileDiff) {
 	if file.Submodule {
 		return
@@ -106,8 +88,6 @@ func (r *replay) applyFile(by int, from int32, file *FileDiff) {
 	if len(lines) == 0 && from < 0 {
 		return
 	}
-	// A commit not tracked adds no line, so its lines are written over the ones they were read
-	// from, never ahead of them.
 	out := lines[:0]
 	if from >= 0 {
 		added := 0
@@ -164,7 +144,6 @@ func (r *replay) take(path string) *pathLines {
 	return held
 }
 
-// drop takes path's lines away and records each as removed by the commit at chain index by.
 func (r *replay) drop(by int, path string) {
 	if held := r.take(path); held != nil {
 		for _, tracked := range held.lines {
@@ -173,8 +152,6 @@ func (r *replay) drop(by int, path string) {
 	}
 }
 
-// remove records that the commit at chain index by removed one line of origin from. A commit's
-// removals of one origin all fall within its own apply, so they count into one Removal.
 func (r *replay) remove(by int, from int32) {
 	removals := r.origins[from].removals
 	if last := len(removals) - 1; last >= 0 && removals[last].By == by {
@@ -191,7 +168,6 @@ func (r *replay) added(sha string) int {
 	return 0
 }
 
-// removals is every removal of sha's lines, in the order of their removers.
 func (r *replay) removals(sha string) []Removal {
 	if at, ok := r.index[sha]; ok {
 		return r.origins[at].removals

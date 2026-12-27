@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -17,7 +18,7 @@ func TestPublicationObservationFollowsShortHistoryPages(t *testing.T) {
 	base := githubtest.Server(t, githubtest.Spec{Token: token, Handle: func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if r.Method != http.MethodGet || r.URL.Path != "/repos/o/r/commits/"+head+"/check-runs" ||
-			q.Get("check_name") != CheckRunName || q.Get("app_id") != "1" || q.Get("per_page") != "100" {
+			q.Get("check_name") != checknames.MergeWindowCheck || q.Get("app_id") != "1" || q.Get("per_page") != "100" {
 			githubtest.Unexpected(t, w, r)
 			return
 		}
@@ -38,7 +39,7 @@ func TestPublicationObservationFollowsShortHistoryPages(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"total_count":%d,"check_runs":[{"id":%d,"name":%q,"head_sha":%q,"app":{"id":%d}}]}`, total, id, CheckRunName, head, appID)
+		_, _ = fmt.Fprintf(w, `{"total_count":%d,"check_runs":[{"id":%d,"name":%q,"head_sha":%q,"app":{"id":%d}}]}`, total, id, checknames.MergeWindowCheck, head, appID)
 	}})
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.page-test", PEM: key}, base)
@@ -47,7 +48,7 @@ func TestPublicationObservationFollowsShortHistoryPages(t *testing.T) {
 	}
 	e := &Evaluator{GitHub: client}
 	reads := publicationReadBudget{remaining: 4}
-	got, err := e.latestPublication(t.Context(), "o", "r", token, head, appID, &reads)
+	got, err := windowJournal.latestPublication(e, t.Context(), "o", "r", token, head, appID, &reads)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Dispatch includes the GitHub job link with a derived CI pass or fail when GitHub supplies the link.
+time: 2026-12-22T08:33:23Z
+custom:
+    Issue: pr11860

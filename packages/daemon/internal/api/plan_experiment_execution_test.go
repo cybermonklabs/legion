@@ -10,15 +10,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := testpg.CloneStore(t, "legion_api_test")
 	records := record.NewStore()
@@ -33,13 +34,13 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 		generation uint64
 		selected   bool
 	}{
-		{key: "LEGION-401", draw: "default", plan: record.PlanSourceOwner, generation: 1}, // Offered, not selected.
+		{key: "LEGION-401", draw: "default", plan: record.PlanSourceOwner, generation: 1},
 		{key: "LEGION-402", draw: "default", plan: record.PlanSourceDefault, generation: 1},
 		{key: "LEGION-403", draw: "default", plan: record.PlanSourceOwner, generation: 0},
 		{key: "LEGION-404", draw: "owner", plan: record.PlanSourceOwner, generation: 1},
 		{key: "LEGION-405", draw: "default", plan: record.PlanSourceDefault, generation: 2, selected: true},
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "seed the plan experiment's issues", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, tc := range cases {
 			current := uint64(1)
 			if tc.selected {
@@ -58,8 +59,6 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 				Variant: tc.draw, Mode: "random", DrawnAt: &pullRequestsNow, Plan: tc.draw}}); err != nil {
 				return err
 			}
-			// The current default plan of LEGION-405 follows a recorded owner-plan choice.
-			// The other cases only store a plan offer; no first step selected those offers.
 			v := record.PlanVersion{Issue: tc.key, Generation: tc.generation, Source: tc.plan, GivenAt: pullRequestsNow}
 			if tc.plan == record.PlanSourceOwner {
 				v.Version, v.ArtifactID, v.GivenBy = 1, "owner-plan-"+tc.key, "owner"

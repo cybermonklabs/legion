@@ -126,6 +126,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
@@ -141,9 +142,11 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     }
@@ -182,6 +185,11 @@
               "actor": {
                 "description": "the acting session as one JSON object, as the JSON body's `actor` field",
                 "type": "string"
+              },
+              "delete_count": {
+                "description": "the document's count of deletes the file was made at, as the JSON body's `delete_count` field",
+                "minimum": 0,
+                "type": "integer"
               },
               "file": {
                 "description": "the uploaded bytes; its kind is read from them, whatever the part declares",
@@ -287,10 +295,13 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "DOCUMENT_DELETED_SINCE_READ": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "EARLIER_PAGE_REFUSED": 409,
       "FILE_STORE_UNAVAILABLE": 502,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
@@ -319,6 +330,7 @@
       "OIDC_TOKEN_INVALID": 401,
       "PRECONDITION_FAILED": 409,
       "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
@@ -326,6 +338,7 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },

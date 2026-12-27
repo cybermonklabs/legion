@@ -1,0 +1,79 @@
+{
+  "node": {
+    "url": "https://nodejs.org/dist/v24.18.0/node-v24.18.0-linux-x64.tar.gz",
+    "sha256": "783130984963db7ba9cbd01089eaf2c2efb055c7c1693c943174b967b3050cb8"
+  },
+  "yarn": {
+    "url": "https://registry.npmjs.org/yarn/-/yarn-1.22.22.tgz",
+    "sha512": "prL3kGtyG7o9Z9Sv8IPfBNrWTDmXB4Qbes8A9rEzt6wkJV8mUvoirjU0Mp3GGAU06Y0XQyA3/2/RQFVuK7MTfg=="
+  },
+  "pulumi": {
+    "url": "https://get.pulumi.com/releases/sdk/pulumi-v3.263.0-linux-x64.tar.gz",
+    "sha256": "f6f5ac7e9422c8495a55185d913dc222605d2dd870394ca1a975e6cf16b3df90"
+  },
+  "plugins": [
+    {
+      "kind": "converter",
+      "name": "terraform",
+      "version": "1.4.0",
+      "url": "https://github.com/pulumi/pulumi-converter-terraform/releases/download/v1.4.0/pulumi-converter-terraform-v1.4.0-linux-amd64.tar.gz",
+      "sha256": "17f803f65ef4a953208bb891bdf5bb0bda024b3aabb93e446b6164eea820d69d"
+    },
+    {
+      "kind": "resource",
+      "name": "archive",
+      "version": "0.3.6",
+      "url": "https://github.com/pulumi/pulumi-archive/releases/download/v0.3.6/pulumi-resource-archive-v0.3.6-linux-amd64.tar.gz",
+      "sha256": "3c72ec255e24ea3dd38825b4156c2ab09fe2797f49ec3985f8f288fa3dccada4"
+    },
+    {
+      "kind": "resource",
+      "name": "tls",
+      "version": "5.2.3",
+      "url": "https://github.com/pulumi/pulumi-tls/releases/download/v5.2.3/pulumi-resource-tls-v5.2.3-linux-amd64.tar.gz",
+      "sha256": "92ac19f3a3e06102eb96d8ce11a745c8e3f711860888afcd66682a7bd6a6691c"
+    },
+    {
+      "kind": "resource",
+      "name": "github",
+      "version": "6.10.1",
+      "url": "https://github.com/pulumi/pulumi-github/releases/download/v6.10.1/pulumi-resource-github-v6.10.1-linux-amd64.tar.gz",
+      "sha256": "5d0dad1c12515e7edecaa9d2b3772619c26eea2096b9b3fbbf0c6ee774f9e72a"
+    },
+    {
+      "kind": "resource",
+      "name": "kubernetes",
+      "version": "4.24.1",
+      "url": "https://github.com/pulumi/pulumi-kubernetes/releases/download/v4.24.1/pulumi-resource-kubernetes-v4.24.1-linux-amd64.tar.gz",
+      "sha256": "fdb0a00b7b7a9997ad492693fa1a7c935f52b0af50bf988b93de86d440285908"
+    },
+    {
+      "kind": "resource",
+      "name": "null",
+      "version": "0.0.14",
+      "url": "https://github.com/pulumi/pulumi-null/releases/download/v0.0.14/pulumi-resource-null-v0.0.14-linux-amd64.tar.gz",
+      "sha256": "a8ffee12881bb2d974cf791454a1ef4833f06892f5989881131c37db9f53b79c"
+    },
+    {
+      "kind": "resource",
+      "name": "local",
+      "version": "0.1.6",
+      "url": "https://github.com/pulumi/pulumi-local/releases/download/v0.1.6/pulumi-resource-local-v0.1.6-linux-amd64.tar.gz",
+      "sha256": "1355a5b82e5228ef8d9bf926be9cb607a8aa55498d7e6180f305591f0df5ac7b"
+    },
+    {
+      "kind": "resource",
+      "name": "random",
+      "version": "4.18.5",
+      "url": "https://github.com/pulumi/pulumi-random/releases/download/v4.18.5/pulumi-resource-random-v4.18.5-linux-amd64.tar.gz",
+      "sha256": "2f0e2e420022186f5ae94e0b84ee78ce2f6c9b9d7bd2e72995f8f95d03ac9137"
+    },
+    {
+      "kind": "resource",
+      "name": "std",
+      "version": "2.2.0",
+      "url": "https://github.com/pulumi/pulumi-std/releases/download/v2.2.0/pulumi-resource-std-v2.2.0-linux-amd64.tar.gz",
+      "sha256": "bac7be222d0d6d2724c7614e2ec12ae2ec4097fa228e147fd050d1b30a47ac7f"
+    }
+  ]
+}

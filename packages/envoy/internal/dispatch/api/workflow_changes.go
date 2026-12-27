@@ -7,19 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 )
 
-// workflowChangesQuery is the query of GET /api/v2/workflow-changes.
 type workflowChangesQuery struct {
-	// Day is the UTC day, YYYY-MM-DD: the writes whose time falls in it.
 	Day string `query:"day" required:"true"`
 }
 
-// workflowChangesV2 is GET /api/v2/workflow-changes's answer: the day's writes, oldest first.
 type workflowChangesV2 struct {
 	Changes []workflowChangeV2 `json:"changes" nullable:"false"`
 }
 
-// workflowChangeV2 is one write of an issue's plan or of a run of its acceptance step: the
-// workflow node, which of the two it is, its issue, and the time Dispatch stamped the write with.
 type workflowChangeV2 struct {
 	Node      string    `json:"node"`
 	Kind      string    `json:"kind" enum:"plan,acceptance"`
@@ -27,10 +22,6 @@ type workflowChangeV2 struct {
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// workflowChangesStatement reads the writes in [$1, $2) of the plans and the acceptance runs of
-// the issues whose project the viewer bound at $3 sees, oldest first. A write's tuples share the
-// one time its writer stamped (workflowstore.appendTuples), so each distinct time of a node is one
-// write.
 var workflowChangesStatement = `
 	select distinct n.id, case n.kind when 'plan' then 'plan' else 'acceptance' end, i.key, t.at
 	from workflow_tuples t
@@ -41,11 +32,6 @@ var workflowChangesStatement = `
 	  and ` + access.ProjectClause("i.project_key", "$3") + `
 	order by 4, 2, 1`
 
-// getWorkflowChanges answers GET /api/v2/workflow-changes: each write of an issue's plan and of a
-// run of its acceptance step in a UTC day that the caller may see, oldest first. Such a write
-// appends no event (workflowstore.NoEvent), so this is the read of its time. A caller with no
-// identity is refused before the query is read, and a missing day or one that is no date is 400
-// INVALID_QUERY. It writes nothing.
 func (s *server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
 	changes, ok := readVisibleDay[workflowChangeV2](s, w, r, v2Query[workflowChangesQuery](r).Day, workflowChangesStatement)
 	if !ok {

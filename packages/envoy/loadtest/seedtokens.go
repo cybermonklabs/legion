@@ -7,10 +7,6 @@ import (
 	"path/filepath"
 )
 
-// seedTokens mints one personal agent token for each of person-0 to person-6 through Dispatch's
-// own route, each sent as that person (mintTokens), and keeps their plaintexts in path, readable
-// by its owner alone (writeTokens): the token half of loadgen seed-lists, which loadgen
-// seed-tokens runs alone.
 func seedTokens(ctx context.Context, ep endpoints, path string) (personTokens, error) {
 	tokens, err := mintTokens(ctx, newAPI(ep.dispatch, ep.token, 4))
 	if err != nil {
@@ -22,11 +18,6 @@ func seedTokens(ctx context.Context, ep endpoints, path string) (personTokens, e
 	return tokens, nil
 }
 
-// runSeedTokens is `loadgen seed-tokens`, which `stack.sh seed --corpus issue-lists` runs while
-// Dispatch serves the database the seed builds, after the stack's own seed: the people's agent
-// tokens (seedTokens), each a row of the seed's template and of every clone of it, which a route
-// of the token identity and `run-step.sh --probe` read, without the list seed that seed-lists
-// writes beside them.
 func runSeedTokens(args []string) error {
 	fs := flag.NewFlagSet("seed-tokens", flag.ExitOnError)
 	var ef endpointFlags

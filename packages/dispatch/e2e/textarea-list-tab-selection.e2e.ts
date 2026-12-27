@@ -9,7 +9,6 @@ import { seedWritingBoxes } from "./writing-boxes";
 const FLAT = "- One\n- Two\n- Three";
 const NESTED = "- One\n  - Two\n- Three";
 
-/** From inside Two's words into Three's, in `text`. */
 function intoThree(text: string): [number, number] {
   return [text.indexOf("Two") + 1, text.indexOf("Three") + 2];
 }

@@ -11,21 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-// long is 300 bytes of text a caller wrote, a three-byte character across byte 256, which the
-// request's line cuts (accesslog.Clip): an origin keeps the same cut of it.
 var long = strings.Repeat("a", 255) + "€" + strings.Repeat("b", 42)
 
-// latin1 is text a caller wrote that is not UTF-8, Latin-1's é (0xE9) where UTF-8 wants two bytes,
-// which an origin keeps as valid UTF-8 with U+FFFD in the byte's place (keptLatin1).
 const latin1, keptLatin1 = "dispatch/1.4.0 (caf\xe9)", "dispatch/1.4.0 (caf\uFFFD)"
 
-// longLatin1 is 300 bytes that are not UTF-8, 0xE9 at byte 255: U+FFFD, three bytes, takes its
-// place and then lies across byte 256, so the line's cut drops it and an origin keeps the 254
-// bytes before it (keptLongLatin1), valid UTF-8 within the bound.
 var longLatin1, keptLongLatin1 = strings.Repeat("a", 254) + "\xe9" + strings.Repeat("b", 45), strings.Repeat("a", 254)
 
-// request is a request of method to path that sends agent as its User-Agent, and none where agent
-// is empty, as a run's in-process call sends none.
 func request(method, path, agent string) *http.Request {
 	r := httptest.NewRequest(method, path, nil)
 	if agent != "" {
@@ -34,9 +25,6 @@ func request(method, path, agent string) *http.Request {
 	return r
 }
 
-// served is the origin read makes of r while a route serves it: r goes through accesslog.Handler,
-// which gives it the line the authentication layer names its caller on, and the handler notes
-// kind and id there, as that layer does (nothing where kind is empty), before read reads r.
 func served(r *http.Request, kind, id string, read func(*http.Request) searchorigin.Origin) searchorigin.Origin {
 	var origin searchorigin.Origin
 	accesslog.Handler(r.URL.Path, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -44,27 +32,20 @@ func served(r *http.Request, kind, id string, read func(*http.Request) searchori
 			accesslog.Note(r.Context(), kind, id)
 		}
 		origin = read(r)
-	})).ServeHTTP(httptest.NewRecorder(), r)
+	}), nil).ServeHTTP(httptest.NewRecorder(), r)
 	return origin
 }
 
-// fromRoute reads a request as FromRoute does for route.
 func fromRoute(route searchorigin.Route) func(*http.Request) searchorigin.Origin {
 	return func(r *http.Request) searchorigin.Origin { return searchorigin.FromRoute(r, route) }
 }
 
-// fields are an origin's four fields, as its accessors read them.
 type fields struct{ source, callerKind, callerID, client string }
 
 func fieldsOf(origin searchorigin.Origin) fields {
 	return fields{origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client()}
 }
 
-// A search a route serves names that route's path as its source, which is one of the four
-// sources a search's record may hold, the caller the authentication layer noted on the request,
-// and the request's User-Agent as its client; a request nothing was noted on is the anonymous
-// caller's, and the caller id and the client are cut as the request's line cuts them, made valid
-// UTF-8 first where the caller sent bytes that are not, so a record's text column takes them.
 func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -110,11 +91,6 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 	}
 }
 
-// A caller that reaches a search route in process for an answer run carries the run's answerer
-// origin on that request's context (WithAnswerer), the request being the run's user's and sending
-// no User-Agent. FromRoute answers that origin: the answerer, with the caller and the client of
-// the request that asked, not the route the call reached nor the caller it reached it as. The same
-// in-process call without it names its route and its own caller.
 func TestFromRoutePrefersTheAnswererOriginItsContextCarries(t *testing.T) {
 	asked := served(request(http.MethodPost, "/api/v1/going/runs", "dispatch/1.4.0 (example-plugin)"),
 		accesslog.KindToken, "ada@example.com", searchorigin.ForAnswerRun)
@@ -135,10 +111,6 @@ func TestFromRoutePrefersTheAnswererOriginItsContextCarries(t *testing.T) {
 	}
 }
 
-// An answer run's searches are the answerer's, source answerer, whichever route asked for the
-// run, and each names the caller and the User-Agent of the request that asked, read while that
-// request is served, cut as the request's line cuts them and made valid UTF-8 first where they
-// are not.
 func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -146,19 +118,19 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 		kind, id, agent string
 		want            fields
 	}{
-		{"a person through POST /api/v1/going/requests", "/api/v1/going/requests",
+		{"a person who asks a question", "/api/v2/going-requests",
 			accesslog.KindUser, "ada@example.com", "Mozilla/5.0 (X11; Linux x86_64)",
 			fields{"answerer", "user", "ada@example.com", "Mozilla/5.0 (X11; Linux x86_64)"}},
 		{"an agent session through POST /api/v2/going-requests", "/api/v2/going-requests",
 			accesslog.KindSession, "session-0123456789abcdef", "pi-envoy/1.4.0",
 			fields{"answerer", "session", "session-0123456789abcdef", "pi-envoy/1.4.0"}},
-		{"a caller nothing noted, with no User-Agent", "/api/v1/going/requests",
+		{"a caller nothing noted, with no User-Agent", "/api/v2/going-requests",
 			"", "", "",
 			fields{"answerer", "anonymous", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", "/api/v2/going-requests",
 			accesslog.KindSession, long, long,
 			fields{"answerer", "session", accesslog.Clip(long), accesslog.Clip(long)}},
-		{"a caller id and a User-Agent that are not UTF-8", "/api/v1/going/requests",
+		{"a caller id and a User-Agent that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindUser, latin1, latin1,
 			fields{"answerer", "user", keptLatin1, keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", "/api/v2/going-requests",
@@ -180,13 +152,6 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 	}
 }
 
-// Go lets any package write searchorigin.Origin{}, so the type cannot keep a zero origin from
-// runSearch, and Valid is what runSearch refuses one by. The zero Origin names no source and is
-// not valid; neither is the origin FromRoute makes of the zero Route, which names no route, nor
-// the zero Origin a context carries in place of a run's, which FromRoute answers as it is rather
-// than file the search under the route the call reached. An origin a constructor makes of one of
-// the three routes, or for an answer run, is valid whatever its caller and client, an anonymous
-// caller with no User-Agent included: its source is what makes it one.
 func TestTheZeroOriginIsNotValid(t *testing.T) {
 	zero := searchorigin.Origin{}
 	if zero.Valid() {
@@ -210,7 +175,7 @@ func TestTheZeroOriginIsNotValid(t *testing.T) {
 		"FromRoute of /api/v1/search":         served(request(http.MethodGet, "/api/v1/search", ""), "", "", fromRoute(searchorigin.V1Search)),
 		"FromRoute of /api/v1/search/results": served(request(http.MethodGet, "/api/v1/search/results", ""), "", "", fromRoute(searchorigin.V1SearchResults)),
 		"FromRoute of /api/v2/search-results": served(request(http.MethodGet, "/api/v2/search-results", ""), "", "", fromRoute(searchorigin.V2SearchResults)),
-		"ForAnswerRun":                        served(request(http.MethodPost, "/api/v1/going/requests", ""), "", "", searchorigin.ForAnswerRun),
+		"ForAnswerRun":                        served(request(http.MethodPost, "/api/v2/going-requests", ""), "", "", searchorigin.ForAnswerRun),
 	} {
 		if !origin.Valid() {
 			t.Errorf("%s for an anonymous caller with no User-Agent is not valid", name)

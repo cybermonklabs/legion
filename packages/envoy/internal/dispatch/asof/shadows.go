@@ -384,8 +384,8 @@ var CutReadTables = map[string]string{
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut: " +
-		"the transaction that creates a comment writes its mentions, and no write changes them after it.",
+	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
+		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
@@ -402,8 +402,9 @@ var CutReadTables = map[string]string{
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
-	"people":         "Only current membership status, for project authorization at the cut.",
-	"project_access": "Only current project grants, for project authorization at the cut.",
+	"item_person_mentions": "Only current naming evidence, to decide which logins a limited member can see in the answer at a cut.",
+	"people":               "Only current membership status, for project authorization at the cut.",
+	"project_access":       "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +

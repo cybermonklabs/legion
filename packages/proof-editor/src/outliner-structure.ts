@@ -14,12 +14,10 @@ export interface OutlineNode {
   pos: number;
 }
 
-/** One move, in the positions immediately before its two delete/insert steps. */
 export interface OutlineMove {
   from: number;
   to: number;
   step: number;
-  /** The source list this move takes every item of: its cut removes that list whole. */
   emptiedList?: Node;
 }
 
@@ -54,7 +52,6 @@ function touches(node: Node, pos: number, from: number, to: number): boolean {
   return from === to || start === end ? from <= end && start <= to : from < end && start < to;
 }
 
-/** A selected item's descendants travel with it, never as a second independent move. */
 export function selectedOutlineNodes(state: EditorState): OutlineNode[] {
   const { selection } = state;
   if (
@@ -111,15 +108,10 @@ function fits(node: Node, depth: number): boolean {
   return true;
 }
 
-/** Whether `next`, a sibling after `heading`, ends that heading's section: a heading of the same or
- *  a higher level. */
 function endsSection(heading: Node, next: Node): boolean {
   return next.type.name === "heading" && next.attrs.level <= heading.attrs.level;
 }
 
-/** Where the section of the block at `pos` ends: a heading's runs to the next heading of the same
- * or a higher level among its siblings, and any other block's is that block. Sections are
- * document structure, independent of the reader's folds. */
 export function sectionEnd(doc: Node, pos: number): number {
   const $pos = doc.resolve(pos);
   const node = $pos.nodeAfter;
@@ -134,8 +126,6 @@ export function sectionEnd(doc: Node, pos: number): number {
   return end;
 }
 
-/** Whether the section of the block at `pos` holds more than the block, read from one sibling:
- *  only a heading's can, where its next sibling exists and does not end it (`sectionEnd`). */
 export function hasSection(doc: Node, pos: number): boolean {
   const $pos = doc.resolve(pos);
   const node = $pos.nodeAfter;
@@ -155,7 +145,6 @@ function rangeEnd(doc: Node, from: number, to: number): number {
   return end;
 }
 
-/** Deletes only the moved content and carries the selection's offsets to its destination. */
 export function moveOutlineRange(
   tr: Transaction,
   from: number,
@@ -175,8 +164,6 @@ export function moveOutlineRange(
     }
   }
   const content = tr.doc.slice(from, to).content;
-  // Undo can recreate a source list that the cut emptied. The wrapper carries attributes,
-  // never saved text: its children are the moved blocks' current content.
   const wrapper = options?.wrapper;
   const inserted = wrapper ? Fragment.from(wrapper.copy(content)) : content;
   if (!$dest.parent.canReplace($dest.index(), $dest.index(), inserted)) return false;
@@ -214,19 +201,13 @@ export function moveOutlineRange(
   return true;
 }
 
-/** What the reader sees of the blocks in each parent, read at a block's start: whether a fold in
- *  the block's own parent hides it, and whether the block is folded. Moves and drops find their
- *  neighbours and their landing places through it alone. */
 export interface SiblingView {
   hidden(pos: number): boolean;
   folded(pos: number): boolean;
 }
 
-/** An outline with no folds: the reader sees every sibling, and none is folded. */
 const unfolded: SiblingView = { hidden: () => false, folded: () => false };
 
-/** The first sibling at or after `pos`, a position between siblings, that the reader sees, or
- *  undefined where none is left in the parent. */
 function visibleBelow(doc: Node, pos: number, siblings: SiblingView): OutlineNode | undefined {
   const $pos = doc.resolve(pos);
   for (let index = $pos.index(); index < $pos.parent.childCount; index++) {
@@ -237,8 +218,6 @@ function visibleBelow(doc: Node, pos: number, siblings: SiblingView): OutlineNod
   return undefined;
 }
 
-/** The last sibling before `pos`, a position between siblings, that the reader sees, or undefined
- *  where the parent has none before it. */
 function visibleAbove(doc: Node, pos: number, siblings: SiblingView): OutlineNode | undefined {
   const $pos = doc.resolve(pos);
   for (let index = $pos.index() - 1; index >= 0; index--) {
@@ -249,9 +228,6 @@ function visibleAbove(doc: Node, pos: number, siblings: SiblingView): OutlineNod
   return undefined;
 }
 
-/** Where a move or a drop that lands at `pos`, a position between siblings, goes: there, or,
- *  directly below a folded or a hidden block, past the hidden blocks directly below `pos`, which
- *  belong to the fold above and are drawn as nothing. So it never lands among a fold's blocks. */
 export function landingAt(doc: Node, pos: number, siblings: SiblingView): number {
   const $pos = doc.resolve(pos);
   const above = $pos.nodeBefore;
@@ -260,14 +236,6 @@ export function landingAt(doc: Node, pos: number, siblings: SiblingView): number
   return visibleBelow(doc, pos, siblings)?.pos ?? $pos.end();
 }
 
-/** Moves each selected unit past its neighbour among the siblings the reader sees (`siblings`):
- *  the blocks a fold hides are drawn as nothing, and a move among them would change nothing the
- *  reader sees. Moved down, a unit passes the hidden blocks directly below it, then the whole
- *  section of the first visible sibling below them, folded or not, and lands as `landingAt` says.
- *  Moved up, it passes the hidden blocks directly above it and lands before the first visible
- *  sibling above them; a heading crosses the preceding section of its own level instead, up to
- *  the first block of that section the reader sees. With no visible sibling in that direction in
- *  its parent, a unit stays where it is. Where no unit moves, the result is undefined. */
 export function moveSelectedOutline(
   state: EditorState,
   direction: -1 | 1,
@@ -297,10 +265,6 @@ export function moveSelectedOutline(
         if (above) {
           let destination = above.pos;
           if (first.node.type.name === "heading") {
-            // The preceding section ends immediately before this heading, even when its last
-            // sibling is a paragraph or list. Move across that section, not into its body, to
-            // before its first block the reader sees; where the reader sees none of it, past
-            // the visible sibling above it.
             let pos = first.pos;
             for (let sibling = $first.index() - 1; sibling >= 0; sibling--) {
               const node = $first.parent.child(sibling);

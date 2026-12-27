@@ -7,10 +7,11 @@
 //
 // It writes by SQL alone, in the shapes the server's own writers write those rows, and through no
 // Go writer of the server, so every value a trigger keeps from these rows is the value the trigger
-// kept, as on a deployment. The roster row is written with the very statement the server stores a
-// listener answer with (storeRouteRosterQuery). It imports nothing of the server but the session
-// type that row holds, so a copy of it builds in a tree older than the kept values, such as the
-// base a negative control runs on.
+// kept, as on a deployment. The one exception is a document's version: the module reads and writes
+// a version's text only through internal/dispatch/versions, so the seed writes each version, with
+// its form row, by that package's insert (versions.Insert), and seeds only a database that has the
+// version form's migrations. The roster row is written with the very statement the server stores
+// a listener answer with (storeRouteRosterQuery).
 //
 // It writes many rows through set-based inserts (insert ... select from generate_series), which
 // run each table's row triggers as a deployment's writes run them, and it vacuums nothing: a
@@ -32,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -238,7 +240,9 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 
 	threadAsker := sessionIDs[1%len(sessionIDs)]
 	asks := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
-	versionSteps, err := documentVersionSteps(corpus)
+	versionSteps, err := documentVersionSteps([]documentName{
+		{corpus.AnchorDocument, anchorsDocument}, {corpus.BigDocument, bigDocument}, {ID("document", 2), asksDocument},
+	})
 	if err != nil {
 		return Corpus{}, err
 	}
@@ -398,15 +402,23 @@ const issuesStatement = `
 	       null, 'r' || lpad((n + 2)::text, 6, '0')
 	from generate_series(1, $2::int) n`
 
+const (
+	anchorsDocument = "anchors.md"
+	bigDocument     = "big-document.md"
+	asksDocument    = "asks.md"
+)
+
 const documentsStatement = `
 	insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
-	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', 'anchors.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
-	       ($2::uuid, null, '` + ListsProject + `', 'big-document', 'big-document.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
-	       ($3::uuid, null, '` + SecondProject + `', 'asks', 'asks.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz)
+	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', '` + anchorsDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($2::uuid, null, '` + ListsProject + `', 'big-document', '` + bigDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($3::uuid, null, '` + SecondProject + `', 'asks', '` + asksDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz)
 	union all
 	select md5('` + idPrefix + `mark-document/' || n)::uuid, null, '` + SecondProject + `', 'mark-' || n, 'mark-' || n || '.md', 'doc',
 	       '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz + n * interval '1 second'
 	from generate_series(1, $5::int) n`
+
+type documentName struct{ id, name string }
 
 type seedStep struct {
 	what      string
@@ -414,25 +426,23 @@ type seedStep struct {
 	arguments []any
 }
 
-const documentVersionSchemaVersion = 1
-
-func documentVersionSteps(corpus Corpus) ([]seedStep, error) {
-	documents := []struct{ id, name string }{
-		{corpus.AnchorDocument, "anchors.md"},
-		{corpus.BigDocument, "big-document.md"},
-		{ID("document", 2), "asks.md"},
-	}
+func documentVersionSteps(documents []documentName) ([]seedStep, error) {
 	steps := make([]seedStep, 0, len(documents))
 	for _, document := range documents {
+		markdown := "# " + document.name
+		tree, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			return nil, fmt.Errorf("listseed: parse the text of %s's version: %w", document.name, err)
+		}
 		statement, arguments, err := versions.Insert(versions.InsertParams{
 			Columns:       "artifact_id, number, authors, created_at",
-			Values:        `$1::uuid, 1, '[{"kind":"user","id":"` + Author + `"}]', $2::timestamptz`,
+			Values:        `$1::uuid, 1, '[{"kind":"user","id":"` + Author + `"}]'::jsonb, $2::timestamptz`,
 			Args:          []any{document.id, Epoch},
-			Markdown:      "# " + document.name,
-			SchemaVersion: documentVersionSchemaVersion,
+			Markdown:      markdown,
+			SchemaVersion: pmdoc.DocumentSince(tree),
 		})
 		if err != nil {
-			return nil, fmt.Errorf("listseed: build the version of %s: %w", document.name, err)
+			return nil, fmt.Errorf("listseed: the insert of %s's version: %w", document.name, err)
 		}
 		steps = append(steps, seedStep{"the version of " + document.name, statement, arguments})
 	}

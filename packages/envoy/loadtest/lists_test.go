@@ -18,11 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
-// listsMixName is the committed route mix of dispatch://INFRA-7293's read limits.
 const listsMixName = "routes-INFRA-7293.txt"
 
-// listsRoutes are the routes of R3, each at the larger of ten times its baseline mean a second and
-// 1, with the identities its rows name (the plan's table "Each route of this issue (R3)").
 var listsRoutes = []struct {
 	route      string
 	rate       float64
@@ -216,8 +213,6 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 	ctx := context.Background()
 	db := storetest.Open(t)
 	pool := db.Pool
-	// A project of another seed, with an issue, its ask and that ask's ask.opened event, and a
-	// counter that stands above its events, as no writer of the list seed's would leave it.
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee, next_number, last_seq) values ('OT', 'Other', 'someone', 2, 7)`,
 		`insert into issues (key, project_key, number, title, status, created_by, created_at, updated_at, rank, last_seq)

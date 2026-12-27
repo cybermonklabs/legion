@@ -161,6 +161,18 @@ var digestFilterValues = map[string][2]string{
 	"sort":          {"status", "rank"},
 }
 
+func queryFieldsOf(route apiRoute) map[string]queryField {
+	schema, err := compileV2Query(route.Query)
+	if err != nil {
+		return nil
+	}
+	fields := map[string]queryField{}
+	for _, field := range schema.fields {
+		fields[field.key] = field
+	}
+	return fields
+}
+
 var digestPagingKeys = []string{"limit", "offset", "continuation", "page_token"}
 
 // The filter digest is the SHA-256, in lower-case hex, of the request's query as the decoder

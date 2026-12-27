@@ -38,7 +38,7 @@ from functools import partial
 from dispatch_read import require_under_tmpdir
 
 MAX_LINE_BYTES = 8_000
-# Even if gzip does not shrink a chunk record, both base64 layers fit at this size.
+
 _CHUNK_BYTES = 4_000
 _HEARTBEAT_SECONDS = 300
 _FRAME = re.compile(r"CRF1 ([1-9][0-9]{0,19}) ([0-9a-f]{16}) ([A-Za-z0-9+/]+={0,2})")
@@ -136,7 +136,7 @@ class FrameWriter:
         with self._lock:
             if self._ended:
                 raise ValueError("cannot write after END")
-            # CRF1, three spaces, 16 hex characters, the sequence, and the newline.
+
             if 25 + len(str(self._count + 1)) + 4 * ((len(packed) + 2) // 3) <= MAX_LINE_BYTES:
                 self._write_frame(packed)
                 return
@@ -273,7 +273,7 @@ def read_frames(lines):
     for number, line in enumerate(lines, 1):
         if trailing_empty:
             raise NotFrameError(number - 1, "blank line inside the log")
-        if line == "":  # split("\n") can leave one empty item after the last newline.
+        if line == "":
             trailing_empty = True
             continue
         reader.add(line.removesuffix("\n"), number)
@@ -309,7 +309,7 @@ def _logging_page(request, *, run):
     token = metadata.get("access_token")
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
         raise FollowError("invalid metadata access token")
-    # Only stdin holds the bearer header. The request body contains no credential.
+
     return _run_json(
         run, ["curl", "--disable", "--silent", "--fail", "--max-time", "60", "-H", "@-",
               "-H", "Content-Type: application/json", "--data-binary", json.dumps(request),
@@ -418,12 +418,12 @@ def follow(namespace, job, container, raw_log_path, logging_project, *,
                 reason = status.get("reason") or (terminated or {}).get("reason") or "Failed"
                 if (terminated or {}).get("exitCode") is not None:
                     reason += f" (exit {terminated['exitCode']})"
-                # A Job past its deadline is ended by the Job controller, which records
-                # DeadlineExceeded on the Job alone: its pod reads Error, exit 143.
+
+
                 if job_failure is not None and (job_reason := job_failure()):
                     reason += f"; the Job: {job_reason}"
-                # The command deletes the Job, and its pod with it, so keep the pod's status for a
-                # reader: it holds the reason and the exit codes. The spec stays out of the file.
+
+
                 status_path = f"{path}.pod-status.json"
                 with open(status_path, "w", encoding="utf-8", opener=_open_private) as saved:
                     json.dump({"name": pod_name, "status": status}, saved)
@@ -434,7 +434,7 @@ def follow(namespace, job, container, raw_log_path, logging_project, *,
                 args = cmd + ["logs", "-f", "--timestamps", "-c", container, f"pod/{pod_name}"]
                 if last_timestamp is not None:
                     args.append(f"--since-time={last_timestamp}")
-                # Closing the iterator stops kubectl even if it has not closed stdout after END.
+
                 with closing(_live_lines(popen, args)) as lines:
                     for line in lines:
                         timestamp, sep, frame = line.removesuffix("\n").partition(" ")
@@ -459,8 +459,8 @@ def follow(namespace, job, container, raw_log_path, logging_project, *,
             message = "missing END after Cloud Logging read"
         else:
             message = "missing END: Job finished before worker placement"
-        # The Job controller deletes the pod of a Job past its deadline, so the pod can be gone
-        # before a read of its status: the Job's own reason is then the one left to name.
+
+
         if job_failure is not None and (job_reason := job_failure()):
             message += f"; the Job: {job_reason}"
         raise MissingEndError(len(reader.checksums) + 1, message)

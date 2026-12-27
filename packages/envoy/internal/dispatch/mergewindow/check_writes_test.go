@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -165,7 +166,7 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 			h, w := x.h, x.w
 			if row.queueCap > 0 {
 				// A cap applies where the base branch requires the window's own check.
-				h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+				h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 				caps, err := mergewindow.ParseQueueCaps(fmt.Sprintf("%s=%d", mergewindowtest.Repo, row.queueCap), []string{mergewindowtest.Repo})
 				if err != nil {
 					t.Fatal(err)

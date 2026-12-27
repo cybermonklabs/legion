@@ -32,7 +32,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:  run,
 }
 
-// server is the import path of the Dispatch server's tree, whose packages the rule reads.
 const server = "github.com/sjawhar/envoy/internal/dispatch"
 
 func run(pass *analysis.Pass) (any, error) {
@@ -73,7 +72,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// answersError is whether results is the one result error.
 func answersError(results *ast.FieldList) bool {
 	if results.NumFields() != 1 {
 		return false

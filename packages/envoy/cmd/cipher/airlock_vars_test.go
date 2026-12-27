@@ -1,15 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_vars_test.go
-//
-// The run form's variables after the release: each name the release hands over goes in the
-// variables its name and its kind give it (releasedVariables), the command inherits no variable
-// the release fills or names, and a release the rule cannot carry out exits 2 before any file is
-// written or any command starts. Most rows run the built agent-secrets against the stand-in Cipher
-// of airlock_run_test.go, which answers with what real brokers answered (testdata/broker-answers),
-// and read the command's environment from `env`, one entry per line. The rows of the trust bundle
-// run in this process, since the system store they change is a variable of this process. Nothing
-// here holds a credential: a placeholder stands for one, and every capture is sanitized. A value
-// the command holds that the release did not set is the test process's own and is never printed
-// (shownChildValue).
 package main
 
 import (
@@ -28,68 +16,48 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// fillLine is the refusal of two names whose release puts both in variable.
 func fillLine(first, second, variable string) string {
 	return "agent-secrets: " + first + " and " + second + " both fill the variable " + variable + "; nothing was run\n"
 }
 
-// releasedKindLine is the refusal of two names behind the proxy whose entries name one set of
-// variables, the first entry's variables, so that they are two secrets of one kind.
 func releasedKindLine(first, second string, variables ...string) string {
 	return "agent-secrets: " + first + " and " + second + " are two secrets of one kind, since the release names one set of variables for both (" +
 		strings.Join(variables, ", ") + "), and a run takes one secret of a kind, whatever its variable; nothing was run\n"
 }
 
-// releasedSeveralLine is the refusal of word, NAME=VARIABLE, whose entry names variables, more
-// than one.
 func releasedSeveralLine(word, name string, variables ...string) string {
 	return fmt.Sprintf("agent-secrets: %s: the release names %d variables for %s (%s), and =VARIABLE takes the place of a kind's one variable; nothing was run\n",
 		word, len(variables), name, strings.Join(variables, ", "))
 }
 
-// awsVariableLine is the refusal of word, NAME=VARIABLE, for name, an AWS key pair.
 func awsVariableLine(word, name string) string {
 	return "agent-secrets: " + word + ": " + name + " is an AWS key pair, which goes in AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN from its own slots, so it takes no =VARIABLE; nothing was run\n"
 }
 
-// runSetsLine is the refusal of name, which would go in variable, one the run sets for the proxy.
 func runSetsLine(name, variable string) string {
 	return "agent-secrets: " + name + " would go in the variable " + variable + ", which the run sets itself for the airlock's proxy; nothing was run\n"
 }
 
-// sessionKeepsLine is the refusal of name, whose release would change variable, one of
-// sessionIdentityVars the parent holds.
 func sessionKeepsLine(name, variable string) string {
 	return "agent-secrets: " + name + " would change the variable " + variable + ", which the command keeps as this session's own; nothing was run\n"
 }
 
-// gitSetsLine is the refusal of name, which would go in variable, one the run sets itself for git
-// (gitProxyPairs): GIT_CONFIG_COUNT, or a pair below the count the run gives git.
 func gitSetsLine(name, variable string) string {
 	return "agent-secrets: " + name + " would go in the variable " + variable + ", which the run sets itself for git; nothing was run\n"
 }
 
-// gitKeepsLine is the refusal of name, whose release would change variable, a setting of git's
-// the command keeps as the parent holds it: an inherited pair below the inherited count, any
-// inherited GIT_CONFIG_* under a count git refuses, and GIT_CONFIG_PARAMETERS.
 func gitKeepsLine(name, variable string) string {
 	return "agent-secrets: " + name + " would change the variable " + variable + ", which the command keeps as git's own configuration; nothing was run\n"
 }
 
-// helperVariableLine is the refusal of name, whose release would fill or take away
-// CIPHER_GIT_PLACEHOLDER, the variable the run writes itself for git's credential helper.
 func helperVariableLine(name string) string {
 	return "agent-secrets: " + name + " would change the variable CIPHER_GIT_PLACEHOLDER, which the run writes itself for git's credential helper; nothing was run\n"
 }
 
-// bundleClashText is the refusal of name, which would go in variable, one the trust bundle is
-// named in, as prepareProxyTrustForCommand answers it.
 func bundleClashText(name, variable string) string {
 	return name + " would go in the variable " + variable + ", which the run points at the trust bundle it writes"
 }
 
-// servedRelease is the release s answers, as the client decodes it, for a row that calls the
-// variable rule in this process.
 func (s *cipherStandIn) servedRelease(t *testing.T) GrantValues {
 	t.Helper()
 	s.mu.Lock()
@@ -102,8 +70,6 @@ func (s *cipherStandIn) servedRelease(t *testing.T) GrantValues {
 	return values
 }
 
-// requireNoValue fails t if any variable of child holds one of values, each a value the test
-// itself put in the parent's environment.
 func requireNoValue(t *testing.T, child []string, values ...string) {
 	t.Helper()
 	for _, value := range values {
@@ -113,7 +79,6 @@ func requireNoValue(t *testing.T, child []string, values ...string) {
 	}
 }
 
-// requireHeldBy fails t unless the variables of child that hold value are exactly keys.
 func requireHeldBy(t *testing.T, child []string, value string, keys ...string) {
 	t.Helper()
 	want := slices.Sorted(slices.Values(keys))
@@ -122,7 +87,6 @@ func requireHeldBy(t *testing.T, child []string, value string, keys ...string) {
 	}
 }
 
-// requireSigned fails t unless s took one POST /v1/requests, which signed exactly names.
 func requireSigned(t *testing.T, s *cipherStandIn, names ...string) {
 	t.Helper()
 	if got := s.signedNames(); len(got) != 1 || !slices.Equal(got[0], names) {
@@ -130,8 +94,6 @@ func requireSigned(t *testing.T, s *cipherStandIn, names ...string) {
 	}
 }
 
-// grantExpires is what the expires file of the one grant directory under the airlock root of
-// runtime holds.
 func grantExpires(t *testing.T, runtime string) string {
 	t.Helper()
 	root := filepath.Join(runtime, "agent-secrets", "airlock")
@@ -155,12 +117,6 @@ func grantExpires(t *testing.T, runtime string) string {
 	return string(expires)
 }
 
-// TestAPlaceholderGoesInItsKindsVariablesAndItsOwnName: a name behind the proxy puts its
-// placeholder in each variable its entry names and, where the name is a shell name, in the
-// variable of its own name. A dotted name gets no variable of its own name, and the command
-// inherits none of that name either; a dotted name of a kind that declares no variable fills
-// none. A name whose entry's value is a document, as an Azure login is, fills its own variable
-// with the whole document.
 func TestAPlaceholderGoesInItsKindsVariablesAndItsOwnName(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -205,13 +161,6 @@ func TestAPlaceholderGoesInItsKindsVariablesAndItsOwnName(t *testing.T) {
 	})
 }
 
-// TestAnAWSPairFillsItsThreeVariablesWhateverItsKind: an AWS key pair behind the proxy fills
-// AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, where it has the slot, AWS_SESSION_TOKEN from its
-// slots, whatever variables its entry names, and the command inherits none of the three; the
-// variable of its own name holds the entry's whole value, and each other variable the entry names
-// does too. A pair named as one of the three fills it from the slot where it has one, and with
-// its value where it has none. A pair with no session slot leaves AWS_SESSION_TOKEN unset, unless
-// another name fills it. =VARIABLE is refused for a pair.
 func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -223,9 +172,6 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 	)
 	stale := []string{"AWS_ACCESS_KEY_ID=" + staleKeyID, "AWS_SECRET_ACCESS_KEY=" + staleSecret, "AWS_SESSION_TOKEN=" + staleSession}
 	awsVariables := []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
-	// requireSlots fails t unless child holds each of the pair's two or three slot placeholders,
-	// each distinct, once in its own variable, and no stale value; a pair of two slots leaves
-	// AWS_SESSION_TOKEN to want, which is "" for none.
 	requireSlots := func(t *testing.T, child []string, entry AirlockName, session string) {
 		t.Helper()
 		id, secret := entry.Slots[slotAWSAccessKeyID], entry.Slots[slotAWSSecretAccessKey]
@@ -244,7 +190,7 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		entry releaseEntry
-		more  string // a variable of the entry beside the three, which holds its value
+		more  string
 	}{
 		{name: "an entry with no variables member", entry: releaseEntry{from: "AIRLOCK_AWS_KEY", noVariables: true}},
 		{name: "an entry whose variables are []", entry: releaseEntry{from: "AIRLOCK_AWS_KEY"}},
@@ -321,11 +267,6 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 	})
 }
 
-// TestTheChildInheritsNoValueOfAGrantedVariable: the command inherits no variable named as a
-// granted name, whatever its form, none its entry names, none of an AWS pair's three and no
-// VARIABLE of a name: each holds the release's own placeholder or is not there at all, and an
-// inherited variable the release does not name stays. The control: a kind that does not declare
-// GH_TOKEN leaves the parent's GH_TOKEN as it was.
 func TestTheChildInheritsNoValueOfAGrantedVariable(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -405,11 +346,6 @@ func TestTheChildInheritsNoValueOfAGrantedVariable(t *testing.T) {
 	})
 }
 
-// frozenRelease is POST /v1/grants/{id}/values's answer as the decoder of cmd/cipher/client.go
-// before AirlockName had a variables member decodes it: GrantValues, AirlockRelease and
-// AirlockName of that client.go, written out here so a later change to client.go does not change
-// them. Its AirlockName has no variables member, so a release that decodes into it is one an
-// agent-secrets already installed reads.
 type frozenRelease struct {
 	Values        map[string]string              `json:"values"`
 	ExpiresAt     *time.Time                     `json:"expires_at"`
@@ -429,9 +365,6 @@ type frozenAirlockName struct {
 	Hosts []string          `json:"hosts"`
 }
 
-// decodeBoth decodes the release capture file as this client does and as the frozen
-// decoder (frozenRelease) does, failing t unless both read it and agree on every member the
-// frozen copy has.
 func decodeBoth(t *testing.T, file string) GrantValues {
 	t.Helper()
 	raw := readCapture(t, file)
@@ -478,7 +411,6 @@ func decodeBoth(t *testing.T, file string) GrantValues {
 	return now
 }
 
-// expiresEqual reports whether a and b are one expiry, or both none.
 func expiresEqual(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -486,12 +418,6 @@ func expiresEqual(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// TestAnAnswerWithNoVariablesSetsTheNameAlone: an entry with no variables member puts its
-// placeholder in the variable of its own name alone; an entry whose variables are [] does too for
-// a shell name and fills nothing for a dotted name; a list adds each variable it names. Each
-// answer decodes with this client and with the frozen decoder (frozenRelease), and so do a release
-// of a grant that lasts until its session ends, whose expires file is empty, and a release of a
-// profile that left accounts out, which says so and runs.
 func TestAnAnswerWithNoVariablesSetsTheNameAlone(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -584,11 +510,6 @@ func TestAnAnswerWithNoVariablesSetsTheNameAlone(t *testing.T) {
 	})
 }
 
-// TestTwoPlaceholdersForOneVariableStopTheRun: two names whose release puts both in one variable
-// exit 2 after the release, before any command, the line naming both and the variable: two
-// uppercase names whose entries name one variable, a value moved to a variable another name's
-// entry names, two names also of one kind, and two names of different kinds that share a
-// variable.
 func TestTwoPlaceholdersForOneVariableStopTheRun(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -626,12 +547,6 @@ func TestTwoPlaceholdersForOneVariableStopTheRun(t *testing.T) {
 	}
 }
 
-// TestANameWithAVariableMovesItsCredential: NAME=VARIABLE of a name whose entry names one variable
-// puts its placeholder in VARIABLE alone, set once, and in neither the kind's variable nor the
-// variable named as the secret, unless VARIABLE is the kind's variable itself; a list that names
-// one variable twice names one variable. The command inherits neither the name nor the kind's
-// variable, and keeps an inherited variable that is neither. The request signs the name, never
-// VARIABLE.
 func TestANameWithAVariableMovesItsCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -639,13 +554,13 @@ func TestANameWithAVariableMovesItsCredential(t *testing.T) {
 	parent := []string{"uone.owner=old", "U_ONE=old", "UONE=old"}
 	for _, row := range []struct {
 		name      string
-		kind      []string // the variables of the kind uone the stand-in's settings declare, nil for a run of no dotted name
-		variables []string // the variables the release's entry names
+		kind      []string
+		variables []string
 		word      string
 		signed    string
-		into      string   // the variable that holds the placeholder
-		absent    []string // the variables the command does not hold
-		kept      []string // the variables the command keeps as the parent holds them
+		into      string
+		absent    []string
+		kept      []string
 	}{
 		{"uone.owner=OTHER", []string{"U_ONE"}, []string{"U_ONE"}, "uone.owner=OTHER", "uone.owner", "OTHER", []string{"uone.owner", "U_ONE"}, []string{"UONE"}},
 		{"UONE=OTHER", nil, []string{"U_ONE"}, "UONE=OTHER", "UONE", "OTHER", []string{"UONE", "U_ONE"}, nil},
@@ -676,9 +591,6 @@ func TestANameWithAVariableMovesItsCredential(t *testing.T) {
 	}
 }
 
-// TestAGitHubNamePutsItsPlaceholderInBothVariables: a GitHub name of a kind of GH_TOKEN and
-// GITHUB_TOKEN puts its placeholder in both and in no other variable; the release hands over no
-// value, so no variable holds one.
 func TestAGitHubNamePutsItsPlaceholderInBothVariables(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -698,9 +610,6 @@ func TestAGitHubNamePutsItsPlaceholderInBothVariables(t *testing.T) {
 	requireNoChildKey(t, child, "github.legion.read")
 }
 
-// TestAVariableMovesTheValueOfANameWithNoKind: NAME=VARIABLE of a name the release hands over as a
-// value puts the value in VARIABLE alone, byte for byte, for an uppercase name and for a dotted
-// name of no kind, and the command inherits no variable named as the secret.
 func TestAVariableMovesTheValueOfANameWithNoKind(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -724,8 +633,6 @@ func TestAVariableMovesTheValueOfANameWithNoKind(t *testing.T) {
 	}
 }
 
-// TestAnUppercaseNameKeepsItsOwnVariable: an uppercase name the release hands over as a value,
-// given with no =VARIABLE, puts its value in the variable of its own name.
 func TestAnUppercaseNameKeepsItsOwnVariable(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -736,9 +643,6 @@ func TestAnUppercaseNameKeepsItsOwnVariable(t *testing.T) {
 	requireChildValue(t, child, "TYPESAFE_API_KEY", captureValue(t, "release-value-only.json", "AIRLOCK_PLAIN_GITHUB"))
 }
 
-// TestAnUppercaseVariableFormIsRefusedAtTheRelease: NAME=VARIABLE of an uppercase name whose entry
-// names two variables cannot stand in for one, and only the release shows it: the run exits 2
-// after the release and starts no command.
 func TestAnUppercaseVariableFormIsRefusedAtTheRelease(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -811,9 +715,6 @@ func TestTwoUppercaseSecretsOfOneKindAreRefusedAtTheRelease(t *testing.T) {
 	})
 }
 
-// TestTwoUppercaseNamesWithNoVariablesRunTogether: an entry with no variables member or with [] names
-// no kind, so two such names behind the proxy run together, and so do two whose entries name
-// different sets: each placeholder goes in the variable of its own name.
 func TestTwoUppercaseNamesWithNoVariablesRunTogether(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -842,10 +743,6 @@ func TestTwoUppercaseNamesWithNoVariablesRunTogether(t *testing.T) {
 	}
 }
 
-// TestATargetedReleaseFillsItsVariables: a run with --target takes a release that answers the
-// target its request signed as its locations, and runs: the command's variable of the name holds
-// the entry's whole value, the installations document, whose token for the targeted account is
-// the entry's slot placeholder for that account.
 func TestATargetedReleaseFillsItsVariables(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -876,7 +773,6 @@ func TestATargetedReleaseFillsItsVariables(t *testing.T) {
 	}
 }
 
-// proxyRelease serves the one-variable capture under name with the given variables.
 func proxyRelease(t *testing.T, name string, variables ...string) *cipherStandIn {
 	t.Helper()
 	s := newCipherStandIn(t)
@@ -884,14 +780,9 @@ func proxyRelease(t *testing.T, name string, variables ...string) *cipherStandIn
 	return s
 }
 
-// TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides checks the trust decision against the
-// environment the command will get after the release. A trust variable collides only where the
-// command needs the bundle. The airlock root still comes from the inherited environment.
 func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 	// Not parallel: useSystemTrustFiles sets a package variable, and t.Chdir changes the working directory.
 
-	// The rows in this process. root is a parseable root the release carries, held by rootFile,
-	// which each of the eight trust file settings names.
 	root := proxyTestRoot(t, "test proxy root of the variables a run writes")
 	rootFile := writeLoginFile(t, "root.pem", root)
 	trustRelease := func(t *testing.T, s *cipherStandIn) *AirlockRelease {
@@ -949,8 +840,6 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 		environ := []string{"XDG_RUNTIME_DIR=" + inherited}
 		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
 		release := s.servedRelease(t).Airlock
-		// The capture is read by a path relative to the package, so the run moves to the directory
-		// the command starts in only after it.
 		t.Chdir(start)
 		released, err := releasedVariables(environ, []nameArg{{Name: "UONE", Variable: "XDG_RUNTIME_DIR", hasVariable: true}}, nil, release)
 		if err != nil {
@@ -994,15 +883,11 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 	})
 }
 
-// TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun checks collisions with the
-// session's own variables, the proxy variables, git's configuration and the variable git's
-// credential helper prints in the built binary.
 func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 
-	// The parent holds AGENT_SECRETS_URL unless a row says otherwise (runAgentSecrets).
 	t.Run("UONE=OTHER whose release names AGENT_SECRETS_URL, which the parent holds", func(t *testing.T) {
 		t.Parallel()
 		s := proxyRelease(t, "UONE", "AGENT_SECRETS_URL")
@@ -1044,9 +929,6 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, runSetsLine("UONE", "HTTPS_PROXY"), "UONE=HTTPS_PROXY")
 	})
 
-	// git's configuration: an inherited GIT_CONFIG_COUNT of 1 with a whole pair at index 0,
-	// which the run keeps, a count git refuses, under which the run keeps every GIT_CONFIG_* as it
-	// is, and GIT_CONFIG_PARAMETERS, which the run never rewrites.
 	inherited := pairEntries("1", inheritedPairs(1))
 	t.Run("UONE=OTHER whose release names GIT_CONFIG_VALUE_0, an inherited pair's value", func(t *testing.T) {
 		t.Parallel()
@@ -1118,9 +1000,6 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollidesInARun(t *testing.T) {
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{"GIT_CONFIG_PARAMETERS='core.unrelated'='kept'"}, gitKeepsLine("UONE", "GIT_CONFIG_PARAMETERS"), "UONE=GIT_CONFIG_PARAMETERS")
 	})
 
-	// The variable git's credential helper prints, which the run writes itself: no release may
-	// fill it or take it away, whatever the release holds, through a name, its VARIABLE or its
-	// entry's variables.
 	t.Run("UONE=OTHER whose release names CIPHER_GIT_PLACEHOLDER", func(t *testing.T) {
 		t.Parallel()
 		s := proxyRelease(t, "UONE", "CIPHER_GIT_PLACEHOLDER")

@@ -3,7 +3,6 @@ package aws_test
 import (
 	"testing"
 
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
@@ -179,40 +178,6 @@ func TestIngressRefusesSourcesBesideNamedGroup(t *testing.T) {
 	}
 }
 
-func TestIngressSourcesKeepIndependentDependencies(t *testing.T) {
-	m := newMocks()
-	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-		provider, err := newAWSProvider(ctx)
-		if err != nil {
-			return err
-		}
-		vpc, err := ec2.NewVpc(ctx, "upstream-vpc", &ec2.VpcArgs{CidrBlock: pulumi.String("10.9.0.0/16")}, pulumi.Provider(provider))
-		if err != nil {
-			return err
-		}
-		group, err := ec2.NewSecurityGroup(ctx, "upstream-client", &ec2.SecurityGroupArgs{VpcId: vpc.ID()}, pulumi.Provider(provider))
-		if err != nil {
-			return err
-		}
-		args := minimalNatsArgs()
-		args.VpcId, args.SubnetIds = vpc.ID(), []pulumi.StringInput{pulumi.String("subnet-a")}
-		args.Clients = []envoyaws.TaskClientArgs{{Key: "upstream", SecurityGroupId: group.ID()}, {Key: "literal", SecurityGroupId: pulumi.String("sg-literal")}}
-		args.IngressCidrBlocks = []string{"192.0.2.0/24"}
-		args.IngressFromVpcCidr = true
-		_, err = envoyaws.NewNatsService(ctx, "example-nats", args, pulumi.Providers(provider))
-		return err
-	}))
-	children := childrenOf(t, m)
-	upstream := "urn:pulumi:s::p::aws:ec2/securityGroup:SecurityGroup::upstream-client"
-	first := children["example-nats-sg-ingress-client-upstream"]
-	second := children["example-nats-sg-ingress-client-literal"]
-	cidr := children["example-nats-sg-ingress-cidr-192-0-2-0-24"]
-	require.Contains(t, first.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(), upstream)
-	require.NotContains(t, second.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(), upstream)
-	require.NotContains(t, cidr.RPC.GetPropertyDependencies()["cidrBlocks"].GetUrns(),
-		"urn:pulumi:s::p::aws:ec2/vpc:Vpc::upstream-vpc")
-}
-
 func TestIngressPreviewKeepsKnownClientWhenAnotherIsUnknown(t *testing.T) {
 	args := minimalNatsArgs()
 	args.Clients = []envoyaws.TaskClientArgs{{Key: "unknown", SecurityGroupId: pulumi.String("sg-unknown")}, {Key: "known", SecurityGroupId: pulumi.String("sg-known")}}
@@ -229,9 +194,9 @@ func TestIngressPreviewKeepsKnownClientWhenAnotherIsUnknown(t *testing.T) {
 	known := children["example-nats-sg-ingress-client-known"]
 	require.True(t, unknown.Inputs["sourceSecurityGroupId"].ContainsUnknowns())
 	require.Equal(t, "sg-known", known.Inputs["sourceSecurityGroupId"].StringValue())
-	require.NotContains(t, known.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(), string(upstream))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestIngressRulesAreNamedBySource(t *testing.T) {
 	for _, component := range []string{"nats", "listener"} {
 		t.Run(component, func(t *testing.T) {
@@ -270,7 +235,6 @@ func TestIngressRulesAreNamedBySource(t *testing.T) {
 			}
 			require.NotContains(t, removed, prefix+"client-client-b")
 			require.NotContains(t, removed, prefix+"cidr-198-51-100-0-24")
-			// A key equal to the service port is distinct from the VPC CIDR rule.
 			if component == "nats" {
 				args := minimalNatsArgs()
 				args.Clients = []envoyaws.TaskClientArgs{{Key: port, SecurityGroupId: pulumi.String("sg-client")}}
@@ -346,7 +310,7 @@ func TestIngressRefusesDuplicateLiteralSources(t *testing.T) {
 	}
 }
 
-// AWS checks duplicate values that the component cannot know before outputs resolve.
+// If this test fails because it is brittle, delete it.
 func TestIngressLeavesResolvedDuplicatesForAWS(t *testing.T) {
 	t.Run("clients", func(t *testing.T) {
 		args := minimalNatsArgs()

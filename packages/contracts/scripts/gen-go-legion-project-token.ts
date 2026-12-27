@@ -3,16 +3,6 @@ import { legionProjectToken } from "../src/legion-roles";
 import { legionWakeSubject, SUBJECT_MAX_BYTES } from "../src/subject";
 import { goConcat, splitAtSentinels } from "./gen-go-words";
 
-// gen-go's output packages/envoy/listenerwire/legion_project_token_generated.go: the Go twins of
-// legionProjectToken (src/legion-roles.ts) and projectWakeSubject (src/envoy-native-subjects.ts).
-// They go in listenerwire, which imports the standard library and httpoutage alone, so the
-// daemon, which cannot import Envoy's internal packages, and every Envoy service read one
-// conversion; the daemon's claim.ProjectToken delegates to LegionProjectToken.
-// fixtures/project-tokens.json holds the two conversions to one table (claim's
-// TestProjectTokenIsTheShippedSpelling and legion-roles.test.ts), and
-// fixtures/envoy-native/subjects.json the two wake builders.
-
-// Text that appears nowhere else in what the TypeScript writes, standing in for a value.
 const sentinel = "zzvaluezz";
 
 function refusalOfEmptyToken(): string {

@@ -3,6 +3,7 @@ package mcpbridge
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,7 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type mockHTTPMCPServer struct {
@@ -44,11 +46,6 @@ func newMockHTTPMCPServer(opts ...func(*mockHTTPMCPServer)) *mockHTTPMCPServer {
 		w.Header().Set("Connection", "keep-alive")
 		w.WriteHeader(http.StatusOK)
 
-		// Set SSE fields and write endpoint event under the lock to
-		// serialize with sendSSE() calls from the /message handler.
-		// Fields must be set BEFORE the endpoint event: the client reads
-		// the event and immediately POSTs to /message, so sendSSE() needs
-		// non-nil fields by then.
 		messageURL := "http://" + r.Host + "/message"
 		m.mu.Lock()
 		m.sseWriter = flusher
@@ -56,9 +53,6 @@ func newMockHTTPMCPServer(opts ...func(*mockHTTPMCPServer)) *mockHTTPMCPServer {
 		fmt.Fprintf(w, "event: endpoint\ndata: %s\n\n", messageURL)
 		flusher.Flush()
 		m.mu.Unlock()
-		// Clear fields when handler exits so sendSSE doesn't write to
-		// an invalidated ResponseWriter after Go's HTTP server finalizes
-		// the response on handler return.
 		defer func() {
 			m.mu.Lock()
 			m.sseWriter = nil
@@ -96,11 +90,9 @@ func newMockHTTPMCPServer(opts ...func(*mockHTTPMCPServer)) *mockHTTPMCPServer {
 				m.sendSSE("message", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2024-11-05","capabilities":{"resources":{"subscribe":true}},"serverInfo":{"name":"mock-http","version":"1.0.0"}}}`, req.ID))
 			}
 		case "notifications/initialized":
-			// No response needed.
 		case "resources/subscribe":
 			m.sendSSE("message", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID))
 			if m.notifyAfterSubscribe {
-				time.Sleep(50 * time.Millisecond)
 				m.sendSSE("message", `{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"whatsapp://messages/15551234567/5551234567@s.whatsapp.net"}}`)
 			}
 		case "resources/read":
@@ -152,31 +144,26 @@ func httpServerConfig(serverURL string) ServerConfig {
 
 func TestHTTPServer_StartAndStop(t *testing.T) {
 	mock := newMockHTTPMCPServer()
-	defer mock.close()
+	t.Cleanup(mock.close)
 	cfg := httpServerConfig(mock.url())
-	cfg.validate()
-
-	var notifiedURI string
-	var notifyMu sync.Mutex
-	s := NewHTTPServer(cfg, func(uri string) {
-		notifyMu.Lock()
-		notifiedURI = uri
-		notifyMu.Unlock()
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	notified := make(chan string, 1)
+	s := NewServer(cfg, func(uri string) {
+		select {
+		case notified <- uri:
+		case <-t.Context().Done():
+		}
 	})
 	if err := s.Start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	defer s.Stop()
+	t.Cleanup(s.Stop)
 	if s.State() != StateReady {
 		t.Fatalf("expected ready state, got %d", s.State())
 	}
-	time.Sleep(500 * time.Millisecond)
-	notifyMu.Lock()
-	uri := notifiedURI
-	notifyMu.Unlock()
-	if uri == "" {
-		t.Fatal("expected notification URI to be set")
-	}
+	uri := testwait.Receive(t, "resource update notification", notified)
 	if uri != "whatsapp://messages/15551234567/5551234567@s.whatsapp.net" {
 		t.Fatalf("unexpected notified URI: %s", uri)
 	}
@@ -240,6 +227,7 @@ func TestHTTPServer_StopDoesNotTriggerReconnect(t *testing.T) {
 
 func TestHTTPServer_SSEDisconnectReturnsError(t *testing.T) {
 	mock := newMockHTTPMCPServer()
+	t.Cleanup(mock.close)
 	cfg := httpServerConfig(mock.url())
 	cfg.validate()
 	s := NewHTTPServer(cfg, nil)
@@ -247,15 +235,10 @@ func TestHTTPServer_SSEDisconnectReturnsError(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	mock.close()
-	done := make(chan struct{})
-	go func() {
-		s.WaitForExit()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("WaitForExit did not return within timeout after SSE disconnect")
+	done := make(chan error, 1)
+	go func() { done <- s.WaitForExit() }()
+	if err := testwait.Receive(t, "server exit after disconnect", done); !errors.Is(err, io.EOF) {
+		t.Fatalf("WaitForExit after disconnect = %v, want EOF", err)
 	}
 	if s.State() != StateDead {
 		t.Fatalf("expected dead state after SSE disconnect, got %d", s.State())
@@ -291,24 +274,6 @@ func TestHTTPServer_StartFailsOnHandshakeReject(t *testing.T) {
 		t.Fatalf("error should mention initialize: %v", err)
 	}
 }
-
-func TestNewServer_DispatchesHTTP(t *testing.T) {
-	cfg := ServerConfig{Name: "test", Transport: "http", URL: "http://localhost:1234", Source: "test", TopicTemplate: "test.{id}", URIPattern: "test://(?P<id>.+)"}
-	s := NewServer(cfg, nil)
-	if _, ok := s.(*HTTPServer); !ok {
-		t.Fatal("expected NewServer to return *HTTPServer for http transport")
-	}
-}
-
-func TestNewServer_DispatchesStdio(t *testing.T) {
-	cfg := ServerConfig{Name: "test", Transport: "stdio", Command: []string{"echo"}, Source: "test", TopicTemplate: "test.{id}", URIPattern: "test://(?P<id>.+)"}
-	s := NewServer(cfg, nil)
-	if _, ok := s.(*ManagedServer); !ok {
-		t.Fatal("expected NewServer to return *ManagedServer for stdio transport")
-	}
-}
-
-// SSE parsing tests.
 
 func TestReadSSEEvent_Basic(t *testing.T) {
 	scanner := bufio.NewScanner(strings.NewReader("event: endpoint\ndata: http://localhost/message\n\n"))

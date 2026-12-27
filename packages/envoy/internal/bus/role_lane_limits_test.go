@@ -7,11 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The role lane's subscription carries the lane's pending limits, as it holds it after connecting
-// and as a restore binds it again on a connection dialled to replace a closed one, so nats.go
-// queues a role message rather than dropping it however far behind the handler falls, and the
-// buffer it may grow to is still bounded. A subscription SubscribeCore makes keeps nats.go's
-// defaults.
+// If this test fails because it is brittle, delete it.
 func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

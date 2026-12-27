@@ -93,7 +93,7 @@ func (s *server) spendDeviceLoginBucket(r *http.Request, form url.Values) error 
 	if err != nil {
 		return err
 	}
-	if !s.launcherLimiter.perLogin.AllowAt(s.deviceLoginKey(obj, r), time.Now()) {
+	if !s.launcherLimiter.perLogin.AllowAt(s.deviceLoginKey(obj, r), s.launcherLimiter.now()) {
 		return rateLimitedRefusal(s.launcherLimiter.perLogin.Every())
 	}
 	return nil
@@ -198,7 +198,6 @@ func readOAuthForm(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) atPublicURL(r *http.Request) *http.Request {
 	public, err := url.Parse(s.deps.PublicURL)
 	if err != nil {
-		// config.Load refuses a BROKER_PUBLIC_URL or a BROKER_EDGE_URL that does not parse.
 		panic("api: PublicURL does not parse: " + err.Error())
 	}
 	out := r.Clone(r.Context())

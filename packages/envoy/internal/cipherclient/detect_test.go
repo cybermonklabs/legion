@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipherclient/detect_test.go
-//
-// DetectMachineIdentity finds the identity a machine can trade at the broker with no setting of
-// its own, for the Google exchange audience the broker's settings name: an external_account
-// credential file with a service account to act as, or the Compute Engine metadata server, in
-// that order. Each row runs the real readers against local stand-ins: a credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names, and a metadata server GCE_METADATA_HOST points at.
-
 package cipherclient
 
 import (
@@ -33,15 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// testAudience is the broker's Google exchange audience in these rows, which a metadata or an
-// external_account identity token must carry.
 const testAudience = "agent-secrets-vm"
 
-// detectMetadata is a Compute Engine metadata server that names robot@ as the instance's
-// service account and counts every request, so a row asserts it was never asked.
 type detectMetadata struct{ requests atomic.Int64 }
 
-// startDetectMetadata serves a detectMetadata and points GCE_METADATA_HOST at it for the rest of t.
 func startDetectMetadata(t *testing.T) *detectMetadata {
 	t.Helper()
 	m := &detectMetadata{}
@@ -58,9 +45,6 @@ func startDetectMetadata(t *testing.T) *detectMetadata {
 	return m
 }
 
-// externalAccountFile writes an external_account credentials file whose subject token is in a
-// file of its own, whose security token service is sts and whose service account to act as is
-// robot@ at impersonation, and points GOOGLE_APPLICATION_CREDENTIALS at it.
 func externalAccountFile(t *testing.T, sts, impersonation string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -86,10 +70,6 @@ func externalAccountFile(t *testing.T, sts, impersonation string) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 }
 
-// impersonationStandIn is a service_account_impersonation_url, IAM Credentials'
-// generateAccessToken, that answers a call carrying the federated access token
-// not-a-secret-federated-access-token with the account's own access token,
-// not-a-secret-robot-access-token, refuses any other with HTTP 401, and counts the calls.
 func impersonationStandIn(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
@@ -106,29 +86,16 @@ func impersonationStandIn(t *testing.T) (string, *atomic.Int64) {
 	return base, &calls
 }
 
-// accountIAM is an IAM Credentials stand-in whose policy is the one an external_account credential
-// of a file, a URL, an executable or AWS has always needed: the federation's principal holds
-// iam.serviceAccounts.getAccessToken on the account (roles/iam.workloadIdentityUser) and nothing
-// else, and the account holds iam.serviceAccounts.getOpenIdToken on itself. So generateIdToken
-// mints for the account's own access token alone.
 func accountIAM(t *testing.T) (string, func() (string, map[string]any)) {
 	t.Helper()
 	return iamGranting(t, "not-a-secret-robot-access-token")
 }
 
-// federationIAM is an IAM Credentials stand-in whose policy is the one an X.509 certificate's
-// external_account credential needs, since its federated token is spent as Google's own idtoken
-// package spends it: the federation's principal holds iam.serviceAccounts.getOpenIdToken on the
-// account (roles/iam.workloadIdentityUser), and the account no role on itself. So generateIdToken
-// mints for the federated access token alone.
 func federationIAM(t *testing.T) (string, func() (string, map[string]any)) {
 	t.Helper()
 	return iamGranting(t, "not-a-secret-federated-access-token")
 }
 
-// iamGranting is an IAM Credentials stand-in whose generateIdToken mints robot-identity-token for
-// a call that carries bearer, and refuses any other with HTTP 403 PERMISSION_DENIED. Each call's
-// path and body are kept.
 func iamGranting(t *testing.T, bearer string) (string, func() (string, map[string]any)) {
 	t.Helper()
 	var mu sync.Mutex
@@ -153,7 +120,6 @@ func iamGranting(t *testing.T, bearer string) (string, func() (string, map[strin
 	}
 }
 
-// renameKey moves the value of the key from to the key to in the JSON object in the file at path.
 func renameKey(t *testing.T, path, from, to string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -175,8 +141,6 @@ func renameKey(t *testing.T, path, from, to string) {
 	}
 }
 
-// federatedExchange is a security token service that answers every exchange with the federated
-// access token not-a-secret-federated-access-token, and the form of the last exchange it was sent.
 func federatedExchange(t *testing.T) (string, func() url.Values) {
 	t.Helper()
 	var mu sync.Mutex
@@ -198,8 +162,6 @@ func federatedExchange(t *testing.T) (string, func() url.Values) {
 	}
 }
 
-// checkExchange fails t unless exchange carried subject as the subject token of type subjectType,
-// for the cloud-platform scope the federated token is asked for.
 func checkExchange(t *testing.T, exchange url.Values, subject, subjectType string) {
 	t.Helper()
 	for field, want := range map[string]string{"subject_token": subject, "subject_token_type": subjectType, "scope": poolScope} {
@@ -210,28 +172,15 @@ func checkExchange(t *testing.T, exchange url.Values, subject, subjectType strin
 }
 
 const (
-	// x509PoolProvider is the workload identity pool provider an X.509 credential in these rows
-	// federates through.
-	x509PoolProvider = "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/x509"
-	// x509SubjectTokenType is the subject_token_type such a credential names: the security token
-	// service reads the certificate, and Google's own endpoint the TLS client certificate.
+	x509PoolProvider     = "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/x509"
 	x509SubjectTokenType = "urn:ietf:params:oauth:token-type:mtls"
 )
 
-// x509Files are the files of an X.509 workload identity federation credential, by path, and the
-// subject token the security token service must be sent for it: the certificate's DER, base64,
-// in a JSON array.
 type x509Files struct {
 	credential, config, cert, key string
 	subjectToken                  string
 }
 
-// writeX509Credential writes in dir the files `gcloud iam workload-identity-pools
-// create-cred-config --credential-cert-path --credential-cert-configuration-output-file` leaves on
-// a machine: a self-signed certificate and its key, the certificate configuration that names both,
-// and an external_account credential whose credential_source names that configuration
-// (certificate_config_location), whose security token service is sts and whose service account to
-// act as is robot@ at impersonation.
 func writeX509Credential(t *testing.T, dir, sts, impersonation string) x509Files {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -285,7 +234,6 @@ func writeX509Credential(t *testing.T, dir, sts, impersonation string) x509Files
 	return files
 }
 
-// reasons is each skipped source's reason, in order.
 func reasons(skipped []Skipped) []string {
 	out := make([]string, len(skipped))
 	for i, s := range skipped {
@@ -323,9 +271,6 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 			t.Fatalf("Token = %q, %q; want the identity token generateIdToken minted, as a Google identity token", token, tokenType)
 		}
 		checkExchange(t, exchange(), "the.workload.credential", "urn:ietf:params:oauth:token-type:jwt")
-		// The federated token is spent at the service_account_impersonation_url on the account's
-		// own access token, and that one on generateIdToken (accountIAM): the federation's
-		// principal needs getAccessToken on the account alone.
 		if n := impersonated.Load(); n != 1 {
 			t.Fatalf("the service_account_impersonation_url saw %d requests; want the one that mints the account's access token", n)
 		}
@@ -341,14 +286,6 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 		}
 	})
 
-	// The credential `gcloud iam workload-identity-pools create-cred-config` writes for an X.509
-	// certificate: its credential_source names a certificate configuration, which names the
-	// certificate and its key, and the security token service reads the certificate as the
-	// subject token. The stand-in is plain http, so this row reads what the exchange sends;
-	// x509tls_linux_test.go reads the certificate its TLS presents. The federated token is spent on
-	// generateIdToken itself (federationIAM), as Google's own idtoken package spends an
-	// external_account credential's, and the impersonation URL is never called, whichever case its
-	// key is spelt in: Go's JSON decoder, and so Google's library, reads each as the same key.
 	for _, key := range []string{"service_account_impersonation_url", "Service_Account_Impersonation_URL"} {
 		t.Run("external_account of an X.509 certificate, impersonation key "+key, func(t *testing.T) {
 			sts, exchange := federatedExchange(t)
@@ -399,8 +336,6 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 		metadata := startDetectMetadata(t)
 		source, _, err := DetectMachineIdentity(context.Background(), testAudience)
-		// The error names the variable and not its value: the file holds a credential, and for a
-		// person who pasted the credential itself into the variable its path is the credential.
 		if err == nil || source != nil || !strings.Contains(err.Error(), "GOOGLE_APPLICATION_CREDENTIALS") || strings.Contains(err.Error(), path) {
 			t.Fatalf("DetectMachineIdentity = %#v, %v; want an error naming GOOGLE_APPLICATION_CREDENTIALS, which is present but broken, and not its path", source, err)
 		}
@@ -423,8 +358,6 @@ func TestMachineIdentityIsFoundWithNoSetting(t *testing.T) {
 
 	t.Run("none", func(t *testing.T) {
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
-		// A metadata server that is not there: a port the test holds and nothing listens on, so no
-		// other process can take it and answer as one (testport.Refused).
 		t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 		start := time.Now()
 		source, skipped, err := DetectMachineIdentity(context.Background(), testAudience)

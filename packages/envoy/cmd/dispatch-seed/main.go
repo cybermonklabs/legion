@@ -9,22 +9,23 @@
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn),
 // the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
 // keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
-// ask_followers row names its ask's node, and no issue holds an ask api.RepairIssueAsks would
-// withdraw or restore, so a server's boot runs neither the decisions step's first phase
-// (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
+// ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
+// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
+// (graphcensus.BackfillAsks) nor that repair acts on a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
 // and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
 // creates each project's partition after creating its projects and before writing vectors, so the
-// server's first partition pass has no seeded vectors to move or owners to repair. A server's
-// first boot still runs the passes the seed does not settle - among them the session_titles fill,
-// the embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
-// fill - and none of them writes a document_search or search table row.
+// server's first partition pass has no seeded vectors to move or owners to repair. The release
+// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// passes the seed does not settle, among them the session_titles fill. A serving process runs the
+// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
+// fill. None of them writes a document_search or search table row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
@@ -33,6 +34,13 @@
 // figures are production's own, per issue Legion worked, rather than ten times them: they are
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
+//
+// Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
+// carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
+// default, and every pool the store opens copies it. The role that migrates the database gets a
+// 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
+// statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// statements grow with --scale.
 //
 // Usage:
 //
@@ -49,6 +57,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -57,8 +66,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
 func main() {
@@ -67,28 +77,12 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
-// scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
-// where each profile seeds two issues, neither of them with a parent. At 0.000075 and below the
-// default profile seeds a single issue: newSizes rounds its 20,000 issues times the scale to the
-// nearest row and holds the count at one (scaled), and the hub's first blocked_by link that
-// blockedByLinks plans names the issue after the hub, which is not there. At 0.00003
-// writeIssueLinks indexes past the end of the issues and the run panics after it has committed
-// the projects, their architecture and that one issue. run refuses a scale outside the two
-// before Seed connects, so such a run writes no row.
 const (
 	minScale float64 = 0.0001
 	maxScale float64 = 1000
 )
 
-// run seeds the database the arguments name and reports what it wrote on stdout, or with --plan
-// prints what search coverage would count after such a seed. Every refusal is written to stderr
-// and answers a non-zero status, so a caller script reads the status and a person reads the
-// reason.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	// Go's flag package quotes the argument it refuses (`invalid value "--database-url=<dsn>" for
-	// flag -scale`, `bad flag syntax: ---database-url=<dsn>`), so its own output is discarded and
-	// the refusal names the flag alone (pgdsn.FlagRefusal).
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
@@ -96,16 +90,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
+	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsn.FlagRefusal(flags.Name(), err))
+			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsnflag.FlagRefusal(flags.Name(), err))
 		}
 		flags.SetOutput(stderr)
 		flags.PrintDefaults()
 		return 2
 	}
 	if flags.NArg() > 0 {
-		// Never quoted: a DSN given without its flag is the likeliest argument, password and all.
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
@@ -120,11 +114,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if forbidden {
 			return 2
 		}
-	} else if err := pgdsn.CheckFlag("--database-url", *databaseURL); err != nil {
+	} else if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
-	// The negated comparison also refuses NaN, for which every comparison is false.
 	if !(*scale >= minScale) || *scale > maxScale {
 		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
 		return 2
@@ -133,8 +126,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
+	login := strings.TrimSpace(*inboxReader)
+	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
+		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
+		return 2
+	}
 	if *plan {
-		counts, err := planSearch(ctx, seedSizes(*profile, *scale))
+		sizes := seedSizes(*profile, *scale)
+		sizes.inboxReader = model.CanonicalLogin(login)
+		counts, err := planSearch(ctx, sizes)
 		if err == nil {
 			err = json.NewEncoder(stdout).Encode(counts)
 		}
@@ -144,7 +144,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
+		InboxReader: login, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -159,6 +160,7 @@ type Options struct {
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
+	InboxReader string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -179,11 +181,14 @@ func Seed(ctx context.Context, options Options) error {
 		return errors.New("profile must be empty or expert-press")
 	}
 	s := seedSizes(options.Profile, options.Scale)
+	if s.expertPress {
+		s.inboxReader = model.CanonicalLogin(options.InboxReader)
+	}
 	out := options.Out
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := store.Open(ctx, options.DatabaseURL)
+	database, err := openSeedStore(ctx, options.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -195,18 +200,9 @@ func Seed(ctx context.Context, options Options) error {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate database: %w", err)
 		}
-		// The search indexes, as a server's boot builds them after its migrations on a table
-		// this small (store.BuildSearchIndexes): the database is empty (refuseFilledDatabase), so
-		// the builds take about a second, and the seed's rows of search_items go into them as a
-		// server's own writes do. A server started on the seeded database then finds them built
-		// and serves a search of the present from its first request, where on the seeded table it
-		// would build them in the background first, for minutes.
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			return fmt.Errorf("build the search indexes: %w", err)
 		}
-		// The indexes this release retires (store.RetireIndexes), as a server drops them once it
-		// serves: migration 0072 builds the all-kind graph on an empty database too, and the seed's
-		// vectors would otherwise go into a graph no statement of this release reads.
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
@@ -215,7 +211,6 @@ func Seed(ctx context.Context, options Options) error {
 	return err
 }
 
-// seedSizes is the data set of a valid profile at scale, which Seed writes and --plan counts.
 func seedSizes(profile string, scale float64) sizes {
 	if profile == expertPressProfile {
 		return newExpertPressSizes(scale)
@@ -223,9 +218,6 @@ func seedSizes(profile string, scale float64) sizes {
 	return newSizes(scale)
 }
 
-// seed fills an open, migrated, empty database and answers the run, which holds the subjects the
-// report printed. The tests seed the database storetest gave them through it, which is the same
-// path Seed takes once it has opened and migrated one.
 func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
 	if sizes.expertPress {
 		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
@@ -239,20 +231,30 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 	return run, nil
 }
 
-// seedTables are the tables the refusal reads: the two every other row of the data set hangs off,
-// and the two the seed writes first, so both a database somebody else is using and a half-written
-// run of this command hold rows in one of them.
 var seedTables = []string{"projects", "issues"}
 
-// refuseFilledDatabase refuses a database that already holds Dispatch data. The seed writes fixed
-// keys, so a second run would fail halfway through on a duplicate key and leave a half-written
-// data set; and a database somebody else filled is not the data set a measurement compares
-// against. It names what it found, so the caller knows which database it pointed at.
-//
-// It runs before this command writes anything, the migration included, so the database it reads
-// may carry no Dispatch schema at all: a table that is not there holds no row, and an empty
-// database and one carrying an empty schema both pass it. Each table's presence is asked of the
-// catalogue first (schemaCarriesTable).
+func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
+	unbounded, err := withNoStatementTimeout(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, unbounded)
+}
+
+func withNoStatementTimeout(databaseURL string) (string, error) {
+	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
+		return databaseURL + " statement_timeout=0", nil
+	}
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", errors.New("--database-url does not parse as a postgres:// URL")
+	}
+	query := parsed.Query()
+	query.Set("statement_timeout", "0")
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
+
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	found := make([]string, 0, len(seedTables))
 	for _, table := range seedTables {
@@ -279,10 +281,6 @@ func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 		"); dispatch-seed fills an empty database, so drop it and create it again")
 }
 
-// schemaCarriesTable answers whether the database's schema carries table, read from the catalogue
-// (to_regclass). Every statement of the seed that names a table a schema may not carry asks here
-// first, since a statement naming a table that does not exist fails whole when Postgres parses it,
-// before any case or coalesce around it decides anything.
 func schemaCarriesTable(ctx context.Context, database *store.Store, table string) (bool, error) {
 	var present bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, table).Scan(&present); err != nil {

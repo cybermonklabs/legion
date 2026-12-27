@@ -2,12 +2,10 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -16,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
-// The tests of GET /api/v1/agents/{session_id}/answers?after=: a read of the present that names
-// no max_chars carries a cursor at the event log's horizon, and a read after that cursor answers
-// what changed since it (sessionanswers.Changes), each item as the full read renders it.
-
-// newestEvent is the id and the created_at of the newest event the fixture's database holds.
 func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
 	t.Helper()
 	var id int64
@@ -33,13 +26,11 @@ func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
 	return id, createdAt
 }
 
-// answersRead is session's answers read with query (a leading "?..." or ""), as alice.
 func (f *answersFixture) answersRead(t *testing.T, session, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/"+session+"/answers"+query, nil, "alice")
 }
 
-// changesAfter is session's read after cursor, which must answer 200.
 func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) displaymodel.SessionAnswersChanges {
 	t.Helper()
 	response := f.answersRead(t, session, "?after="+url.QueryEscape(cursor))
@@ -49,7 +40,6 @@ func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) disp
 	return decodeBody[displaymodel.SessionAnswersChanges](t, response)
 }
 
-// requireAnswersRefusal fails unless response is status with code.
 func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if response.Code != status {
@@ -58,21 +48,6 @@ func requireAnswersRefusal(t *testing.T, what string, response *httptest.Respons
 	if body := decodeBody[errorBody](t, response); body.Code != code {
 		t.Fatalf("%s: code %q (%s), want %s", what, body.Code, body.Error, code)
 	}
-}
-
-// members is the names of the members of the JSON object response answers, sorted.
-func members(t *testing.T, response *httptest.ResponseRecorder) []string {
-	t.Helper()
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(response.Body.Bytes(), &object); err != nil {
-		t.Fatalf("decode %s: %v", response.Body.String(), err)
-	}
-	names := make([]string, 0, len(object))
-	for name := range object {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
 }
 
 // A read of the present that names no max_chars carries a cursor at the event log's horizon: the
@@ -100,8 +75,8 @@ func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 }
 
 // A request with no after answers as it did before cursors: a host's read, which names since,
-// max_chars and command_outcomes, answers the four members it answered, and a read that names
-// none of them the same items and total with a cursor beside them.
+// max_chars and command_outcomes, carries no cursor, and a read that names none of them the same
+// items and total with a cursor beside them.
 func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -115,18 +90,16 @@ func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	if host.Code != http.StatusOK {
 		t.Fatalf("a host's read: status=%d body=%s", host.Code, host.Body.String())
 	}
-	if got, want := members(t, host), []string{"items", "session_id", "since", "total"}; !slices.Equal(got, want) {
-		t.Fatalf("a host's read answers the members %v, want %v", got, want)
-	}
 	plain := f.answersRead(t, answersSession, "")
-	if got, want := members(t, plain), []string{"cursor", "items", "session_id", "since", "total"}; !slices.Equal(got, want) {
-		t.Fatalf("a read with no query answers the members %v, want %v", got, want)
-	}
 	hostAnswer := decodeBody[displaymodel.SessionAnswersResponse](t, host)
 	plainAnswer := decodeBody[displaymodel.SessionAnswersResponse](t, plain)
 	if hostAnswer.Total != 2 || plainAnswer.Total != 2 || !reflect.DeepEqual(hostAnswer.Items, plainAnswer.Items) {
 		t.Fatalf("the host's read lists %+v (total %d), the plain read %+v (total %d), want the two comments in each",
 			hostAnswer.Items, hostAnswer.Total, plainAnswer.Items, plainAnswer.Total)
+	}
+	if hostAnswer.Cursor != "" || plainAnswer.Cursor == "" {
+		t.Fatalf("the host's read carries cursor %q and the plain read %q, want none on the host's read and one on the plain read",
+			hostAnswer.Cursor, plainAnswer.Cursor)
 	}
 }
 
@@ -145,7 +118,6 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 		t.Fatalf("the full read lists %+v with cursor %q, want the comment and a cursor", full.Items, full.Cursor)
 	}
 
-	// requireOnly fails unless changes names exactly the one item want, as a full read lists it.
 	requireOnly := func(changes displaymodel.SessionAnswersChanges, kind, id string) {
 		t.Helper()
 		var listed *displaymodel.SessionAnswerWithTrees
@@ -258,16 +230,16 @@ func TestAnAfterReadAtACutAnswersNoChange(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "ANS", "After at a cut", "The issue's spec.")
-	f := &answersFixture{handler: rig.handler, database: rig.database, issue: issue.Key}
+	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
 	f.route(t, "session:"+answersSession)
 	f.comment(t, map[string]any{"body": "Before the cursor."}, "alice")
-	f.publishOutbox(t)
+	f.publishOutboxItself(t)
 	full := f.list(t, answersSession, "")
 	if full.Cursor == "" {
 		t.Fatal("the full read of the present carries no cursor")
 	}
 	f.comment(t, map[string]any{"body": "After the cursor."}, "alice")
-	f.publishOutbox(t)
+	f.publishOutboxItself(t)
 	rig.settle(t)
 	cut := databaseCut(t, f.database)
 
@@ -282,12 +254,6 @@ func TestAnAfterReadAtACutAnswersNoChange(t *testing.T) {
 	}
 }
 
-// outcomeAfterFollowUp: a person's /cost command, accepted by s1, which posts the waiting notice as
-// its first reply; a full read with command outcomes, which takes a cursor; then s1's follow-up
-// under that notice, with outcome (none for the legacy classification of its body). The full read
-// then renders the command ran (the control), and the read after the cursor must name the command
-// as ran too: the follow-up's event names the follow-up and the notice alone, and the command
-// only through the notice's row (sessionanswers' touchedQuery).
 func outcomeAfterFollowUp(t *testing.T, followUp, outcome string) {
 	t.Helper()
 	f := newCommandReplyFixture(t, 1)
@@ -329,7 +295,6 @@ func TestAnAfterReadCarriesTheOutcomeALegacyFollowUpShows(t *testing.T) {
 	outcomeAfterFollowUp(t, "/cost ran in this session and printed nothing.", "")
 }
 
-// itemOf is the item of kind and id in items, failing unless there is one.
 func itemOf(t *testing.T, items []displaymodel.SessionAnswerWithTrees, kind, id string) displaymodel.SessionAnswerWithTrees {
 	t.Helper()
 	for _, item := range items {

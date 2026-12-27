@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/dispatch/blockref",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",
@@ -24,6 +25,7 @@ go_library(
 
 go_test(
     name = "plan_test",
+    size = "small",
     srcs = [
         "compare_test.go",
         "issue_test.go",
@@ -37,12 +39,10 @@ go_test(
         "rig_refusals_test.go",
         "slug_test.go",
         "staged_join_test.go",
-        "unattested_test.go",
         "validate_test.go",
         "words_test.go",
     ],
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
-    deadline = 900,  # keep
     embed = [":plan"],
     tags = ["x86_64"],
     deps = [

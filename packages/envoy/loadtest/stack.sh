@@ -27,9 +27,9 @@
 #                           reply chains' comments.reply_to in one SQL statement before seed-finish.
 #                           --corpus dispatch-seed first fills the database with cmd/dispatch-seed
 #                           --scale 1 --no-migrate, from the tree the Dispatch build was made from,
-#                           once that build's boot has migrated it, and runs loadgen seed-lists after
+#                           once that build has migrated it, and runs loadgen seed-lists after
 #                           seed-refs; --corpus issue-lists first writes the issue list's corpus
-#                           (loadgen seed-issue-lists) on the database that build's boot migrated,
+#                           (loadgen seed-issue-lists) on the database that build migrated,
 #                           and runs loadgen seed-tokens after seed-refs; --corpus issue-list-scale
 #                           writes the issue list's corpus at LOADTEST_ISSUE_LIST_ISSUES issues
 #                           (loadgen seed-issue-lists --issues), seed-tokens and seed-finish alone,
@@ -37,19 +37,21 @@
 #                           corpus is refused unless --force.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
-#                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
+#                           and the listener. Run migrate before capable builds; start Dispatch
+#                           (its log to LOG) and wait for /readyz on those builds, then /healthz.
 #   stack.sh reset --replay [LOG]
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
 #                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
-#                           (same environment, its log appended), wait for /healthz, record the new pid.
+#                           (same database and listener path, its log appended), with the same
+#                           migration and readiness checks; record the new pid.
 #   stack.sh start-dispatch [LOG]
 #                           start Dispatch, which is not running (a step's end stops it), as reset starts
 #                           it after its clone, on the database stack.json records it last ran on
 #                           (dispatch_db) as that database stands: no clone, and NATS and the listener
-#                           keep running; its log to LOG, and wait for /healthz.
+#                           keep running; its log to LOG, with reset's migration and readiness checks.
 #   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
 #                           ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
@@ -164,6 +166,7 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
+# shellcheck disable=SC1091
 source "$here/common.sh"
 resolve_paths
 ENVOY_SRC=$SRC/packages/envoy
@@ -191,6 +194,7 @@ ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
 START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
 
 # shellcheck source=packages/envoy/loadtest/replay.sh
+# shellcheck disable=SC1091
 source "$here/replay.sh"
 # shellcheck source=scripts/e2e/lib/nats-server.sh
 source "$here/../../../scripts/e2e/lib/nats-server.sh"
@@ -270,12 +274,18 @@ psql_db() {
   local db=$1 psql
   shift
   psql=$(pg_tool "$PGBIN" psql) || return 1
-  env -i "${base_env[@]}" PGOPTIONS=--client-min-messages=warning "$psql" -X -q -v ON_ERROR_STOP=1 \
+  env -i "${base_env[@]}" PGOPTIONS='--client-min-messages=warning -c statement_timeout=0' "$psql" -X -q -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
 }
 
 sql() { psql_db "$1" -At -c "$2"; }
 
+install_commit_trigger() {
+  local text
+  text=$(loadgen trigger-sql) || die "loadgen trigger-sql failed, so commit-trigger.sql cannot go on $1"
+  [ -n "$text" ] || die "loadgen trigger-sql printed nothing, so commit-trigger.sql cannot go on $1"
+  sql "$1" "$text" >/dev/null || die "could not install commit-trigger.sql on $1"
+}
 
 need_stack() { [ -f "$STACK" ] || die "$STACK does not exist; run stack.sh setup first"; }
 
@@ -305,6 +315,7 @@ stack_set() {
   chmod 600 "$STACK"
 }
 
+# shellcheck disable=SC2016 # jq expands the filter's variables.
 set_pid() { stack_set '.pids[$n] = $p' --arg n "$1" --argjson p "$2"; }
 
 write_stack_json() {
@@ -344,9 +355,11 @@ write_stack_json() {
         running "$k" && die "the port variables in the environment, or the ephemeral range, move ports of $STACK ($moved) while $k is running; stack.sh stop first"
       done
     fi
+    # shellcheck disable=SC2016 # jq expands the filter's variable.
     stack_set '.ports = $ports' --argjson ports "$ports"
     note "ports in $STACK updated from the environment and the ephemeral range ($(ephemeral_range)): $(jq -c . <<<"$ports")"
   fi
+  # shellcheck disable=SC2016 # jq expands the filter's variable.
   stack_set '.root = $root' --arg root "$ROOT"
 }
 
@@ -425,6 +438,7 @@ server_cpus_check() {
   if [ -n "$others" ] && [ "$recorded" != "$want" ]; then
     die "$name would start on LOADTEST_SERVER_CPUS='$want', and the stack's running processes ($others) started on '$recorded' ('' is unpinned): the server side runs on one CPU list. Run stack.sh stop, then start the stack again with the list you want"
   fi
+  # shellcheck disable=SC2016 # jq expands the filter's variable.
   [ "$recorded" = "$want" ] || stack_set '.server_cpus = $c' --arg c "$want"
 }
 
@@ -648,6 +662,12 @@ start_listener() {
   note "listener pid $(pid_of listener) on 127.0.0.1:$(port listener), Dispatch's identity from dev-oidc-issuer pid $(pid_of issuer) at $(issuer_url)"
 }
 
+dispatch_ready() {
+  local reply
+  reply=$(curl -fsS --max-time 1 "http://127.0.0.1:$(port dispatch)/readyz" --write-out '\n%{http_code}') || return 1
+  [[ ${reply##*$'\n'} == 200 ]] && jq -e '.ready == true' <<<"${reply%$'\n'*}"
+}
+
 dispatch_healthy() {
   curl -fsS --max-time 5 "http://127.0.0.1:$(port dispatch)/healthz" | jq -e '.ok and .nats'
 }
@@ -694,13 +714,20 @@ launch_dispatch() {
     running envoy_proxy || die "the listener's latency proxy (envoy_proxy) is not running"
     envoy_port=$(port envoy_proxy)
   fi
-  local pprof_var=DISPATCH_PPROF_PORT
-  if [ -f "$binary.json" ] && [ "$(jq -r .dispatch_pprof_overlay "$binary.json")" = true ]; then
-    pprof_var=LOADTEST_DISPATCH_PPROF_PORT
+  local pprof_var=DISPATCH_PPROF_PORT migrate_step=false overlay fields
+  if [ -f "$binary.json" ]; then
+    fields=$(jq -r '[(.dispatch_pprof_overlay | tostring == "true"),
+      (if has("migrate_step") then (.migrate_step == true) else "missing" end)] | @tsv' "$binary.json")
+    IFS=$'\t' read -r overlay migrate_step <<<"$fields"
+    [ "$overlay" != true ] || pprof_var=LOADTEST_DISPATCH_PPROF_PORT
+    if [ "$migrate_step" = missing ]; then
+      note "$binary.json has no migrate_step key; using legacy startup. stack.sh setup writes the migrate_step key"
+    fi
+  elif "$binary" migrate --help >/dev/null 2>&1; then
+    migrate_step=true
   fi
   local webdist=$ROOT/webdist
   mkdir -p -- "$webdist" "$STACK_HOME"
-  # shellcheck disable=SC2034
   local dispatch_env=("${base_env[@]}"
     "DATABASE_URL=postgres://postgres@127.0.0.1:$pg_port/$db?sslmode=disable"
     "DISPATCH_AGENT_TOKEN=$(jq -r .dispatch_token "$STACK")"
@@ -711,12 +738,14 @@ launch_dispatch() {
     "DISPATCH_SERVER_URL=http://127.0.0.1:$(port dispatch)"
     "DISPATCH_WEB_DIST=$webdist"
     "$pprof_var=$(port pprof)"
-    "DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)"
     "GOMAXPROCS=$procs"
     "NATS_URLS=nats://127.0.0.1:$(port nats)"
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
+  if [ "$migrate_step" != true ]; then
+    dispatch_env+=("DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)")
+  fi
   if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
     [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
     local line
@@ -726,11 +755,35 @@ launch_dispatch() {
       dispatch_env+=("$line")
     done <"$LOADTEST_DISPATCH_ENV"
   fi
+  if [ "$migrate_step" = true ]; then
+    local -a pin
+    mapfile -t pin < <(pin_words "${LOADTEST_SERVER_CPUS:-}")
+    mkdir -p -- "$(dirname -- "$log")" "$ROOT/tmp"
+    if [ "${#append[@]}" = 0 ]; then : >"$log"; fi
+    note "running $binary migrate on database $db; log: $log"
+    local status=0
+    env -i "${dispatch_env[@]}" "${pin[@]}" "$binary" migrate >>"$log" 2>&1 </dev/null 9>&- || status=$?
+    if ((status != 0)); then
+      tail -n 40 -- "$log" >&2 || true
+      die "$binary migrate failed (exit $status); log: $log"
+    fi
+    dispatch_env+=("DISPATCH_MIGRATE_STEP=on")
+    append=(--append)
+    note "starting $binary with DISPATCH_MIGRATE_STEP=on"
+  fi
   spawn "${append[@]}" dispatch "$log" dispatch_env "$binary"
   set_pid dispatch "$(pid_of dispatch)"
+  # shellcheck disable=SC2016 # jq expands the filter's variables.
   stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s' \
     --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds"
+  if [ "$migrate_step" = true ]; then
+    wait_for "Dispatch /readyz" 30 dispatch "$log" dispatch_ready
+    note "Dispatch /readyz returned 200"
+  fi
   wait_for "Dispatch /healthz to report ok and NATS" "$healthz_seconds" dispatch "$log" dispatch_healthy
+  if [ "$migrate_step" = true ]; then
+    note "Dispatch /healthz reported ok and NATS"
+  fi
   note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
 
@@ -755,16 +808,25 @@ migration_versions() {
 }
 
 write_build_json() {
-  local binary=$1 dir=$2
+  local binary=$1 dir=$2 migrate_step=false table=$2/cmd/dispatch/subcommands.go
+  if [ -f "$table" ] && awk '
+    /^var subcommands = / { in_table = 1; next }
+    in_table && /^}/ { exit }
+    in_table && /^[[:blank:]]*\{"migrate",/ { found = 1; exit }
+    END { exit !found }
+  ' "$table"; then
+    migrate_step=true
+  fi
   jq -n --arg commit "$3" --arg tree "$4" --argjson dirty "$5" --arg patch "$6" --arg patch_sha "$7" \
     --argjson overlay "$8" --arg binary_sha "$(sha256_of "$binary")" --arg src "$dir" \
     --arg go "$(go version "$binary" | awk '{ print $NF }')" --argjson migration "$(newest_migration "$dir")" \
     --argjson migrations "$(migration_versions "$dir")" \
+    --argjson migrate_step "$migrate_step" \
     'def orNull: if . == "" then null else . end;
      {dispatch_commit: $commit, dispatch_tree: ($tree | orNull), dispatch_src: $src, build_dirty: $dirty,
       patch: ($patch | orNull), patch_sha256: ($patch_sha | orNull), dispatch_pprof_overlay: $overlay,
       dispatch_binary_sha256: $binary_sha, go_version: $go, newest_migration: $migration,
-      migrations: $migrations}' >"$binary.json"
+      migrations: $migrations, migrate_step: $migrate_step}' >"$binary.json"
 }
 
 build_dispatch_at() {
@@ -859,10 +921,8 @@ cmd_setup() {
   local nats_version
   nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' "$ENVOY_SRC/go.mod")
   [ -n "$nats_version" ] || die "$ENVOY_SRC/go.mod pins no github.com/nats-io/nats-server/v2"
-  if ! { [ -x "$BIN/nats-server" ] && "$BIN/nats-server" --version | grep -qF "$nats_version"; }; then
-    note "building nats-server $nats_version, the version $ENVOY_SRC/go.mod pins, into $BIN"
-    build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the version $ENVOY_SRC/go.mod pins, did not build"
-  fi
+  note "building nats-server $nats_version, the module $ENVOY_SRC/go.mod links, into $BIN"
+  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module $ENVOY_SRC/go.mod links, did not build"
   note "$("$BIN/nats-server" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
@@ -1033,6 +1093,7 @@ cmd_seed() {
         die "existing seed at $SEED_META was created without --polls; reseed with stack.sh seed --force --polls"
       fi
     fi
+    install_commit_trigger dispatch_seed
     local have
     have=$(sql dispatch_seed 'select count(*) from events')
     if [ -z "$min_events" ] || ((have >= min_events)); then
@@ -1129,6 +1190,7 @@ cmd_reset() {
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'create database dispatch template dispatch_seed' >/dev/null
+  install_commit_trigger dispatch
   stop_one nats
   start_nats
   start_listener
@@ -1194,6 +1256,10 @@ cmd_status() {
     printf 'seed         none\n'
   fi
 }
+
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return
+fi
 
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | start-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;

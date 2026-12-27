@@ -9,11 +9,13 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Write one run of one step of the issue's workflow, a bearer naming its session in actor: the Legion daemon writes it at the run's start and at its " +
 			"end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and " +
 			"every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in " +
 			"either order; a field left out or null states nothing, and so does an empty text, while returned_to 0 " +
 			"names place 0, the retro's. The first write of a run names its task, step, kind, role and generation. " +
+			"The daemon can project a positive start_ordinal so reports can identify the current run before it binds. " +
 			"repo and pull_request name the pull request the run worked on, its repository as owner/name and its " +
 			"number from 1, stated together or not at all. end_commit is the head an acceptance a " +
 			"person records accepts, which it names here; the daemon's write takes none, and the commits write " +

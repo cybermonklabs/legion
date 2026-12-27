@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// clusteredHubListener is the resolved session listener the hub runs as a workload of its own,
-// nil without one: the tailnet hosts forward the Tailscale Service's port 9020 to it, and the
-// pods of clientNamespaces reach it at its cluster Service. env is its environment but its NATS
-// credential and its token check (core.ListenerConfig.Env), its consumer-name setting included,
-// credential is the token check it requires of every caller, nil where it serves with none
-// (clusteredHubListenerEnv), and replaceUnderHold is the writer hold's update rule for its
-// Deployment (heldReplacement). natsAudience is the audience of the projected token of its own
-// ServiceAccount it connects to NATS with in the token mode, where seedSecretName and
-// seedSecretKey are empty; it is empty in the seeded mode, where the pod mounts the seed from that
-// Secret.
 type clusteredHubListener struct {
 	image, machineID              string
 	seedSecretName, seedSecretKey string
@@ -30,18 +20,11 @@ type clusteredHubListener struct {
 	replaceUnderHold              bool
 }
 
-// clusteredHubListenerCredential is the token check a listener requires: the issuer and audience
-// of the projected ServiceAccount tokens it verifies, and the subjects it admits.
 type clusteredHubListenerCredential struct {
 	issuer, audience string
 	accounts         []string
 }
 
-// clusteredHubListenerArgs is the session listener the hub runs, wherever it is declared, and the
-// path its refusals name: listener, the hub's own input, or tailnet.listener, the same listener
-// declared inside the tailnet entry, which renders the same objects but for the listener
-// container's token check (clusteredHubListenerCredentialFor). Nil and "" with neither. The hub
-// runs one listener, so the two are refused together.
 func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListenerArgs, string, error) {
 	var inTailnet *ClusteredHubListenerArgs
 	if args.Tailnet != nil {
@@ -58,50 +41,6 @@ func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListener
 	return nil, "", nil
 }
 
-// newClusteredHubListenerSettings resolves the session listener l, declared at path, and the
-// listener user the hub renders for it: both nil without one, where natsReplicas and
-// notificationsRetention, which only the listener takes, are refused, and so is tailnet, whose
-// hosts forward the Tailscale Service's port 9020 to it. The listener runs as its machine id in a
-// pod of its own and serves on every address of that pod on the listener's default port, reached
-// through its cluster Service, which a NetworkPolicy admits the tailnet entry's pods and the pods
-// of clientNamespaces alone to, and where each tailnet host forwards the Tailscale Service's port
-// 9020; it reaches NATS through the hub's client Service. Its machine id is tailnet.serviceName by
-// default with tailnet and required without it, where no other name of the hub's is the
-// listener's, and is held, naming <path>.machineId, to the durable of the listener's consumer-name
-// mode (core.CheckMachineIDInMode): with consumerNames fresh that is a fresh name, listener-<id>~
-// and 22 characters, so a plain id fits up to 223 bytes rather than 246. Without tailnet,
-// clientNamespaces names at least one namespace, since nothing else reaches the listener. The
-// credential it requires of a caller is clusteredHubListenerCredentialFor's to resolve. A listener
-// that requires none answers on the Service's tailnet name and on every further address
-// allowedHosts names; the operator's entries are checked as their own list, so a refusal names
-// <path>.allowedHosts and the index the operator wrote. Its sender limit is core's rule
-// (core.CheckSenderLimit), naming <path>.senderMessagesPerMinute or <path>.senderMessageBurst,
-// and so is its consumer-name setting (core.CheckConsumerNames), naming <path>.consumerNames.
-//
-// Its NATS identity is one of two. In the seeded mode, natsAudience unset, nkey, seedSecretName
-// and seedSecretKey are each required, and the listener user it returns is the one the hub renders
-// from nkey, which the pod connects as with the seed it mounts from that Secret. In the token mode,
-// natsAudience set, the pod presents a projected token of its own ServiceAccount for natsAudience
-// to the auth service, so the listener user it returns says the hub renders no user for it
-// (byToken) and the pod mounts no Secret. natsAudience is then refused, naming
-// <path>.natsAudience, in this order: without authCallout, whose auth service alone admits a token;
-// beside each of the seed's three inputs, since the listener connects as one identity; holding
-// whitespace or a control character anywhere (checkNatsAudience), since the broker trims its own
-// audience, so one with leading or trailing whitespace would never verify; and, where the listener
-// requires a credential, equal to oidcAudience, the audience of the tokens the listener's callers
-// present to it, which would make a token minted for the one spendable at the other, or to
-// oidcIssuer, whose URL the cluster's API server takes as an audience on GKE, which would make the
-// NATS token spendable there and a token minted for the API server a bearer the auth service
-// admits. Its machine id is then held, naming <path>.machineId, to the part of the rule the auth
-// service reads a BROKER_NATS_SERVICES entry's machine id by that core.CheckMachineIDInMode, which
-// holds it in either mode, does not already hold: natsgrant.ServiceMachineID, the part the entry's
-// form makes, an id natsgrant.MachineIDToken takes that holds neither '/' nor '=' and is not '-'.
-// core.CheckMachineIDInMode holds the other part, bus.CheckListenerMachineID, or with
-// consumerNames fresh the stricter bus.CheckFreshListenerMachineID, so the auth service takes every
-// id core takes. A dotted id, which core refuses in the seeded mode because it names the
-// listener's user, names no user here and is taken, and an id holding '/' or '=', or the id '-',
-// which core takes, is refused, since no entry can name it. A seed in natsAudience is
-// clusteredHubSeededInput's to refuse, before any of these.
 func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHubListenerArgs, path string, s clusteredHubSettings) (*clusteredHubListener, *listenerUser, error) {
 	if l == nil {
 		if args.Tailnet != nil {
@@ -194,8 +133,6 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		credential:       credential,
 		replaceUnderHold: l.ReplaceUnderHold,
 	}
-	// The listener is the only container of its own pod, so its size is that pod's whole request,
-	// refused where Autopilot would raise or reject the pod, as the hub pod's size is.
 	if listener.cpu, listener.memory, err = autopilotPodSize(autopilotPod{
 		name:     "the listener pod",
 		cpuInput: path + ".cpu", memoryInput: path + ".memory",
@@ -205,19 +142,10 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 	}); err != nil {
 		return nil, nil, err
 	}
-	// The names a client reaches a listener that requires no credential by, in a fixed order: the
-	// tailnet name the Tailscale Service answers at, then the operator's own. Such a listener is a
-	// tailnet.listener with no clientNamespaces, so the list always holds the tailnet name. One
-	// that requires a credential serves /v1 to any Host and reads no ENVOY_ALLOWED_HOSTS
-	// (cmd/listener/apiauth.go), so it renders none.
 	var hosts []string
 	if credential == nil {
 		hosts = append([]string{core.TailnetHostName(s.tailnet.serviceName, s.tailnet.tailnetDNSName)}, l.AllowedHosts...)
 	}
-	// The listener serves on every address of its own pod: the tailnet hosts and the pods of
-	// clientNamespaces reach it through its cluster Service, which a NetworkPolicy admits their
-	// pods alone to. A listener with a credential admits only the callers that present it; the
-	// tailnet-only one admits every caller the policy lets through, with no credential.
 	if listener.env, err = (core.ListenerConfig{
 		MachineID:               machineID,
 		Port:                    core.DefaultListenerPort,
@@ -235,10 +163,6 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 	return listener, &listenerUser{path: path, machineID: machineID, nkey: l.NKey, byToken: byToken}, nil
 }
 
-// checkClusteredHubListenerAudience refuses the token mode of the listener l, declared at path,
-// where it cannot connect: natsAudience without authCallout, beside each of the seed's three
-// inputs, and holding whitespace or a control character (checkNatsAudience). Each refusal is a
-// core.InputError naming <path>.natsAudience, in that order (newClusteredHubListenerSettings).
 func checkClusteredHubListenerAudience(args *ClusteredNatsHubArgs, l *ClusteredHubListenerArgs, path string) error {
 	input := path + ".natsAudience"
 	if args.AuthCallout == nil {
@@ -256,26 +180,6 @@ func checkClusteredHubListenerAudience(args *ClusteredNatsHubArgs, l *ClusteredH
 	return checkNatsAudience(input, l.NatsAudience)
 }
 
-// clusteredHubListenerCredentialFor resolves the token check the listener l, declared at path,
-// requires of every caller: nil where it requires none, which is a tailnet.listener with no
-// clientNamespaces, reached through the tailnet hosts alone, as it always has been. A listener
-// declared as the hub's own listener input, or one with clientNamespaces, requires one, since its
-// NetworkPolicy alone would let every pod it admits send as any session: a projected
-// ServiceAccount token oidcIssuer signed for oidcAudience, whose subject is one oidcAccounts
-// lists. Each of the three is then required, by its path, and allowedHosts is refused, since a
-// listener that requires a bearer serves /v1 to any Host and reads no ENVOY_ALLOWED_HOSTS. Where
-// the listener requires none, each of the three is refused by its path rather than dropped.
-// Which of the two it is follows from the input args selected, the hub's own listener or the
-// tailnet entry's, and from clientNamespaces: path names the inputs a refusal is about and decides
-// nothing.
-//
-// The listener refuses at boot half the issuer and audience pair and a subject of any other
-// shape (cmd/listener/apiauth.go, resolveListenerOIDCAccounts), so those are refused here first;
-// the issuer must also be an https URL with no user, query or fragment, as a cluster's issuer
-// is, since the listener reads its keys from it, and none of the three may hold whitespace or a
-// control character anywhere (holdsSpaceOrControl; an account by its shape), a rule stricter than
-// the listener's, which reads the issuer and the audience trimmed (oidc.ConfigFromEnv). An account
-// list may not repeat a subject. A seed in any of them is clusteredHubSeededInput's to refuse.
 func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredHubListenerArgs, path string) (*clusteredHubListenerCredential, error) {
 	inputs := []struct {
 		name string
@@ -285,8 +189,6 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 		{path + ".oidcAudience", l.OidcAudience != ""},
 		{path + ".oidcAccounts", len(l.OidcAccounts) > 0},
 	}
-	// clusteredHubListenerArgs selects args.Listener when it is set, and the tailnet entry's
-	// listener otherwise, so l is the tailnet entry's exactly when it is not args.Listener.
 	inTailnet := l != args.Listener
 	if inTailnet && len(l.ClientNamespaces) == 0 {
 		for _, in := range inputs {
@@ -329,20 +231,11 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 	return &clusteredHubListenerCredential{issuer: l.OidcIssuer, audience: l.OidcAudience, accounts: l.OidcAccounts}, nil
 }
 
-// issuerURL is whether raw is an OIDC issuer a verifier can discover: an https URL with a host and
-// none of the extras urlCarriesExtras names, an empty query or fragment included, which url.Parse
-// reads as none but which is not the issuer a token names.
 func issuerURL(raw string) bool {
 	issuer, err := url.Parse(raw)
 	return err == nil && issuer.Scheme == "https" && issuer.Host != "" && !urlCarriesExtras(raw, issuer)
 }
 
-// holdsSpaceOrControl is whether value holds whitespace (unicode.IsSpace) or a control character
-// (unicode.IsControl) anywhere: the one test of a listener's oidcIssuer and oidcAudience, which the
-// listener reads trimmed (oidc.ConfigFromEnv), and of the natsAudience of the hub's listener and
-// of gcp:Dispatch, which must equal the broker's own audience, read trimmed (checkNatsAudience),
-// and of a tailnetIdentity's clientId and audience, which containerboot takes verbatim
-// (checkTailnetIdentity).
 func holdsSpaceOrControl(value string) bool {
 	return strings.ContainsFunc(value, unicode.IsSpace) || strings.ContainsFunc(value, unicode.IsControl)
 }

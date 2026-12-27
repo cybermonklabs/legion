@@ -12,22 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// edgeRoleFrameDroppedLine is the line an edge relay wrote for a role frame it acknowledged with
-// no delivery, before it sent every frame again (takeOverFrame); no row may find it.
 const edgeRoleFrameDroppedLine = "listener edge session relay acknowledged a role message with no delivery"
 
-// TestAnEdgeRelaySendsEveryRoleFrameToItsSession: an edge listener's grant publishes no kept role
-// lane, so its relay cannot move a role frame to the role's next holder, and nothing else reads
-// the frames on its session's own subject: a frame it did not send would be lost. So it sends
-// every frame to its session, a role frame of a role another session now holds or none does
-// among them, reads no claim for it, and acknowledges it only after the session answered it
-// (takeOverFrame). A former holder can so receive a role message, under the message's event id:
-// at least once, never lost. The cases are the claim moves that write no takeover record, so no
-// takeover pass copied the frame: a claim made through an edge listener (publishTakeover writes
-// none for an edge), a release, and a reap of a holder that went silent; and a claim the registry
-// wrote directly. The controls: a frame of the role its session holds is sent, and a frame whose
-// claim read would fail is sent too, since the edge relay reads no claim. Each row stores the role
-// frame on the holder's agent subject, then a marker, and requires the holder to receive both.
 func TestAnEdgeRelaySendsEveryRoleFrameToItsSession(t *testing.T) {
 	t.Parallel()
 	const (
@@ -76,7 +62,7 @@ func TestAnEdgeRelaySendsEveryRoleFrameToItsSession(t *testing.T) {
 					t.Fatalf("reap the role claims = %+v, %v; want %s's claim of %s ended", sweep, err, holder, role)
 				}
 			case byRegistry:
-				if _, err := rig.deps.registry.SetRole(other, "test-machine", role, false); err != nil {
+				if _, _, err := rig.deps.registry.SetRole(other, "test-machine", role, false); err != nil {
 					t.Fatalf("move %s to %s: %v", role, other, err)
 				}
 			}

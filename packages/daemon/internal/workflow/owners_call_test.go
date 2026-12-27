@@ -13,14 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// treeArchitectsRead is what an architect route reads of key for the architect of key's tree root
-// (api's architectForIssue and openStep): that architect's claim, the issue's generation and the
-// run of the step it stands in. The daemon serves its routes only once it has booted, so the read
-// comes after the boot's open of each run no start counted, by engine, the scenario's daemon
-// (bootBefore): a run the release before started is read as the boot opened it, as its fact reads
-// it.
 func treeArchitectsRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) (claim.Token, uint64, record.StepEntry) {
 	t.Helper()
 	bootBefore(t, pool, engine)
@@ -48,24 +43,18 @@ func treeArchitectsRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	return claim.Token(treeRoleToken(t, issue.Tree, claim.RoleArchitect)), issue.Generation, entry
 }
 
-// rootsSignOff is the sign_off of key by its tree root's architect, as the route of engine's daemon
-// builds it.
 func rootsSignOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.SignOff {
 	t.Helper()
 	by, generation, entry := treeArchitectsRead(t, pool, engine, key)
 	return intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry}
 }
 
-// rootsMoveBack is the request_backward_move of key to to by its tree root's architect, as the
-// route of engine's daemon builds it.
 func rootsMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, to phase.Phase, reason string) intake.BackwardMove {
 	t.Helper()
 	by, generation, entry := treeArchitectsRead(t, pool, engine, key)
 	return intake.BackwardMove{Issue: key, Requester: claim.RoleArchitect, To: to, Reason: reason, By: by, Generation: generation, Entry: entry}
 }
 
-// otherRoot is the root LEGION-300 of a tree of its own, standing at admitted, generation 1: the
-// tree an adoption moves an issue of LEGION-208's into.
 func otherRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300",
@@ -75,8 +64,6 @@ func otherRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return root
 }
 
-// adoptInto moves key into root's tree as production's adoption writes it (moveIntoTree), at the
-// issue's next generation.
 func adoptInto(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, root record.Issue) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -84,8 +71,6 @@ func adoptInto(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, roo
 	})
 }
 
-// todoChild is a child of LEGION-208 at the status todo, the record a release or a person's todo
-// leaves it at, standing at admitted.
 func todoChild(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	t.Helper()
 	child := stepChild(t, pool, key, phase.Admitted, nil)
@@ -94,8 +79,6 @@ func todoChild(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	return child
 }
 
-// assertStopRefused fails unless result is exactly want, left unspent so the same stop applies
-// again when asked again (its processed mark gone), and key stands as before stood.
 func assertStopRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string, result intake.Result, want *intake.Refusal, before recordAt) {
 	t.Helper()
 	if !reflect.DeepEqual(result.Refusal, want) {
@@ -109,7 +92,6 @@ func assertStopRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id
 	}
 }
 
-// assertStopped fails unless result took the stop and key is held for its stopped task a.
 func assertStopped(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent {
@@ -124,13 +106,6 @@ func assertStopped(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 	}
 }
 
-// The route of stop_task judges the owner and the run on a read of the record it takes before the
-// fact lock (api's architectForIssue), and an adoption, a re-entry or a member's leaving the tree
-// can commit before the fact applies. The fact judges both again on the record it reads: an
-// architect that owns the issue no longer is refused ISSUE_OUTSIDE_TREE, and a stop of a run the
-// issue left TASK_STALE_GENERATION, before the task of the run that stands now is touched. Each
-// refusal writes nothing and leaves the fact unspent. Each control is the same stop with no such
-// change between the read and the fact, and it stops the task.
 func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	for _, adopted := range []bool{false, true} {
@@ -147,8 +122,6 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			seedStepsPlan(t, pool, child.Key, child.Generation, "implementer", "tester")
 			stop := ownersStop(t, child, "a")
 			if adopted {
-				// The adoption raises the child's generation in LEGION-300's tree, whose architect
-				// gives the new run a plan whose task has the same id.
 				root := otherRoot(t, pool)
 				adoptInto(t, pool, engine, child.Key, root)
 				moved := issueOf(t, pool, engine, child.Key)
@@ -181,10 +154,9 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			firstStep(t, pool, engine, child.Key)
 			stop := ownersStop(t, issueOf(t, pool, engine, child.Key), "a")
 			if reentered {
-				// The same owner gives the new run a plan whose task has the same id.
 				todo := intake.DispatchIssue{Key: child.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
 					Title: child.Key, Parent: "LEGION-208", Rank: "V"}
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
 					t.Fatalf("the person's todo: %v", err)
 				}
 				now := issueOf(t, pool, engine, child.Key)
@@ -204,10 +176,6 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 		})
 	}
 
-	// A sub-architect owns each issue of its tree through its own issue there
-	// (record.ArchitectOfTree). When an adoption takes that issue to another tree, the sub-architect
-	// owns the rest of the tree no longer, and their generations do not move: only the owner's
-	// judgment refuses the stop.
 	for _, left := range []bool{false, true} {
 		name := "control: a sub-architect's stop of a task of its tree stops it"
 		if left {
@@ -241,15 +209,6 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
-// The route of register_plan judges the giver and the generation on reads it takes before the
-// fact lock (api's planOwner): the record, or, for an issue the daemon has not recorded, Dispatch's
-// parent chain and status, with generation 0. The fact judges both again on the record it reads. A
-// plan given at generation 0 waits there for the first step of an issue the daemon recorded since
-// only while that issue stands before its first step with no plan rows at its own generation; once
-// that step took a plan, the plan is refused PLAN_STALE_GENERATION, and the owner's plan given
-// again at the recorded generation meets the rules of a later version. A giver that owns the issue
-// no longer is refused ISSUE_OUTSIDE_TREE. Each refusal writes nothing and leaves the fact
-// unspent.
 func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	widget := func(t *testing.T) plan.Task { return givenTask(t, "Build the widget.", "implementer", "reviewer") }
@@ -282,9 +241,6 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 		if now := planStandingOf(t, pool, engine, "LEGION-209", 1); !reflect.DeepEqual(now, running) {
 			t.Fatalf("the refused plan changed the running generation:\n before %+v\n after  %+v", running, now)
 		}
-		// Given again at the generation the record holds, the plan meets the rules of a later
-		// version over the default steps, which the child already runs: it would remove default,
-		// whose branch and run are implementation work.
 		again := apply(planID("LEGION-209", 1, 1), ownersPlan(t, "LEGION-209", 1, 1, widget(t)))
 		if want := intake.PlanRefused([]plan.Refusal{intake.TaskWorkRemoved(plan.DefaultTask,
 			[]string{"the branch " + claim.IssueBranch("LEGION-209"), "a run of step 1"})}); !reflect.DeepEqual(again.Refusal, want) {

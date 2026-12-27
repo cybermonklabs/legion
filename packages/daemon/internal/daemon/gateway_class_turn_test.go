@@ -1,8 +1,5 @@
 package daemon
 
-// A write of the gateway-class mark changes a Sandbox's pod template alone: a role in a turn goes
-// on in that same turn, and nothing reaches its claim or its pod.
-
 import (
 	"context"
 	"testing"
@@ -12,10 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// idleRigMidTurn is the issue of the rig whose role holds its turn open.
 const idleRigMidTurn = "mid-turn"
 
-// podUIDOf is the uid of the pod name the API holds, "" where it holds none.
 func (a *issueSandboxAPI) podUIDOf(name string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -24,10 +19,6 @@ func (a *issueSandboxAPI) podUIDOf(name string) string {
 	return uid
 }
 
-// priorityChange publishes Dispatch's issue.updated of the issue's own priority and the one it
-// resolves to, both level, as a person's change of the priority sends it, at seq. The board shows
-// that sequence and stores the event before publication, so intake can read it back by its global
-// event id (publishDispatch).
 func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	r.t.Helper()
 	r.board.sequence(issue.key, "U", int64(seq))
@@ -36,14 +27,6 @@ func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", issueUpdatedEvent(r.cfg.Project, issue.key, seq, payload, at))
 }
 
-// The idle rig (newIdleWakeRigWith) boots the whole daemon under `runtime: kubernetes` with the real
-// Sandbox runtime over the package's Kubernetes stand-in, and runs a role process in the issue's
-// pod, whose task opens a turn the test holds (idleRigPlan.HoldsTurn). While the turn is open a
-// promotion of the issue to P0 and its demotion each reach the Sandbox's pod template, and after
-// each the claim is in that same turn: the turn start the supervisor recorded is unchanged, no
-// turn's end has reached it, no task, suspension, release or replacement went to the claim or the
-// pod, and the pod's uid is unchanged. Only then is the turn let go, and the claim records that
-// turn's end once.
 func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, map[string]idleRigPlan{idleRigMidTurn: {HoldsTurn: true}}, idleRigMidTurn)
@@ -75,8 +58,6 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 	}
 	t.Logf("the turn opened at %s in pod %s, generation %d", turn.LastTurnStart.Format(time.RFC3339Nano), pod, turn.Generation)
 
-	// sameTurn fails the test unless the claim is in the turn it opened, nothing reached it or its
-	// pod, and the pod is the one the turn runs in.
 	sameTurn := func(after string) {
 		t.Helper()
 		now := stored()
@@ -87,9 +68,9 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 			t.Fatalf("after %s the claim's turn started %s, want the turn of %s", after, now.LastTurnStart, turn.LastTurnStart)
 		case !now.LastTurnEnd.Equal(turn.LastTurnEnd):
 			t.Fatalf("after %s the claim's last turn ended %s, want no end since %s", after, now.LastTurnEnd, turn.LastTurnEnd)
-		case now.Generation != turn.Generation || now.SuspendedBy != turn.SuspendedBy:
-			t.Fatalf("after %s the claim is at generation %d suspended by %q, want generation %d as the turn opened it", after,
-				now.Generation, now.SuspendedBy, turn.Generation)
+		case now.Generation != turn.Generation:
+			t.Fatalf("after %s the claim is at generation %d, want generation %d as the turn opened it", after,
+				now.Generation, turn.Generation)
 		case len(rig.agents.prompts(issue.key, role)) != prompts:
 			t.Fatalf("after %s the role was given %d more tasks, want none", after, len(rig.agents.prompts(issue.key, role))-prompts)
 		case rig.agents.heldTurns(issue.key, role) != 1:

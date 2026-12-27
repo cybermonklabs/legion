@@ -6,7 +6,6 @@ import { openIssuesTab, pickIssueFlag } from "./table-controls";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** Project A of the check, under the key AA: a project key takes two characters at least. */
 const PROJECT = "AA";
 
 interface RootsBoard {
@@ -17,7 +16,6 @@ interface RootsBoard {
   r3: string;
 }
 
-/** One request of the row, from the harness's own API helpers or from one of its pages. */
 interface SentRequest {
   from: string;
   method: string;
@@ -25,8 +23,6 @@ interface SentRequest {
   body: string | null;
 }
 
-/** Records a call of the harness's API in `sent` as it goes out, as each page's requests are
- *  recorded: the helpers send through Node's `fetch`, which no page sees. */
 function harnessCall<T>(
   sent: SentRequest[],
   from: string,
@@ -38,8 +34,6 @@ function harnessCall<T>(
   return call();
 }
 
-/** A's issues in the board order, as `login` reads them through `GET /api/v1/issues?project=AA`.
- *  Every issue is in Todo, so the list's status order adds nothing. */
 async function boardOrder(sent: SentRequest[], login: string): Promise<string[]> {
   const path = `/api/v1/issues?project=${PROJECT}`;
   const issues = await harnessCall(sent, `harness as ${login}`, { method: "GET", path }, () =>
@@ -48,9 +42,6 @@ async function boardOrder(sent: SentRequest[], login: string): Promise<string[]>
   return issues.map((issue) => issue.key);
 }
 
-/** A's five issues, all in Todo, in this board order: root r1, its child c1, root r2, its child
- *  c2, root r3. Creation order is the board order, and a status change keeps it; the roots go to
- *  Todo before their children, as the parent-status rule requires. */
 async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
   const project = { key: PROJECT, name: "A" };
   await harnessCall(
@@ -91,7 +82,6 @@ async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
   return board;
 }
 
-/** A page of alice's, a person who may see A, at a width that draws the Todo column. */
 async function boardPage(context: BrowserContext, sent: SentRequest[]): Promise<Page> {
   const page = await context.newPage();
   const from = `page ${context.pages().length}`;
@@ -109,8 +99,6 @@ async function boardPage(context: BrowserContext, sent: SentRequest[]): Promise<
   return page;
 }
 
-/** Opens A's Issues page in the Board layout and reads every card of Todo, children included: the
- *  reads that follow can see a child card. */
 async function openBoard(page: Page, board: RootsBoard): Promise<void> {
   await openIssuesTab(page, PROJECT, "Board");
   await expectTodo(page, [
@@ -146,7 +134,6 @@ async function expectRootsOnly(page: Page, board: RootsBoard): Promise<void> {
 }
 
 // SLOW(>=2s): the board loads five times: the first visit, the reload, the entry before it and
-// back, and a second page.
 test("Roots only draws only the issues with no parent, and the address keeps it through a reload, back and forward, and a new page", async ({
   browser,
 }, testInfo) => {
@@ -155,7 +142,6 @@ test("Roots only draws only the issues with no parent, and the address keeps it 
   try {
     const board = await seedRootsBoard(sent);
     const page = await boardPage(context, sent);
-    // An entry before the board, so Back leaves the board and Forward comes back to it.
     await page.goto("/");
     await openBoard(page, board);
 
@@ -180,7 +166,6 @@ test("Roots only draws only the issues with no parent, and the address keeps it 
 });
 
 // SLOW(>=2s): the move waits for the server's answer and the board's read after it, then reads
-// the order from another session.
 test("a Shift+K move under Roots only lands between the shown roots and keeps the hidden children's order", async ({
   browser,
 }, testInfo) => {
@@ -193,8 +178,6 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
     await pickIssueFlag(page, "Roots only");
     await expectRootsOnly(page, board);
 
-    // The board's next read of A's list after the move is answered: it waits for every move of
-    // the board to settle (`projectIssuesQuery`), so by its answer each write the move made is in.
     let moveAnswered = false;
     const readAfterMove = Promise.withResolvers<void>();
     page.on("response", (response) => {
@@ -205,8 +188,9 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
       } else if (
         moveAnswered &&
         method === "GET" &&
-        url.pathname === "/api/v1/issues" &&
-        url.searchParams.get("project") === PROJECT
+        url.pathname === `/api/v2/projects/${PROJECT}/issues` &&
+        url.searchParams.get("roots") === "true" &&
+        url.searchParams.get("status") === "todo"
       ) {
         readAfterMove.resolve();
       }
@@ -225,8 +209,6 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
     await readAfterMove.promise;
     await expectTodo(page, moved);
 
-    // The move is one write, of r3, whose neighbours are shown cards: no hidden issue is named,
-    // and no shown card is placed again. Soft, so the order below is read whatever they find.
     const writes = sent
       .slice(pressedAt)
       .filter(
@@ -243,7 +225,6 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
       .soft(JSON.parse(writes[0]?.body ?? "null"), "the move's neighbours")
       .toEqual({ rank: { after: board.r1, before: board.r2 } });
 
-    // Another session's reading: bob's, not the browser's.
     const order = await boardOrder(sent, "bob");
     const between = order.slice(order.indexOf(board.r1), order.indexOf(board.r2) + 1);
     expect(between, `r3 after r1 and before r2 in ${order.join(" ")}`).toContain(board.r3);

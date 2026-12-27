@@ -8,14 +8,8 @@ import (
 	"testing"
 )
 
-// `envoy-dispatch delivery-audit` answers -h and --help with the usage, which names both modes
-// and their flags, and refuses each bad argument with exit 2 naming it, before it reads
-// DATABASE_URL: every refusal below runs with an unreachable database set, so one that reached it
-// would exit 1. With good arguments, a missing DATABASE_URL exits 1 naming it, and a database it
-// cannot reach exits 1 with no password in what it prints. No database is needed.
 func TestDeliveryAuditAnswersHelpAndRefusesBadArguments(t *testing.T) {
 	t.Parallel()
-	// marker is the URL's password: an unreachable database's error must not print it.
 	const marker = "audit-7f3c-marker"
 	dsn := url.URL{Scheme: "postgres", User: url.UserPassword("audit", marker), Host: "127.0.0.1:1", Path: "/none", RawQuery: "sslmode=disable&connect_timeout=1"}
 	unreachable := map[string]string{"DATABASE_URL": dsn.String()}

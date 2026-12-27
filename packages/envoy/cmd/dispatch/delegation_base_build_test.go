@@ -96,8 +96,6 @@ func TestDelegationOlderBuildsRefuseIssuedToken(t *testing.T) {
 		t.Fatalf("seed the local broker-token owners: %v", err)
 	}
 	previous.createProject(t, "ACME", "Old executable delegation refusal")
-	// No spec document: a document's room settlement is unrelated to token refusal and would add
-	// late events to the no-effect snapshots.
 	issue, _ := previous.createIssueIn(t, "ACME", "The old build must refuse delegation", "")
 	issuePath := "/api/v1/issues/" + issue
 	commentsPath := issuePath + "/comments"

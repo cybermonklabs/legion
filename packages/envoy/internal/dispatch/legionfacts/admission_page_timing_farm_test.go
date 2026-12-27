@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// TestAnAdmissionPagePassEndsWithin24Seconds times five real, narrow passes after an
-// untimed whole pass settles the seed's stand-in facts. Every run restores that settled
-// snapshot before appending its sole new input, a move of the admission waiting line.
-// The helper header lists the test-only files copied into the base checkout and its
-// explicit LEGIONFACTS_FARM_BASELINE=1 mode (farmBaselineEnv); head never relaxes counts,
-// bounds or the 24 s gate.
-//
 //nolint:paralleltest // logtest.Swap captures pass lines, and timing/restoration share one disposable seed.
 func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 	m := openFarmMeasurement(t)
@@ -48,8 +41,6 @@ func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 		if after := m.run.computedAt(t); !after.Equal(computed) {
 			failures = append(failures, fmt.Sprintf("%s: computed_at moved %s -> %s: this was a whole-project rebuild, not a narrow admission pass", name, computed, after))
 		}
-		// Each count uses that read's own traced arguments, never the stored open-row
-		// list or a guessed expansion of it. Both workflow counts are actual nodes.
 		counts := map[string]float64{}
 		for _, read := range reads {
 			if !slices.Contains([]string{"observations", "plans", "runs"}, read.name) {
@@ -101,8 +92,6 @@ func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 			failures = append(failures, fmt.Sprintf("longest complete admission pass %s exceeds 24s", longest))
 		}
 	}
-	// EXPLAIN runs only after all five pass measurements, including on a small seed
-	// whose mandatory production-count gate is expected to fail.
 	m.filedFarmPlans(t, first)
 	for _, failure := range failures {
 		t.Error(failure)

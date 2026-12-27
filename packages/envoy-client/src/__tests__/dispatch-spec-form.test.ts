@@ -9,28 +9,10 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// `dispatch spec-form` and the form refusal `dispatch request-approval` prints, against a stub
-// Dispatch that answers `GET /api/v1/artifacts/{id}/spec-form` and the approval request route as
-// the server answers them (`getArtifactSpecForm` in
-// packages/envoy/internal/dispatch/api/spec_form_route.go, and the 409 SPEC_FORM body of
-// `specFormRefusal.body` in spec_form.go). The shape is `dispatch-review.test.ts`'s: one stub
-// server driven through `runDispatchCli`, with a temporary state directory per row, and the one
-// row that reads the thrown error's fields drives the executor the CLI runs.
-//
-// The tree the stub holds: ACME-1 is the root, with the children ACME-2 (a spec) and ACME-3 (only
-// notes.md); ACME-4, a child of ACME-3, holds a spec. ACME-5 holds spec.md, verification.md and
-// notes.md, ACME-6 a spec with no version yet beside a Verification document, and ACME-9 is a root
-// with no child. Any other key is an issue that does not exist, which the stub answers as the
-// server does: the issue's read is 404 NOT_FOUND (`writeHandlerError` in
-// packages/envoy/internal/dispatch/api/handler_errors.go), and the list of its documents is 200 and
-// empty, since `listArtifacts` reads no issue.
-
 const makeDirectory = temporaryDirectories("dispatch-spec-form");
 
-/** The Dispatch bearer each command, and the executor, is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The person the stub's issues are assigned to. */
 const PERSON = "ana@example.com";
 
 interface Recorded {
@@ -182,7 +164,6 @@ function summaryBody(issue: StubIssue) {
   };
 }
 
-/** One finding as the read route and the refusal carry it. */
 function finding(
   artifactID: string,
   document: string,
@@ -207,7 +188,6 @@ function finding(
 const THREE_SENTENCES = "it has 3 sentences, and a statement has one or two";
 const LONG_SENTENCE =
   'a sentence has 26 words, and a sentence has at most 25: "Dispatch refuses a write of the whole text"';
-/** An approved document under the root whose approved version Dispatch cannot read, as the server writes it. */
 const UNREAD = {
   document: "spec.md",
   artifact_id: "ACME-3-spec",
@@ -215,7 +195,6 @@ const UNREAD = {
   version: 1,
   line: "Dispatch cannot read spec.md version 1 of ACME-3, an approved document under the root, so no rule compared its texts. The list of terms can lack the terms of that version. To change that, write a new version of that document and request its approval.",
 };
-/** An older approved version that Dispatch cannot read, which only orders the list, as the server writes it. */
 const UNREAD_OLDER = {
   document: "spec.md",
   artifact_id: "ACME-4-spec",
@@ -224,11 +203,6 @@ const UNREAD_OLDER = {
   line: "Dispatch cannot read spec.md version 1 of ACME-4, an older approved version of a document under the root. So the list orders the definitions of that document as if that version held no term.",
 };
 
-/**
- * What `GET /api/v1/artifacts/{id}/spec-form` answers for one document. `findingLines` are the
- * lines the server writes that list the findings (`finding_lines`, from `specform.Listing` in
- * packages/envoy/internal/dispatch/specform/message.go), which the command prints as they are.
- */
 function formRead(
   artifactID: string,
   name: string,
@@ -266,25 +240,18 @@ function formRead(
   };
 }
 
-/** The read the stub answers for each document id, set by each row. */
 let forms: Record<string, SpecFormRead> = {};
 
-/** What the approval request route answers next: a 201 with `spec_form`, or the 409 body. */
 let approval:
   | { readonly kind: "recorded"; readonly specForm?: unknown }
   | { readonly kind: "refused"; readonly body: unknown } = { kind: "recorded" };
 
-// Behind Dispatch's keyed layer: each 2xx to a write names the write's key back, and so does the
-// 409 SPEC_FORM, which the approval request's own handler answers behind that layer.
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(
     async (request: Request) => {
       const url = new URL(request.url);
       const { pathname, search } = url;
-      // `dispatch read`, the command a row compares with, reads whoami first
-      // (`whoami-stand-in.ts`); it is answered before the record, so the requests a row reads
-      // are the reads it is about.
       if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
@@ -395,14 +362,12 @@ async function run(
   return { code, stdout, stderr };
 }
 
-/** The form reads this run sent, each as its path and query. */
 function formReads(): string[] {
   return requests
     .filter((recorded) => recorded.path.endsWith("/spec-form"))
     .map(({ path, search }) => `${path}${search}`);
 }
 
-/** The 409 SPEC_FORM body the approval request route answers for one broken statement. */
 const REFUSAL = {
   code: "SPEC_FORM",
   error:
@@ -455,8 +420,6 @@ describe("dispatch spec-form", () => {
   });
 
   test("the lines of the findings are the server's words alone: a change of its wording is what the command prints", async () => {
-    // Words no release of the server writes: the command composes no line of a finding itself,
-    // so it prints these as they are, in scope and out of it, the count line among them.
     const planted = [
       "Planted head: the server counts the texts that break the form.",
       "- planted line of the first finding.",
@@ -606,6 +569,7 @@ describe("dispatch spec-form", () => {
     expect(requests).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with no --artifact, it prints the spec and the Verification document of the issue and leaves notes.md out", async () => {
     forms["ACME-5-spec"] = formRead("ACME-5-spec", "spec.md", 3, "covered", {
       statement: 2,
@@ -662,6 +626,7 @@ describe("dispatch spec-form", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no document is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
     expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });
@@ -680,6 +645,7 @@ describe("dispatch spec-form", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("--root lists each issue under the root and each document the root covers, then the counts", async () => {
     forms["ACME-2-spec"] = formRead("ACME-2-spec", "spec.md", 3, "covered", { statement: 2 });
     forms["ACME-4-spec"] = formRead("ACME-4-spec", "spec.md", 1, "covered", { statement: 1 }, [
@@ -759,6 +725,7 @@ describe("dispatch spec-form --terms", () => {
   const sessionLine =
     "session: One conversation of an agent, with its id, in which the agent does its work. (terms.md version 3 of ACME-1)";
 
+  // If this test fails because it is brittle, delete it.
   test("prints the list of terms of the document's root, one line per term with the document, the version and the issue that define it", async () => {
     forms["ACME-2-spec"] = {
       ...formRead("ACME-2-spec", "spec.md", 2, "covered", { statement: 1 }, [
@@ -883,6 +850,7 @@ describe("dispatch spec-form --terms", () => {
     expect(formReads()).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no list is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
     expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });

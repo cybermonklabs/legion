@@ -10,18 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 )
 
-// projectedTables are the tables migration 20261109022248 made projections of the node and
-// tuple store: the tables censustest.ProjectedColumns lists, in order, so a table added there is
-// one this test reads the census's statements for.
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 
-// censusTableRead matches where a statement reads a projected table (projectedTables), under the
-// schema it may be qualified by, with the word after it: the alias the statement gives the table,
-// or a word of the clause that follows a table given none (unaliasedTableWords).
 var censusTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:\w+\.)?(` + literalAlternation(projectedTables) +
 	`)\b(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?`)
 
-// literalAlternation is a regular expression matching any one of words, each read literally.
 func literalAlternation(words []string) string {
 	quoted := make([]string, len(words))
 	for index, word := range words {
@@ -30,27 +23,12 @@ func literalAlternation(words []string) string {
 	return strings.Join(quoted, "|")
 }
 
-// unaliasedTableWords are the words that may follow a table in a from list where the statement
-// gives it no alias.
 var unaliasedTableWords = []string{
 	"cross", "except", "fetch", "for", "full", "group", "having", "inner", "intersect", "join", "lateral",
 	"left", "limit", "natural", "offset", "on", "order", "right", "union", "using", "where", "window",
 }
 
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds censustest.ProjectedColumns,
-// the list of the columns the store states that the code-rule analyzer projectionwrites
-// (internal/lint/projectionwrites) holds to the store writer's call path in the writers of the
-// projected tables, to the census. A kind's row side is read through its rows, the names it binds
-// (projection.names) and its past-bound count, and those statements are the census's only reads
-// of the tables that project the store, so every column of a projected table one of them reads is
-// a column the census holds against the store, and so one the store states, which the list must
-// name for that table. A column the census compares that the list leaves out fails here, rather
-// than letting an update of it outside the store writer's path pass the analyzer as one that sets
-// nothing a tuple projects. It fails too on a projected table the census reads no column of, since
-// a reading that finds nothing proves nothing. It reads the census's statements as text, and no
-// database.
 func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
-	// compared is each column the census reads, by its table, with the kinds whose row sides read it.
 	compared := map[string]map[string][]string{}
 	statements := 0
 	for _, held := range projections {
@@ -77,6 +55,7 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 	if len(projectedTables) == 0 {
 		t.Fatal("censustest.ProjectedColumns lists no table, so no table that projects the store is held to the census")
 	}
+	projected := censustest.ProjectedColumns()
 	for _, table := range projectedTables {
 		if len(compared[table]) == 0 {
 			t.Errorf("the census's row sides read no column of %s, a table that projects the store: either the census no longer holds it against the store, or this reading of its statements broke", table)
@@ -84,7 +63,7 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 		}
 		columns := slices.Sorted(maps.Keys(compared[table]))
 		for _, column := range columns {
-			if _, listed := censustest.ProjectedColumns[table][column]; !listed {
+			if _, listed := projected[table][column]; !listed {
 				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so an update of it outside the store writer's path must fail api's TestNoProjectionRowIsWrittenWithoutTheStore",
 					table, column, strings.Join(compared[table][column], ", "), table)
 			}
@@ -93,10 +72,6 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 	}
 }
 
-// censusColumnsOf answers the columns of each projected table one statement of the census's kind
-// reads, each qualified by the alias the statement gives the table or by the table's own name. A
-// read of a projected table under no alias fails the test, and so does an alias the statement
-// gives two tables: the columns such a statement reads could be any of its tables'.
 func censusColumnsOf(t *testing.T, kind, statement string) map[string][]string {
 	t.Helper()
 	aliases := map[string]string{}

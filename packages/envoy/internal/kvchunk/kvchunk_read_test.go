@@ -18,17 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// sendCount counts the sends a counting handle makes.
 type sendCount struct{ count atomic.Int64 }
 
 func (c *sendCount) Inc(...[2]string) { c.count.Add(1) }
 
-// Write, Delete and Collect given no series of their own (a nil sent) count each send on the
-// series of the counting handle they are handed (bus.KeyValue.CountingSends), as every other write
-// through that handle counts: a nil sent adds no series, and never takes the handle's away. A
-// chunked Write sends each of its chunks and its head, and Delete and Collect send one delete for
-// each chunk they are handed, so the handle's series counts each. The same calls on the bare handle
-// given that series as their sent count the same: the control that the counts are the calls' own.
 func TestAChunkCallGivenNoSeriesCountsOnTheHandlesOwn(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
 	js, err := conn.JetStream()
@@ -87,19 +80,11 @@ func TestAChunkCallGivenNoSeriesCountsOnTheHandlesOwn(t *testing.T) {
 	}
 }
 
-// stillClock is a clock that reads the instant it was made at every call: a test's write reads no
-// time of its own, so kvchunk.WriteBound, read off the clock it is handed, cannot end a write a
-// loaded machine paused between its chunks and its head.
 func stillClock() func() time.Time {
 	at := time.Now()
 	return func() time.Time { return at }
 }
 
-// A damaged chunked record is answered with no layout, so no store deletes the chunks its manifest
-// names: they were never proved to be its own, and a manifest any writer of the bucket can store
-// may name another record's. Read answers it so on every damage it can meet - a chunk missing at
-// the manifest's own revision, and chunks that join into another record than the manifest names -
-// and a record it reads whole is the control, answered with its layout.
 func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -158,10 +143,6 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 	}
 }
 
-// A read that holds a manifest whose chunks a rewrite deleted since reads the key again and answers
-// the record that replaced it, whole, rather than a damaged record: the read of the old manifest's
-// chunks meets a missing chunk, finds the key at a new revision, and reads that. The control is the
-// same old manifest after the key is deleted, which is answered as no record at all.
 func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
 	js, err := conn.JetStream(testnats.MaxWait(t))

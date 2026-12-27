@@ -1,10 +1,5 @@
 package oidc
 
-// keys_no_spacing_test.go holds a Keys with no FailureSpacing, as an IssuerSet made with no spacing
-// has, to a read of the key set at every Key: of a key set that cannot be read, and for a key id
-// the set does not hold while its key set fails. It also holds spacedCalls, the count of Key calls
-// the first of these tests and issuers_test.go's spacing rows make.
-
 import (
 	"context"
 	"errors"
@@ -14,13 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// spacedCalls is how many Key calls a spacing test makes, the fifty tokens the broker's spacing is
-// measured against.
 const spacedCalls = 50
 
-// A key set that cannot be read, read by a Keys whose FailureSpacing is zero, is read at every
-// Key, each answering ErrKeySet: zero spaces nothing. The spacing every Keys starts with is
-// TestAKeySetThatFailsAtOnceIsReadOncePerSpacing's.
 func TestAKeySetWithNoSpacingIsReadAtEveryKey(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
@@ -36,14 +26,6 @@ func TestAKeySetWithNoSpacingIsReadAtEveryKey(t *testing.T) {
 	}
 }
 
-// TestAKeyRotatedInWhileTheKeySetCannotBeReadIsTheOutage: a set read once, whose issuer's key set
-// then fails, is asked for a key id it does not hold three times in one MinRefresh window, the
-// way a cluster that rotated its key while its key set is down sends tokens. A Keys with no
-// FailureSpacing, as an IssuerSet made with no spacing has, holds no failed read over to a later
-// call: a key id whose read failed is looked for again once FailureSpacing has passed, so each
-// call reads the key set itself and answers that read's ErrKeySet, and no token is refused as
-// signed by a key nobody published. One with the spacing every Keys starts with answers the later
-// calls from the failed read instead.
 func TestAKeyRotatedInWhileTheKeySetCannotBeReadIsTheOutage(t *testing.T) {
 	const calls = 3
 	issuer := oidctest.New(t)

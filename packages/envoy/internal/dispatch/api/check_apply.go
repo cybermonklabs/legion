@@ -1,0 +1,16 @@
+package api
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+)
+
+func checkapplyChecks(blocks []displaymodel.CheckBlock) []checkapply.Check {
+	checks := make([]checkapply.Check, len(blocks))
+	for i, block := range blocks {
+		checks[i] = checkapply.Check{
+			ID: block.BlockID, When: block.When, CIRepo: block.CIRepo, Branches: block.Branches,
+		}
+	}
+	return checks
+}

@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchDomainVectors are the domains Dispatch's boot takes and refuses, in
-// packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json: as DISPATCH_SIGNIN_DOMAIN
-// (signInDomain) and as one entry of DISPATCH_SIGNIN_WORKSPACE_DOMAINS (workspaceDomains), each
-// judged once trimmed of surrounding whitespace, as the boot trims it. The component holds
-// signInDomain and each signInWorkspaceDomains entry to copies of Dispatch's rules, the trim
-// included, and Dispatch's own test (packages/envoy/cmd/dispatch/signin_domain_vectors_test.go)
-// reads the same file, so neither copy of a rule changes without a test failing.
 type dispatchDomainVectors struct {
 	SignInDomain     dispatchDomainVectorSet `json:"signInDomain"`
 	WorkspaceDomains dispatchDomainVectorSet `json:"workspaceDomains"`
@@ -31,8 +24,6 @@ type dispatchDomainVectorSet struct {
 	Refused  []string `json:"refused"`
 }
 
-// readDispatchDomainVectors reads the shared vectors, refusing a set with nothing in it, which would
-// otherwise pass every test that reads it.
 func readDispatchDomainVectors(t *testing.T) dispatchDomainVectors {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "cmd", "dispatch", "testdata", "signin-domain-vectors.json"))
@@ -46,11 +37,6 @@ func readDispatchDomainVectors(t *testing.T) dispatchDomainVectors {
 	return vectors
 }
 
-// requireDispatchJudgesDomainsAsDispatchDoes resolves args with each vector set by set: one
-// Dispatch takes resolves, to its text trimmed of surrounding whitespace as resolved reads it off
-// the settings (what the component renders, and what Dispatch reads once it has trimmed it), and
-// one it refuses is refused as a core.InputError naming input, so a domain Dispatch's boot would
-// refuse fails the preview rather than the pod.
 func requireDispatchJudgesDomainsAsDispatchDoes(t *testing.T, vectors dispatchDomainVectorSet, input string, set func(*gcp.DispatchArgs, string), resolved func(gcp.DispatchSettings) string) {
 	t.Helper()
 	for i, domain := range vectors.Accepted {
@@ -73,10 +59,6 @@ func requireDispatchJudgesDomainsAsDispatchDoes(t *testing.T, vectors dispatchDo
 	}
 }
 
-// signInDomain is held to the rule Dispatch holds DISPATCH_SIGNIN_DOMAIN to at boot, under Google
-// sign-in and under IAP alike: trimmed of surrounding whitespace, a lowercase DNS name in ASCII of
-// two labels or more, each of at most 63 characters, and at most 253 characters in all. A padded
-// domain renders trimmed on the pod, under Google sign-in and under IAP.
 func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
 	t.Parallel()
 	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).SignInDomain, "signInDomain",
@@ -104,11 +86,6 @@ func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
 	})
 }
 
-// Each signInWorkspaceDomains entry is held to the rule Dispatch holds a
-// DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry to: trimmed of surrounding whitespace, lowercase, taken by
-// IDNA lookup, and then a DNS name of two labels or more, each of at most 63 characters, at most
-// 253 in all. TestDispatchRefusesASignInWorkspaceDomainsItCannotServe holds the refusals' messages,
-// and TestDispatchSignInWorkspaceDomainsRenderWithSignIn the trimmed render.
 func TestDispatchSignInWorkspaceDomainsTakeEveryDomainDispatchTakes(t *testing.T) {
 	t.Parallel()
 	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).WorkspaceDomains, "signInWorkspaceDomains",

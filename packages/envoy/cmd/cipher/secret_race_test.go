@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// racingTagWrites is a awstest.Local whose first tag write lets another writer's write (race) land
-// first, as a second retag of the same secret between this one's read and its write does.
 type racingTagWrites struct {
 	*awstest.Local
 	race  func()
@@ -42,8 +40,6 @@ func (r *racingTagWrites) first() {
 	}
 }
 
-// loginWithOwnersLeft is a google-login secret that still holds the github-owners tag a github-app
-// type left on it, as retagging a GitHub App secret to a Google login leaves it.
 func loginWithOwnersLeft(name string) map[string]string {
 	tags := awstest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)).Tags
 	tags[policy.TagGitHubOwners] = "ada"
@@ -162,9 +158,7 @@ func TestARetagExitsOneWhileTheBrokerServesTheOldType(t *testing.T) {
 		name, served string
 		args         []string
 		code         int
-		// refusal is what the stderr of a refused row must name: the type the broker serves and
-		// the type the retag wrote, in the refusal's own words.
-		refusal string
+		refusal      string
 	}{
 		{"stale: still stored", "", []string{"--type", policy.TypeGoogleLogin}, 1, "serves LOGIN_KEY as a stored secret, not " + policy.TypeGoogleLogin},
 		{"stale: the other type", policy.TypeGitHubApp, []string{"--type", policy.TypeGoogleLogin}, 1, "serves LOGIN_KEY as " + policy.TypeGitHubApp + ", not " + policy.TypeGoogleLogin},

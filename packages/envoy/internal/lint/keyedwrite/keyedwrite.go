@@ -138,20 +138,24 @@ var Allowed = []Exception{
 // (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
-	"artifact_versions_document_search", "artifact_versions_issues_search",
+	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
 	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
-	"check_states_owe_check_block", "check_states_owe_external_link", "check_states_owe_former_head",
-	"check_states_owe_head", "check_states_owe_issue_tree", "check_states_owe_project",
-	"check_states_owe_pull_request", "check_states_owe_result", "check_states_owe_retraction",
-	"check_states_rekey_former_heads", "comment_side_table_watermark", "comment_watermark_bump",
+	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",
+	"check_states_owe_former_head", "check_states_owe_head", "check_states_owe_issue_tree",
+	"check_states_owe_project", "check_states_owe_project_approval_requirement",
+	"check_states_owe_pull_request", "check_states_owe_reparented_approval", "check_states_owe_result",
+	"check_states_owe_retraction", "check_states_owe_verification_approval",
+	"check_states_rekey_former_heads", "ci_check_map_heads_owe", "comment_side_table_watermark",
+	"comment_watermark_bump",
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
 	"delivery_changes_drain", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
 	"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision",
 	"delivery_rank_setting_revision", "delivery_rank_visibility_revision",
 	"delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
-	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_question_revisions",
+	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_owe_asks_added",
+	"document_blocks_owe_asks_gone", "document_blocks_owe_asks_moved", "document_blocks_question_revisions",
 	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
@@ -172,7 +176,7 @@ var WritingSQLFunctions = []string{
 	"priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",
-	"pull_request_heads_older_read", "pull_request_heads_unread_write",
+	"pull_request_heads_older_read", "pull_request_heads_unread_write", "pull_request_moves_owe",
 	"pull_request_window_checks_cause", "question_document_bump",
 	"question_owner_bump", "question_project_bump", "question_version_bump",
 	"recompute_issue_session", "refs_decisions_forms_owe_inserted_ask_block_refs",
@@ -182,30 +186,31 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe", "refs_forms_owe_deleted", "refs_forms_owe_deleted_ask_block_refs",
 	"refs_forms_owe_deleted_block_refs", "refs_forms_owe_deleted_comment_block_refs",
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
-	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
+	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects",
+	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
 
 // Reached are functions behind the comment and send routes a keyed handler must reach: the
-// writes those routes make, and the mention sender's lane worker, which a keyed comment or
-// delivery route starts through the sender's own duty.Work.
+// writes those routes make - the post, its attempt row and the delivery intent each commits
+// (dispatch://INFRA-7343), the Retries' intent among them. No keyed route reaches the mention
+// sender or the delivery sweep any more: the outbox's relay is what sends, so neither is here.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
-	{"internal/dispatch/api/comment_delivery.go", "server.deliverResolvedCommentMention"},
-	{"internal/dispatch/api/comment_delivery.go", "server.recordCommentDeliveryResolution"},
+	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "server.commitRetryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "insertDeliveryIntentTx"},
 	{"internal/dispatch/api/messages.go", "server.createStoredMessage"},
 	{"internal/dispatch/api/message_delivery.go", "server.recordPendingMessageDelivery"},
 	{"internal/dispatch/architecture/importer.go", "Importer.touch"},
-	{"internal/dispatch/api/comment_mention_sender.go", "mentionSender.serve"},
 }
 
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
 // rule must see.
 var ReadsThroughAPool = []Function{
-	{"internal/dispatch/api/message_delivery.go", "server.messageDeliveryRoute"},
+	{"internal/dispatch/api/comment_delivery.go", "server.retryCommentMention"},
 }
 
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that

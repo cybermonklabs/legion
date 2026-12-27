@@ -27,54 +27,17 @@ import {
 import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
-/**
- * The records of Envoy's native delivery that services, Dispatch, the daemon and the client
- * libraries share: a client instance's presence in `envoy_presence`, a session's positions in
- * `envoy_session_positions` and a session's transfer state and its topic keys in `envoy_transfers`,
- * with their keys and the predecessor-progress key of `envoy_session_positions`. Each is a JSON
- * object with snake_case names. A decoder here takes a record's bytes or its text and reads it with
- * `RecordReader` (`envoy-native-record-reader.ts`), refusing a body that is not UTF-8, an unknown
- * protocol version, a missing field, a field it does not know and a value past its bound; the Go
- * twins in `packages/envoy/listenerwire/native` (`presence.go`, `position.go`, `transfer.go`)
- * encode the same objects in one fixed field order, and the presence, native position and transfer
- * encoders here write the same bytes. A transfer state is JSON in the rules of the context records
- * (`v` first, no white space, digests of 64 lowercase hexadecimal characters, ids of 32, whole
- * numbers in decimal, times as their canonical RFC 3339 text in UTC, and every other string a word
- * of this module). `fixtures/envoy-native/presence.json`, `position.json` and `transfer.json` hold
- * both languages to the same bytes. Every constant here is written into Go by
- * `scripts/gen-go-envoy-native-records.ts`.
- */
-
-/** The protocol version each record carries; a decoder refuses any other. */
 export const ENVOY_PRESENCE_PROTOCOL = 1;
 export const ENVOY_POSITION_PROTOCOL = 1;
-/** The version a transfer state carries in `v`; a decoder refuses any other. */
 export const ENVOY_TRANSFER_VERSION = 1;
 
-/** The presence key's instance token for a client that sent no instance id: base64url of any
- *  bytes is never one character, so no encoded id is this. */
 export const ENVOY_PRESENCE_MISSING_INSTANCE = "_" as const;
-/** The position key of a session's legacy path, `<sid>.legacy`; a context id is never this. */
 export const ENVOY_LEGACY_POSITION_TOKEN = "legacy" as const;
-/** The first token of a native context's position key, `n.<pkey>`, and of a predecessor-progress
- *  key, `p.<pred>`, each followed by a digest of 64 lowercase hexadecimal characters. A legacy key
- *  is `<sid>.legacy`, and `legacy` is no digest, so no legacy key is one of these. */
 export const ENVOY_NATIVE_POSITION_KEY_TOKEN = "n" as const;
 export const ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN = "p" as const;
-/** The domain tags of the digests those keys hold (`textDigest`): `<pkey>` over the session id and
- *  the context id, and `<pred>` over the successor's session id and context id and the
- *  predecessor's session id. */
 export const ENVOY_POSITION_KEY_TAG = "envoy-position-key-v1" as const;
 export const ENVOY_PREDECESSOR_PROGRESS_KEY_TAG = "envoy-pred-progress-v1" as const;
 
-/** Why the last write of a native position advanced it: a handled copy, a repeat answered
- *  `already-applied`, a refusal after its dead letter, a gap, a transfer, the context's
- *  registration, whose write holds the register answer's watermark and `registration_seq` before
- *  the context handles its first copy, or an accounted write. An accounted write handles nothing:
- *  it advances `read_seq`, and `mailbox_seq` with it after activation, past copies the merged view
- *  excludes or past a marker that carries nothing for the host, or it moves only the watermark,
- *  `accounted_seq` and `accounted_at`. It keeps `source_stream_id` and `source_seq`, and counts as
- *  neither a receipt nor a refusal. */
 export const ENVOY_POSITION_OUTCOMES = [
   "handled",
   "repeat",
@@ -86,8 +49,6 @@ export const ENVOY_POSITION_OUTCOMES = [
 ] as const;
 export type EnvoyPositionOutcome = (typeof ENVOY_POSITION_OUTCOMES)[number];
 
-/** The states of a session's transfer key, in the order a forward move writes them, and the
- *  state a move back writes last. */
 export const ENVOY_TRANSFER_STATES = [
   "prepared",
   "committed",
@@ -97,22 +58,11 @@ export const ENVOY_TRANSFER_STATES = [
 ] as const;
 export type EnvoyTransferState = (typeof ENVOY_TRANSFER_STATES)[number];
 
-/** The reason of the Cipher transition a move appends: this prefix, then the transfer id. */
 export const ENVOY_TRANSFER_REASON_PREFIX = "envoy-transfer:" as const;
 
-/** The name of a transfer's target profile: one of Cipher's two delivery profiles. */
 export const ENVOY_TRANSFER_PROFILES = ["legacy", "native"] as const;
 export type EnvoyTransferProfileName = (typeof ENVOY_TRANSFER_PROFILES)[number];
 
-/**
- * Why a committed transfer's start is the source stream's retained start rather than the legacy
- * consumer's acknowledgement floor, the word its `reason` names beside `floor_unknown`: no legacy
- * consumer of the session stands on the server, so no server record holds its floor
- * (`consumer_missing`); the floor is below the source stream's first retained sequence, so mail
- * after it may have expired unread (`expired`); or the source stream's identity is no longer the
- * one the floor was recorded under, so a restore may have reused the sequences at and below it
- * (`stream_replaced`).
- */
 export const ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS = [
   "consumer_missing",
   "expired",
@@ -120,69 +70,26 @@ export const ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS = [
 ] as const;
 export type EnvoyTransferFloorUnknownReason = (typeof ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS)[number];
 
-/** The first token of a transfer's topic key, `t.<tkey>.<topic>`. A transfer key is a session id
- *  alone, one token, so no transfer key is a topic key. */
 export const ENVOY_TRANSFER_TOPIC_KEY_TOKEN = "t" as const;
-/** The domain tag of a transfer's tkey (`textDigest`) over the session id and the transfer id. */
 export const ENVOY_TRANSFER_KEY_TAG = "envoy-transfer-key-v1" as const;
-/** The most followed subjects a committed transfer names: a context's topic limit. */
 export const ENVOY_TRANSFER_MAX_TOPICS = ENVOY_CONTEXT_MAX_TOPICS;
-/** The longest role-side cut's identity, in bytes of visible ASCII. */
 export const ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES = 256;
 
-/**
- * The bound of each presence field, in UTF-8 bytes unless it says otherwise. Each text field also
- * holds no control character, so its JSON is at most twice its bytes and two quotes.
- */
 export const ENVOY_PRESENCE_LIMITS = {
-  /** ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES: twice the 32 hexadecimal characters every client mints
-   *  (`newClientInstanceID` in `@legion/envoy-client`'s transport). */
   client_instance_id: ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
-  /** npm's limit on a package name. */
   plugin: 214,
-  /** node-semver's limit on a version. */
   plugin_version: 256,
-  /** The longest listener machine id (`bus.CheckListenerMachineID`: `listener-<id>` within NATS's
-   *  255-byte consumer name). */
   machine_id: 246,
-  /** The longest DNS name. */
   host: 253,
-  /** Linux's PATH_MAX. */
   dir: 4096,
-  /** One line a person reads in a listing of sessions. */
   title: 1024,
-  /** One capability word (`DELIVERY_CAPABILITIES`, `SHELL_INPUT_CAPABILITY`). */
   capability: 32,
-  /** How many capability words one presence names. */
   capabilities: 16,
-  /** Each name and id of a tmux place but its layout. */
   tmux_name: 256,
-  /** A tmux place's layout: `TMUX_LAYOUT_MAX`, past which the client already drops it. */
   tmux_layout: TMUX_LAYOUT_MAX,
-  /** A window's or pane's index, a C int in tmux. */
   tmux_index: 2_147_483_647,
 } as const;
 
-/**
- * The encoded maxima of a transfer's states, in the context records' JSON rules, where a number
- * takes at most 20 digits and a time 30 characters:
- * - a `committed` state, 41,880 bytes, the size with the session id at its bound as a subject
- *   token, SUBJECT_MAX_BYTES (4,032 bytes), each byte written as JSON's longest escape (`\u00xx`),
- *   and the digests of ENVOY_TRANSFER_MAX_TOPICS followed subjects:
- *   `{"v":1,"state":"committed","transfer":…,"session":…,"source_stream":…,"profile":{"name":"native","version":…},"start":…,"floor_unknown":true,"reason":…,"topics":[…],"transition":{"place":…,"link":…,"at":…}}`.
- *   All of it but the reason word and the topic digests is 24,696 bytes, the topic digests 17,151
- *   (66 bytes each and a comma between two), and that leaves 33 for the reason word. A session id
- *   holds no character JSON escapes and is at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, and the
- *   longest word of ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS is 16 bytes, so no state written here
- *   comes near it;
- * - an `activated` state, 42,406 bytes: the committed maximum, whose state word is as long, and the
- *   526 bytes of `,"role_cut":…` with a cut of ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES, each byte written
- *   as two (a quote or a backslash);
- * - an `open` state, 42,401 bytes: the activated maximum less the five bytes by which `open` is
- *   shorter than `activated`.
- * A `prepared` or `aborted` state holds a subset of a committed one's fields. ENVOY_TRANSFER_MAX_BYTES
- * is the largest of them, past which no state is read: the most a transfer key's value holds.
- */
 export const ENVOY_TRANSFER_COMMITTED_MAX_BYTES = 41_880;
 export const ENVOY_TRANSFER_ACTIVATED_MAX_BYTES =
   ENVOY_TRANSFER_COMMITTED_MAX_BYTES +
@@ -192,15 +99,10 @@ export const ENVOY_TRANSFER_OPEN_MAX_BYTES =
   ENVOY_TRANSFER_ACTIVATED_MAX_BYTES - ("activated".length - "open".length);
 export const ENVOY_TRANSFER_MAX_BYTES = ENVOY_TRANSFER_ACTIVATED_MAX_BYTES;
 
-/** A role-side cut's identity: visible ASCII alone. */
 export const ENVOY_VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/;
-/** One capability word a session advertises (`aside`, `btw`, `steer`, `shell-input`). */
 export const ENVOY_CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*$/;
-/** A character no followed subject holds: a control character as Go's `unicode.IsControl` reads
- *  one, or white space as its `unicode.IsSpace` does. */
 const BLANK_OR_CONTROL = new RegExp(`[\\p{Cc}${GO_SPACE_CLASS}]`, "u");
 
-/** `sid`, refused unless it is a session id of the native path. */
 function sessionId(sid: string): string {
   if (!isNativeSessionId(sid)) {
     throw new Error(`not a session id of the native path: ${JSON.stringify(sid)}`);
@@ -208,13 +110,11 @@ function sessionId(sid: string): string {
   return sid;
 }
 
-/** `ctx`, refused unless it is a context id. */
 function contextId(ctx: string): string {
   if (!isContextId(ctx)) throw new Error(`not a context id: ${JSON.stringify(ctx)}`);
   return ctx;
 }
 
-/** A tmux place as a presence carries it, in the names every side of the listener's hop uses. */
 export interface EnvoyTmuxPlace {
   readonly socket: string;
   readonly server_pid: string;
@@ -228,12 +128,6 @@ export interface EnvoyTmuxPlace {
   readonly zoomed: boolean;
 }
 
-/**
- * One client instance's presence: the stable instance, or `instance_missing` for a client that
- * sent none, the session's metadata of the listener's session record (`SessionEntry`), the plugin
- * and its version, and the protocol. No field is a time: a reader takes a presence's age from the
- * entry's server-stored time.
- */
 export interface EnvoyPresence {
   readonly protocol: typeof ENVOY_PRESENCE_PROTOCOL;
   readonly session_id: string;
@@ -249,8 +143,6 @@ export interface EnvoyPresence {
   readonly tmux_place?: EnvoyTmuxPlace;
 }
 
-/** The presence key of a session's client instance: `<sid>.<base64url of the id's UTF-8, no
- *  padding>`, and `<sid>._` for a client that sent no id, for which no id is made up. */
 export function envoyPresenceKey(sid: string, clientInstanceId: string): string {
   sessionId(sid);
   if (clientInstanceId === "") return `${sid}.${ENVOY_PRESENCE_MISSING_INSTANCE}`;
@@ -261,9 +153,6 @@ export function envoyPresenceKey(sid: string, clientInstanceId: string): string 
   return `${sid}.${base64(textBytes(clientInstanceId), BASE64URL_ALPHABET, false)}`;
 }
 
-/** The subject of a client instance's presence key in the `envoy_presence` bucket,
- *  `$KV.envoy_presence.<envoyPresenceKey>`: the missing-instance key's for an empty
- *  `clientInstanceId`. The Go twin is `native.PresenceKeySubject`. */
 export function presenceKeySubject(sid: string, clientInstanceId: string): string {
   return `$KV.${ENVOY_PRESENCE_BUCKET}.${envoyPresenceKey(sid, clientInstanceId)}`;
 }
@@ -357,12 +246,6 @@ export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
   };
 }
 
-/**
- * Writes `presence` as the bucket stores it: the bytes `native.EncodePresence` writes, in its wire
- * struct's field order, with `tmux_place` left out when absent and its `layout` when absent or
- * empty, as Go's `omitempty` leaves them out. It refuses what decodeEnvoyPresence refuses, so no
- * writer stores a presence a reader cannot read.
- */
 export function encodeEnvoyPresence(presence: EnvoyPresence): string {
   const place = presence.tmux_place;
   const text = encodeRecord({
@@ -397,26 +280,12 @@ export function encodeEnvoyPresence(presence: EnvoyPresence): string {
   return text;
 }
 
-/** A session's legacy position: the source stream's identity and the session's source position
- *  on it, which only the listener's durable acknowledgements advance. */
 export interface EnvoyLegacyPosition {
   readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
   readonly source_stream_id: string;
   readonly source_seq: number;
 }
 
-/**
- * A native context's position, each field as the parent design's "Context admission and
- * eligibility" gives it: the mailbox stream's identity and the context's mailbox subject, the last
- * copy handled from it (`mailbox_seq`), the registration in force (`registration_seq`, the
- * sequence its commit's record landed at in ENVOY_NOTIFICATIONS, and `registration_stream`, the
- * SHA-256 of the identity of ENVOY_NOTIFICATIONS it landed under, 64 lowercase hexadecimal
- * characters), the merged view's cursor (`read_seq`, valid only for that registration), the
- * highest source handled (`source_stream_id`, `source_seq`: empty and 0 together before the
- * context handles its first copy, and neither alone), the retention watermark (`accounted_seq`, and
- * `accounted_at`, a catch-up service time, absent until the first watermark), why the last write
- * advanced it (`outcome`) and the repeats it counted.
- */
 export interface EnvoyNativePosition {
   readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
   readonly mailbox_stream_id: string;
@@ -433,8 +302,6 @@ export interface EnvoyNativePosition {
   readonly repeats: number;
 }
 
-/** A session's legacy position key, `<sid>.legacy`, of a session id of the legacy path, at most
- *  ENVOY_SESSION_ID_MAX_BYTES bytes. */
 export function envoyLegacyPositionKey(sid: string): string {
   if (!isLegacySessionId(sid)) {
     throw new Error(`not a session id of the legacy path: ${JSON.stringify(sid)}`);
@@ -442,24 +309,11 @@ export function envoyLegacyPositionKey(sid: string): string {
   return `${sid}.${ENVOY_LEGACY_POSITION_TOKEN}`;
 }
 
-/**
- * A native context's position key, `n.<pkey>`, where `<pkey>` is `textDigest` of
- * ENVOY_POSITION_KEY_TAG over the session id and the context id: 66 bytes, and 94 as a subject
- * (`nativePositionKeySubject`), whatever the session id's length. A reader computes it from the
- * session and context it reads for.
- */
 export function envoyNativePositionKey(sid: string, ctx: string): string {
   const pkey = textDigest(ENVOY_POSITION_KEY_TAG, [sessionId(sid), contextId(ctx)]);
   return `${ENVOY_NATIVE_POSITION_KEY_TOKEN}.${pkey}`;
 }
 
-/**
- * The predecessor-progress key of a successor's context through one predecessor, `p.<pred>`, where
- * `<pred>` is `textDigest` of ENVOY_PREDECESSOR_PROGRESS_KEY_TAG over the successor's session id
- * `sid`, its context id `ctx` and the predecessor's session id `predecessor`, in that order: 66
- * bytes, and 94 as a subject (`predecessorProgressKeySubject`), whatever the two session ids'
- * lengths. A reader computes it from the successor's session and context and the predecessor.
- */
 export function envoyPredecessorProgressKey(sid: string, ctx: string, predecessor: string): string {
   const pred = textDigest(ENVOY_PREDECESSOR_PROGRESS_KEY_TAG, [
     sessionId(sid),
@@ -469,29 +323,18 @@ export function envoyPredecessorProgressKey(sid: string, ctx: string, predecesso
   return `${ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN}.${pred}`;
 }
 
-/** The subject of a session's legacy position key in the `envoy_session_positions` bucket,
- *  `$KV.envoy_session_positions.<sid>.legacy`. The Go twin is `native.LegacyPositionKeySubject`. */
 export function legacyPositionKeySubject(sid: string): string {
   return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyLegacyPositionKey(sid)}`;
 }
 
-/** The subject of a native context's position key in the `envoy_session_positions` bucket,
- *  `$KV.envoy_session_positions.n.<pkey>`, 94 bytes. The Go twin is
- *  `native.NativePositionKeySubject`. */
 export function nativePositionKeySubject(sid: string, ctx: string): string {
   return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyNativePositionKey(sid, ctx)}`;
 }
 
-/** The direct get a session reads its own native position by,
- *  `$JS.API.DIRECT.GET.KV_envoy_session_positions.$KV.envoy_session_positions.n.<pkey>`, 140 bytes.
- *  The Go twin is `native.NativePositionDirectGetSubject`. */
 export function nativePositionDirectGetSubject(sid: string, ctx: string): string {
   return `${JETSTREAM_DIRECT_GET_PREFIX}${KV_STREAM_PREFIX}${ENVOY_POSITIONS_BUCKET}.${nativePositionKeySubject(sid, ctx)}`;
 }
 
-/** The subject of a predecessor-progress key in the `envoy_session_positions` bucket,
- *  `$KV.envoy_session_positions.p.<pred>`, 94 bytes. The Go twin is
- *  `native.PredecessorProgressKeySubject`. */
 export function predecessorProgressKeySubject(
   sid: string,
   ctx: string,
@@ -500,14 +343,6 @@ export function predecessorProgressKeySubject(
   return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyPredecessorProgressKey(sid, ctx, predecessor)}`;
 }
 
-/**
- * The `registration_stream` a native position names for `identity`, the identity of
- * ENVOY_NOTIFICATIONS under which the registration's commit record landed: the SHA-256 of the
- * identity's bytes as 64 lowercase hexadecimal characters, with no domain tag and no length prefix
- * (`sha256Hex`, as `envoyTransferDigest` hashes), so catch-up and both native libraries name one
- * stream by one digest. Throws for an identity that is no stream identity (`isStreamId`). The Go
- * twin is `native.RegistrationStream`.
- */
 export function registrationStream(identity: string): string {
   if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
   return sha256Hex(textBytes(identity));
@@ -563,8 +398,6 @@ export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativ
     "a stream identity or empty"
   );
   const sourceSeq = reader.integer("source_seq");
-  // A context that has handled no copy yet names no source: an empty source_stream_id and
-  // source_seq 0, which only come together.
   if ((sourceStreamId === "") !== (sourceSeq === 0)) {
     reader.fail(
       "source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet"
@@ -591,12 +424,6 @@ export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativ
   };
 }
 
-/**
- * Writes `position` as the bucket stores it: the bytes `native.EncodeNativePosition` writes, in
- * its wire struct's field order, with `accounted_at` left out when absent or empty, as Go's
- * `omitempty` leaves it out. It refuses what decodeEnvoyNativePosition refuses, so no writer
- * stores a position a reader cannot read.
- */
 export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string {
   const text = encodeRecord({
     protocol: position.protocol,
@@ -617,24 +444,17 @@ export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string
   return text;
 }
 
-/** A transfer's target profile: its name and the SHA-256 of its version (`envoyTransferDigest`),
- *  since no rule bounds a profile version's length. */
 export interface EnvoyTransferProfile {
   readonly name: EnvoyTransferProfileName;
   readonly version: string;
 }
 
-/** The identity of the Cipher transition a forward move appended: its place in the chain, its
- *  link digest and its commit time. */
 export interface EnvoyTransition {
   readonly place: number;
   readonly link: string;
   readonly at: string;
 }
 
-/** What every state of a transfer holds: the transfer id, 128 random bits; the session; the
- *  SHA-256 of the source stream's identity (`envoyTransferDigest`), since no rule bounds a stream
- *  identity's length; and the target profile. */
 interface EnvoyTransferBase {
   readonly v: typeof ENVOY_TRANSFER_VERSION;
   readonly transfer: string;
@@ -643,16 +463,10 @@ interface EnvoyTransferBase {
   readonly profile: EnvoyTransferProfile;
 }
 
-/** A transfer before its start is known, or after a move back. */
 export interface EnvoyTransferUncommitted extends EnvoyTransferBase {
   readonly state: "prepared" | "aborted";
 }
 
-/** A committed transfer: its start, which is the legacy consumer's acknowledgement floor or, with
- *  `floor_unknown` and its `reason`, the source stream's retained start; the topic digest
- *  (`envoyTopicDigest`) of each of the session's followed subjects, each subject under its own
- *  topic key (`envoyTransferTopicKey`), each with one eligibility interval, the sources after the
- *  start; and the transition's identity. */
 export interface EnvoyTransferCommitted extends EnvoyTransferBase {
   readonly state: "committed";
   readonly start: number;
@@ -662,8 +476,6 @@ export interface EnvoyTransferCommitted extends EnvoyTransferBase {
   readonly transition: EnvoyTransition;
 }
 
-/** An open or activated transfer: the committed fields and the identity of the role-side cut for
- *  the session's cohort, as the role side names it. */
 export interface EnvoyTransferOpen extends Omit<EnvoyTransferCommitted, "state"> {
   readonly state: "open" | "activated";
   readonly role_cut: string;
@@ -671,45 +483,28 @@ export interface EnvoyTransferOpen extends Omit<EnvoyTransferCommitted, "state">
 
 export type EnvoyTransfer = EnvoyTransferUncommitted | EnvoyTransferCommitted | EnvoyTransferOpen;
 
-/** `transferId`, refused unless it is 128 random bits as 32 lowercase hexadecimal characters. */
 function transferId(id: string): string {
   if (!isRandomId(id)) throw new Error(`not a transfer id: ${JSON.stringify(id)}`);
   return id;
 }
 
-/** The SHA-256 of `value`'s UTF-8 bytes, in lowercase hexadecimal: how a transfer state names its
- *  source stream's identity (`source_stream`) and its target profile's version
- *  (`profile.version`). Throws for a value that holds a lone surrogate, which has no UTF-8 bytes.
- *  The Go twin is `native.TransferDigest`. */
 export function envoyTransferDigest(value: string): string {
   return sha256Hex(textBytes(value));
 }
 
-/** The key of a session's transfer in `envoy_transfers`: the session id alone. */
 export function envoyTransferKey(sid: string): string {
   return sessionId(sid);
 }
 
-/** A transfer's tkey: `textDigest` of ENVOY_TRANSFER_KEY_TAG over the session id and the transfer
- *  id, which every topic key of the transfer holds. The Go twin is `native.TransferTkey`. */
 export function envoyTransferTkey(sid: string, transfer: string): string {
   return textDigest(ENVOY_TRANSFER_KEY_TAG, [sessionId(sid), transferId(transfer)]);
 }
 
-/**
- * The topic key of one followed subject of a transfer, `t.<tkey>.<topic>`, where `topic` is the
- * subject's topic digest (`envoyTopicDigest`): 131 bytes, and 151 as a subject
- * (`transferTopicKeySubject`), whatever the session id's length. Its value is the subject
- * (`decodeEnvoyTransferTopic`). The Go twin is `native.TransferTopicKey`.
- */
 export function envoyTransferTopicKey(sid: string, transfer: string, topic: string): string {
   if (!isDigestHex(topic)) throw new Error(`not a topic digest: ${JSON.stringify(topic)}`);
   return `${ENVOY_TRANSFER_TOPIC_KEY_TOKEN}.${envoyTransferTkey(sid, transfer)}.${topic}`;
 }
 
-/** The subject of a transfer's topic key in the `envoy_transfers` bucket,
- *  `$KV.envoy_transfers.t.<tkey>.<topic>`, 151 bytes. The Go twin is
- *  `native.TransferTopicKeySubject`. */
 export function transferTopicKeySubject(sid: string, transfer: string, topic: string): string {
   return `$KV.${ENVOY_TRANSFERS_BUCKET}.${envoyTransferTopicKey(sid, transfer, topic)}`;
 }
@@ -718,18 +513,12 @@ export function envoyTransitionReason(transfer: string): string {
   return `${ENVOY_TRANSFER_REASON_PREFIX}${transferId(transfer)}`;
 }
 
-/** The transfer id a transition's reason names, and undefined for a reason of any other form,
- *  which names no transfer. */
 export function parseEnvoyTransitionReason(reason: string): string | undefined {
   if (!reason.startsWith(ENVOY_TRANSFER_REASON_PREFIX)) return undefined;
   const transfer = reason.slice(ENVOY_TRANSFER_REASON_PREFIX.length);
   return isRandomId(transfer) ? transfer : undefined;
 }
 
-/** Whether `subject` is a followed subject: a NATS subject under `notifications.` of at most
- *  SUBJECT_MAX_BYTES, whose tokens are non-empty, with `*` and `>` only as whole tokens and `>`
- *  only last, and no white space as Go's `unicode.IsSpace` reads it or control character
- *  (`BLANK_OR_CONTROL`). */
 function isFollowedSubject(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
   if (BLANK_OR_CONTROL.test(subject)) return false;
@@ -742,9 +531,6 @@ function isFollowedSubject(subject: string): boolean {
   );
 }
 
-/** The followed subject a transfer's topic key of `topic` holds, its value, from its bytes or its
- *  text: refused unless it is UTF-8 and a followed subject, at most SUBJECT_MAX_BYTES, whose topic
- *  digest is `topic`. The Go twin is `native.DecodeTransferTopic`. */
 export function decodeEnvoyTransferTopic(value: string | Uint8Array, topic: string): string {
   const subject = bodyText("transfer topic", value);
   if (!isFollowedSubject(subject)) {
@@ -764,7 +550,6 @@ function decodeProfile(reader: RecordReader): EnvoyTransferProfile {
   };
 }
 
-/** The topic digests of a committed transfer: each once, at most ENVOY_TRANSFER_MAX_TOPICS. */
 function decodeTopics(reader: RecordReader): string[] {
   const values = reader.array("topics");
   if (values.length > ENVOY_TRANSFER_MAX_TOPICS) {
@@ -793,12 +578,6 @@ function decodeTransition(reader: RecordReader): EnvoyTransition {
 const TRANSFER_BASE_FIELDS = ["v", "state", "transfer", "session", "source_stream", "profile"];
 const TRANSFER_COMMIT_FIELDS = ["start", "floor_unknown", "topics", "transition"];
 
-/**
- * Decodes a session's transfer key. A `prepared` or `aborted` state carries no start, transition
- * or role-side cut; a `committed` state carries the start and the transition and no role-side
- * cut; an `open` or `activated` state carries all three; `floor_unknown` carries its `reason`, and
- * a reason comes with nothing else. An encoding past ENVOY_TRANSFER_MAX_BYTES is refused.
- */
 export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   const reader = RecordReader.parse("transfer", body, ENVOY_TRANSFER_MAX_BYTES);
   reader.version(ENVOY_TRANSFER_VERSION);
@@ -852,13 +631,6 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   return { v, state, ...commit, role_cut: cut };
 }
 
-/**
- * Writes `transfer` as the bucket stores it: the bytes `native.EncodeTransfer` writes, its fields
- * in the order `v`, `state`, `transfer`, `session`, `source_stream`, `profile` (`name`, `version`),
- * `start`, `floor_unknown`, `reason`, `topics`, `transition` (`place`, `link`, `at`) and
- * `role_cut`, each one its state carries. It refuses what decodeEnvoyTransfer refuses, so the move
- * tool stores no state a reader cannot read.
- */
 export function encodeEnvoyTransfer(transfer: EnvoyTransfer): string {
   const commit =
     transfer.state === "committed" || transfer.state === "open" || transfer.state === "activated"

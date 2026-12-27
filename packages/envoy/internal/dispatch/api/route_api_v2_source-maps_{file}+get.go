@@ -6,11 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The row is served at /api/v2 alone: no /api/v1 path serves a map, and /api/v1 is deprecated.
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/source-maps/{file}", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistory, // Reads one stored file of the published dashboard builds (dashboard_assets).
+		Sight: sightDeployment,
+		Read:  readNoHistory,
 		Description: "The hidden source map of one chunk of a dashboard build, to any signed-in caller: a browser " +
 			"sign-in or a bearer token. {file} is the chunk's file name with .map added, matching " +
 			"^[A-Za-z0-9._-]+\\.js\\.map$ (index-<hash>.js.map for the chunk /assets/index-<hash>.js); the map is " +
@@ -30,8 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status:             http.StatusOK,
 			Opaque:             "a source map is the JSON the web build wrote (Source Map Revision 3), stored and written as it stands",
 			OpaqueContentTypes: []string{"application/json"},
-			// An If-None-Match that matches the answer's ETag is answered 304 and no body.
-			Also: []routeAnswer{{Status: http.StatusNotModified}},
+			Also:               []routeAnswer{{Status: http.StatusNotModified}},
 		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
 	}

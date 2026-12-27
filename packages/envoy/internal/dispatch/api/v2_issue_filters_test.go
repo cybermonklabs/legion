@@ -20,7 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -72,6 +72,7 @@ func decodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) v2Issu
 
 type storedIssueMeta struct {
 	Key         string
+	Title       string
 	Project     string
 	Parent      *string
 	Status      string
@@ -83,15 +84,17 @@ type storedIssueMeta struct {
 	Route       *string
 	ClosedAt    *time.Time
 	LastEventID *int64
+	Claimed     bool
 }
 
 func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssueMeta {
 	t.Helper()
 	ctx := t.Context()
 	rows, err := database.Pool.Query(ctx, `
-		select i.key, i.project_key, i.parent_key, i.status, i.priority, i.rank, i.created_at,
+		select i.key, i.title, i.project_key, i.parent_key, i.status, i.priority, i.rank, i.created_at,
 		       i.updated_at, i.labels, i.route, i.closed_at,
-		       (select max(e.id) from events e where e.issue_key = i.key) as max_event_id
+		       (select max(e.id) from events e where e.issue_key = i.key) as max_event_id,
+		       i.claimed_by is not null
 		from issues i
 	`)
 	if err != nil {
@@ -101,8 +104,8 @@ func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssu
 	out := map[string]storedIssueMeta{}
 	for rows.Next() {
 		var m storedIssueMeta
-		if err := rows.Scan(&m.Key, &m.Project, &m.Parent, &m.Status, &m.Priority, &m.Rank,
-			&m.CreatedAt, &m.UpdatedAt, &m.Labels, &m.Route, &m.ClosedAt, &m.LastEventID); err != nil {
+		if err := rows.Scan(&m.Key, &m.Title, &m.Project, &m.Parent, &m.Status, &m.Priority, &m.Rank,
+			&m.CreatedAt, &m.UpdatedAt, &m.Labels, &m.Route, &m.ClosedAt, &m.LastEventID, &m.Claimed); err != nil {
 			t.Fatalf("scan stored issue: %v", err)
 		}
 		out[m.Key] = m
@@ -155,10 +158,13 @@ func oracleReadablePriority(issues map[string]storedIssueMeta, key string, sees 
 	}
 	for depth := 1; depth <= refs.IssueDepthCap && at.Parent != nil; depth++ {
 		parent, ok := issues[*at.Parent]
-		if !ok || !sees(parent) {
+		if !ok {
 			return nil, nil
 		}
 		if parent.Priority != nil {
+			if !sees(parent) {
+				return parent.Priority, nil
+			}
 			return parent.Priority, &parent.Key
 		}
 		at = parent
@@ -465,23 +471,25 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // and as a non-member, including paging, depth cap (32nd link kept, 33rd excluded), cross-project
 // walk, combined filters, route_status with a live roster, and reparent exclusion. The oracle walks
 // down the stored parents in Go only through issues the reader may read (access.Credential.Sees),
-// and every item's parent, priority, progress and blockers are held to what the reader may read
-// (checkReadableFields).
+// and every item's parent, progress and blockers are held to what the reader may read, and its
+// priority to what its whole parent chain resolves (checkReadableFields).
 //
 // The hidden middle, g2 of PA under c3 of PB under p of PA: the non-member gets no g2 under
 // ancestor=p and gets g2 with no parent from the plain list and from key=g2, while the member gets
 // g2 under ancestor=p with parent c3; parent=c3 and ancestor=c3 answer the non-member as a key of
 // no issue does and the member c3's children and subtree. No row names or counts c3 to the
 // non-member: p's progress, the blocked_by and needs of an issue blocked by c3 alone and of one
-// blocked by c3 and two issues of PA, and g2's resolved_priority and priority_from, which it takes
-// from c3. priority= of c3's level and priority=none read g2 as each reader reads it, on the plain
-// list, with key=g2 and with changed_after below g2's change, and for the member under ancestor=p;
-// so do they h1 under g2, under ancestor=g2. The chain q → d4 → e5 → f6, d4 of PB and only q with a
-// priority of its own: e5 answers the member q's priority from q, and the non-member no parent and
-// no priority, on the plain list, with key=e5, with changed_after and for the member under
-// ancestor=q; f6 under ancestor=e5 answers the same to both readers.
+// blocked by c3 and two issues of PA, and g2's priority_from. g2, which holds no priority of its
+// own, answers both readers c3's priority as resolved_priority, with priority_from c3 to the member
+// and null to the non-member, and priority= of c3's level answers it and priority=none does not, on
+// the plain list, with key=g2 and with changed_after below g2's change, and for the member under
+// ancestor=p; h1 under g2 answers the same under ancestor=g2. The chain q → d4 → e5 → f6, d4 of PB
+// and only q with a priority of its own: e5 answers both readers q's priority from q, the member
+// with parent d4 and the non-member with no parent, and priority= of q's level answers it and
+// priority=none does not, on the plain list, with key=e5, with changed_after and for the member
+// under ancestor=q; f6 under ancestor=e5 answers the same to both readers.
 //
-// The same cut holds for inherited advances, each item's entries held to oracleReadableAdvances: p
+// A chain cut holds for inherited advances, each item's entries held to oracleReadableAdvances: p
 // and q state access-01 and d4 states access-03, so g2 and e5 answer the member those entries,
 // inherited, and advances= of them answers g2 and e5 to the member, and advances=none to the
 // non-member, on the same texts; h1 and f6 answer as g2 and e5 do. g3 of PA under c3 holds a
@@ -492,24 +500,30 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // It runs twice, over two databases: one whose fills of priority_members and issue_resolved read
 // not done and one whose fills read done, where the plain list's priority= and advances= send the
 // stored texts (plain_stored_counted_keys, and plain_stored_keys and plain_stored_count under
-// parent=). Each reads the same oracle, so the two answer the same: the member, who sees both
-// projects, reads the stored tables, and the non-member, who sees every project but PB, reads them
-// less each row a hidden issue cuts.
+// parent=). Each reads the same oracle, so the two answer the same: both readers read priority=
+// from the stored tables, the member advances= too, and the non-member, who sees every project but
+// PB, reads advances= from them less each entry a hidden issue cuts.
 //
 // Base verdict: fails at the base commit (ancestor is 400 QUERY_KEY_UNKNOWN and no access clause).
-// At #6938's head 121f2e14 the hidden-middle rows fail: the non-member gets g2 under ancestor=p
-// with parent c3, p's progress counts c3, and g2 answers the priority it inherits from c3; and the
-// advances rows fail: the non-member gets g2's and e5's access-01 entries and advances=access-01
-// answers them. A build that serves the stored tables to every reader fails the run with the fills
-// done: the non-member gets g2 and e5 under advances=access-01 and g2 under priority= of c3's level.
+// A build that ends a row's priority at the first issue its reader may not read answers the
+// non-member g2, h1, e5 and f6 no resolved_priority and fails; a build that names c3 as g2's or h1's
+// priority_from to the non-member fails; a build that gives the non-member g2 under ancestor=p, c3
+// in p's progress, or g2's and e5's access-01 entries fails; and a build that serves the stored
+// advances rows to every reader fails the run with the fills done, where the non-member gets g2 and
+// e5 under advances=access-01. The read with the fills recorded not done is this test, and the read
+// with them done is TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled,
+// so that neither holds Bazel's 60 s case cap.
 func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
-	for _, filled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("with the fills done %t", filled), func(t *testing.T) {
-			t.Parallel()
-			ancestorFilterAnswersWhatTheReaderMayRead(t, filled)
-		})
-	}
+	ancestorFilterAnswersWhatTheReaderMayRead(t, false)
+}
+
+// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled is
+// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead with the fills of
+// priority_members and issue_resolved recorded done, when the server sends the stored texts.
+func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled(t *testing.T) {
+	t.Parallel()
+	ancestorFilterAnswersWhatTheReaderMayRead(t, true)
 }
 
 func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
@@ -651,16 +665,28 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	}
 	requirePriorityFilters := func(t *testing.T, login, key, level string, texts []priorityText) {
 		t.Helper()
-		priority, _ := oracleReadablePriority(issues, key, sees[login])
+		if priority, _ := oracleReadablePriority(issues, key, sees[login]); cutChainLevel(priority) != level {
+			t.Fatalf("the oracle reads %s's resolved_priority as %s to %s, want %s", key, cutChainLevel(priority), login, level)
+		}
 		for _, text := range texts {
 			for _, filter := range []string{level, "none"} {
-				want := priority == nil && filter == "none" || priority != nil && strconv.Itoa(int(*priority)) == filter
+				want := filter == level
 				label := text.name + " with priority=" + filter
 				_, got := find(readWhole(t, label, login, withQuery(text.target, "priority="+filter), text.cursor), key)
 				if got != want {
-					t.Errorf("%s as %s answered %s: %v, want %v (it reads %s's resolved_priority as %v)", label, login, key, got, want, key, priority)
+					t.Errorf("%s as %s answered %s: %v, want %v (it resolves %s to priority %s)", label, login, key, got, want, key, level)
 				}
 			}
+		}
+	}
+	requireResolved := func(t *testing.T, label, key string, item v2IssueListTestItem, found bool, level, from string) {
+		t.Helper()
+		got := "none"
+		if item.ResolvedPriority != nil {
+			got = strconv.Itoa(*item.ResolvedPriority)
+		}
+		if !found || got != level || deref(item.PriorityFrom) != from {
+			t.Errorf("%s: %s found %v with resolved_priority %s from %q, want %s from %q", label, key, found, got, deref(item.PriorityFrom), level, from)
 		}
 	}
 	requireAdvancesFilters := func(t *testing.T, login, key string, ownOnly bool, filters []string, texts []priorityText) {
@@ -802,12 +828,12 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 					counted = progress.Total
 				}
 				wantBlocked, wantThrice := []string{}, slices.Sorted(slices.Values([]string{corpus.AboveHidden, corpus.PriorityTop}))
-				wantPriority, wantFrom := "null", "null"
+				wantPriority, wantFrom := priorityOf(corpus.HiddenMiddle), "null"
 				if member {
 					children++
 					wantBlocked = []string{corpus.HiddenMiddle}
 					wantThrice = slices.Sorted(slices.Values([]string{corpus.HiddenMiddle, corpus.AboveHidden, corpus.PriorityTop}))
-					wantPriority, wantFrom = priorityOf(corpus.HiddenMiddle), corpus.HiddenMiddle
+					wantFrom = corpus.HiddenMiddle
 				}
 				if counted != children {
 					t.Errorf("%s as %s: %s counts %d children, want %d", route.name, reader.name, corpus.AboveHidden, counted, children)
@@ -852,9 +878,11 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 				})
 				h1, found := find(checkOracle(t, route.name+" ancestor of the visible child", reader.login,
 					route.path+"?ancestor="+corpus.VisibleChild, corpus.VisibleChild, route.keep), corpus.VisibleGrandchild)
-				if !found || (!member && (h1.ResolvedPriority != nil || h1.PriorityFrom != nil)) {
-					t.Errorf("%s ancestor=%s as %s: %s found %v, resolved_priority %v from %v", route.name, corpus.VisibleChild, reader.name, corpus.VisibleGrandchild, found, h1.ResolvedPriority, h1.PriorityFrom)
+				wantFrom := ""
+				if member {
+					wantFrom = corpus.HiddenMiddle
 				}
+				requireResolved(t, route.name+" ancestor="+corpus.VisibleChild+" as "+reader.name, corpus.VisibleGrandchild, h1, found, level, wantFrom)
 			}
 		})
 
@@ -873,30 +901,19 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 				requirePriorityFilters(t, reader.login, corpus.UnderBelowHiddenLink, level, []priorityText{
 					{route.name + " ancestor=" + corpus.BelowHiddenLink, route.path + "?ancestor=" + corpus.BelowHiddenLink, -1},
 				})
-				if !member {
-					levels := route.path + "?key=" + corpus.BelowHiddenLink + "&priority=0&priority=1&priority=2&priority=3"
-					if _, found := find(readWhole(t, route.name+" every level", reader.login, levels, -1), corpus.BelowHiddenLink); found {
-						t.Errorf("%s as the outsider answered %s under a priority level, which it reads as none", route.name, corpus.BelowHiddenLink)
-					}
-				}
 				e5, found := find(readWhole(t, route.name+" key="+corpus.BelowHiddenLink, reader.login, route.path+"?key="+corpus.BelowHiddenLink, -1), corpus.BelowHiddenLink)
-				wantParent, wantFrom := "", ""
+				wantParent := ""
 				if member {
-					wantParent, wantFrom = corpus.HiddenLink, corpus.PriorityTop
+					wantParent = corpus.HiddenLink
 				}
-				gotParent, gotFrom := "", ""
-				if e5.Parent != nil {
-					gotParent = *e5.Parent
+				if gotParent := deref(e5.Parent); gotParent != wantParent {
+					t.Errorf("%s key=%s as %s: found %v with parent %q, want parent %q",
+						route.name, corpus.BelowHiddenLink, reader.name, found, gotParent, wantParent)
 				}
-				if e5.PriorityFrom != nil {
-					gotFrom = *e5.PriorityFrom
-				}
-				if !found || gotParent != wantParent || gotFrom != wantFrom {
-					t.Errorf("%s key=%s as %s: found %v with parent %q, priority_from %q, want parent %q and priority_from %q",
-						route.name, corpus.BelowHiddenLink, reader.name, found, gotParent, gotFrom, wantParent, wantFrom)
-				}
-				checkOracle(t, route.name+" ancestor of the link below the hidden one", reader.login,
-					route.path+"?ancestor="+corpus.BelowHiddenLink, corpus.BelowHiddenLink, route.keep)
+				requireResolved(t, route.name+" key="+corpus.BelowHiddenLink+" as "+reader.name, corpus.BelowHiddenLink, e5, found, level, corpus.PriorityTop)
+				f6, found := find(checkOracle(t, route.name+" ancestor of the link below the hidden one", reader.login,
+					route.path+"?ancestor="+corpus.BelowHiddenLink, corpus.BelowHiddenLink, route.keep), corpus.UnderBelowHiddenLink)
+				requireResolved(t, route.name+" ancestor="+corpus.BelowHiddenLink+" as "+reader.name, corpus.UnderBelowHiddenLink, f6, found, level, corpus.PriorityTop)
 			}
 		})
 
@@ -1267,17 +1284,19 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 
 // TestEachV2IssueFilterReadsOnlyItsOwnRows measures every statement sent by ancestor=, key= and
 // changed_after= requests (alone, per project, with priority=/advances=, with ref= and with
-// route_status) over AccessTree, Production and the changed_after fixture (changedAfterFixture) on
-// both custom and generic plans via EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON). Every scan of `issues`
-// and of `issue_last_event` must belong to one of R1's allowed parts (starting set, parent chain,
-// or page item's own keyed reads) and stay within its row bound (a statement's reads for its page's
-// items at most the items' own rows, their children and their blockers' rows); a changed_after
-// statement examines at most 1,000 issues, reading at most 1,000 entries of issue_last_event and
-// the rows of those issues alone, and a dense page of 50 at most 51 index entries and 51 issue
-// rows. AccessTree is measured with sequential scans off, so the bounds of a root's chain, of the
-// chain of an issue three below its root and of a key= of a root with three blockers are measured
-// again on Production, under its default planner. The plain list's `parent=` arm fails the same
-// measurement.
+// route_status) over AccessTree and the changed_after fixture (changedAfterFixture) on both custom
+// and generic plans via EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON). Every scan of `issues` and of
+// `issue_last_event` must belong to one of R1's allowed parts (starting set, parent chain, or page
+// item's own keyed reads) and stay within its row bound (a statement's reads for its page's items at
+// most the items' own rows, their children and their blockers' rows); a changed_after statement
+// examines at most 1,000 issues, reading at most 1,000 entries of issue_last_event and the rows of
+// those issues alone, and a dense page of 50 at most 51 index entries and 51 issue rows. AccessTree
+// is measured with sequential scans off, so the bounds of a root's chain, of the chain of an issue
+// three below its root and of a key= of a root with three blockers are measured again on Production,
+// under its default planner, by TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction: a scale test,
+// which api_norace_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
+// (requireIssueListScaleTests). AccessTree's subtest holds the same chains and key= to the same
+// bounds. The plain list's `parent=` arm fails the same measurement.
 //
 // Base verdict: fails at the base commit (filters are 400 QUERY_KEY_UNKNOWN).
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
@@ -1454,122 +1473,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 	})
 
-	t.Run("Production", func(t *testing.T) {
-		t.Parallel()
-		database, corpus := openSeededCorpus(t, issuelistseed.Production)
-		if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
-			t.Fatalf("vacuum analyze Production: %v", err)
-		}
-		issues := loadStoredIssues(t, database)
-		rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
-
-		get := func(target string) *http.Request {
-			return newDispatchRequest(t, http.MethodGet, target, nil, "person-0")
-		}
-
-		for _, row := range []struct {
-			target string
-			chain  int
-		}{
-			{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&limit=50", 0},
-			{"/api/v2/projects/" + corpus.LargestProject + "/issues?ancestor=" + corpus.Subtree869 + "&limit=50", 0},
-			{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&priority=1&limit=50", refs.IssueDepthCap},
-			{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&advances=" + corpus.Priorities[0].ID + "&limit=50", refs.IssueDepthCap},
-		} {
-			resp, rep := rig.measureRequest(t, get(row.target))
-			assertNoUnclassified(t, row.target, rep)
-			requirePageItemsAtMost(t, row.target, database, rep, decodeV2IssueListPage(t, resp).Items)
-			for _, kind := range []string{"custom", "generic"} {
-				parts := rep.rowsByPart(kind)
-				if parts[issueScanStart] > 871 {
-					t.Errorf("%s (%s): start read %.0f rows, want <= 871 (869 subtree + anchor)\n%s", row.target, kind, parts[issueScanStart], rep.summary())
-				}
-				if parts[issueScanChain] > float64(row.chain) {
-					t.Errorf("%s (%s): chain read %.0f rows, want <= %d\n%s", row.target, kind, parts[issueScanChain], row.chain, rep.summary())
-				}
-			}
-		}
-
-		threeSub := len(oracleSubtree(issues, corpus.ThreeBelowRoot))
-		if threeSub == 0 {
-			t.Fatalf("%s has no issue below it: anchor_chain climbs only where ancestor_all holds an issue, so a chain bound would hold of a read that climbs nothing", corpus.ThreeBelowRoot)
-		}
-		for _, target := range []string{
-			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
-			"/api/v2/projects/" + issues[corpus.ThreeBelowRoot].Project + "/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
-			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&priority=1&limit=50",
-			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&advances=" + corpus.Priorities[0].ID + "&limit=50",
-		} {
-			resp, rep := rig.measureRequest(t, get(target))
-			assertNoUnclassified(t, target, rep)
-			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
-			for _, kind := range []string{"custom", "generic"} {
-				parts := rep.rowsByPart(kind)
-				if parts[issueScanStart] > float64(threeSub+2) {
-					t.Errorf("%s (%s): start read %.0f rows, want <= %d\n%s", target, kind, parts[issueScanStart], threeSub+2, rep.summary())
-				}
-				if parts[issueScanChain] > 3 {
-					t.Errorf("%s (%s): 3-below chain read %.0f rows, want <= 3\n%s", target, kind, parts[issueScanChain], rep.summary())
-				}
-			}
-		}
-
-		q100 := url.Values{}
-		for _, k := range corpus.Keys {
-			q100.Add("key", k)
-		}
-		q100.Set("limit", "50")
-		targetKeys := "/api/v2/issues?" + q100.Encode()
-		_, repKeys := rig.measureRequest(t, get(targetKeys))
-		assertNoUnclassified(t, targetKeys, repKeys)
-		for _, kind := range []string{"custom", "generic"} {
-			parts := repKeys.rowsByPart(kind)
-			if parts[issueScanStart] > float64(len(corpus.Keys)) {
-				t.Errorf("%s (%s): start read %.0f rows, want <= %d\n%s", targetKeys, kind, parts[issueScanStart], len(corpus.Keys), repKeys.summary())
-			}
-		}
-
-		q5 := url.Values{}
-		for _, k := range corpus.Keys[:5] {
-			q5.Add("key", k)
-		}
-		q5.Set("limit", "50")
-		for _, extra := range []string{"priority=1", "advances=" + corpus.Priorities[0].ID} {
-			target := "/api/v2/issues?" + q5.Encode() + "&" + extra
-			resp, rep := rig.measureRequest(t, get(target))
-			assertNoUnclassified(t, target, rep)
-			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
-			for _, kind := range []string{"custom", "generic"} {
-				parts := rep.rowsByPart(kind)
-				if parts[issueScanStart] > 5 {
-					t.Errorf("%s (%s): start read %.0f rows, want <= 5\n%s", target, kind, parts[issueScanStart], rep.summary())
-				}
-			}
-		}
-
-		var blockedThrice string
-		if err := database.Pool.QueryRow(ctx, `
-			select i.key from issues i
-			where i.parent_key is null
-			  and not exists (select 1 from issues c where c.parent_key = i.key)
-			  and (select count(*) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by') = 3
-			order by i.key limit 1`).Scan(&blockedThrice); err != nil {
-			t.Fatalf("find a root of Production with no child and three blockers: %v", err)
-		}
-		target := "/api/v2/issues?key=" + blockedThrice
-		resp, rep := rig.measureRequest(t, get(target))
-		if p := decodeV2IssueListPage(t, resp); len(p.Items) != 1 || p.Items[0].Key != blockedThrice {
-			t.Fatalf("%s returned %+v, want [%s]", target, p.Items, blockedThrice)
-		}
-		assertNoUnclassified(t, target, rep)
-		for _, kind := range []string{"custom", "generic"} {
-			parts := rep.rowsByPart(kind)
-			if read := totalIssueRows(rep, kind); read > 6 || parts[issueScanPageItem] > 4 || parts[issueScanChain] > 1 || rep.maxStatementRows(kind, issueScanStart) > 1 {
-				t.Errorf("%s (%s): read %v, %.0f issue rows in all, want its own row and its 3 blockers' rows alone\n%s", target, kind, parts, read, rep.summary())
-			}
-		}
-	})
-
 	t.Run("ChangedAfter", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -1692,21 +1595,176 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 	})
 }
 
+// TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction is TestEachV2IssueFilterReadsOnlyItsOwnRows's
+// measure of Production's corpus under its default planner: the chains of the 869-issue subtree's
+// root and of an issue three below its root, key= of up to 100 issues and of 5 with priority= and
+// advances=, and key= of a root with three blockers, each within the same bounds.
+func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	ctx := t.Context()
+	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+		t.Fatalf("vacuum analyze Production: %v", err)
+	}
+	issues := loadStoredIssues(t, database)
+	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
+
+	get := func(target string) *http.Request {
+		return newDispatchRequest(t, http.MethodGet, target, nil, "person-0")
+	}
+
+	for _, row := range []struct {
+		target string
+		chain  int
+	}{
+		{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&limit=50", 0},
+		{"/api/v2/projects/" + corpus.LargestProject + "/issues?ancestor=" + corpus.Subtree869 + "&limit=50", 0},
+		{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&priority=1&limit=50", refs.IssueDepthCap},
+		{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&advances=" + corpus.Priorities[0].ID + "&limit=50", refs.IssueDepthCap},
+	} {
+		resp, rep := rig.measureRequest(t, get(row.target))
+		assertNoUnclassified(t, row.target, rep)
+		requirePageItemsAtMost(t, row.target, database, rep, decodeV2IssueListPage(t, resp).Items)
+		for _, kind := range []string{"custom", "generic"} {
+			parts := rep.rowsByPart(kind)
+			if parts[issueScanStart] > 871 {
+				t.Errorf("%s (%s): start read %.0f rows, want <= 871 (869 subtree + anchor)\n%s", row.target, kind, parts[issueScanStart], rep.summary())
+			}
+			if parts[issueScanChain] > float64(row.chain) {
+				t.Errorf("%s (%s): chain read %.0f rows, want <= %d\n%s", row.target, kind, parts[issueScanChain], row.chain, rep.summary())
+			}
+		}
+	}
+
+	threeSub := len(oracleSubtree(issues, corpus.ThreeBelowRoot))
+	if threeSub == 0 {
+		t.Fatalf("%s has no issue below it: anchor_chain climbs only where ancestor_all holds an issue, so a chain bound would hold of a read that climbs nothing", corpus.ThreeBelowRoot)
+	}
+	for _, target := range []string{
+		"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
+		"/api/v2/projects/" + issues[corpus.ThreeBelowRoot].Project + "/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
+		"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&priority=1&limit=50",
+		"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&advances=" + corpus.Priorities[0].ID + "&limit=50",
+	} {
+		resp, rep := rig.measureRequest(t, get(target))
+		assertNoUnclassified(t, target, rep)
+		requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
+		for _, kind := range []string{"custom", "generic"} {
+			parts := rep.rowsByPart(kind)
+			if parts[issueScanStart] > float64(threeSub+2) {
+				t.Errorf("%s (%s): start read %.0f rows, want <= %d\n%s", target, kind, parts[issueScanStart], threeSub+2, rep.summary())
+			}
+			if parts[issueScanChain] > 3 {
+				t.Errorf("%s (%s): 3-below chain read %.0f rows, want <= 3\n%s", target, kind, parts[issueScanChain], rep.summary())
+			}
+		}
+	}
+
+	q100 := url.Values{}
+	for _, k := range corpus.Keys {
+		q100.Add("key", k)
+	}
+	q100.Set("limit", "50")
+	targetKeys := "/api/v2/issues?" + q100.Encode()
+	_, repKeys := rig.measureRequest(t, get(targetKeys))
+	assertNoUnclassified(t, targetKeys, repKeys)
+	for _, kind := range []string{"custom", "generic"} {
+		parts := repKeys.rowsByPart(kind)
+		if parts[issueScanStart] > float64(len(corpus.Keys)) {
+			t.Errorf("%s (%s): start read %.0f rows, want <= %d\n%s", targetKeys, kind, parts[issueScanStart], len(corpus.Keys), repKeys.summary())
+		}
+	}
+
+	q5 := url.Values{}
+	for _, k := range corpus.Keys[:5] {
+		q5.Add("key", k)
+	}
+	q5.Set("limit", "50")
+	for _, extra := range []string{"priority=1", "advances=" + corpus.Priorities[0].ID} {
+		target := "/api/v2/issues?" + q5.Encode() + "&" + extra
+		resp, rep := rig.measureRequest(t, get(target))
+		assertNoUnclassified(t, target, rep)
+		requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
+		for _, kind := range []string{"custom", "generic"} {
+			parts := rep.rowsByPart(kind)
+			if parts[issueScanStart] > 5 {
+				t.Errorf("%s (%s): start read %.0f rows, want <= 5\n%s", target, kind, parts[issueScanStart], rep.summary())
+			}
+		}
+	}
+
+	var blockedThrice string
+	if err := database.Pool.QueryRow(ctx, `
+			select i.key from issues i
+			where i.parent_key is null
+			  and not exists (select 1 from issues c where c.parent_key = i.key)
+			  and (select count(*) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by') = 3
+			order by i.key limit 1`).Scan(&blockedThrice); err != nil {
+		t.Fatalf("find a root of Production with no child and three blockers: %v", err)
+	}
+	target := "/api/v2/issues?key=" + blockedThrice
+	resp, rep := rig.measureRequest(t, get(target))
+	if p := decodeV2IssueListPage(t, resp); len(p.Items) != 1 || p.Items[0].Key != blockedThrice {
+		t.Fatalf("%s returned %+v, want [%s]", target, p.Items, blockedThrice)
+	}
+	assertNoUnclassified(t, target, rep)
+	for _, kind := range []string{"custom", "generic"} {
+		parts := rep.rowsByPart(kind)
+		if read := totalIssueRows(rep, kind); read > 6 || parts[issueScanPageItem] > 4 || parts[issueScanChain] > 1 || rep.maxStatementRows(kind, issueScanStart) > 1 {
+			t.Errorf("%s (%s): read %v, %.0f issue rows in all, want its own row and its 3 blockers' rows alone\n%s", target, kind, parts, read, rep.summary())
+		}
+	}
+}
+
 // TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead is the inventory test of the /api/v2
 // issue-list access rule: it names every statement text the /api/v2 builder writes (and fails for
 // any text not in the table), reads each under every credential kind over AccessTree, verifies
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
 // a negative control showing it leaks PB's issues to the non-member. A key statement of a first page
-// with continuation=true (dispatch://INFRA-7641), in each form of the priority and advances terms
-// and its routes form, is read through such a first page, the keys its continuation kept are held
-// to the oracle, and its text holds the terms its form names and no other.
+// with continuation=true, in each form of the priority and advances terms and its routes form, is
+// read through such a first page, the keys its continuation kept are held to the oracle, and its
+// text holds the terms its form names and no other. Six tests read the rows, each on a corpus of
+// its own: this one and its parts 2 to 6, each the rows whose place in the inventory falls to it
+// (v2InventoryParts), so that none holds Bazel's 60 s case cap. This one also holds the table to
+// the builder and runs the 404 and the negative control.
 //
-// Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, new filters
-// are 400 QUERY_KEY_UNKNOWN, /api/v2/projects/PB/issues answers 200 to non-member, and the builder
-// writes no text that keeps a first page's whole list).
+// Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, and the new
+// filters are 400 QUERY_KEY_UNKNOWN).
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 0)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart2(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 1)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart3(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 2)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart4(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 3)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart5(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 4)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 5)
+}
+
+const v2InventoryParts = 6
+
+func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
 
 	roster := &fakeRoster{}
@@ -2009,6 +2067,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{[]string{"_keys", "_count"}, "parent=" + corpus.Root, false, false, isRootChild},
 			{[]string{"_counted_keys"}, "open=true", false, false, func(_ accessCred, m storedIssueMeta) bool { return m.ClosedAt == nil }},
 			{[]string{"_index_keys", "_index_count"}, "", false, false, func(accessCred, storedIssueMeta) bool { return true }},
+			{[]string{"_index_board_counted_keys"}, "roots=true", false, false, func(c accessCred, m storedIssueMeta) bool {
+				return m.Parent == nil || issues[*m.Parent].Project == corpus.PrivateProject && !c.seesPB
+			}},
+			{[]string{"_index_board_counted_keys"}, "q=-1", false, false, func(_ accessCred, m storedIssueMeta) bool {
+				return strings.Contains(strings.ToLower(m.Key), "-1") || strings.Contains(strings.ToLower(m.Title), "-1")
+			}},
+			{[]string{"_index_board_keys", "_index_board_count"}, "claim=unclaimed", false, false, func(_ accessCred, m storedIssueMeta) bool { return !m.Claimed }},
 			{[]string{"_routed_routes"}, "route_status=live", false, false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
 			{[]string{"_pinned_keys", "_pinned_count"}, "pinned=true", true, false, isPinned},
 			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, false, func(c accessCred, m storedIssueMeta) bool {
@@ -2083,6 +2148,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		if row.refused || row.changedAfter || strings.HasSuffix(row.name, "_count") || strings.HasSuffix(row.name, "_counted_keys") {
 			continue
 		}
+		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range []struct {
 			order   v2Order
 			query   string
@@ -2092,6 +2158,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{v2OrderRank, "sort=rank", oracleCompareRank},
 			{v2OrderRankReversed, "sort=-rank", func(a, b storedIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
+			if board && o.order.rank() {
+				continue
+			}
 			target := withQuery(row.target, o.query)
 			expected := func(c accessCred) []storedIssueMeta {
 				ordered := slices.Clone(row.expected(c))
@@ -2254,7 +2323,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	}
 
 	builtTexts := builtV2IssueListTexts(rig.served)
-	if len(builtTexts) > 0 {
+	if part == 0 && len(builtTexts) > 0 {
 		listed := map[string]bool{}
 		for _, row := range inventory {
 			listed[row.name] = true
@@ -2319,7 +2388,14 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						if row.continued {
 							return readContinuedList(t, database, cred.send, target)
 						}
-						return fetchAllV2IssuePages(t, cred.send, target, 250)
+						got, total := fetchAllV2IssuePages(t, cred.send, target, 250)
+						if strings.HasSuffix(row.name, "_count") {
+							past := withQuery(target, fmt.Sprintf("limit=250&offset=%d", (len(got)/250+1)*250))
+							if page := decodeV2IssueListPage(t, cred.send(past)); len(page.Items) != 0 || page.Total == nil || *page.Total != total {
+								t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", past, cred.name, total, len(page.Items), page.Total)
+							}
+						}
+						return got, total
 					}
 					hold := func(target string, got []v2IssueListTestItem, total int, want []storedIssueMeta) {
 						if (!row.changedAfter && total != len(want)) || len(got) != len(want) {
@@ -2427,8 +2503,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range inventory {
-		if !row.stored {
+	mine := func(at int) bool { return at%v2InventoryParts == part }
+	for at, row := range inventory {
+		if !row.stored && mine(at) {
 			checkRow(row)
 		}
 	}
@@ -2437,18 +2514,21 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		reading.filled.Store(false)
 		reading.rereadAt.Store(0)
 	}
-	for _, row := range inventory {
-		if row.stored {
+	for at, row := range inventory {
+		if row.stored && mine(at) {
 			checkRow(row)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
 		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
 	}
-	for _, row := range inventory {
-		if row.stored {
+	for at, row := range inventory {
+		if row.stored && mine(at) {
 			checkRow(row)
 		}
+	}
+	if part != 0 {
+		return
 	}
 
 	t.Run("private-project-route-404-matches-missing-project", func(t *testing.T) {
@@ -2499,16 +2579,41 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	})
 }
 
-// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain, with
-// each new filter, with continuation=true and with a live page_token (the one each route's first
-// page with continuation=true links, its continuation kept), refuse as_of= with 400
-// QUERY_KEY_UNKNOWN naming as_of, and refuse a read-only broker token carrying a cut with 403
-// AS_OF_TOKEN_NOT_SERVED, and that neither refusal writes a row in either continuation table.
+// TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound holds GET /api/v2/projects/{key}/issues
+// to 404 PROJECT_NOT_FOUND for a project that does not exist, plain and with changed_after=0, read
+// by a person in a deployment with no private project. The sight gate passes such a reader on
+// without a read of the project, so listProjectIssuesV2's own check of the reader's projects is
+// what answers it; the reader's own project answers 200.
+func TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, next_number) values ('P01', 'One public project', 'alice', 10)`); err != nil {
+		t.Fatalf("write the project: %v", err)
+	}
+	handler, _, _ := newTestServer(t, testServerOptions{store: database, clock: clocktest.Held(), settle: pastTheRun})
+	for _, read := range []struct {
+		target string
+		status int
+		code   string
+	}{
+		{"/api/v2/projects/NOPE/issues", http.StatusNotFound, "PROJECT_NOT_FOUND"},
+		{"/api/v2/projects/NOPE/issues?changed_after=0", http.StatusNotFound, "PROJECT_NOT_FOUND"},
+		{"/api/v2/projects/P01/issues", http.StatusOK, ""},
+	} {
+		response := httptest.NewRecorder()
+		underTheSharedWait(t, "GET "+read.target, handler).ServeHTTP(response, newDispatchRequest(t, http.MethodGet, read.target, nil, "alice"))
+		if response.Code != read.status || responseCode(t, response) != read.code {
+			t.Errorf("GET %s as alice answered %d %s, want %d %s", read.target, response.Code, response.Body.String(), read.status, read.code)
+		}
+	}
+}
+
+// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain and
+// with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
+// read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
 //
 // Base verdict: fails at the base commit (ancestor=, key= and changed_after= are themselves unknown
-// query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of, and a cut
-// token on ancestor=, key= or changed_after= is refused 400 for the filter, not 403 for its cut;
-// and a first page with continuation=true links no page_token).
+// query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of).
 func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2977,7 +3082,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		keys[i], projects[i], statuses[i], numbers[i] = row.key, row.project, row.status, int32(row.number)
 		parents[i], routes[i], priorities[i] = row.parent, row.route, row.priority
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	if err := writeChangedAfterIssues(ctx, database, keys, `
 		insert into issues (key, project_key, number, title, status, parent_key, route, priority, created_by, rank)
 		select u.key, u.project, u.number, 'Changed-after fixture issue ' || u.key, u.status, u.parent, u.route, u.priority,
 		       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
@@ -3008,6 +3113,37 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 	return f
+}
+
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
+// issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
+// time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
+// does. The other triggers of issues run as they do for any insert.
+func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	exec := func(statement string, arguments ...any) {
+		if err == nil {
+			if _, err = tx.Exec(ctx, statement, arguments...); err != nil {
+				err = fmt.Errorf("%.80s: %w", strings.TrimSpace(statement), err)
+			}
+		}
+	}
+	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
+	exec(insert, arguments...)
+	exec(`set constraints all immediate`)
+	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
+	for batch := range slices.Chunk(keys, 500) {
+		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
+		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (f *changedAfterFixture) maxEventID() int64 {
@@ -3473,7 +3609,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		arguments := []any{
 			[]string{"P02"}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{1}, false,
 			(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
-			(*time.Time)(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}), 50, 0,
+			(*time.Time)(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}),
+			"", false, (*string)(nil), false, []string(nil), false, 50, 0,
 		}
 		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: v2IssueListBuiltByKey[v2IssueListTextKey{}], arguments: arguments}}, false)
 		if read := totalIssueRows(control, "custom"); read < float64(len(fixture.flat)) || len(control.unclassified()) == 0 {
@@ -3747,7 +3884,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 }
 
-var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tainted", "priority_tainted"}
+var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tainted"}
 
 // TestEveryV2WalkReadsEachChildByItsParent holds the recursive arm of each walk of v2ChildWalks
 // to reading each walked issue's children through issues_parent_key, the one read whose cost

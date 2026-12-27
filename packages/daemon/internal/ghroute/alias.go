@@ -2,11 +2,6 @@ package ghroute
 
 import "strings"
 
-// ConfiguredAlias finds a configured alias that gh registered for argv. The keys
-// in aliases are the tokenized names joined by a space. Ask only for help of
-// the root and its built-in groups, never of the alias itself: even --help can
-// run a shell alias. The ALIAS COMMANDS in a parent's help exclude names that
-// gh ignored because they collide with a built-in command or extension.
 func ConfiguredAlias(argv []string, aliases map[string]string, help func([]string) (string, error)) (name string, value string, args []string, err error) {
 	walk := ghWalk{help: help}
 	var leading []string

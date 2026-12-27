@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -166,12 +169,22 @@ func builtPage(t *testing.T, what string, answer httpAnswer) builtIssuePage {
 // no integer of 0 or more, an offset beside the cursor and more than 250 keys with 400
 // INVALID_QUERY, and as_of 400 QUERY_KEY_UNKNOWN. For g2 of PA under c3 of PB under p of PA, the
 // reader PB does not list gets no g2 under ancestor=p, parent=c3 and ancestor=c3 as a key of no
-// issue answers them, and no row naming or counting c3 (g2's parent and priority, p's children,
-// the blockers of an issue blocked by c3), and priority= reads g2 as that reader reads it; PB's
-// member gets each as stored. Where ISSUE_LIST_CAPTURE_DIR names a directory it writes each
-// changed_after page it reads there, the load client's fixtures. Beside a base build, which
-// DISPATCH_BASE_SERVER names, it reads the base's refusal of each filter as an unknown query key
-// and writes the one of changed_after as base-refused.json.
+// issue answers them, and no row naming or counting c3 (g2's parent and priority_from, p's
+// children, the blockers of an issue blocked by c3), while g2 answers c3's priority as its
+// resolved_priority and priority= reads g2 by it, and e5 under d4 of PB answers q's priority from
+// q; PB's member gets each as stored. With the board's asks and read marks
+// (issuelistseed.WriteBoard), the member's marks at last_seq, a root of PB holding an open ask and
+// a listener that lists one claiming session live, each of q=, roots=, open_asks=, unread=,
+// claim=takeable and
+// claim=unclaimed answers each person reader exactly the issues an SQL reading of its filter keeps
+// in the projects that reader may read, its pages joined with none repeated and its total that
+// count, on GET /api/v2/issues, PA's route and PB's, which answers the outsider 404; PB's root
+// answers the member under each; g2 and e5, whose parents PB holds, answer the outsider as roots
+// and not the member; and an issue of PA that the member's mark reads and the outsider's does not
+// answers the outsider alone under unread=true. Where ISSUE_LIST_CAPTURE_DIR names a directory it
+// writes each changed_after page it reads there, the load client's fixtures. Beside a base build,
+// which DISPATCH_BASE_SERVER names, it reads the base's refusal of each filter as an unknown query
+// key and writes the one of changed_after as base-refused.json.
 //
 // Base verdict: fails at the base commit (each filter is 400 QUERY_KEY_UNKNOWN).
 func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
@@ -211,7 +224,12 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 		t.Fatalf("count the subtree of %s: %v", corpus.Root, err)
 	}
 
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
+	var claimant string
+	if err := database.Pool.QueryRow(ctx, `select claimed_by->>'id' from issues where claimed_by->>'kind' = 'session' order by key limit 1`).Scan(&claimant); err != nil {
+		t.Fatalf("read a session that claims an issue of AccessTree: %v", err)
+	}
+	roster := startV1Roster(t, []string{claimant, "unclaiming-a", "unclaiming-b"})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"ENVOY_URL": roster.server.URL}})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\n%s", dispatchOutputHeading, process.Output.String())
@@ -290,11 +308,11 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 					t.Fatalf("%s?%s as %s answered %v, want the 4 keys", route, keys, reader.login, page.keys())
 				}
 				wantChildren, wantBlocked, wantThrice := children-1, []string{}, []string{corpus.AboveHidden, corpus.PriorityTop}
-				wantParent, wantPriority, wantFrom := "", "", ""
+				wantParent, wantPriority, wantFrom := "", strconv.Itoa(level), ""
 				if reader.member {
 					wantChildren, wantBlocked = children, []string{corpus.HiddenMiddle}
 					wantThrice = append(wantThrice, corpus.HiddenMiddle)
-					wantParent, wantPriority, wantFrom = corpus.HiddenMiddle, strconv.Itoa(level), corpus.HiddenMiddle
+					wantParent, wantFrom = corpus.HiddenMiddle, corpus.HiddenMiddle
 				}
 				slices.Sort(wantThrice)
 				for _, item := range page.Items {
@@ -332,7 +350,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				}
 				for _, filter := range []string{strconv.Itoa(level), "none"} {
 					found := slices.Contains(read(route+"?key="+corpus.VisibleChild+"&priority="+filter).keys(), corpus.VisibleChild)
-					if want := reader.member == (filter != "none"); found != want {
+					if want := filter != "none"; found != want {
 						t.Errorf("%s?key=%s&priority=%s as %s answered %s: %v, want %v", route, corpus.VisibleChild, filter, reader.login, corpus.VisibleChild, found, want)
 					}
 				}
@@ -341,11 +359,13 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	})
 
 	t.Run("advances and priorities through a hidden issue on both routes", func(t *testing.T) {
-		var statingLevel int
-		if err := database.Pool.QueryRow(ctx, `select priority from issues where key = $1`, corpus.StatingChild).Scan(&statingLevel); err != nil {
-			t.Fatalf("read %s's priority: %v", corpus.StatingChild, err)
+		var statingLevel, middleLevel, topLevel int
+		if err := database.Pool.QueryRow(ctx, `
+			select (select priority from issues where key = $1), (select priority from issues where key = $2), (select priority from issues where key = $3)`,
+			corpus.StatingChild, corpus.HiddenMiddle, corpus.PriorityTop).Scan(&statingLevel, &middleLevel, &topLevel); err != nil {
+			t.Fatalf("read the priorities of %s, %s and %s: %v", corpus.StatingChild, corpus.HiddenMiddle, corpus.PriorityTop, err)
 		}
-		level := strconv.Itoa(statingLevel)
+		level, middle, top := strconv.Itoa(statingLevel), strconv.Itoa(middleLevel), strconv.Itoa(topLevel)
 		for _, reader := range []struct {
 			login  string
 			member bool
@@ -363,9 +383,11 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				}
 			}
 			throughHidden, pastLink, restating, belowStating := "", "", "access-01:false", "access-02:true"
+			throughFrom := ""
 			if reader.member {
 				throughHidden, pastLink = "access-01:true", "access-01:true,access-03:true"
 				restating, belowStating = "access-01:false,access-03:true", "access-01:true,access-02:true"
+				throughFrom = corpus.HiddenMiddle
 			}
 			for _, route := range []string{"/api/v2/issues?", project + "?"} {
 				texts := func(key, anchor string, reaches bool) []string {
@@ -380,10 +402,10 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 					reaches                           bool
 					filters                           map[string]bool
 				}{
-					{corpus.VisibleChild, corpus.AboveHidden, throughHidden, "", "", reader.member,
-						map[string]bool{"advances=access-01": reader.member, "advances=none": !reader.member}},
-					{corpus.BelowHiddenLink, corpus.PriorityTop, pastLink, "", "", reader.member,
-						map[string]bool{"advances=access-01": reader.member, "advances=access-03": reader.member, "advances=none": !reader.member}},
+					{corpus.VisibleChild, corpus.AboveHidden, throughHidden, middle, throughFrom, reader.member,
+						map[string]bool{"advances=access-01": reader.member, "advances=none": !reader.member, "priority=" + middle: true, "priority=none": false}},
+					{corpus.BelowHiddenLink, corpus.PriorityTop, pastLink, top, corpus.PriorityTop, reader.member,
+						map[string]bool{"advances=access-01": reader.member, "advances=access-03": reader.member, "advances=none": !reader.member, "priority=" + top: true, "priority=none": false}},
 					{corpus.RestatingChild, corpus.PriorityTop, restating, "", "", reader.member,
 						map[string]bool{"advances=access-01&own=true": !reader.member, "advances=access-03": reader.member, "advances=access-01": true}},
 					{corpus.BelowStatingChild, corpus.StatingChild, belowStating, level, corpus.StatingChild, true,
@@ -406,9 +428,16 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 							if row.level == "" {
 								continue
 							}
-							if item.ResolvedPriority == nil || strconv.Itoa(*item.ResolvedPriority) != row.level || item.PriorityFrom == nil || *item.PriorityFrom != row.from {
-								t.Errorf("%s as %s: %s answers resolved_priority %v from %v, want %s from %s",
-									path, reader.login, row.key, item.ResolvedPriority, item.PriorityFrom, row.level, row.from)
+							priority, from := "none", ""
+							if item.ResolvedPriority != nil {
+								priority = strconv.Itoa(*item.ResolvedPriority)
+							}
+							if item.PriorityFrom != nil {
+								from = *item.PriorityFrom
+							}
+							if priority != row.level || from != row.from {
+								t.Errorf("%s as %s: %s answers resolved_priority %s from %q, want %s from %q",
+									path, reader.login, row.key, priority, from, row.level, row.from)
 							}
 						}
 						if !found {
@@ -500,6 +529,134 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				if answer.status != http.StatusBadRequest || refusal.Code != row.code || refusal.Key != row.key {
 					t.Errorf("%s?%.80s: %s, want 400 %s %s", route, row.query, answer, row.code, row.key)
 				}
+			}
+		}
+	})
+
+	t.Run("the Board's filters as person readers on all three routes", func(t *testing.T) {
+		if _, err := issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
+			t.Fatalf("write the board's asks and read marks: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			update user_issue_state m set last_read_seq = i.last_seq
+			from issues i where i.key = m.issue_key and m.login = $1 and m.last_read_seq < i.last_seq`, corpus.Member); err != nil {
+			t.Fatalf("read every issue %s marks: %v", corpus.Member, err)
+		}
+		created := process.send(t, http.MethodPost, "/api/v1/issues",
+			`{"project":"`+corpus.PrivateProject+`","title":"Cursor of the private project's own board","force":true}`, asUser(corpus.Owner))
+		var privateRoot struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(created.body, &privateRoot); created.status != http.StatusCreated || err != nil {
+			t.Fatalf("create a root of %s: %s (%v)", corpus.PrivateProject, created, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into asks (issue_key, author, question, state)
+			values ($1, '{"kind":"session","id":"built-asker"}'::jsonb, 'Which way does the board go?', 'open')`, privateRoot.Key); err != nil {
+			t.Fatalf("ask on %s: %v", privateRoot.Key, err)
+		}
+		var markedApart string
+		if err := database.Pool.QueryRow(ctx, `
+			select i.key from issues i
+			join user_issue_state m on m.issue_key = i.key and m.login = $2
+			join user_issue_state o on o.issue_key = i.key and o.login = $3
+			where i.project_key = $1 and m.last_read_seq >= i.last_seq and o.last_read_seq < i.last_seq
+			order by i.key limit 1`, corpus.PublicProject, corpus.Member, corpus.Outsider).Scan(&markedApart); err != nil {
+			t.Fatalf("find an issue of %s that %s's mark reads and %s's does not: %v", corpus.PublicProject, corpus.Member, corpus.Outsider, err)
+		}
+		filters := []struct{ name, query, keeps string }{
+			{"q", "q=CuRsOr", `(strpos(lower(i.key collate "und-x-icu"), 'cursor') > 0 or strpos(lower(i.title collate "und-x-icu"), 'cursor') > 0)`},
+			{"roots", "roots=true", `(i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key = any($1::text[])))`},
+			{"open_asks", "open_asks=true", `(i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open'))`},
+			{"unread", "unread=true", `i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = $2), 0)`},
+			{"claim=takeable", "claim=takeable", `(i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($3::text[]))))`},
+			{"claim=unclaimed", "claim=unclaimed", `i.claimed_by is null`},
+		}
+		keysOf := func(t *testing.T, text string, args ...any) map[string]bool {
+			t.Helper()
+			rows, err := database.Pool.Query(ctx, text, args...)
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			set := make(map[string]bool, len(keys))
+			for _, key := range keys {
+				set[key] = true
+			}
+			return set
+		}
+		for _, reader := range []struct {
+			login  string
+			member bool
+		}{{corpus.Member, true}, {corpus.Outsider, false}} {
+			readable := slices.Sorted(maps.Keys(keysOf(t, `select p.key from projects p where p.visibility <> 'private' or p.owner = $1
+				or exists (select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = $1)`, reader.login)))
+			if !slices.Contains(readable, corpus.PublicProject) || slices.Contains(readable, corpus.PrivateProject) != reader.member {
+				t.Fatalf("%s reads the projects %v, want %s and %s for the member alone", reader.login, readable, corpus.PublicProject, corpus.PrivateProject)
+			}
+			for _, f := range filters {
+				for _, route := range []struct{ path, project string }{
+					{"/api/v2/issues", ""}, {project, corpus.PublicProject}, {"/api/v2/projects/" + corpus.PrivateProject + "/issues", corpus.PrivateProject},
+				} {
+					what := route.path + "?" + f.query + " as " + reader.login
+					if route.project == corpus.PrivateProject && !reader.member {
+						if answer := process.send(t, http.MethodGet, route.path+"?"+f.query, "", asUser(reader.login)); answer.status != http.StatusNotFound {
+							t.Errorf("%s: %s, want 404", what, answer)
+						}
+						continue
+					}
+					scope := readable
+					if route.project != "" {
+						scope = []string{route.project}
+					}
+					want := keysOf(t, `with typed as (select $1::text[], $2::text, $3::text[])
+						select i.key from issues i where i.project_key = any($4::text[]) and `+f.keeps,
+						readable, reader.login, []string{claimant}, scope)
+					got, total := map[string]bool{}, -1
+					for offset := 0; total < 0 || offset < total; offset += 50 {
+						page := builtPage(t, what, process.send(t, http.MethodGet, route.path+"?"+f.query+"&limit=50&offset="+strconv.Itoa(offset), "", asUser(reader.login)))
+						if page.Total == nil {
+							t.Fatalf("%s at offset %d answered no total", what, offset)
+						}
+						total = *page.Total
+						for _, key := range page.keys() {
+							if got[key] {
+								t.Errorf("%s answered %s twice", what, key)
+							}
+							got[key] = true
+						}
+						if len(page.Items) == 0 {
+							break
+						}
+					}
+					if total != len(want) || !maps.Equal(got, want) {
+						only := func(a, b map[string]bool) []string {
+							var keys []string
+							for key := range a {
+								if !b[key] {
+									keys = append(keys, key)
+								}
+							}
+							slices.Sort(keys)
+							return keys[:min(len(keys), 10)]
+						}
+						t.Errorf("%s: %d items, total %d, want SQL's %d; extra %v, missing %v", what, len(got), total, len(want), only(got, want), only(want, got))
+					}
+					if reader.member && route.project != corpus.PublicProject && !got[privateRoot.Key] {
+						t.Errorf("%s did not answer %s, the root of %s that the filter keeps", what, privateRoot.Key, corpus.PrivateProject)
+					}
+				}
+			}
+			roots := builtPage(t, "roots", process.send(t, http.MethodGet, "/api/v2/issues?roots=true&limit=250&key="+corpus.VisibleChild+"&key="+corpus.BelowHiddenLink, "", asUser(reader.login))).keys()
+			if outsider := !reader.member; slices.Contains(roots, corpus.VisibleChild) != outsider || slices.Contains(roots, corpus.BelowHiddenLink) != outsider {
+				t.Errorf("roots=true answers %v of %s and %s to %s, want both to the outsider alone", roots, corpus.VisibleChild, corpus.BelowHiddenLink, reader.login)
+			}
+			unread := builtPage(t, "unread", process.send(t, http.MethodGet, "/api/v2/issues?unread=true&key="+markedApart, "", asUser(reader.login))).keys()
+			if slices.Contains(unread, markedApart) == reader.member {
+				t.Errorf("unread=true answers %v of %s to %s, whose mark reads it %t", unread, markedApart, reader.login, reader.member)
 			}
 		}
 	})

@@ -10,7 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistory, // The includes read issue facts, reach, design gates and sampled Legion state.
+		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
@@ -35,7 +36,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
-			"that does not exist." +
+			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
+			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
+			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +
+			"of that generation and its first step start. It lists every plan version, " +
+			"started merge steps with pull requests, and current dependents with their link times. " +
+			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
+			"Each list is empty when it has no entries." +
+			" A plan task's needs is null if the plan did not record its dependencies." +
 			childStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +

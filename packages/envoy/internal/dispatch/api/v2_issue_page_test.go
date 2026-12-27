@@ -2,12 +2,14 @@ package api
 
 import (
 	"cmp"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -27,19 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The /api/v2 issue list's texts as the builder wrote them at 574fc92a (v2IssueListBuiltByKey),
-// before the page read its keys, its count and its summaries apart: the plain ones gather, sort and
-// count every issue their filters keep in one statement, the unpaged ones answering every such
-// issue's summary, and the filtered ones (ancestor=, key=, changed_after=) read their summaries by
-// a semi-join to the page. They are frozen here as the builder wrote them, with the delivery-rank
-// revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) added to each summary, so
-// no later change to the package moves them, and
-// TestTheV2PageAnswersWhatTheGatheringTextAnswered holds every page to their answers. Each takes
-// $1 to $19 as answerIssueListV2 binds them (v2GatheringArguments), then
-// what its own filters bind: the anchor (ancestor), the keys (key), or the cursor and the horizon
-// (changed_after); the pinned ones the reader's login after those; and a paged one the limit and
-// the offset last, a changed_after one the limit alone. A changed_after read's examined count takes
-// the one project of a project read, the cursor and the horizon.
 var (
 	//go:embed testdata/listing-v2-574fc92a-plain-paged.sql
 	v2GatheringPaged string
@@ -63,28 +52,15 @@ var (
 	v2GatheringChangedProjectExamined string
 )
 
-// The listener stand-in of these tests lists one session, live, holding one role. The corpora
-// route about one issue in 100, to role:implementer or to a session no listener lists, so
-// route_status=live keeps the open issues routed to that role and route_status=no_holder every
-// other open routed issue.
 const (
 	v2PageLiveRole    = "implementer"
 	v2PageLiveSession = "ses-v2-page"
 )
 
-// v2PageLimit is the page the deployed readers read the list by.
 const v2PageLimit = 250
 
-// v2PageReaders are the corpora's three people: on AccessTree person-0 owns both projects,
-// person-1 is on the private project's access list and person-2, a full member, is not, so only
-// person-2 may not read the private project's issues; on Production every one of them reads every
-// project.
 var v2PageReaders = []string{issuelistseed.Login(0), issuelistseed.Login(1), issuelistseed.Login(2)}
 
-// v2PageRelation is a relation a page item's summary reads by the issue's key (key): its
-// blockers, its spec, its open asks, its comments, the move a moved= request reads from its events,
-// and, for the issue and each issue above it (chained), its components and its advances relations,
-// since an issue inherits both from the issues above it.
 type v2PageRelation struct {
 	name, key string
 	chained   bool
@@ -101,8 +77,6 @@ var v2PageRelations = []v2PageRelation{
 	{name: "priority_tuples", key: "from_id", chained: true},
 }
 
-// v2PageRelationNamed is the summary relation of v2PageRelations named name, and whether there is
-// one.
 func v2PageRelationNamed(name string) (v2PageRelation, bool) {
 	at := slices.IndexFunc(v2PageRelations, func(relation v2PageRelation) bool { return relation.name == name })
 	if at < 0 {
@@ -111,59 +85,31 @@ func v2PageRelationNamed(name string) (v2PageRelation, bool) {
 	return v2PageRelations[at], true
 }
 
-// The terms a request's statements may read for the issues it tests rather than for its page:
-// v2PageTestedChains walk the parent links of the issues a priority= or advances= request tests,
-// down from the issues a priority comes from or up from the issues tested (issues), and, for a
-// reader who may not read every project, find its cut roots, the issues it may read whose parent it
-// may not, and walk down from them to the issues whose stored value the cut takes away
-// (v2_cut_roots, advances_tainted, priority_tainted); v2PageTestedAdvances read the advances
-// relations of the issues an advances= request tests (priority_tuples). v2PageItemChains walk up
-// those of a page's items, whose components, repository, priority and advances relations they
-// resolve.
 var (
 	v2PageTestedChains = []string{
 		"priority_descent", "advances_spread", "advances_above", "filter_chain",
-		"v2_cut_roots", "advances_tainted", "priority_tainted",
+		"v2_cut_roots", "advances_tainted",
 	}
 	v2PageTestedAdvances = []string{"advances_relations", "filter_advances_current"}
 	v2PageItemChains     = []string{"subjects_chain", "comp_chain", "repo_chain", "advances_chain", "priority_resolved_chain"}
 )
 
-// v2PageForm is one form of the /api/v2 issue list, as c-v2-tenfold's mix reads them
-// (loadtest/routes-INFRA-7548-v2-tenfold.txt): no filter, or one filter the list takes.
 type v2PageForm struct {
-	name   string
-	values url.Values
-	// pinned is the corpus's pinner's pins (Corpus.PinnedBy), whom alone the form is read as.
-	pinned bool
-	// chains is priority= and advances=, which test an issue through the issues above it.
-	chains bool
-	// countedBeside is a form whose page counts its issues beside itself in one statement: one
-	// whose filters test only the issue's own columns (open, closed, updated, label), and priority=
-	// and advances= once their fills read done. A page past the end still answers the total.
-	countedBeside bool
-	// filtered is the set of the list's own filters the form names (ref= resolves into the key
-	// set), the zero set for a plain form, and across a form GET /api/v2/projects/{key}/issues does
-	// not take (ref=).
-	filtered v2IssueFilterSet
-	across   bool
-	// count is the test's own statement of how many issues a plain form keeps among those of the
-	// projects $1 names: each filter is written in SQL over the issues' rows and their parent
-	// chains, with no text of the server's, as routes-INFRA-7548-v2-tenfold.counts.sql writes them.
-	// countArguments are its parameters after $1, and where readable is set, the projects the reader
-	// may read follow them: the priority and advances forms walk only through issues of those
-	// projects, as a reader's view of a chain ends at the first issue it may not read (J1 with the
-	// cut rule, which holds for inherited advances too).
+	name           string
+	values         url.Values
+	pinned         bool
+	chains         bool
+	countedBeside  bool
+	filtered       v2IssueFilterSet
+	across         bool
 	count          string
 	countArguments []any
 	readable       bool
+	board          bool
 }
 
-// routeStatus is the form's route_status, "" for a form without it.
 func (f v2PageForm) routeStatus() string { return f.values.Get("route_status") }
 
-// v2PageForms are the plain forms of corpus, which name none of ancestor=, key=, ref= and
-// changed_after=.
 func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 	parent := cmp.Or(corpus.ParentOf20, corpus.Root)
 	priority := corpus.Priorities[0].ID
@@ -216,12 +162,12 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{corpus.ClosedWindow.From, corpus.ClosedWindow.To},
 		},
 		{
-			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, readable: true, countedBeside: true,
+			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, countedBeside: true,
 			count: `with recursive climb as (
 				select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key = any($1::text[])
 				union all
 				select c.start, p.parent_key, p.priority, c.depth + 1
-				from climb c join issues p on p.key = c.parent_key and p.project_key = any($2::text[])
+				from climb c join issues p on p.key = c.parent_key
 				where c.priority is null and c.depth < ` + depth + `
 			)
 			select count(distinct start) from climb where priority = 0`,
@@ -252,12 +198,43 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 				and not exists (select 1 from above a where a.start = i.key and a.key in (select key from seeds))`,
 			countArguments: []any{priority},
 		},
+		{name: "q", values: url.Values{"q": {"Cursor"}}, board: true,
+			count: issues + ` and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0)`},
+		v2PageQForm("q of a key's fragment", "P01-1"),
+		v2PageQForm("q that no issue matches", "Zqxv"),
+		{
+			name: "roots", values: url.Values{"roots": {"true"}}, readable: true, board: true,
+			count: issues + ` and (i.parent_key is null or not exists (
+				select 1 from issues p where p.key = i.parent_key and p.project_key = any($2::text[])))`,
+		},
+		{
+			name: "open_asks", values: url.Values{"open_asks": {"true"}}, board: true,
+			count: issues + ` and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`,
+		},
+		{
+			name: "unread", values: url.Values{"unread": {"true"}}, board: true,
+			count: issues + ` and i.last_seq > coalesce((
+				select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = $2), 0)`,
+			countArguments: []any{issuelistseed.Login(0)},
+		},
+		{name: "claim=unclaimed", values: url.Values{"claim": {"unclaimed"}}, board: true, count: issues + ` and i.claimed_by is null`},
+		{
+			name: "claim=takeable", values: url.Values{"claim": {"takeable"}}, board: true,
+			count:          issues + ` and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and i.claimed_by->>'id' <> $2))`,
+			countArguments: []any{v2PageLiveSession},
+		},
 	}
 }
 
-// v2PageFilteredForms are the forms of corpus that name one of the list's own filters: ancestor=
-// the corpus's largest subtree (AccessTree's root), key= its 100 keys, ref= its leaf, which names
-// one issue by its key, and changed_after= its cursor.
+func v2PageQForm(name, q string) v2PageForm {
+	return v2PageForm{
+		name: name, values: url.Values{"q": {q}}, board: true,
+		count: `select count(*) from issues i where i.project_key = any($1::text[])
+			and (position(lower($2) in lower(i.title)) > 0 or position(lower($2) in lower(i.key)) > 0)`,
+		countArguments: []any{q},
+	}
+}
+
 func v2PageFilteredForms(corpus issuelistseed.Corpus) []v2PageForm {
 	return []v2PageForm{
 		{name: "ancestor", values: url.Values{"ancestor": {cmp.Or(corpus.LargestSubtree, corpus.Root)}}, filtered: v2IssueFilterSet{Ancestor: true}},
@@ -270,8 +247,6 @@ func v2PageFilteredForms(corpus issuelistseed.Corpus) []v2PageForm {
 	}
 }
 
-// countIn is how many issues of projects f keeps, by f's own statement, as a reader who may read
-// the projects readable reads them.
 func (f v2PageForm) countIn(t *testing.T, database *store.Store, projects, readable []string) int {
 	t.Helper()
 	arguments := append([]any{projects}, f.countArguments...)
@@ -285,22 +260,16 @@ func (f v2PageForm) countIn(t *testing.T, database *store.Store, projects, reada
 	return count
 }
 
-// v2PageRoute is one of the list's two routes: GET /api/v2/issues across every project, and
-// GET /api/v2/projects/{key}/issues of one project, project.
 type v2PageRoute struct {
 	path    string
 	project string
 }
 
-// v2PageRoutes are the two routes over corpus, the project one over its public project
-// (AccessTree's, which every reader may read) or else its largest.
 func v2PageRoutes(corpus issuelistseed.Corpus) []v2PageRoute {
 	project := cmp.Or(corpus.PublicProject, corpus.LargestProject)
 	return []v2PageRoute{{path: "/api/v2/issues"}, {path: "/api/v2/projects/" + project + "/issues", project: project}}
 }
 
-// target is the request of form's page on r: of limit at offset, or of limit after the cursor
-// where the form names changed_after=, which takes no offset.
 func (r v2PageRoute) target(form v2PageForm, limit, offset int, cursor int64) string {
 	values := url.Values{"limit": {strconv.Itoa(limit)}}
 	for name, value := range form.values {
@@ -314,8 +283,6 @@ func (r v2PageRoute) target(form v2PageForm, limit, offset int, cursor int64) st
 	return r.path + "?" + values.Encode()
 }
 
-// projects is the project= the route reads, [] across every project, as listIssuesV2 and
-// listProjectIssuesV2 bind it.
 func (r v2PageRoute) projects() []string {
 	if r.project == "" {
 		return []string{}
@@ -323,8 +290,6 @@ func (r v2PageRoute) projects() []string {
 	return []string{r.project}
 }
 
-// v2PageCorpus is a corpus these tests read: profile seeded and analyzed on a server's database,
-// whose listener stand-in lists one live session holding v2PageLiveRole.
 type v2PageCorpus struct {
 	corpus   issuelistseed.Corpus
 	database *store.Store
@@ -332,53 +297,34 @@ type v2PageCorpus struct {
 	served   *server
 }
 
-// newV2PageCorpus is a database holding profile (openSeededCorpus) under a server of its own.
-// filled writes the fills of priority_members and issue_resolved recorded done before the server's
-// first read, so a priority= or advances= page sends the stored texts (plain_stored_counted_keys,
-// and plain_stored_count for a page past the end), as on a deployment whose boot fills have
-// finished; otherwise both read not done, and the page walks the parent chains.
 func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile, filled bool) v2PageCorpus {
 	t.Helper()
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	database, corpus := openSeededCorpus(t, profile)
 	handler, _, served := cachedRouteStatusServerOn(t, roster, database)
+	served.deps.Clock = clocktest.New(time.Now())
 	recordV2ChainFills(t, database, filled)
 	vacuumV2PageCorpus(t, database)
 	return v2PageCorpus{corpus: corpus, database: database, handler: handler, served: served}
 }
 
-// seededCorpora are the corpora openSeededCorpus seeded, by profile: each is written once per test
-// binary, into the template every clone of it copies.
 var seededCorpora = struct {
 	sync.Mutex
 	byProfile map[issuelistseed.Profile]issuelistseed.Corpus
 }{byProfile: map[issuelistseed.Profile]issuelistseed.Corpus{}}
 
-// openSeededCorpus is a database of its own holding profile, and the corpus Seed answered for it.
-// Production's seed runs for over a minute and seven tests of the package read it, so each profile
-// is seeded once per test binary, into a template this tree's runner migrates
-// (storetest.OpenFrom), and each test takes a clone of it: a file copy that holds its rows, in
-// which what the test writes stays. The template is vacuumed as vacuumV2PageCorpus vacuums, so each
-// clone copies its planner statistics and its visibility map with its files.
-func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
-	t.Helper()
-	database := storetest.OpenFrom(t, "issuelistseed."+profile.String(), func(databaseURL string) error {
-		ctx := t.Context()
-		template, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the template of %s: %w", profile, err)
-		}
-		defer template.Pool.Close()
-		if err := template.Migrate(ctx); err != nil {
-			return fmt.Errorf("migrate the template of %s: %w", profile, err)
-		}
-		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
+func issueListCorpus(profile issuelistseed.Profile) storetest.Filled {
+	return storetest.Filled{Key: "issuelistseed." + profile.String(), Fill: func(ctx context.Context, database *store.Store) error {
+		corpus, err := issuelistseed.Seed(ctx, database.Pool, profile)
 		if err != nil {
 			return err
 		}
+		if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
+			return err
+		}
 		for _, vacuum := range []string{`vacuum (analyze)`, `vacuum issues`} {
-			if _, err := template.Pool.Exec(ctx, vacuum); err != nil {
+			if _, err := database.Pool.Exec(ctx, vacuum); err != nil {
 				return fmt.Errorf("%s the template of %s: %w", vacuum, profile, err)
 			}
 		}
@@ -386,17 +332,32 @@ func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store
 		defer seededCorpora.Unlock()
 		seededCorpora.byProfile[profile] = corpus
 		return nil
-	})
+	}}
+}
+
+func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, issueListCorpus(profile))
 	seededCorpora.Lock()
 	defer seededCorpora.Unlock()
 	return database, seededCorpora.byProfile[profile]
 }
 
-// recordV2ChainFills writes the fills of priority_members and issue_resolved recorded done, or
-// not, as a server reads them before it reads priority= or advances= from priority_members and
-// issue_resolved (priorityMembersFilled, issueResolvedFilled). A server keeps a done reading for
-// its life and reads a not-done one again no sooner than a second later on its own clock, so the
-// record is written before the server's first read.
+func eagerIssueListCorpora() ([]storetest.Filled, []storetest.From, error) {
+	switch corpora := os.Getenv("DISPATCH_API_ISSUE_LIST_CORPORA"); corpora {
+	case "":
+		return nil, nil, nil
+	case "access-tree":
+		return []storetest.Filled{issueListCorpus(issuelistseed.AccessTree)}, nil, nil
+	case "production":
+		return []storetest.Filled{issueListCorpus(issuelistseed.Production)}, nil, nil
+	case "scale":
+		return nil, []storetest.From{scaleCorpus(7558), scaleCorpus(75580)}, nil
+	default:
+		return nil, nil, fmt.Errorf("DISPATCH_API_ISSUE_LIST_CORPORA=%q names no corpus: want access-tree, production or scale", corpora)
+	}
+}
+
 func recordV2ChainFills(t *testing.T, database *store.Store, done bool) {
 	t.Helper()
 	for _, fill := range []string{"priority_members_fill", "issue_resolved_fill"} {
@@ -406,15 +367,6 @@ func recordV2ChainFills(t *testing.T, database *store.Store, done bool) {
 	}
 }
 
-// vacuumV2PageCorpus vacuums and analyzes the corpus's database once its server has started, and
-// logs how many of the pages of issues the visibility map holds all-visible after it: the planner
-// prices an index-only scan of the list order indexes by that share, so it reads a page past
-// thousands of issues and the count through them on a table a vacuum has seen whole, as
-// autovacuum keeps production's, and prices a sequential scan and a sort below them on one whose
-// pages no vacuum has marked. It vacuums issues twice: every row the seed wrote carries the seed's
-// own transaction as its xmin and as its xmax, a lock that transaction took on the row, and on
-// Production's corpus the first vacuum marked none of issues' 2,456 pages all-visible and a second
-// one 2,454 of them.
 func vacuumV2PageCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -430,9 +382,6 @@ func vacuumV2PageCorpus(t *testing.T, database *store.Store) {
 	t.Logf("issues after the vacuums: %d of %d pages all-visible", allVisible, pages)
 }
 
-// v2PageReadableProjects are the projects reader may read, by the test's own statement of the
-// access rule over the corpora's rows: the projects reader owns, those whose access list names
-// reader, and every public project where reader is a full member.
 func v2PageReadableProjects(t *testing.T, database *store.Store, reader string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -452,7 +401,6 @@ func v2PageReadableProjects(t *testing.T, database *store.Store, reader string) 
 	return projects
 }
 
-// readV2Page reads target as reader, holding it to 200 OK.
 func readV2Page(t *testing.T, handler http.Handler, reader, target string) v2IssueListTestPage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, reader)
@@ -462,11 +410,6 @@ func readV2Page(t *testing.T, handler http.Handler, reader, target string) v2Iss
 	return decodeV2IssueListPage(t, response)
 }
 
-// v2NodeRows is the rows a scan node of an analyzed plan read, those it answered and those its
-// filter and its index's recheck removed, over all its loops, and how many of them EXPLAIN's
-// rounding may have added: it gives each count as its average over the loops, the rows to two
-// places and the removed rows whole, so a total read back from them is up to half the last place
-// over each loop off.
 func v2NodeRows(node explaintest.Node) (read, rounding float64) {
 	read = node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 	rounding = node.Loops * 0.005
@@ -478,9 +421,6 @@ func v2NodeRows(node explaintest.Node) (read, rounding float64) {
 	return read, rounding
 }
 
-// v2StatementPlan is one plan of a statement a request sent, run with EXPLAIN (ANALYZE, BUFFERS):
-// its kind, custom or generic, its nodes, the term (CTE) each node is in, "" for none, and its
-// outline for a log.
 type v2StatementPlan struct {
 	kind    string
 	nodes   []explaintest.Node
@@ -488,9 +428,6 @@ type v2StatementPlan struct {
 	outline string
 }
 
-// readV2StatementPlans runs statement on database under the plan made for its arguments and under
-// the generic plan, each after the `set local` statements of settings (none: the planner's default
-// settings), as the scan helper does (analyzeStatementsIssuesScans), and answers both.
 func readV2StatementPlans(t *testing.T, database *store.Store, statement speedStatement, settings ...string) []v2StatementPlan {
 	t.Helper()
 	ctx := t.Context()
@@ -524,8 +461,6 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement speedSt
 	return append(plans, read("generic", explaintest.AnalyzedGenericPlan(t, ctx, connection, "v2_page_generic", statement.sql, parameters, literals, settings...)))
 }
 
-// v2TextNames names each text the /api/v2 builder writes by its inventory name
-// (server.V2IssueListTexts), keyed by the text.
 func v2TextNames() map[string]string {
 	names := map[string]string{}
 	for name, text := range builtV2IssueListTexts(&server{}) {
@@ -534,21 +469,34 @@ func v2TextNames() map[string]string {
 	return names
 }
 
-// The page of every project and the page of the largest project, at the first page and at a page
-// past offset 5,000, each read on Production's corpus, analyzed, as person-0, who may read every
-// issue: the page reads its keys in one statement and counts them in another, and each statement
-// is run again under the plan made for its arguments and under the generic plan. The keys read
-// scans issues_list_order, or issues_project_list_order for one project, reads at most the offset
-// and the limit of its entries, and reads no row of any other relation or index; the count reads
-// issues by an index-only scan, so it reads no row of the table, and reads no summary or component
-// relation.
+// The page of every project and the page of the largest project, at the first page and at a later
+// page, each read on AccessTree's corpus with sequential scans off, at limit 7 and offset 500, and
+// on Production's at limit 250 and offset 5,000 (TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction,
+// a scale test, which api_norace_test and the Job's scale-tests mode run with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), analyzed, as person-0, who may read every issue: the page reads its keys in one
+// statement and counts them in another, and each statement is run again under the plan made for its
+// arguments and under the generic plan. The keys read scans issues_list_order, or
+// issues_project_list_order for one project, reads at most the offset and the limit of its entries,
+// and reads no row of any other relation or index; the count reads issues by an index-only scan,
+// so it reads no row of the table, and reads no summary or component relation.
 //
 // At the base, the page sends one statement, which gathers, sorts and counts every issue the
 // filters keep and reads the page's summaries beside them: it sends no keys read, and this test
 // fails naming the statement it sent and its scans of issues.
 func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	t.Parallel()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	v2PageReadsItsKeysThroughTheListOrderIndex(t, issuelistseed.AccessTree, 7, 500, "set local enable_seqscan = off")
+}
+
+func TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	v2PageReadsItsKeysThroughTheListOrderIndex(t, issuelistseed.Production, v2PageLimit, 5000)
+}
+
+func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelistseed.Profile, limit, offset int, settings ...string) {
+	t.Helper()
+	database, corpus := openSeededCorpus(t, profile)
 	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
 	vacuumV2PageCorpus(t, database)
 	names := v2TextNames()
@@ -558,14 +506,14 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 		offset            int
 	}{
 		{"the first page of every project", "/api/v2/issues", "issues_list_order", 0},
-		{"the page of every project at offset 5,000", "/api/v2/issues", "issues_list_order", 5000},
+		{fmt.Sprintf("the page of every project at offset %d", offset), "/api/v2/issues", "issues_list_order", offset},
 		{"the first page of " + corpus.LargestProject, project, "issues_project_list_order", 0},
-		{"the page of " + corpus.LargestProject + " at offset 5,000", project, "issues_project_list_order", 5000},
+		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), project, "issues_project_list_order", offset},
 	} {
-		target := fmt.Sprintf("%s?limit=%d&offset=%d", page.path, v2PageLimit, page.offset)
+		target := fmt.Sprintf("%s?limit=%d&offset=%d", page.path, limit, page.offset)
 		response, report := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
-		if items := len(decodeV2IssueListPage(t, response).Items); items != v2PageLimit {
-			t.Fatalf("%s (%s) answered %d issues, want a whole page of %d", page.name, target, items, v2PageLimit)
+		if items := len(decodeV2IssueListPage(t, response).Items); items != limit {
+			t.Fatalf("%s (%s) answered %d issues, want a whole page of %d", page.name, target, items, limit)
 		}
 		var keys, counts []speedStatement
 		var sent []string
@@ -584,8 +532,8 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 				page.name, target, sent, report.summary())
 			continue
 		}
-		bound := float64(page.offset + v2PageLimit)
-		for _, plan := range readV2StatementPlans(t, database, keys[0]) {
+		bound := float64(page.offset + limit)
+		for _, plan := range readV2StatementPlans(t, database, keys[0], settings...) {
 			t.Logf("%s (%s): the keys read under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			entries, rounding := 0.0, 0.0
 			for _, node := range plan.nodes {
@@ -606,7 +554,7 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 					page.name, plan.kind, entries, page.index, bound)
 			}
 		}
-		for _, plan := range readV2StatementPlans(t, database, counts[0]) {
+		for _, plan := range readV2StatementPlans(t, database, counts[0], settings...) {
 			t.Logf("%s (%s): the count under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			for _, node := range plan.nodes {
 				if _, summary := v2PageRelationNamed(node.Relation); summary {
@@ -620,18 +568,84 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	}
 }
 
+// On AccessTree's corpus, as its owner: a first page shorter than its limit answers as its total
+// the number of its items and sends no count, for a q page and for the plain page of a project; a
+// whole page of q, and a later page of q, read their keys and their window count in one walk of
+// the list-order index (the _index_board_counted_keys text) and send no count text, and each total
+// is the short first page's.
+//
+// At the base, a short first page sends a count beside its keys: this test fails naming what each
+// page sent.
+func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk(t *testing.T) {
+	t.Parallel()
+	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
+	names := v2TextNames()
+	read := func(target string) (v2IssueListTestPage, []string) {
+		t.Helper()
+		response, statements := rig.sendRequestThatMayReadNothing(t, newDispatchRequest(t, http.MethodGet, target, nil, corpus.Owner))
+		var sent []string
+		for _, statement := range statements {
+			sent = append(sent, cmp.Or(names[statement.sql], "a text the /api/v2 builder does not write"))
+		}
+		return decodeV2IssueListPage(t, response), sent
+	}
+	counts := func(sent []string) int {
+		return len(slices.DeleteFunc(slices.Clone(sent), func(name string) bool { return !strings.HasSuffix(name, "_count") }))
+	}
+	const q = "/api/v2/issues?q=PA-1"
+	for _, short := range []string{q + "&limit=250", "/api/v2/issues?q=Zqxv&limit=50", "/api/v2/projects/" + corpus.PrivateProject + "/issues?limit=250"} {
+		page, sent := read(short)
+		if len(page.Items) >= page.Limit {
+			t.Fatalf("%s answered %d issues, a whole page of %d: the corpus gives this form no short first page", short, len(page.Items), page.Limit)
+		}
+		if page.Total == nil || *page.Total != len(page.Items) || counts(sent) != 0 {
+			t.Errorf("%s answered %d issues with total %v and sent %v, want the total %d and no _count text", short, len(page.Items), page.Total, sent, len(page.Items))
+		}
+	}
+	first, _ := read(q + "&limit=250")
+	for _, later := range []string{q + "&limit=50", q + "&limit=50&offset=100"} {
+		page, sent := read(later)
+		var keys []string
+		for _, name := range sent {
+			if strings.Contains(name, "_keys") {
+				keys = append(keys, name)
+			}
+		}
+		if len(keys) != 1 || !strings.HasSuffix(keys[0], "_index_board_counted_keys") || counts(sent) != 0 {
+			t.Errorf("%s sent %v, want one _index_board_counted_keys text and no _count text", later, sent)
+		}
+		if page.Total == nil || first.Total == nil || *page.Total != *first.Total {
+			t.Errorf("%s answered total %v, want %v, the short first page's", later, page.Total, first.Total)
+		}
+	}
+}
+
 // A route_status page in the status order, either way, on both routes, read as person-0 on
-// Production's corpus with the listener stand-in's roster, for a state it lists issues in and for
-// one it does not: it reads the keys and the routes of its candidates in one statement (a _routes
-// text), and that statement answers only the issues the roster keeps in that state, as many as the
-// page's total, so the read sorts and sends no open issue the roster drops.
+// AccessTree's corpus, and on Production's (TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction,
+// a scale test, which api_norace_test and the Job's scale-tests mode run with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), with the listener stand-in's roster, for a state it lists issues in and for one it does
+// not: it reads the keys and the routes of its candidates in one statement (a _routes text), and
+// that statement answers only the issues the roster keeps in that state, as many as the page's
+// total, so the read sorts and sends no open issue the roster drops.
 //
 // At the base, that statement answers every open issue the other filters keep, routed or not, and
 // the server judges their routes in Go: it answers about a hundred times the page's total.
 func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 	t.Parallel()
+	routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t, issuelistseed.AccessTree)
+}
+
+func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t, issuelistseed.Production)
+}
+
+func routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T, profile issuelistseed.Profile) {
+	t.Helper()
 	ctx := t.Context()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	database, corpus := openSeededCorpus(t, profile)
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)
@@ -641,14 +655,14 @@ func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 		for _, sort := range []string{"status", "-status"} {
 			for _, status := range []string{model.RouteLive, model.RouteNoHolder, model.RouteHolderUnresponsive} {
 				target := fmt.Sprintf("%s?route_status=%s&sort=%s&limit=%d", path, status, sort, v2PageLimit)
-				response, report := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
+				response, statements := rig.sendRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
 				page := decodeV2IssueListPage(t, response)
 				if page.Total == nil {
 					t.Fatalf("%s answered no total", target)
 				}
 				var routes []speedStatement
 				var sent []string
-				for _, statement := range report.Statements {
+				for _, statement := range statements {
 					name := cmp.Or(names[statement.sql], "a text the /api/v2 builder does not write")
 					sent = append(sent, name)
 					if strings.HasSuffix(name, "_routes") || strings.HasSuffix(name, "_routes_status_desc") {
@@ -683,66 +697,91 @@ func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 // corpora, read as each of person-0, person-1 and person-2 (the pinned form as person-0, whose pins
 // the corpora hold) through every page of its answer at limit 250: each page's total is the count
 // of the issues the form keeps that the reader may read, which the test counts by a statement of
-// its own (v2PageForm.count over v2PageReadableProjects), priority= by the resolved priority as
-// that reader reads it, whose climb ends at the first issue of a project it may not read. A form
-// that counts beside its page (open, closed, updated, label, and priority= and advances= once their
-// fills read done) is read once more at a page past the end, which holds no issue and still answers
+// its own (v2PageForm.count over v2PageReadableProjects), priority= by the priority each issue's
+// whole parent chain resolves to, in any project. A form that counts beside its page (open,
+// closed, updated, label, and priority= and advances= once their fills read done) is read once
+// more at a page past the end, which holds no issue and still answers
 // the total. AccessTree is read twice, once with the fills of priority_members and issue_resolved
-// recorded not done and once recorded done, and must answer the same each time: person-0 and
-// person-1 see both its projects and read priority= and advances= from the stored tables once the
-// fills are done, and person-2, who may not read PB, reads them through the cut chain either way.
+// recorded not done and once recorded done, and must answer the same each time: every reader reads
+// priority= from the stored tables once the fills are done, person-0 and person-1, who see both its
+// projects, advances= too, and person-2, who may not read PB, reads advances= through the cut chain
+// either way.
+// Each corpus is a test of its own, and Production one for each reader (this one is AccessTree with
+// the fills not done), so that none holds Bazel's 60 s case cap.
+// Production's three are scale tests: api_norace_test and the Job's scale-tests mode run them with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). The two AccessTree tests hold
+// the same totals to the same counts as all three readers.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 	t.Parallel()
-	for _, run := range []struct {
-		profile issuelistseed.Profile
-		filled  bool
-	}{
-		{issuelistseed.AccessTree, false},
-		{issuelistseed.AccessTree, true},
-		{issuelistseed.Production, false},
-	} {
-		t.Run(fmt.Sprintf("%s with the fills done %t", run.profile, run.filled), func(t *testing.T) {
+	everyV2FormsTotal(t, issuelistseed.AccessTree, false, v2PageReaders)
+}
+
+func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled(t *testing.T) {
+	t.Parallel()
+	everyV2FormsTotal(t, issuelistseed.AccessTree, true, v2PageReaders)
+}
+
+func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[0:1])
+}
+
+func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[1:2])
+}
+
+func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[2:3])
+}
+
+func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool, readers []string) {
+	t.Helper()
+	c := newV2PageCorpus(t, profile, filled)
+	for _, reader := range readers {
+		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
-			c := newV2PageCorpus(t, run.profile, run.filled)
-			for _, reader := range v2PageReaders {
-				readable := v2PageReadableProjects(t, c.database, reader)
-				for _, route := range v2PageRoutes(c.corpus) {
-					scope := readable
-					if route.project != "" {
-						if !slices.Contains(readable, route.project) {
-							t.Fatalf("%s may not read %s, whose route the test reads as every reader", reader, route.project)
-						}
-						scope = route.projects()
+			readable := v2PageReadableProjects(t, c.database, reader)
+			for _, route := range v2PageRoutes(c.corpus) {
+				scope := readable
+				if route.project != "" {
+					if !slices.Contains(readable, route.project) {
+						t.Fatalf("%s may not read %s, whose route the test reads as every reader", reader, route.project)
 					}
-					for _, form := range v2PageForms(c.corpus) {
-						if form.pinned && reader != c.corpus.PinnedBy {
-							continue
-						}
-						want := form.countIn(t, c.database, scope, readable)
-						holdTotal := func(target string, page v2IssueListTestPage) bool {
-							if page.Total == nil || *page.Total != want {
-								got := "null"
-								if page.Total != nil {
-									got = strconv.Itoa(*page.Total)
-								}
-								t.Errorf("%s as %s: total %s, want %d, the issues of %v the %s form keeps", target, reader, got, want, scope, form.name)
-								return false
+					scope = route.projects()
+				}
+				for _, form := range v2PageForms(c.corpus) {
+					if form.pinned && reader != c.corpus.PinnedBy {
+						continue
+					}
+					want := form.countIn(t, c.database, scope, readable)
+					holdTotal := func(target string, page v2IssueListTestPage) bool {
+						if page.Total == nil || *page.Total != want {
+							got := "null"
+							if page.Total != nil {
+								got = strconv.Itoa(*page.Total)
 							}
-							return true
+							t.Errorf("%s as %s: total %s, want %d, the issues of %v the %s form keeps", target, reader, got, want, scope, form.name)
+							return false
 						}
-						for offset := 0; ; offset += v2PageLimit {
-							target := route.target(form, v2PageLimit, offset, 0)
-							page := readV2Page(t, c.handler, reader, target)
-							if !holdTotal(target, page) || len(page.Items) < v2PageLimit {
-								break
-							}
+						return true
+					}
+					for offset := 0; ; offset += v2PageLimit {
+						target := route.target(form, v2PageLimit, offset, 0)
+						page := readV2Page(t, c.handler, reader, target)
+						if !holdTotal(target, page) || len(page.Items) < v2PageLimit {
+							break
 						}
-						if form.countedBeside {
-							target := route.target(form, v2PageLimit, (want/v2PageLimit+1)*v2PageLimit, 0)
-							page := readV2Page(t, c.handler, reader, target)
-							if holdTotal(target, page) && len(page.Items) != 0 {
-								t.Errorf("%s as %s, a page past the end of %d issues, answered %d", target, reader, want, len(page.Items))
-							}
+					}
+					if form.countedBeside {
+						target := route.target(form, v2PageLimit, (want/v2PageLimit+1)*v2PageLimit, 0)
+						page := readV2Page(t, c.handler, reader, target)
+						if holdTotal(target, page) && len(page.Items) != 0 {
+							t.Errorf("%s as %s, a page past the end of %d issues, answered %d", target, reader, want, len(page.Items))
 						}
 					}
 				}
@@ -754,21 +793,18 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // One page of each form of c-v2-tenfold's mix, the filtered ones (ancestor=, key=, ref=,
 // changed_after=) among them, on both routes (ref= across every project alone, as only that route
 // takes it), on Production's corpus as person-0, who may read every project; and one page of the
-// changed_after=, priority=, advances= and advances= own= forms on both routes on AccessTree's
-// corpus, with the fills of priority_members and issue_resolved recorded not done and recorded
-// done, as each of three readers who may read PA and not PB, the private project, whose chains the
-// walks cut at PB and whose cut roots the stored texts read (v2ReaderCuts): a personal token of
-// person-1, which names no project and so reads no private one, though person-1 is on PB's access
-// list; person-2, a full member whom PB's access list does not name; and person-11
+// changed_after=, priority=, advances=, advances= own= and roots= forms on both routes on AccessTree's
+// corpus, with the fills of priority_members and issue_resolved recorded not done (this test) and
+// recorded done (the test named Filled), as each of three readers who may read PA and not PB, the
+// private project, whose chains the walks cut at PB and whose cut roots the stored texts read
+// (v2ReaderCuts): a personal token of person-1, which names no project and so reads no private one,
+// though person-1 is on PB's access list; person-2, a full member whom PB's access list does not
+// name; and person-11
 // (issuelistseed.LargestProjectReader), a restricted member on PA's access list alone. With the
-// fills done, the first page of priority= and advances= reads the cut roots (v2_cut_roots), and
-// every statement that reads them binds a reader who takes the arm that reads them from the
-// children of PB's issues, which number fewer than PA's (v2ReaderCutsFromHidden); AccessTree is
-// read with the fills done once more after PB's next_number is raised past every project's
-// together, where each such statement binds a reader who takes the arm that reads them from the
-// parents of the issues it may read (v2ReaderCutsFromSeen), as Tenfold's walk reader does. The run
-// with the fills not done holds no arm, as only the stored texts, which a server sends once the
-// fills read done, read the cut roots. Each statement a page sent is run again under the plan made
+// fills done, the first page of advances= reads the cut roots (v2_cut_roots), and every statement
+// that reads them binds a reader who may not read every project (v2ReaderCuts). The run with the
+// fills not done reads no cut roots, as only the stored texts, which a server sends once the fills
+// read done, read them. Each statement a page sent is run again under the plan made
 // for its arguments and under the generic plan, on AccessTree's corpus with sequential scans off,
 // as its relations are small enough that the planner reads them whole however a statement is
 // written: no statement reads a row of a relation of an item's summary (v2PageRelations), its
@@ -778,10 +814,20 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // items have, nor more issues up their parent chains than those chains hold; and the walks up the
 // parent chains of the issues a request tests, and down from a cut reader's cut roots, and the
 // advances relations of those issues, read a row only under priority= and advances=, whose answer
-// an issue above decides. Each bound is what the corpus holds for the page (v2PageScope). Each form
-// is read once more at its first page past the end, which holds no issue (for changed_after=, after
-// the corpus's newest event), where none of its statements reads an item's summary, components,
-// children or chain.
+// an issue above decides, and the open asks of those issues (board_ask) only under open_asks=, whose
+// answer they decide; and roots=, whose answer for a reader who may not read every project rests on
+// the project of each candidate's parent, reads no issue beside its candidates, since it takes that
+// project from the parent's key (R7). Each bound is what the corpus holds for the page
+// (v2PageScope). Each form is read once more at its first page past the end, which holds no issue
+// (for changed_after=, after the corpus's newest event), where none of its statements reads an
+// item's summary, components, children or chain. Every form, on both routes, is also held to those
+// bounds as person-0, AccessTree's pinner, who may read both projects: its visibility names them
+// rather than every project, so its statements may carry v2_cut_roots, which reads no issue for it
+// (v2ReaderCuts), and that run holds the bounds alone. The readers read beside each other, each
+// through a server of its own, since the statements a server sends are captured for one reader.
+// TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction holds every form as Production's
+// pinner: a scale test, which api_norace_test and the Job's scale-tests mode run with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
 // and priority_tuples whole on production's corpus, and route_status reads every match's summary.
@@ -789,112 +835,108 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // components of a filtered issue it then drops, which carried the total of the page.
 func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 	t.Parallel()
-	t.Run("production as its pinner, who may read every project", func(t *testing.T) {
-		t.Parallel()
-		run := newV2PageStatementRun(t, issuelistseed.Production, false, nil)
-		run.hold(t, slices.Concat(v2PageForms(run.corpus), v2PageFilteredForms(run.corpus)), v2PageBrowser(run.corpus.PinnedBy))
+	noV2PageStatementReadsAnIssueOutsideItsPage(t, false)
+}
+
+func TestNoV2PageStatementReadsAnIssueOutsideItsPageFilled(t *testing.T) {
+	t.Parallel()
+	noV2PageStatementReadsAnIssueOutsideItsPage(t, true)
+}
+
+func noV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T, filled bool) {
+	t.Helper()
+	ctx := t.Context()
+	run := newV2PageStatementRun(t, issuelistseed.AccessTree, true, func(database *store.Store, corpus issuelistseed.Corpus) {
+		recordV2ChainFills(t, database, filled)
+		if err := issuelistseed.WriteLargestProjectReader(ctx, database.Pool, corpus); err != nil {
+			t.Fatalf("write %s on %s: %v", issuelistseed.LargestProjectReader, corpus.LargestProject, err)
+		}
 	})
-	for _, tree := range []struct {
-		name   string
-		filled bool
-		// numbered raises PB's next_number past the sum of every project's, so a reader who may
-		// not read PB may read fewer numbered issues than it may not.
-		numbered bool
-		cutRoots string
+	run.cuts = filled
+	c := run.corpus
+	for _, reader := range []struct {
+		login string
+		sees  []string
+	}{{c.Outsider, []string{c.PublicProject}}, {issuelistseed.LargestProjectReader, []string{c.LargestProject}}} {
+		if sees := v2PageReadableProjects(t, run.database, reader.login); !slices.Equal(sees, reader.sees) {
+			t.Fatalf("%s may read %v, want %v alone", reader.login, sees, reader.sees)
+		}
+	}
+	token := v2PageToken(t, run.rig.handler, c.Member)
+	counted := httptest.NewRecorder()
+	run.rig.handler.ServeHTTP(counted, token(t, "/api/v2/issues?limit=1"))
+	if counted.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/issues with a personal token of %s: status=%d body=%.300s", c.Member, counted.Code, counted.Body.String())
+	}
+	var public int
+	if err := run.database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1`, c.PublicProject).Scan(&public); err != nil {
+		t.Fatalf("count the issues of %s: %v", c.PublicProject, err)
+	}
+	if total := decodeV2IssueListPage(t, counted).Total; total == nil || *total != public {
+		t.Fatalf("a personal token of %s counts %v issues across every project, want the %d of %s alone", c.Member, total, public, c.PublicProject)
+	}
+	var forms []v2PageForm
+	for _, form := range slices.Concat(v2PageForms(c), v2PageFilteredForms(c)) {
+		if form.chains || form.filtered.ChangedAfter || form.name == "roots" {
+			forms = append(forms, form)
+		}
+	}
+	for _, reader := range []struct {
+		name    string
+		request v2PageRequest
 	}{
-		{"access-tree with the fills done false", false, false, ""},
-		{"access-tree with the fills done true", true, false, v2ReaderCutsFromHidden},
-		{"access-tree with the fills done true and PB numbered past every project", true, true, v2ReaderCutsFromSeen},
+		{"a personal token of " + c.Member, token},
+		{c.Outsider + ", whom " + c.PrivateProject + "'s access list does not name", v2PageBrowser(c.Outsider)},
+		{issuelistseed.LargestProjectReader + ", on " + c.LargestProject + "'s access list alone", v2PageBrowser(issuelistseed.LargestProjectReader)},
 	} {
-		t.Run(tree.name, func(t *testing.T) {
+		t.Run(reader.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
-			run := newV2PageStatementRun(t, issuelistseed.AccessTree, true, func(database *store.Store, corpus issuelistseed.Corpus) {
-				recordV2ChainFills(t, database, tree.filled)
-				if err := issuelistseed.WriteLargestProjectReader(ctx, database.Pool, corpus); err != nil {
-					t.Fatalf("write %s on %s: %v", issuelistseed.LargestProjectReader, corpus.LargestProject, err)
-				}
-				if tree.numbered {
-					if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
-						t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
-					}
-				}
-			})
-			run.cutRoots = tree.cutRoots
-			c := run.corpus
-			for _, reader := range []struct {
-				login string
-				sees  []string
-			}{{c.Outsider, []string{c.PublicProject}}, {issuelistseed.LargestProjectReader, []string{c.LargestProject}}} {
-				if sees := v2PageReadableProjects(t, run.database, reader.login); !slices.Equal(sees, reader.sees) {
-					t.Fatalf("%s may read %v, want %v alone", reader.login, sees, reader.sees)
-				}
-			}
-			token := v2PageToken(t, run.rig.handler, c.Member)
-			counted := httptest.NewRecorder()
-			run.rig.handler.ServeHTTP(counted, token(t, "/api/v2/issues?limit=1"))
-			if counted.Code != http.StatusOK {
-				t.Fatalf("GET /api/v2/issues with a personal token of %s: status=%d body=%.300s", c.Member, counted.Code, counted.Body.String())
-			}
-			var public int
-			if err := run.database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1`, c.PublicProject).Scan(&public); err != nil {
-				t.Fatalf("count the issues of %s: %v", c.PublicProject, err)
-			}
-			if total := decodeV2IssueListPage(t, counted).Total; total == nil || *total != public {
-				t.Fatalf("a personal token of %s counts %v issues across every project, want the %d of %s alone", c.Member, total, public, c.PublicProject)
-			}
-			var forms []v2PageForm
-			for _, form := range slices.Concat(v2PageForms(c), v2PageFilteredForms(c)) {
-				if form.chains || form.filtered.ChangedAfter {
-					forms = append(forms, form)
-				}
-			}
-			for _, reader := range []struct {
-				name    string
-				request v2PageRequest
-			}{
-				{"a personal token of " + c.Member, token},
-				{c.Outsider + ", whom " + c.PrivateProject + "'s access list does not name", v2PageBrowser(c.Outsider)},
-				{issuelistseed.LargestProjectReader + ", on " + c.LargestProject + "'s access list alone", v2PageBrowser(issuelistseed.LargestProjectReader)},
-			} {
-				t.Run(reader.name, func(t *testing.T) { run.hold(t, forms, reader.request) })
-			}
+			run.beside(t).hold(t, v2PageRoutes(c), forms, reader.request)
+		})
+	}
+	for _, route := range v2PageRoutes(c) {
+		t.Run("every form on "+route.path+", as "+c.PinnedBy+", who may read every project", func(t *testing.T) {
+			t.Parallel()
+			pinner := run.beside(t)
+			pinner.cuts = false
+			pinner.hold(t, []v2PageRoute{route}, slices.Concat(v2PageForms(c), v2PageFilteredForms(c)), v2PageBrowser(c.PinnedBy))
 		})
 	}
 }
 
-// v2PageStatementRun is a server of TestNoV2PageStatementReadsAnIssueOutsideItsPage over a corpus,
-// whose rig records each statement a request sends, with the corpus's issues and its newest event,
-// the settings each statement's plans are made under (readV2StatementPlans), and cutRoots, the
-// server's gate of the arm of v2_cut_roots that each statement reading it takes for the run's
-// readers (v2ReaderCutsFromHidden or v2ReaderCutsFromSeen), "" for a run that holds no arm.
+// TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction is
+// TestNoV2PageStatementReadsAnIssueOutsideItsPage's read of Production's corpus as person-0, its
+// pinner, who may read every project: every form on both routes, held to the same bounds.
+func TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	run := newV2PageStatementRun(t, issuelistseed.Production, false, nil)
+	run.hold(t, v2PageRoutes(run.corpus), slices.Concat(v2PageForms(run.corpus), v2PageFilteredForms(run.corpus)), v2PageBrowser(run.corpus.PinnedBy))
+}
+
 type v2PageStatementRun struct {
 	rig         *v2IssueScanRig
+	server      testServerOptions
 	database    *store.Store
 	corpus      issuelistseed.Corpus
 	issues      map[string]storedIssueMeta
 	newestEvent int64
 	settings    []string
-	cutRoots    string
+	cuts        bool
 }
 
-// newV2PageStatementRun is a run over a database holding profile (openSeededCorpus), whose
-// listener stand-in lists one live session holding v2PageLiveRole. write, where not nil, writes
-// what the run reads on that database before the server's first read and the vacuum
-// (vacuumV2PageCorpus). disableSeqScan plans each statement with sequential scans off, for a corpus
-// whose relations are small enough that the planner reads them whole however a statement is
-// written (explaintest.AnalyzedPlan).
 func newV2PageStatementRun(t *testing.T, profile issuelistseed.Profile, disableSeqScan bool, write func(*store.Store, issuelistseed.Corpus)) v2PageStatementRun {
 	t.Helper()
 	database, corpus := openSeededCorpus(t, profile)
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
-	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, disableSeqScan)
+	server := testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}
+	rig := newV2IssueScanRig(t, database, server, disableSeqScan)
 	if write != nil {
 		write(database, corpus)
 	}
 	vacuumV2PageCorpus(t, database)
-	run := v2PageStatementRun{rig: rig, database: database, corpus: corpus, issues: loadStoredIssues(t, database)}
+	run := v2PageStatementRun{rig: rig, server: server, database: database, corpus: corpus, issues: loadStoredIssues(t, database)}
 	if disableSeqScan {
 		run.settings = []string{"set local enable_seqscan = off"}
 	}
@@ -904,18 +946,14 @@ func newV2PageStatementRun(t *testing.T, profile issuelistseed.Profile, disableS
 	return run
 }
 
-// v2PageRequest is the request of target as one reader sends it.
 type v2PageRequest func(t *testing.T, target string) *http.Request
 
-// v2PageBrowser is login's request, in its identity header.
 func v2PageBrowser(login string) v2PageRequest {
 	return func(t *testing.T, target string) *http.Request {
 		return newDispatchRequest(t, http.MethodGet, target, nil, login)
 	}
 }
 
-// v2PageToken is the request of a personal token minted on handler for login, which names no
-// project, sent with the token as agentRequest sends it.
 func v2PageToken(t *testing.T, handler http.Handler, login string) v2PageRequest {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "v2-page-" + login}, login)
@@ -932,50 +970,49 @@ func v2PageToken(t *testing.T, handler http.Handler, login string) v2PageRequest
 	}
 }
 
-// hold reads, as request builds each, the first page of each of forms on each route of the run's
-// corpus (ref= across every project alone) and holds every plan of every statement it sent to the
-// page's scope (v2PageScope.hold); then its first page past the end, after the corpus's newest
-// event for changed_after= and past the first page's total for any other form, which must hold no
-// issue, and every plan of every statement that page sent to the scope of no issue. Where the run
-// holds an arm of v2_cut_roots, the first page of priority= and advances= reads the cut roots, and
-// each statement of either page that reads them takes that arm (holdCutRoots).
-func (run v2PageStatementRun) hold(t *testing.T, forms []v2PageForm, request v2PageRequest) {
+func (run v2PageStatementRun) beside(t *testing.T) v2PageStatementRun {
 	t.Helper()
-	for _, route := range v2PageRoutes(run.corpus) {
+	run.rig = newV2IssueScanRig(t, run.database, run.server, run.rig.disableSeqScan)
+	return run
+}
+
+func (run v2PageStatementRun) hold(t *testing.T, routes []v2PageRoute, forms []v2PageForm, request v2PageRequest) {
+	t.Helper()
+	for _, route := range routes {
 		for _, form := range forms {
 			if form.across && route.project != "" {
 				continue
 			}
 			target := route.target(form, v2PageLimit, 0, run.corpus.ChangedAfter)
-			response, report := run.rig.measureRequest(t, request(t, target))
+			response, statements := run.rig.sendRequest(t, request(t, target))
 			first := decodeV2IssueListPage(t, response)
 			var page []string
 			for _, item := range first.Items {
 				page = append(page, item.Key)
 			}
-			t.Logf("%s: %d issues, %d statements", target, len(page), len(report.Statements))
+			t.Logf("%s: %d issues, %d statements", target, len(page), len(statements))
 			scope := newV2PageScope(t, run.database, run.issues, page)
 			cut := false
-			for _, statement := range report.Statements {
+			for _, statement := range statements {
 				cut = run.holdCutRoots(t, target, statement) || cut
 				for _, plan := range readV2StatementPlans(t, run.database, statement, run.settings...) {
 					scope.hold(t, target, form, plan)
 				}
 			}
-			if run.cutRoots != "" && form.chains && !cut {
+			if run.cuts && form.values.Has("advances") && !cut {
 				t.Errorf("%s sent no statement that reads its reader's cut roots (v2_cut_roots)", target)
 			}
 			past := route.target(form, v2PageLimit, 0, run.newestEvent)
 			if !form.filtered.ChangedAfter {
 				past = route.target(form, v2PageLimit, (*first.Total/v2PageLimit+1)*v2PageLimit, 0)
 			}
-			response, report = run.rig.measureRequestThatMayReadNothing(t, request(t, past))
+			response, statements = run.rig.sendRequestThatMayReadNothing(t, request(t, past))
 			if items := decodeV2IssueListPage(t, response).Items; len(items) != 0 {
 				t.Errorf("%s, a page past the end, answered %d issues", past, len(items))
 				continue
 			}
 			none := newV2PageScope(t, run.database, run.issues, nil)
-			for _, statement := range report.Statements {
+			for _, statement := range statements {
 				run.holdCutRoots(t, past, statement)
 				for _, plan := range readV2StatementPlans(t, run.database, statement, run.settings...) {
 					none.hold(t, past, form, plan)
@@ -985,35 +1022,27 @@ func (run v2PageStatementRun) hold(t *testing.T, forms []v2PageForm, request v2P
 	}
 }
 
-// holdCutRoots answers whether statement reads its reader's cut roots (v2_cut_roots), as each
-// stored text does, and where it does fails t unless the visibility argument it binds ($19) passes
-// the run's cutRoots: the server's own gate of that arm, which reads no column of the statement's
-// rows, so the arm it passes is the one the statement runs.
 func (run v2PageStatementRun) holdCutRoots(t *testing.T, target string, statement speedStatement) bool {
 	t.Helper()
 	if !strings.Contains(statement.sql, "v2_cut_roots as (") {
 		return false
 	}
-	if run.cutRoots == "" {
+	if !run.cuts {
 		return true
 	}
 	if len(statement.arguments) < 19 {
 		t.Fatalf("%s: a statement that reads v2_cut_roots binds %d arguments, want the reader's visibility at $19", target, len(statement.arguments))
 	}
-	var takes bool
-	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(run.cutRoots, "$19", "$1"), statement.arguments[18]).Scan(&takes); err != nil {
-		t.Fatalf("%s: read the arm of v2_cut_roots its statement takes: %v", target, err)
+	var cuts bool
+	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(v2ReaderCuts, "$19", "$1"), statement.arguments[18]).Scan(&cuts); err != nil {
+		t.Fatalf("%s: read whether the reader of a statement that reads v2_cut_roots may read every project: %v", target, err)
 	}
-	if !takes {
-		t.Errorf("%s: a statement that reads v2_cut_roots binds a reader (%s) who does not take the run's arm of it", target, statement.arguments[18])
+	if !cuts {
+		t.Errorf("%s: a statement that reads v2_cut_roots binds a reader (%s) who may read every project", target, statement.arguments[18])
 	}
 	return true
 }
 
-// v2PageScope is what a page's statements may read: of each relation of v2PageRelations the rows
-// it holds for each of the page's items, and for a chained one for each row of the items' walks
-// up their parent chains (the item and each issue above it, as many times as the walks reach it);
-// the page's items' children and the issues that block them; and the rows of those walks.
 type v2PageScope struct {
 	page      []string
 	relations map[string]float64
@@ -1075,17 +1104,11 @@ func newV2PageScope(t *testing.T, database *store.Store, issues map[string]store
 	return scope
 }
 
-// hold fails t for each read of plan, one of a statement target sent for form, past the scope. A
-// node that reads for the page's items (their summaries, components, children, blockers and
-// chains) looks up one key a loop, a loop that finds no row included, so a node of more loops than
-// the keys it may look up (the page's items, their blocked_by links, or for a chained one the rows
-// of their walks) looks up a key outside the page; and a statement that reads for the page's items
-// answers at most a row for each and reads at most each one's own row.
 func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2StatementPlan) {
 	t.Helper()
 	type tally struct{ read, rounding float64 }
 	relations, chains := map[string]tally{}, map[string]tally{}
-	var children, tested, items, blockers tally
+	var children, tested, asked, items, blockers tally
 	failed, readsForItems := false, false
 	page := float64(len(s.page))
 	lookups := func(node explaintest.Node, keys float64) {
@@ -1106,6 +1129,8 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 		switch {
 		case summary && slices.Contains(v2PageTestedAdvances, term):
 			add(&tested)
+		case relation.name == "asks" && (node.Alias == "board_ask" || strings.HasPrefix(node.Alias, "board_ask_")):
+			add(&asked)
 		case summary:
 			counted := relations[relation.name]
 			add(&counted)
@@ -1129,11 +1154,12 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 		case term == "" && (node.Alias == "blocker" || strings.HasPrefix(node.Alias, "blocker_")):
 			add(&blockers)
 			lookups(node, s.blockers)
-		// A pinned plain page's keys read probes each of the reader's pins here, more than a project's
-		// page holds, and reads for no item, so this tally is held to the page only where the statement
-		// reads for its items.
 		case term == "" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):
 			add(&items)
+		case form.name == "roots" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):
+		case form.name == "roots" && node.Loops > 0:
+			t.Errorf("%s (%s plan): %s reads issues beside its candidates, where roots= takes each parent's project from its key", target, plan.kind, node)
+			failed = true
 		}
 	}
 	if root := plan.nodes[0]; readsForItems && root.Rows*root.Loops > page {
@@ -1170,6 +1196,10 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 			target, plan.kind, tested.read)
 		failed = true
 	}
+	if asked.read > 0 && !form.values.Has("open_asks") {
+		t.Errorf("%s (%s plan): reads %.0f rows of asks to test the issues it reads, which only open_asks= reads", target, plan.kind, asked.read)
+		failed = true
+	}
 	if failed {
 		t.Logf("%s (%s plan):\n%s", target, plan.kind, plan.outline)
 	}
@@ -1187,54 +1217,73 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 // reads. The frozen texts are older than the rule that a row names and counts no issue its reader
 // may not read, which changes nothing for a reader of every project; a reader who may not read
 // AccessTree's private project is held to that rule by the filter tests
-// (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it).
+// (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
+// 574fc92a hold none of the board's filters (q, roots, open_asks, unread and claim), so their forms
+// are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
+// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. Each corpus's
+// two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
+// GET /api/v2/issues. Production's two are scale tests, which api_norace_test and the Job's
+// scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests), and
+// their forms are read one after another, since api_norace_test reads that corpus in several tests
+// at once.
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
-	for _, run := range []struct {
-		profile issuelistseed.Profile
-		limit   int
-		readers []string
-	}{
-		{issuelistseed.Production, v2PageLimit, []string{issuelistseed.Login(0)}},
-		{issuelistseed.AccessTree, 7, []string{issuelistseed.Login(0)}},
-	} {
-		t.Run(fmt.Sprintf("%s at limit %d", run.profile, run.limit), func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			c := newV2PageCorpus(t, run.profile, false)
-			roster := c.served.routeRosterOrUnknown(ctx)
-			if !roster.answered {
-				t.Fatalf("the listener stand-in's roster reads unanswered (%s)", roster.reason)
+	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })
+}
+
+func TestTheV2PageAnswersWhatTheGatheringTextAnsweredInOneProject(t *testing.T) {
+	t.Parallel()
+	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[1:] })
+}
+
+func TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.Production, v2PageLimit, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })
+}
+
+func TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.Production, v2PageLimit, func(routes []v2PageRoute) []v2PageRoute { return routes[1:] })
+}
+
+func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistseed.Profile, limit int, routes func([]v2PageRoute) []v2PageRoute) {
+	t.Helper()
+	ctx := t.Context()
+	c := newV2PageCorpus(t, profile, false)
+	roster := c.served.routeRosterOrUnknown(ctx)
+	if !roster.answered {
+		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", roster.reason)
+	}
+	reader := issuelistseed.Login(0)
+	viewer, err := access.Resolve(ctx, c.database.Pool, model.Actor{Kind: "user", ID: reader, Credential: personCredential, Proven: true})
+	if err != nil {
+		t.Fatalf("resolve %s: %v", reader, err)
+	}
+	for _, route := range routes(v2PageRoutes(c.corpus)) {
+		for _, form := range slices.Concat(v2PageForms(c.corpus), v2PageFilteredForms(c.corpus)) {
+			if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" || form.board {
+				continue
 			}
-			for _, reader := range run.readers {
-				viewer, err := access.Resolve(ctx, c.database.Pool, model.Actor{Kind: "user", ID: reader, Credential: personCredential, Proven: true})
-				if err != nil {
-					t.Fatalf("resolve %s: %v", reader, err)
+			t.Run(form.name+" on "+route.path, func(t *testing.T) {
+				if profile == issuelistseed.AccessTree {
+					t.Parallel()
 				}
-				for _, route := range v2PageRoutes(c.corpus) {
-					for _, form := range slices.Concat(v2PageForms(c.corpus), v2PageFilteredForms(c.corpus)) {
-						if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" {
-							continue
-						}
-						compare := v2GatheringComparison{
-							corpus: c, roster: roster, reader: reader, route: route, form: form, limit: run.limit,
-							arguments: v2GatheringArguments(t, route.projects(), form.values, access.VisibilityArgument(viewer)),
-						}
-						if form.filtered.ChangedAfter {
-							compare.changedPages(t)
-						} else {
-							compare.pages(t)
-						}
-					}
+				compare := v2GatheringComparison{
+					corpus: c, roster: roster, reader: reader, route: route, form: form, limit: limit,
+					arguments: v2GatheringArguments(t, route.projects(), form.values, access.VisibilityArgument(viewer)),
 				}
-			}
-		})
+				if form.filtered.ChangedAfter {
+					compare.changedPages(t)
+				} else {
+					compare.pages(t)
+				}
+			})
+		}
 	}
 }
 
-// v2GatheringComparison is one form of TestTheV2PageAnswersWhatTheGatheringTextAnswered, read on
-// one route as one reader: the server's pages beside the frozen texts' answers, whose $1 to $19
-// are arguments.
 type v2GatheringComparison struct {
 	corpus    v2PageCorpus
 	roster    routeRoster
@@ -1245,7 +1294,6 @@ type v2GatheringComparison struct {
 	arguments []any
 }
 
-// read reads target as the reader, holding it to 200 OK, and answers its page.
 func (cmpr v2GatheringComparison) read(t *testing.T, target string) issueListPageV2 {
 	t.Helper()
 	response := dispatchRequest(t, cmpr.corpus.handler, http.MethodGet, target, nil, cmpr.reader)
@@ -1255,7 +1303,6 @@ func (cmpr v2GatheringComparison) read(t *testing.T, target string) issueListPag
 	return decodeBody[issueListPageV2](t, response)
 }
 
-// same fails t where got's items, in their order and with their fields, are not want's.
 func (cmpr v2GatheringComparison) same(t *testing.T, target string, got, want []issueListItemV2) {
 	t.Helper()
 	gotItems, err := json.Marshal(got)
@@ -1271,8 +1318,6 @@ func (cmpr v2GatheringComparison) same(t *testing.T, target string, got, want []
 	}
 }
 
-// pages compares every page of a form read by offset: a paged frozen text's page and total, or
-// under route_status the unpaged text's answer that the roster keeps, cut to the page.
 func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	t.Helper()
 	paged, unpaged := v2GatheringPaged, v2GatheringUnpaged
@@ -1295,7 +1340,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	var routed []issueListItemV2
 	if status != "" {
 		routed, _ = v2GatheringRead(t, cmpr.corpus.database, unpaged, arguments, false)
-		v2AttachReach(routed, cmpr.roster)
+		v2AttachRosterJudgement(routed, cmpr.roster, cmpr.corpus.served.clock().Now())
 		routed = slices.DeleteFunc(routed, func(item issueListItemV2) bool {
 			return item.RouteStatus == nil || *item.RouteStatus != status
 		})
@@ -1310,7 +1355,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 			want, total = cut.Items, cut.Total
 		} else {
 			want, total = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(arguments), cmpr.limit, offset), true)
-			v2AttachReach(want, cmpr.roster)
+			v2AttachRosterJudgement(want, cmpr.roster, cmpr.corpus.served.clock().Now())
 		}
 		if got.Total == nil || *got.Total != total {
 			t.Errorf("%s as %s: total %v, want the gathering text's %d", target, cmpr.reader, got.Total, total)
@@ -1322,9 +1367,6 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	}
 }
 
-// changedPages compares every page of a changed_after form, read from the corpus's cursor through
-// each page's changed_through until one is complete, with what the frozen page text and, where its
-// page does not fill, the frozen examined count answer at the server's horizon.
 func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
@@ -1347,7 +1389,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 		through, complete := horizon, true
 		if cursor < horizon {
 			want, _ = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(cmpr.arguments), cursor, horizon, cmpr.limit), false)
-			v2AttachReach(want, cmpr.roster)
+			v2AttachRosterJudgement(want, cmpr.roster, cmpr.corpus.served.clock().Now())
 			if len(want) == cmpr.limit {
 				through = *want[len(want)-1].LastEventID
 				complete = through >= horizon
@@ -1372,9 +1414,6 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 	}
 }
 
-// v2GatheringArguments are $1 to $19 of a /api/v2 text for a request of projects with the query
-// values, as answerIssueListV2 binds them: the filters, through the parsers the handler reads them
-// with, then the reader's visibility, viewer.
 func v2GatheringArguments(t *testing.T, projects []string, values url.Values, viewer []byte) []any {
 	t.Helper()
 	labels, err := normalizeLabels(values["label"], labelFilterLimit)
@@ -1416,8 +1455,6 @@ func v2GatheringArguments(t *testing.T, projects []string, values url.Values, vi
 	}
 }
 
-// v2GatheringRead runs a frozen text and answers its issues: a paged text's page and the total its
-// rows carry, any other's every row and their number.
 func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments []any, paged bool) ([]issueListItemV2, int) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), text, arguments...)
@@ -1455,9 +1492,8 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	return items, total
 }
 
-// v2AttachReach gives each item its route's reach by roster, as the server's answer carries it.
-func v2AttachReach(items []issueListItemV2, roster routeRoster) {
+func v2AttachRosterJudgement(items []issueListItemV2, roster routeRoster, now time.Time) {
 	for index := range items {
-		items[index].IssueRouteReach = roster.reach(items[index].Route)
+		roster.judge(&items[index].IssueSummary, now)
 	}
 }

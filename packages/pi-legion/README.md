@@ -39,8 +39,7 @@ controller, installs both the same way as the daemon's profile.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-retro` and
-`legion-stalled-work`), the pinned community packages under `node_modules/`, and
+`dist/skills` from the role skill catalog, the pinned community packages under `node_modules/`, and
 the task agents in one canonical `agents/` directory.
 Agents declare their model as a role the operator maps (`docs/kubernetes/operator-configuration.md`, "Model roles").
 The Dispatch and Envoy skills ship in `@sjawhar/pi-envoy`.
@@ -85,6 +84,12 @@ the daemon API contract the plugin was built against into the manifest's `legion
 `released-contracts.json` plus the checkout's count of entry fixtures), and the
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
+The packaging check executes the declared-contract bundle and reads both its registration body and contract header.
+
+The prepack builds `extensions/legion.ts` with `bun run build`, so a local build and a pack use the
+same flags: the bundle's whitespace is minified (`--minify-whitespace`) and no source map ships.
+Every identifier, function name and literal stays, so a stack trace from the plugin still names
+each function, but its line and column point into the minified `dist/legion.js`.
 
 ## Development install
 
@@ -111,7 +116,7 @@ From this directory:
 ```sh
 bun run test
 bun test src/tools.test.ts   # one file
-bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
+bun run typecheck
 bunx biome check extensions/ src/ preload/
 ```
 

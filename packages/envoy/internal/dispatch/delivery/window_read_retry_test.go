@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -102,7 +104,7 @@ func testWindowHTTPRetry(t *testing.T, path, query string, prepare func(*testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var attempts int
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
 			var probe windowRetryProbe
 			if prepare != nil {
 				probe = prepare(t, r, fake)
@@ -161,7 +163,13 @@ func requireWindowReview(t *testing.T, r *WindowReconcile, reviewer string) {
 	}
 }
 
-func TestWindowCIReadRetriesTimeouts(t *testing.T) {
+type windowLegacyRead func() (cistore.State, bool, error)
+
+func (read windowLegacyRead) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+	return read()
+}
+
+func TestWindowLegacyCIReadRetriesTimeouts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -174,14 +182,20 @@ func TestWindowCIReadRetriesTimeouts(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			attempts := 0
-			ci := &windowTestCI{err: row.failure}
-			ci.during = func() {
+			r, _ := newWindowTestReconcile(t, nil)
+			if err := cievents.SetServing(t.Context(), r.pool, 0, false); err != nil {
+				t.Fatal(err)
+			}
+			r.WithLegacyCI(windowLegacyRead(func() (cistore.State, bool, error) {
 				attempts++
 				if attempts == 2 {
-					ci.set(windowGreenRecord, true, nil)
+					return cistore.State{Checks: map[string]cistore.Check{"ci-ok": {
+						Status: "completed", Conclusion: "success", CheckRunID: 1, AppID: "15368",
+						StartedAt: windowRunStart.Format(time.RFC3339),
+					}}}, true, nil
 				}
-			}
-			r, _ := newWindowTestReconcile(t, ci)
+				return cistore.State{}, false, row.failure
+			}))
 			var waits []time.Duration
 			if row.want == 2 {
 				waits = []time.Duration{time.Second}
@@ -204,5 +218,18 @@ func TestWindowCIReadRetriesTimeouts(t *testing.T) {
 				t.Fatalf("#7's checks did not stay unread: %+v", facts)
 			}
 		})
+	}
+}
+
+func TestWindowStoredCIReadLeavesTimeoutUnreadWithoutRetrying(t *testing.T) {
+	t.Parallel()
+	attempts := 0
+	ci := &windowTestCI{err: context.DeadlineExceeded, during: func() { attempts++ }}
+	r, _ := newWindowTestReconcile(t, ci)
+	if err := callPastPageRetries(t, r, func() error { return r.Pass(t.Context()) }); err != nil {
+		t.Fatal(err)
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; attempts != 1 || facts == nil || !slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+		t.Fatalf("after a stored CI read timed out: %d reads, facts %+v; want one read and unread checks", attempts, facts)
 	}
 }

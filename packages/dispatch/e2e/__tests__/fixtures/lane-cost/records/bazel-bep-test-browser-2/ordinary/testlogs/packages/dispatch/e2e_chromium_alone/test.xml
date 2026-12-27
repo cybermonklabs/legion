@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuites>
-  <testsuite name="packages/dispatch/e2e_chromium_alone" tests="1" failures="0" errors="0">
-    <testcase name="packages/dispatch/e2e_chromium_alone" status="run" duration="10" time="10"></testcase>
-  </testsuite>
-</testsuites>

@@ -69,7 +69,7 @@ fix and see the reported symptom, not just re-run the green suite.
 
 No recorded `merge_group` delivery existed when the test was written (the queue was not on yet),
 so the fixture (`testdata/merge_group_checks_requested.json`) is production-shaped from GitHub's
-documented payload and the test comment says so — the same convention as `sub_issues_added.json`.
+documented payload, as the test comment explains.
 Replace it with a captured delivery once one exists, but do not wait for one to write the test.
 
 ## The skip runs after signature verification, and one subtest pins that

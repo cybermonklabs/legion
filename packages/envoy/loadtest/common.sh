@@ -842,7 +842,6 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
-
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
 SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 

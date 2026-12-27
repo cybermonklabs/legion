@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A fresh session after an abandoned one is told to read the branch its task works on: the
-// delivery's branch, else the issue's own.
 func TestTheAbandonedSessionsSentenceNamesTheDeliverysBranch(t *testing.T) {
 	t.Parallel()
 	c := Claim{Token: testToken, Issue: "LEGION-208", Role: "implementer", Abandoned: AbandonedSession{Session: "ses-1", Why: "too large"}}

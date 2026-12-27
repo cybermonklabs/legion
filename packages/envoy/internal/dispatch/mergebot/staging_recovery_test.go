@@ -78,7 +78,7 @@ func TestMergeBotRecoveryPushesTheNextRefWithinFifteenMinutes(t *testing.T) {
 	r := newStagingRig(t)
 	holdRecoveryPushes(r)
 	r.step(t)
-	r.g.jobs[100] = cancelledStagingJobs() // Another required job is still in progress.
+	r.g.jobs[100] = cancelledStagingJobs()
 	var observed time.Time
 	r.g.onJobs = func(run int64) {
 		if run == 100 && observed.IsZero() {
@@ -102,17 +102,12 @@ func TestMergeBotRecoveryPushesTheNextRefWithinFifteenMinutes(t *testing.T) {
 	}
 }
 
-// An outside cancel of one job while the gates conclude leaves ci-ok failed, so the run
-// is red rather than incomplete. Its restart must not wait for the window to judge the current
-// input: readiness is read again when the restarted run ends, and the 15-minute bound holds even
-// when the window does not judge (a held token mint, for example).
 func TestMergeBotRecoveryRestartsBeforeTheWindowJudgesTheInput(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	holdRecoveryPushes(r)
 	r.step(t)
 	before := r.first(t)
-	// The run is bound and still running: GitHub ends it with its jobs, in the step below.
 	if len(before.Pushes) != 1 || before.Pushes[0].Run != 100 {
 		t.Fatalf("the first run was not bound: %+v", before)
 	}
@@ -121,8 +116,6 @@ func TestMergeBotRecoveryRestartsBeforeTheWindowJudgesTheInput(t *testing.T) {
 		{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
 		{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "cancelled"},
 	}
-	// The window has not judged the current input: no judgement, as after a restart whose first
-	// pass has not run.
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, mergewindow.Snapshot{}, mergewindow.Evaluation{})
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	after := r.first(t)
@@ -155,7 +148,6 @@ func cancelRecoveryThreeTimes(t *testing.T, r *stagingRig, jobs []mergebot.RunJo
 	r.step(t)
 	for _, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
-		// A fresh process must use persisted counts, not a process-local counter.
 		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder,
 			Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 		r.step(t)
@@ -202,20 +194,22 @@ func TestMergeBotRecoveryTheThirdCancelNamesItsCause(t *testing.T) {
 	}
 }
 
-// A staging push's run is the push run GitHub lists on the push's own ref: a run at the staged
-// commit on any other branch is never bound, never completes the push and is never judged.
 func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 	t.Parallel()
-	for _, branch := range []string{"scratch/x", "main", "gh-readonly-queue/main/pr-1-parent", "automation/merge-bot/" + uuid.Must(uuid.NewV7()).String() + "/1"} {
-		t.Run(branch, func(t *testing.T) {
+	for _, row := range []struct{ name, branch string }{
+		{"a scratch branch", "scratch/x"},
+		{"main", "main"},
+		{"a merge queue branch", "gh-readonly-queue/main/pr-1-parent"},
+		{"another staging's own ref", "automation/merge-bot/" + uuid.Must(uuid.NewV7()).String() + "/1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
-			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: branch}}
+			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: row.branch}}
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
 				t.Fatalf("a run listed outside its ref was bound or completed the push: %+v", s)
 			}
-			// The same listing binds and passes the run once it lists it on the push's ref.
 			r.g.runs[0].Branch = s.Pushes[0].Ref
 			for range 3 {
 				if r.first(t).Verdict != "" {
@@ -302,7 +296,6 @@ func TestMergeBotRecoveryNoRunWithinTheGraceIsAStartCancel(t *testing.T) {
 	if len(leftRows) != 4 {
 		t.Fatalf("third missing run has %d departures; want four", len(leftRows))
 	}
-	// GitHub never listed the third push's run on its ref, so no run was bound to it.
 	for _, left := range leftRows {
 		if left.Run != 0 || left.Test != "start" || left.Reason != mergebot.LeftCancelledThrice {
 			t.Fatalf("missing run has no start cause: %+v", left)
@@ -346,7 +339,7 @@ func TestMergeBotStagingTwoOverlappingPodsCountEachCancelOnce(t *testing.T) {
 	r := newStagingRig(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "test-x86_64 (2)", Status: "in_progress"}}
 	r.g.jobs[200] = []mergebot.RunJob{{Name: "test-x86_64 (2)", Status: "in_progress"}}
-	r.step(t) // Push 1 is sent and bound to run 100.
+	r.step(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "cancelled"}}
 
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -372,7 +365,7 @@ func TestMergeBotStagingTwoOverlappingPodsCountEachCancelOnce(t *testing.T) {
 	case <-t.Context().Done():
 		t.Fatal("pod A never reached RunJobs")
 	}
-	mergebot.StagingStepForTest(t.Context(), pod(), stagingRepo) // B completes its whole step.
+	mergebot.StagingStepForTest(t.Context(), pod(), stagingRepo)
 	close(release)
 	select {
 	case <-finished:

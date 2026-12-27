@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,7 +19,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain makes Production's seeded template before the tests where
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 lets the scale tests run, as the Job's scale-tests mode sets
+// it, so the profile test that reads it does not pay its seed inside a case; CI never sets it, and
+// the scale tests skip there (requireScaleTests).
+func TestMain(m *testing.M) {
+	var eager []storetest.Filled
+	if os.Getenv(scaleTestsEnv) == "1" {
+		eager = append(eager, productionTemplate)
+	}
+	os.Exit(storetest.MainEager(m, eager...))
+}
+
+const scaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
+
+func requireScaleTests(t *testing.T) {
+	t.Helper()
+	if os.Getenv(scaleTestsEnv) != "1" {
+		t.Skip(scaleTestsEnv + " is unset: this test seeds a corpus of production's size and runs in the Job's " +
+			"scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh), which sets it; CI never sets it")
+	}
+}
+
+var productionSeed struct {
+	sync.Mutex
+	corpus Corpus
+}
+
+var productionTemplate = storetest.Filled{Key: "issuelistseed.production", Fill: func(ctx context.Context, database *store.Store) error {
+	corpus, err := Seed(ctx, database.Pool, Production)
+	if err != nil {
+		return err
+	}
+	productionSeed.Lock()
+	defer productionSeed.Unlock()
+	productionSeed.corpus = corpus
+	return nil
+}}
+
+func seededProduction(t *testing.T) (*store.Store, Corpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, productionTemplate)
+	productionSeed.Lock()
+	defer productionSeed.Unlock()
+	return database, productionSeed.corpus
+}
 
 func seeded(t *testing.T, profile Profile) (*store.Store, Corpus) {
 	t.Helper()
@@ -171,11 +216,14 @@ func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projec
 // 5,012 open issues in production's shares of the open statuses, subtrees of 869 and 525 issues, a
 // tree 6 levels deep and none deeper, the priorities' lists and 11,106 issues advancing one, and
 // each issue's fields in production's shares, every issue's kept event columns as the broker's
-// append leaves them.
-//
-// Not parallel: it logs how long the seed took, which a seed beside it would stretch.
+// append leaves them. It is a scale test, which CI skips (requireScaleTests);
+// TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject holds the same writes of a layout's rows
+// and events on AccessTree's corpus, and TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes holds
+// Production's sizes in the layout itself.
 func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
-	database, corpus := seeded(t, Production)
+	t.Parallel()
+	requireScaleTests(t)
+	database, corpus := seededProduction(t)
 	ctx := context.Background()
 	projects := corpus.ProjectKeys()
 
@@ -476,9 +524,8 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 // and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
 // links and no deeper, the two roots blocked across into the private project, a leaf and an issue
 // with no event, and its private project's access as the access package stores it.
-//
-// Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
+	t.Parallel()
 	database, corpus := seeded(t, AccessTree)
 	projects := corpus.ProjectKeys()
 	if got, depth := below(t, database, corpus.Root); got != accessTreeIssues+3 || depth != 6 {
@@ -634,6 +681,7 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 // rows are as it writes them without the reader. Over AccessTree's layout given the reader, whose
 // largest project is the public PA, beside PB, private, whose list names the tree's member alone.
 func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
+	t.Parallel()
 	if got := productionLayout().corpus.LargestProjectReader; got != "" {
 		t.Fatalf("Production's layout names the largest project's reader %q, want none", got)
 	}
@@ -671,12 +719,13 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 }
 
 // Scale(7558) holds one project of 7,558 issues, its issues' events as the broker's append keeps
-// them. Scale(75580) is written by the same body; the api package's stream tests over it run in
-// the Job's check-stream mode alone, which sets DISPATCH_ISSUE_LIST_SCALE_TESTS=1, and CI skips
-// them (scripts/database-skips.sh), as the issue pod never runs them.
-//
-// Not parallel: its time is logged as Production's is.
+// them. Scale(75580) is written by the same body, and the api package's stream tests read both. This
+// test is a scale test, which the Job's scale-tests mode runs (requireScaleTests);
+// TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject holds the same writes on AccessTree's
+// corpus.
 func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
+	t.Parallel()
+	requireScaleTests(t)
 	database, corpus := seeded(t, Scale(7558))
 	projects := corpus.ProjectKeys()
 	if len(projects) != 1 || corpus.LargestProject != projects[0] {
@@ -700,15 +749,88 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
+// Scale's seed fills issue_resolved and priority_members in batches with their triggers off
+// (layout.fillDerived). It leaves both tables with the rows the triggers write, every trigger in
+// the state it had, and every other table with as many rows.
+func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	const issues = 2*derivedBatch + derivedBatch/2
+	type written struct {
+		resolved, members, triggers, counts []string
+	}
+	write := func(inBatches bool) written {
+		l := scaleLayout(issues)
+		if !l.derivedInBatches {
+			t.Fatal("Scale's layout does not fill its derived tables in batches")
+		}
+		l.derivedInBatches = inBatches
+		database := storetest.Open(t)
+		started := time.Now()
+		if _, err := seed(t.Context(), database.Pool, Scale(issues), l); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("seeded %s, in batches %t, in %s", Scale(issues), inBatches, time.Since(started).Round(time.Millisecond))
+		lines := func(query string) []string {
+			rows, err := database.Pool.Query(t.Context(), query)
+			if err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			return read
+		}
+		counts := lines(`select format('select %L || '' '' || count(*) from public.%I', c.relname, c.relname)
+			from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by c.relname`)
+		return written{
+			resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
+			members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
+			triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
+			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
+		}
+	}
+	batched, triggered := write(true), write(false)
+	if len(triggered.resolved) != issues || len(triggered.members) == 0 {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", len(triggered.resolved), len(triggered.members), issues)
+	}
+	for _, kept := range []struct {
+		what      string
+		got, want []string
+	}{
+		{"the rows of issue_resolved", batched.resolved, triggered.resolved},
+		{"the rows of priority_members", batched.members, triggered.members},
+		{"the triggers' states", batched.triggers, triggered.triggers},
+		{"the tables' row counts", batched.counts, triggered.counts},
+	} {
+		if !slices.Equal(kept.got, kept.want) {
+			t.Errorf("%s differ: %d lines in batches, %d through the triggers, first in batches alone %q, first through the triggers alone %q",
+				kept.what, len(kept.got), len(kept.want), firstMissing(kept.got, kept.want), firstMissing(kept.want, kept.got))
+		}
+	}
+}
+
+func firstMissing(lines, from []string) string {
+	held := make(map[string]bool, len(from))
+	for _, line := range from {
+		held[line] = true
+	}
+	for _, line := range lines {
+		if !held[line] {
+			return line
+		}
+	}
+	return ""
+}
+
 // The seed leaves no task progress for Dispatch's boot to write. The boot's reconciliation
 // (docs.Service.RunTaskProgressReconciliation) counts again and writes every issue its drift
 // predicate (docs.TaskProgressDrift) takes, and after Seed of AccessTree that predicate takes none
 // of the corpus's issues, as on a deployment that has booted once. With the three columns left
 // null, or with no stamp of issue_task_progress_rules beside them, every issue drifted, and every
 // boot of a fresh copy of the corpus wrote every issue again.
-//
-// Not parallel: seeded logs how long the seed took, as for each profile's test.
 func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
+	t.Parallel()
 	database, corpus := seeded(t, AccessTree)
 	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
 		t.Fatalf("the database holds %d issues, the corpus says %d, so the count below decides nothing", issues, corpus.Issues)
@@ -720,13 +842,20 @@ func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
 
 // The load harness seeds with the head's seed beside a server built at the base, whose schema can
 // predate issue_task_progress_rules (20261209152803), as c-v2-tenfold's control at aefc0ed5 does.
-// There the seed writes no stamp, and the issues land as on the schema that holds the table.
-//
-// Not parallel: it seeds as seeded does.
+// There the seed writes no stamp, and the issues land as on the schema that holds the table. Such a
+// schema has none of what reads the table either: task_progress_owe (20261222175306) and its
+// deferred triggers on artifact_versions and issues (20261222175307, 20261222175308), which the
+// test drops with it, as those migrations' down files do, since an insert of an issue runs the
+// trigger at commit.
 func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop the stamp table: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `
+		drop trigger task_progress_owe_issues on issues;
+		drop trigger task_progress_owe_versions on artifact_versions;
+		drop function task_progress_owe();
+		drop table issue_task_progress_rules`); err != nil {
+		t.Fatalf("drop the stamp table and what reads it: %v", err)
 	}
 	corpus, err := Seed(context.Background(), database.Pool, AccessTree)
 	if err != nil {

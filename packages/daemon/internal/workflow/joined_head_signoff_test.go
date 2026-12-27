@@ -12,33 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The owner's sign-off of a task that implements nothing passes, in order, the head the step it
-// accepts names (its commit, or the reviewer's approved head), else the head of the task's own pull
-// request, else, last, the head the task's join recorded (engine_transition.go's head block; LEGION,
-// 2026-12-20 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its
-// last step is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
-// implementation, B's start and join, whose end writes B's joined head and its input A
-// (taskJoined), the step before B's acceptance, and the sign_off route's fact. The sign-off's pass
-// writes one head, first as B's passed head (SetPassedHead), then as its joined head beside the
-// inputs B's join wrote (SetJoinedHeads).
-//
-//   - The tester before the acceptance attests A at B's joined head, and names it; it does so also
-//     where the engine merged B's base forward into B's own pull request after the join, and the
-//     sign-off then passes the tester's commit, not the pull request's head.
-//   - The planner names no commit, and the engine merged B's base forward into B's own pull request
-//     after the join, so the pull request stands at another head than the joined one: the sign-off
-//     passes the pull request's head.
-//   - The reviewer approves B's pull request at that merged-forward head, the ancestry read of it
-//     finding A there (seeded as the read's evidence): the sign-off passes the approved head, not
-//     the joined one (S4OnMain's case). It does so also where the pull request moved on past the
-//     approved head after the approval: the approval comes before the pull request's head.
-//   - The planner names no commit and B has no pull request: a person merged A's pull request into
-//     main before B's join, so B's branch holds nothing main lacks and the outbox opens none
-//     (daemon/outbox_task_branch.go's openTaskPullRequest), which the deleted row stands for. No
-//     step and no pull request names a head, and the sign-off passes B's joined head.
-//
-// In every case B keeps no joined inputs beside an empty joined head (ProgressJoinedHead.lean's
-// InputsJ).
 func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t *testing.T) {
 	t.Parallel()
 	const forward = "head-b-forward"
@@ -46,13 +19,8 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 		name  string
 		first claim.Role
 		agent claim.Agent
-		// pull is B's own pull request: "joined" at the head B's join read, "forward" moved to
-		// forward by a merge of its base, "" none.
-		pull string
-		// named is the head the sign-off passes where that is not B's joined head; "" where it is,
-		// named by the step (the tester's commit) or, with nothing named, as the last fallback.
+		pull  string
 		named string
-		// later moves B's pull request on past the approved head after the approval.
 		later bool
 	}{
 		{name: "the tester attests at the joined head", first: claim.RoleTester, agent: "tester-b", pull: "joined"},
@@ -72,6 +40,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
 					needs: []string{"a"}, state: record.TaskWaiting})
+			ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", tc.agent)
 			if tc.pull == "" {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().DeletePullRequest(t.Context(), tx, f.pulls["b"].Repo, f.pulls["b"].Number)
@@ -83,10 +52,15 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				mustTake(t, "a person's merge of A's pull request into main", applyFactsRaw(t, f.pool, f.engine)("merged-a", intake.PullRequestMerged{
 					Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
 			}
-			joinsEndAll(t, f.pool, f.engine)
-			joined := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
-			if joined.JoinedHead == "" || joined.JoinedHead == forward || joined.JoinedInputs["a"] != "head-a" {
-				t.Fatalf("B's join wrote joined head %q and inputs %v; want a head other than %q, and A at head-a", joined.JoinedHead, joined.JoinedInputs, forward)
+			const originalHead = "head-b"
+			started := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
+			if started.JoinedHead != "" || started.JoinedInputs["a"] != "head-a" {
+				t.Fatalf("B's start saved %q and %v; want no constructed head and A at head-a", started.JoinedHead, started.JoinedInputs)
+			}
+			if tc.pull == "" {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, 1, "b", originalHead, started.JoinedInputs)
+				})
 			}
 			if tc.pull == "forward" {
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
@@ -98,11 +72,15 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			done.Commit, done.HandoffRecord = "", "b-"+string(tc.first)
 			switch tc.first {
 			case claim.RoleTester:
-				done.Verdict, done.Commit = "pass", joined.JoinedHead
+				done.Verdict, done.Commit = "pass", originalHead
 			case claim.RoleReviewer:
-				done.Commit = joined.JoinedHead
+				done.Commit = originalHead
 			}
 			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
+			if done.Commit != "" {
+				done.AttestationRead = &intake.AttestationRead{Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
+					Head: done.Commit, Inputs: map[string]string{"a": "head-a"}}
+			}
 			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
 			if tc.first == claim.RoleReviewer {
 				approvedAt(t, f, "b", "a", forward)
@@ -134,20 +112,16 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 			want := tc.named
 			if want == "" {
-				want = joined.JoinedHead
+				want = originalHead
 			}
 			if after.PassedHead != want || after.JoinedHead != want || after.JoinedInputs["a"] != "head-a" {
 				t.Fatalf("the sign-off wrote B's passed head %q and joined head %q beside inputs %v; want %q for both (named %q, joined %q), beside A at head-a",
-					after.PassedHead, after.JoinedHead, after.JoinedInputs, want, tc.named, joined.JoinedHead)
+					after.PassedHead, after.JoinedHead, after.JoinedInputs, want, tc.named, originalHead)
 			}
 		})
 	}
 }
 
-// approvedAt approves task's review at head as the engine takes a reviewer's approval: the
-// decision on the reviewer's row, the ancestry read of head finding input at its passed head
-// (the read's evidence at this entry and join attempt), the approval's attestation, and the move
-// to the next step.
 func approvedAt(t *testing.T, f *attestationFixture, task, input, head string) {
 	t.Helper()
 	records := record.NewStore()

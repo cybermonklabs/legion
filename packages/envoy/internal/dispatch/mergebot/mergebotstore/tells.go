@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// InsertTellTx claims one departure's comment in its caller's transaction. An
-// empty commentID records a departure without an issue, or awaits the comment
-// queued in that same transaction. A rolled-back comment releases the claim.
 func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, commentID string) (bool, error) {
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_tells (repo, number, head, staging, comment_id)
@@ -20,8 +17,6 @@ func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, com
 	return tag.RowsAffected() == 1, err
 }
 
-// StagingModeTx reads the mode of the group this staging tested, not a newer
-// group that may already have been recorded while its departures await comment.
 func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
 	var mode string
 	err := tx.QueryRow(ctx, `
@@ -31,7 +26,20 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 	return mode, err
 }
 
-// Both arms start at partial indexes of unacknowledged work, not tell history.
+// ForkToldTx reports whether the issue of left's pull request already holds a comment on a fork
+// decision at left's head: the from_fork departure of a group, or the not_ready departure of a
+// staging that names from_fork. Each such head gets one comment.
+func ForkToldTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool, error) {
+	var told bool
+	err := tx.QueryRow(ctx, `
+		select exists (select from merge_bot_tells t
+			join merge_bot_staging_left l on l.repo=t.repo and l.staging=t.staging and l.number=t.number and l.head=t.head
+			where t.repo=$1 and t.number=$2 and t.head=$3 and t.comment_id is not null
+				and (l.reason=$4 or l.reason=$5 and l.test=$4))`,
+		left.Repo, left.Number, left.Head, mergebot.LeftFromFork, mergebot.LeftNotReady).Scan(&told)
+	return told, err
+}
+
 const untoldLeftQuery = `with departures as materialized(
  select * from merge_bot_staging_left where repo=$1 and told_at is null order by staging,number limit $2
 ), units as materialized(

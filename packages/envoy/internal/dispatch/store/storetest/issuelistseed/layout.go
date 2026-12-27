@@ -21,6 +21,9 @@ type layout struct {
 	events     []event
 	access     *access
 	blockedBy  map[int][]int
+	board      bool
+
+	derivedInBatches bool
 }
 
 type event struct {
@@ -167,6 +170,21 @@ var tenfoldTrees = map[string]special{
 }
 
 const (
+	tenthIssues  = 1750
+	tenthLargest = 756
+)
+
+const (
+	roleSubtree87 = "subtree-87"
+	roleSubtree53 = "subtree-53"
+)
+
+var tenthTrees = map[string]special{
+	roleSubtree869: {roleSubtree87, 88, 4},
+	roleSubtree525: {roleSubtree53, 54, 4},
+}
+
+const (
 	productionSwapEvery = 32
 	tenfoldSwapEvery    = 27
 )
@@ -190,7 +208,10 @@ var (
 		fetch body byte plan statement census migration column walk chain parent child claim route session holder
 		roster listener webhook delivery outbox notice thread comment document version search vector queue worker
 		lease lock retry backoff in on for each when its`)
+	nonASCIIWords = []string{"γ", "∗", "…", "’", "§"}
 )
+
+const nonASCIIEvery = 25
 
 const (
 	drawTitle uint64 = iota + 1
@@ -204,6 +225,7 @@ const (
 	drawMoments
 	drawComponents
 	drawLinks
+	drawNonASCII
 )
 
 func (i *issue) draw(field uint64) uint64 { return mix(i.hash + field*0x9e3779b97f4a7c15) }
@@ -440,7 +462,7 @@ func (b *builder) finish(priorities []priority) (*layout, []int) {
 
 func (l *layout) fill(node *issue) {
 	projectKey := l.projects[node.project].key
-	node.title = title(node)
+	node.title = title(node, false)
 	node.rank = rank(node.number)
 	if pick := node.draw(drawLabels) % 100; pick < 34 {
 		count := 1
@@ -526,11 +548,14 @@ const componentsPerProject = 6
 
 func componentID(n int) string { return "component-" + strconv.Itoa(n+1) }
 
-func title(node *issue) string {
+func title(node *issue, nonASCII bool) string {
 	pick := node.draw(drawTitle)
 	limit := 112 + int(pick%29)
 	var text strings.Builder
 	text.WriteString(titleVerbs[pick>>8%uint64(len(titleVerbs))])
+	if nonASCII {
+		text.WriteString(" " + nonASCIIWords[pick>>16%uint64(len(nonASCIIWords))])
+	}
 	for k := uint64(0); ; k++ {
 		word := titleWords[mix(pick+k)%uint64(len(titleWords))]
 		if text.Len()+1+len(word) > limit {
@@ -787,6 +812,20 @@ func tenfoldLayout() *layout {
 	l, roles, largest := groupedLayout("tenfold", groupedProjects(sizes), scaleGroups(tenfoldIssues, tenfoldTrees), "priority-", tenfoldSwapEvery)
 	l.corpus.Profile = Tenfold.String()
 	l.corpus.LargestProjectReader = LargestProjectReader
+	l.board = true
+	for k := range l.issues {
+		if node := &l.issues[k]; node.draw(drawNonASCII)%nonASCIIEvery == 0 {
+			node.title = title(node, true)
+		}
+	}
+	l.nameTrees(roles, largest)
+	return l
+}
+
+func tenthLayout() *layout {
+	sizes := append([]int{tenthLargest}, apportion(tenthIssues-tenthLargest, productionSizes[1:])...)
+	l, roles, largest := groupedLayout("tenth", groupedProjects(sizes), scaleGroups(tenthIssues, tenthTrees), "priority-", productionSwapEvery)
+	l.corpus.Profile = Tenth.String()
 	l.nameTrees(roles, largest)
 	return l
 }
@@ -795,6 +834,7 @@ func scaleLayout(n int) *layout {
 	projects := []project{{key: "PS", issues: n, defaultRepo: "example-org/ps"}}
 	l, roles, largest := groupedLayout("scale", projects, scaleGroups(n, nil), "scale-", productionSwapEvery)
 	l.corpus.Profile = Scale(n).String()
+	l.derivedInBatches = true
 	l.nameTrees(roles, largest)
 	return l
 }

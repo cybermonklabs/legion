@@ -1,5 +1,3 @@
-//go:build !gcplive
-
 package gcp_test
 
 import (
@@ -21,21 +19,13 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// The read agent-secrets makes of Google's userinfo endpoint for --owner me: it sends over the
-// transport agent-secrets' main sets (cipherclient.SetTransport), so a handshake that peer never
-// answers ends in net/http's own TLS handshake timeout and the record under that transport writes
-// one line naming agent-secrets, www.googleapis.com alone and the handshake timeout as its event,
-// with neither the access token the read carried nor its path. The read's base dials a peer that
-// takes the connection and never answers TLS (tlstimeouttest.Silent) for every address, and the
-// record's own Go probe goes to the proxy TestMain sets, which closes the connection at once, so
-// nothing reaches the network.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 func TestTheUserinfoReadRecordsATLSHandshakeTimeout(t *testing.T) {
 	var stderr logtest.Buffer
 	dir := t.TempDir()
 	base := &http.Transport{
-		// No proxy: TestMain's would take the CONNECT and close it, and no handshake would start.
 		Proxy:               nil,
 		DialContext:         tlstimeouttest.SilentDial(tlstimeouttest.Silent(t)),
 		TLSHandshakeTimeout: 500 * time.Millisecond,

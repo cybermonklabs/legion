@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// TestAnEdgeRelaysReceiptIsStoredForAProjectItServesAlone: an edge listener runs session relays,
-// and its relay publishes the receipt of a frame its session answered done (settleOwedReceipt) on
-// its own NATS user, natsgrant.Edge, as main dials it (its own inbox prefix and stream message
-// reads). Its grant publishes the report subject of each project it serves (bus.LegionReportSubject),
-// so the receipt of a Legion daemon's role message to a role of that project is stored. The
-// control is the same receipt as the daemon of a project the edge does not serve would be told it,
-// on that project's report subject, which NATS refuses (bus.ErrPublishDenied); and a shared
-// listener's user stores both. Each publish is the one settleOwedReceipt makes
-// (client.PublishStoredAs within relayReceiptPublishBound), on a server that holds each user to
-// its grant exactly (testnats.StartGranted).
 func TestAnEdgeRelaysReceiptIsStoredForAProjectItServesAlone(t *testing.T) {
 	t.Parallel()
 	edgeSeed, edgePublic := testnats.User(t)

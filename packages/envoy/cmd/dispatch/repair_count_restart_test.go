@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Production reads the count of unguarded replacements, and the count of repairs apart from it,
-// across a restart: as the counters a scrape of /metrics reads, and as the log lines
-// each count writes. So each counter's sample line is on /metrics from the process's start, at 0,
-// and a process started again on the same database reads 0 again: a reader of the increase over a
-// window that holds the restart counts the second process's first repair, which a series that
-// appeared only at its first increment would lose. The first process counts one replacement of a
-// readable document that names no token; the second, once the test hook has put that document
-// outside the Proof schema, counts its repair, which names no token by design, as a repair and not
-// as a replacement. The log lines of the two runs hold one line of each kind, each naming the
-// document. Each process settles past the run (SettleDelay), so no settlement fails the room the
-// hook corrupted before the repair's upload reaches it. The names and lines are written out here,
-// not taken from the code under test.
 func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 	t.Parallel()
 	const (
@@ -34,8 +22,6 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	options := dispatchOptions{SettleDelay: time.Hour}
-	// counted requires the sample lines of the two counters on the process's /metrics to read
-	// wantReplacements and wantRepairs.
 	counted := func(process *dispatchProcess, after string, wantReplacements, wantRepairs int) {
 		t.Helper()
 		answer := process.send(t, http.MethodGet, "/metrics", "", nil)
@@ -57,8 +43,6 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 			}
 		}
 	}
-	// upload stores content under notes.md on the issue, naming no token, and answers the
-	// document's id.
 	upload := func(process *dispatchProcess, key, content string) string {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"name": "notes.md", "content": content})

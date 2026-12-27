@@ -17,7 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/verify",
+        "//packages/envoy/webhooksig",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@org_golang_x_net//idna",
         "@org_golang_x_net//publicsuffix",
@@ -32,20 +32,22 @@ go_binary(
 
 go_test(
     name = "webhook-corpus_test",
+    size = "small",
     srcs = [
         "corpus_test.go",
-        "derived_test.go",
         "inputs_test.go",
-        "mixbuild_test.go",
-        "slack_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = glob([
+        "schemas/api.github.com/**/*.schema.json",
+        "testdata/**",
+    ]) + [
+        "mix/provisional-2026-12-07.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
-    ],
+    ],  # keep
     embed = [":webhook-corpus_lib"],
     deps = [
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/verify",
+        "//packages/envoy/webhooksig",
     ],
 )

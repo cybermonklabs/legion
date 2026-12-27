@@ -33,8 +33,6 @@ func (visibilityBootStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
-// visibilitySupervisor holds a queued machine for each pod's claim, as a daemon that supervises
-// the claim does: the visibility route reads the machine's view before it answers.
 type visibilitySupervisor struct {
 	api.Supervisor
 	machines map[claim.Token]*supervise.Machine
@@ -48,7 +46,7 @@ func newVisibilitySupervisor(t *testing.T) visibilitySupervisor {
 		PluginContract: api.DaemonAPIVersion()}
 	s := visibilitySupervisor{machines: map[claim.Token]*supervise.Machine{}}
 	for _, token := range []claim.Token{"pod-one", "pod-two"} {
-		m, err := supervise.NewMachine(context.Background(), deps, supervise.Claim{Token: token, Generation: 1, State: supervise.StateQueued})
+		m, err := supervise.NewMachine(context.Background(), deps, supervise.Claim{Token: token, Generation: 1, State: supervise.StateWorking})
 		if err != nil {
 			t.Fatalf("build the machine of %s: %v", token, err)
 		}

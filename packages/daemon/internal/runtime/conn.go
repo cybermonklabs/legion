@@ -2,45 +2,44 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
-// for a refusal and for nothing else, because the two failures are charged differently: an agent
-// that refuses prompts spends its prompt budget (a worker that refused every prompt would
-// otherwise be retried forever), while a prompt lost to the transport was never the agent's
-// answer and is sent again at no charge. A refusal also carries the words Oh My Pi gave
-// (RefusalReason), for the log, and the stream's refusal carries the outcome it minted from the
-// code beside them (RefusalOutcome, stream.RefusedError), since one of them — a turn already
-// running — is no refusal of the work. Which outcomes charge is supervise.Charges's alone.
+type Send struct {
+	Delivery string
+	ID       string
+}
+
+const SendSeparator = "."
+
+func NewSend(delivery string) Send {
+	return Send{Delivery: delivery, ID: delivery + SendSeparator + rand.Text()}
+}
+
+func SendDelivery(id string) string {
+	at := strings.LastIndex(id, SendSeparator)
+	if at < 0 {
+		return ""
+	}
+	return id[:at]
+}
+
+var ErrPromptWritten = errors.New("runtime: prompt written before connection closed")
+
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
-// ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
-// deadline counts from the request's start, so it also covers the wait for the stream's writer and
-// the write. A deadline that ends before the frame is written writes no frame. For most requests
-// the deadline is the RPC timeout (worker_rpc_timeout_seconds), the bound the shipped client puts
-// on a request (worker-rpc.ts:407-421). Two carry a longer one of their own: a compaction waits
-// for the bound its caller passes (CompactTimeout), and a read of the workspace's work waits for
-// the shim's own timeout plus the RPC timeout, the round trip. It is the transport's silence,
-// which is no answer of either kind.
+var ErrWorkerEventUnavailable = errors.New("runtime: the prompt could not be recorded on the worker lane")
+
 var ErrNoAnswer = errors.New("no answer on the worker stream within the request's reply deadline")
 
-// ErrPromptUnanswered is a prompt whose frame the daemon wrote to the worker stream and whose
-// reply did not come within its deadline. It says the frame was written, not that the agent
-// received it. It is the one no-answer of a send that says a prompt frame went out: a protocol
-// negotiation that times out comes before the prompt is written, and carries ErrNoAnswer or the
-// context's error alone. Oh My Pi can hold a prompt it was handed and answer it only later — it
-// parks a prompt that reaches it while a handoff runs until the handoff ends — so the prompt this
-// names may still run.
 var ErrPromptUnanswered = errors.New("the prompt was written and no answer came within its wait")
 
-// RefusalReason is the words the agent refused with — Oh My Pi's `error` beside its
-// `success: false` — read from the error in err's chain that carries them, or "" when none does.
-// The stream's refusal carries them (stream.RefusedError), and so does the fake connection's.
 func RefusalReason(err error) string {
 	var refusal interface{ RefusalReason() string }
 	if errors.As(err, &refusal) {
@@ -49,106 +48,45 @@ func RefusalReason(err error) string {
 	return ""
 }
 
-// ErrTokenRefused is the agent's shim answering AgentSecretsToken without a token: it could not
-// read its projected token, or it was built before the request and Oh My Pi refused the frame as
-// an unknown command. Asking the same shim again changes neither.
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
-// CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
-// not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
-// whole transcript. Every other request on this interface is a frame the far side answers at once,
-// or, for the read of the workspace's work, a few jj commands the shim runs within the timeout its
-// caller passes (ErrNoAnswer). It is a constant rather than a setting: a compaction that cannot
-// finish in this long is one the caller is told about rather than one the daemon waits longer for.
-// Ten minutes is the ladder's own widest step (supervise's promptRetryMax), so a compaction never
-// outlasts the wait the stuck claim is already in.
+const UnpushedReadTimeout = 5 * time.Minute
+
 const CompactTimeout = 10 * time.Minute
 
-// Conn is one agent's live connection, as everything above the transport sees it: a way to ask
-// the agent to do something, and nothing more. The facts that come back — the acknowledgement,
-// the turn starting, the turn ending, the connection closing — are events on the stream, never
-// return values here (an acknowledged prompt is not a delivered one, and the difference is the
-// whole of LEGION-10).
-//
-// The interface lives in this package so that the runtime, its fake, and the supervisor depend
-// on these methods rather than on the stream's own struct.
 type Conn interface {
-	// Prompt hands the agent a task and returns when Oh My Pi has acknowledged the frame — or
-	// refused it, or the transport failed. Its errors are of three kinds, which the supervisor
-	// tells apart (supervise's refused). A refusal wraps ErrPromptRefused. A reply deadline that
-	// passes after the prompt frame was written wraps ErrPromptUnanswered beside its own cause
-	// (ErrNoAnswer or the context's deadline): the frame was written, not known to be received,
-	// and the agent may still run it. Every other error is transport and wraps neither, a deadline
-	// that passes before the prompt frame is written among them, such as a protocol
-	// negotiation's: an implementation wraps ErrPromptUnanswered only once the frame is written.
-	// The turn it may start is observed on the stream. The delivery id is the daemon's: an agent
-	// that receives the same id twice answers it without starting a second turn. It answers the
-	// request id the prompt frame was built with, "" where it built none: every prompt of a task
-	// carries the task's one delivery id, so the request id is what tells one send's answers from
-	// another's (a late refusal names it).
-	Prompt(ctx context.Context, deliveryID, message string) (request string, err error)
-	// GetState asks the agent what it is doing. The one field the daemon reads back is whether
-	// a turn is in flight, which is how a restart tells a delivery already in progress from one
-	// that never arrived.
+	Prompt(ctx context.Context, send Send, message string) error
 	GetState(ctx context.Context) (ConnState, error)
-	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
-	// Compact asks Oh My Pi to shorten its session's context with a handoff, the document
-	// written to customInstructions, and returns when it answers or bound runs out. It never
-	// asks for Oh My Pi's `compact`, whose summary request Anthropic refuses for a long Claude
-	// session (dispatch://INFRA-5798). Nil is a session shortened. A handoff Oh My Pi refused —
-	// one asked for in a turn, a session with nothing to hand off, a model call that failed —
-	// answered with no document, or answered with a result that is not an object, is a refusal
-	// carrying the reason (RefusalReason), and the session is not reported shortened; every other
-	// error is transport.
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
-	// WorkspaceWork has the agent's side read whether the workspace every role of issue shares
-	// holds work that no branch or tag on origin holds, within timeout, leaving out mergedHeads,
-	// the final heads of the issue's merged pull requests, and their ancestors
-	// (WorkspaceWorkReader). A frame with more heads than shimwire.MaxWorkspaceWorkMergedHeads, or
-	// with a head that is not a commit id, is refused before it is sent
-	// (shimwire.WorkspaceWork.Validate). The read snapshots the
-	// working copy, as every jj command that reads it does: jj records an operation and, where
-	// files changed, a new working-copy commit and the git ref jj keeps for it (refs/jj/keep). It
-	// changes no file of the working copy, moves no bookmark and pushes nothing. A shim that
-	// cannot read it refuses with its reason, which is a refusal that carries its words
-	// (RefusalReason) and is a read that could not be made. A shim built before the read sends it
-	// on to Oh My Pi, which refuses it as a command it does not know: that refusal is
-	// ErrShimCannotReadWorkspace and carries Oh My Pi's words, and each later call on the same
-	// connection answers it again at once and sends nothing. Neither is an answer of no work. A
-	// shim built before the merged heads ignores them.
 	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
-	// AgentSecretsEnrollment hands the agent's shim the secrets broker's enrollment id for its
-	// process, which the shim keeps beside the key it generated.
+	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
-	// AgentSecretsToken asks the agent's shim to read its projected service-account token again
-	// and returns it as the mount holds it now. A shim that cannot is ErrTokenRefused; every other
-	// error is transport.
 	AgentSecretsToken(ctx context.Context) (string, error)
-	// ModelTotals reads what the agent's shim counted of its launch's calls, by model, since its
-	// harness started. ctx bounds the whole read: its wait for the connection's writer, its write
-	// and its wait for the answer. The transport's own write bound can end the write sooner. A
-	// read of a shim that does not count fails at once.
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
-	// Sequence is the order the connection was registered in: one registered later has a larger
-	// sequence, so a caller can tell a connection newer than another.
 	Sequence() uint64
 }
 
-// Conns is the directory of live connections, keyed by claim. A claim with no connection is not
-// an error: a pane whose agent has not connected yet, or has gone away, is an ordinary state,
-// and the caller's answer to it is to wait or to skip the graceful step.
 type Conns interface {
 	Conn(claim claim.Token) (Conn, bool)
 }
 
-// ConnState is the agent's answer to `get_state`, reduced to the one field the daemon acts on.
 type ConnState struct {
 	IsStreaming bool
 }
 
-// LaunchTotals is one read of a launch's model totals: the generation of the launch whose
-// connection answered, and what its shim counted.
+type UnpushedRead struct {
+	Issue       string
+	Merged      bool
+	Sessions    []string
+	MergedHeads []string
+}
+
+type UnpushedWork struct {
+	Commits            int
+	WorkingCopyChanged bool
+}
+
 type LaunchTotals struct {
 	Generation uint64
 	Totals     shimwire.Totals

@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestAWorkflowPathIsWhatTheRunsRepositoryAndRefLeave: GitHub writes a run's workflow_ref as
-// <repository>/<path>@<ref>, where ref is the run's own ref claim. A workflow file's name and a
-// branch's name can each hold an "@", so no cut at an "@" reads the path: the path is what is left
-// once the prefix "<repository>/" and the suffix "@<ref>" are removed. A workflow_ref that does
-// not start with that prefix, does not end with that suffix, or holds no path between them names
-// no path. The plain row is the control: a path and a branch that hold no "@".
 func TestAWorkflowPathIsWhatTheRunsRepositoryAndRefLeave(t *testing.T) {
 	const repository = "example-org/example-repo"
 	for _, row := range []struct {
@@ -45,12 +39,6 @@ func TestAWorkflowPathIsWhatTheRunsRepositoryAndRefLeave(t *testing.T) {
 	}
 }
 
-// TestAJobWorkflowPathEndsAtTheLastBranchMark: a result entry's run carries the token's
-// job_workflow_ref, <repository>/<path>@refs/heads/<branch>, the job's workflow file at the branch
-// the entry takes it at, which is not the run's ref. A workflow file's name may hold "@" and
-// "@refs/heads/", and a branch's name may hold "@", so the path ends at the last "@refs/heads/".
-// A job_workflow_ref not under the repository, with no branch, with no path or naming no branch's
-// name names no path. The plain row is the control.
 func TestAJobWorkflowPathEndsAtTheLastBranchMark(t *testing.T) {
 	const repository = "example-org/example-repo"
 	for _, row := range []struct {
@@ -82,13 +70,6 @@ func TestAJobWorkflowPathEndsAtTheLastBranchMark(t *testing.T) {
 	}
 }
 
-// TestARunCarriesTheJobsWorkflowAtTheCommitThatRan: a run of a branch whose job is written in the
-// result entry's workflow at the default branch reads with its workflow named as the job's,
-// <repository>/<path>@refs/heads/main, and the commit of that file the job ran, which is not the
-// commit the run tested. The defect it catches: a run whose workflow is read as the branch's own
-// copy of the file, the copy no job ran. A run whose job's workflow commit is missing or not a whole
-// commit id is refused naming job_workflow_sha, and one whose job's workflow is at a
-// commit rather than a branch is refused naming job_workflow_ref.
 func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 	const (
 		repository = "example-org/example-repo"

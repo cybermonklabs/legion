@@ -14,7 +14,9 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). The fixture freezes the SQL
+// progress as the boot's reconciliation leaves it (issueColumns). Scale alone fills
+// issue_resolved and priority_members through the functions their triggers call, in batches, and
+// they hold the rows the triggers would write. The fixture freezes the SQL
 // and JSON shapes shared with the base server, without importing its domain packages, so the
 // same corpus builds against both versions.
 //
@@ -32,6 +34,7 @@ package issuelistseed
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -44,7 +47,20 @@ type DB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, AccessTree or Scale(n).
+func begin(ctx context.Context, db DB) (pgx.Tx, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, "set local statement_timeout = 0"); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
+}
+
+// Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, Tenth, AccessTree or
+// Scale(n).
 type Profile struct {
 	name   string
 	issues int
@@ -88,6 +104,15 @@ var (
 	// were made over. Beside them it writes its walk reader, LargestProjectReader, a restricted
 	// member on P01's access list alone, whom the /api/v2 list's query-plan gate reads as.
 	Tenfold = Profile{name: "tenfold"}
+	// Tenth is Production's shape at a tenth of its size, which a test seeds well inside Bazel's
+	// 60 s cap (tenthLayout): 1,750 issues in Production's 25 projects, P01 at a tenth of its 7,558
+	// (756) and P02 to P25 at Production's sizes apportioned over the 994 left (apportion); its
+	// twelve priorities' lists, their open issues and the issues advancing none Production's scaled
+	// by 1,750 over 17,502 as Scale scales them (scaleGroups); subtrees of 87 and 53 issues below
+	// their roots in place of 869 and 525 (tenthTrees), and Production's share of parents in another
+	// project (productionSwapEvery). What stands for a shape and not a size is as Production has
+	// it, as on Tenfold, and, as on Production, Seed writes no walk reader.
+	Tenth = Profile{name: "tenth"}
 	// AccessTree is a tree 6 levels deep of 900 issues under one root in project PA, a part of it
 	// in project PB, which is private: person-0 owns both, person-1 is on PB's access list and
 	// person-2, a full member, is not, so PB is hidden from person-2 alone. An issue of PA at depth 3
@@ -100,7 +125,9 @@ var (
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
 // lists Production's scaled to n (scaleLayout). For the streamed listing's tests at 7,558 and
 // 75,580 issues. Its issues' ranks keep their numbers' order up to maxRankedNumber (147,763)
-// issues, and Seed refuses a larger n.
+// issues, and Seed refuses a larger n. Its tests read the finished corpus, so Seed turns off the
+// triggers that fill issue_resolved and priority_members an issue at a time, and fills both in
+// batches once every other row is written.
 func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
 // ProductionAt is Production's shape at n issues (productionAtLayout): its 25 projects P01 to P25,
@@ -152,6 +179,8 @@ type Corpus struct {
 	ClosedWindow     Window    `json:"closed_window"`
 	PinnedBy         string    `json:"pinned_by"`
 	Pinned           int       `json:"pinned"`
+	OpenAsks         int       `json:"open_asks,omitempty"`
+	ReadMarks        int       `json:"read_marks,omitempty"`
 
 	Root                 string `json:"root,omitempty"`
 	AboveHidden          string `json:"above_hidden,omitempty"`
@@ -212,6 +241,8 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 		l = productionLayout()
 	case profile == Tenfold:
 		l = tenfoldLayout()
+	case profile == Tenth:
+		l = tenthLayout()
 	case profile == AccessTree:
 		l = accessTreeLayout()
 	case profile.name == "scale" && profile.issues > maxRankedNumber:
@@ -230,7 +261,7 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 
 func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error) {
 	l.count()
-	tx, err := db.Begin(ctx)
+	tx, err := begin(ctx, db)
 	if err != nil {
 		return Corpus{}, fmt.Errorf("issuelistseed: begin the seed of %s: %w", profile, err)
 	}
@@ -239,6 +270,7 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		what  string
 		write func(context.Context, pgx.Tx) error
 	}{
+		{"the pause of the derived tables' triggers", l.stopDerivedTriggers},
 		{"the people", l.writePeople},
 		{"the projects", l.writeProjects},
 		{"the private project's access", l.writeAccess},
@@ -251,6 +283,8 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		{"the priorities", l.writePriorities},
 		{"the events", l.writeEvents},
 		{"the pins", l.writePins},
+		{"the board's asks and read marks", l.writeBoard},
+		{"the derived tables", l.fillDerived},
 	} {
 		if err := step.write(ctx, tx); err != nil {
 			return Corpus{}, fmt.Errorf("issuelistseed: write %s of %s: %w", step.what, profile, err)
@@ -266,6 +300,58 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		return Corpus{}, fmt.Errorf("issuelistseed: commit the seed of %s: %w", profile, err)
 	}
 	return corpus, nil
+}
+
+const derivedBatch = 500
+
+var derivedTriggers = []struct{ table, name string }{
+	{"issues", "issues_issue_resolved_insert"},
+	{"issues", "issues_priority_members_insert"},
+	{"issue_components", "issue_components_issue_resolved"},
+	{"priority_tuples", "priority_tuples_priority_members"},
+}
+
+func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
+	if !l.derivedInBatches {
+		return nil
+	}
+	return setDerivedTriggers(ctx, tx, "disable")
+}
+
+func setDerivedTriggers(ctx context.Context, tx pgx.Tx, state string) error {
+	for _, trigger := range derivedTriggers {
+		if _, err := tx.Exec(ctx, "alter table "+trigger.table+" "+state+" trigger "+trigger.name); err != nil {
+			return fmt.Errorf("%s %s: %w", state, trigger.name, err)
+		}
+	}
+	return nil
+}
+
+func (l *layout) fillDerived(ctx context.Context, tx pgx.Tx) error {
+	if !l.derivedInBatches {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+		return fmt.Errorf("run the other deferred triggers, whose pending events would refuse the alter table: %w", err)
+	}
+	if err := setDerivedTriggers(ctx, tx, "enable"); err != nil {
+		return err
+	}
+	keys := make([]string, len(l.issues))
+	for index := range l.issues {
+		keys[index] = l.issues[index].key
+	}
+	for _, recompute := range []string{
+		"select public.issue_resolved_recompute($1::text[], false)",
+		"select public.priority_members_recompute($1::text[], null, false)",
+	} {
+		for batch := range slices.Chunk(keys, derivedBatch) {
+			if _, err := tx.Exec(ctx, recompute, batch); err != nil {
+				return fmt.Errorf("%s from %s: %w", recompute, batch[0], err)
+			}
+		}
+	}
+	return nil
 }
 
 func copyRows(ctx context.Context, tx pgx.Tx, table string, columns []string, rows [][]any) error {
@@ -359,7 +445,7 @@ func (l *layout) writeLargestProjectReader(ctx context.Context, tx pgx.Tx) error
 // project as Seed writes it on Tenfold's (listLargestProjectReader), in one transaction on the
 // database db reaches: for a test that counts the walk reader's forms over a smaller corpus.
 func WriteLargestProjectReader(ctx context.Context, db DB, corpus Corpus) error {
-	tx, err := db.Begin(ctx)
+	tx, err := begin(ctx, db)
 	if err != nil {
 		return fmt.Errorf("issuelistseed: begin the walk reader's write: %w", err)
 	}
@@ -657,6 +743,65 @@ func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 		rows[k] = []any{Login(0), l.issues[index].key, true}
 	}
 	return copyRows(ctx, tx, "user_issue_state", []string{"login", "issue_key", "pinned"}, rows)
+}
+
+// BoardReaders are the logins writeBoard gives read marks, each the same ones: person-0 to
+// person-9, the restricted reader person-10 and the walk reader person-11. A token of any of
+// person-0 to person-6 therefore counts the same unread issues.
+const BoardReaders = 12
+
+func (l *layout) writeBoard(ctx context.Context, tx pgx.Tx) error {
+	if !l.board {
+		return nil
+	}
+	var err error
+	l.corpus.OpenAsks, l.corpus.ReadMarks, err = writeBoard(ctx, tx, l.corpus.ProjectKeys())
+	return err
+}
+
+// WriteBoard writes over corpus's projects the open asks and read marks Seed writes on Tenfold's:
+// an open ask on each issue whose number is 7 in 85, about ten times the 194 open asks production
+// held on 2026-12-24 (GET /api/v1/projects), and for each of BoardReaders a read mark on each issue
+// whose number is 3 in 20, at its last_seq where the number is 3 in 40 and one below it otherwise.
+// An issue with no event (AccessTree's Eventless, at last_seq 0) gets no mark, so it stands for the
+// issue at 0 that unread=true answers to no reader. It writes in one transaction and answers corpus
+// with their counts.
+func WriteBoard(ctx context.Context, db DB, corpus Corpus) (Corpus, error) {
+	tx, err := begin(ctx, db)
+	if err != nil {
+		return corpus, fmt.Errorf("issuelistseed: begin the board's write: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if corpus.OpenAsks, corpus.ReadMarks, err = writeBoard(ctx, tx, corpus.ProjectKeys()); err != nil {
+		return corpus, fmt.Errorf("issuelistseed: write the board's asks and read marks: %w", err)
+	}
+	return corpus, tx.Commit(ctx)
+}
+
+func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int, err error) {
+	asked, err := tx.Exec(ctx, `
+		insert into asks (issue_key, author, question, state)
+		select i.key, '{"kind":"session","id":"loadtest-asker"}'::jsonb, 'Which way does ' || i.key || ' go?', 'open'
+		from issues i
+		where i.project_key = any($1::text[]) and i.number % 85 = 7
+		order by i.key`, keys)
+	if err != nil {
+		return 0, 0, err
+	}
+	logins := make([]string, BoardReaders)
+	for n := range logins {
+		logins[n] = Login(n)
+	}
+	marked, err := tx.Exec(ctx, `
+		insert into user_issue_state (login, issue_key, last_read_seq)
+		select r.login, i.key, case when i.number % 40 = 3 then i.last_seq else i.last_seq - 1 end
+		from issues i cross join unnest($2::text[]) r (login)
+		where i.project_key = any($1::text[]) and i.number % 20 = 3 and i.last_seq > 0
+		on conflict (login, issue_key) do update set last_read_seq = excluded.last_read_seq`, keys, logins)
+	if err != nil {
+		return 0, 0, err
+	}
+	return int(asked.RowsAffected()), int(marked.RowsAffected()), nil
 }
 
 const changedAfterStatement = `

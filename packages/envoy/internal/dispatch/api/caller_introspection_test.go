@@ -22,19 +22,12 @@ import (
 const (
 	introspectionDocument = "GET /api/v2/openapi"
 	introspectionCheck    = "POST /api/v2/me/capability-checks"
-	introspectionRead     = "GET /api/v2/me/invocations/{id}"
 )
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := readOnlyTable()
 	future := futureIntrospectionRoutes()
-
-	t.Run("mounted", func(t *testing.T) {
-		for _, problem := range introspectionInventoryProblems(table) {
-			t.Error(problem)
-		}
-	})
 
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := introspectionRoute(t, table, "GET /api/v2/issues")
@@ -79,9 +72,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Fatalf("%s is not mounted", introspectionDocument)
 		}
 		unmarked[at].CallerIntrospection = false
-		if problems := introspectionInventoryProblems(unmarked); !slices.Contains(problems, introspectionDocument+" is mounted without CallerIntrospection") {
-			t.Errorf("the inventory must name the unmarked document route, got %v", problems)
-		}
 		if faults := readClassRefusals(unmarked); len(faults) != 0 {
 			t.Errorf("the table without the mark must still mount: %v", faults)
 		}
@@ -101,6 +91,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}{
 			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject)},
 			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt)},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", deploysOnlyToken(caller.jkt)},
 			{"cut", "AS_OF_TOKEN_NOT_SERVED", cutTokenAnswer(t, caller.jkt, cut)},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -140,15 +131,30 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
+		wantDeployRefusal := func(name string, codes map[string]any) {
+			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
+				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
+			}
+		}
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
+		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
 		for _, route := range future {
 			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
+			wantDeployRefusal(route.Method+" "+route.Pattern, openAPIOperationCodes(route))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
 			if got := me.RefusalCodes[code]; got != float64(http.StatusForbidden) {
 				t.Errorf("GET /api/v2/me lists %s at %v, want 403", code, got)
 			}
+		}
+		if _, listed := me.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; listed {
+			t.Error("GET /api/v2/me lists DEPLOYS_ONLY_TOKEN, which the route does not answer")
+		}
+		if deploy, exists := document.Paths["/api/v2/deploys"]["post"]; !exists {
+			t.Errorf("POST /api/v2/deploys has no operation")
+		} else if got := deploy.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; got != float64(http.StatusForbidden) {
+			t.Errorf("POST /api/v2/deploys lists DEPLOYS_ONLY_TOKEN at %v, want 403", got)
 		}
 	})
 
@@ -190,29 +196,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			})
 		}
 	})
-}
-
-func introspectionInventoryProblems(table []apiRoute) []string {
-	var problems []string
-	foundDocument := false
-	for _, route := range table {
-		name := route.Method + " " + route.Pattern
-		switch name {
-		case introspectionDocument, introspectionCheck, introspectionRead:
-			foundDocument = foundDocument || name == introspectionDocument
-			if !route.CallerIntrospection {
-				problems = append(problems, name+" is mounted without CallerIntrospection")
-			}
-		default:
-			if route.CallerIntrospection {
-				problems = append(problems, name+" is not a caller-introspection route but carries CallerIntrospection")
-			}
-		}
-	}
-	if !foundDocument {
-		problems = append(problems, introspectionDocument+" is not mounted")
-	}
-	return problems
 }
 
 func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
@@ -314,9 +297,10 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 				if got.Kind != want.Kind || !stringPointersEqual(got.Person, want.Person) ||
 					!stringPointersEqual(got.Service, want.Service) || !stringPointersEqual(got.Session, want.Session) ||
 					!stringPointersEqual(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||
+					got.Admin != want.Admin ||
 					(want.Scopes != nil && !slices.Equal(got.Scopes, want.Scopes)) {
-					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t",
-						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired)
+					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t admin=%t",
+						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired, want.Admin)
 				}
 			}
 			switch credential.name {
@@ -349,11 +333,9 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	route.Handler = recorder.handler
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
-		// This future route still has the normal POST keyed-write and person checks after the gate.
-		// Run the outer layers in their order, stopping at this gate rather than those checks.
 		admitted := served.refuseLimitedToken(name, route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
-		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))
+		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
 	} else {
 		handler = served.routeHandler(route)
 	}

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,48 +29,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The variables TestEveryChangedV1IssueListFormAnswersTheBaseBytes reads. v1CompareBaseServerEnv
-// names an envoy-dispatch built at the base commit, the variable the filters test reads too; this
-// file names it itself, so that it builds in a tree of the base commit, beside a copy of
-// issuelistseed/, where its base verdict is read. v1CompareCorpusEnv picks the corpus the matrix
-// and the refused rows are read over: production, the default, or access-tree, the issue pod's
-// stand-in, since a corpus at production's sizes is built in a Job and never in the issue pod.
-// v1CompareScaleEnv, set to 1, adds the unpaged listings of Scale(7558) and Scale(75580), which the
-// Job's v1-same mode turns on (packages/envoy/loadtest/job/issue-list-run.sh).
 const (
-	v1CompareBaseServerEnv = "DISPATCH_BASE_SERVER"
-	v1CompareCorpusEnv     = "ISSUE_LIST_V1_CORPUS"
-	v1CompareScaleEnv      = "ISSUE_LIST_V1_SCALE"
+	v1CompareBaseServerEnv  = "DISPATCH_BASE_SERVER"
+	v1CompareHeadServerEnv  = "DISPATCH_HEAD_SERVER"
+	v1CompareLaterServerEnv = "DISPATCH_LATER_SERVER"
+	v1CompareCorpusEnv      = "ISSUE_LIST_V1_CORPUS"
+	v1CompareScaleEnv       = "ISSUE_LIST_V1_SCALE"
 )
 
-// v1CompareStreamBlock is how many rows each fetch of the head's streamed listing reads, the
-// stream's default block (api's defaultIssueStreamBlockSize), which no setting changes: a refused
-// row at this place or later in the listing's order comes after the stream's first write.
 const v1CompareStreamBlock = 500
+const v1CompareStreamCap = 1000
 
-// v1CompareSigningKey is the DISPATCH_SIGNING_KEY both builds carry: a process whose key a live
-// peer does not share refuses to start (processes.Register).
 const v1CompareSigningKey = "issue-list-v1-compare-signing-key"
 
-// v1CompareCut is the fixed cut each case is read at beside the present: 150 days after the
-// corpus's first issue (issuelistseed.Epoch), when five in six of its issues are made and many of
-// them closed.
+const v1CompareNow = "2026-12-25T00:00:00Z"
+
 var v1CompareCut = issuelistseed.Epoch.Add(150 * 24 * time.Hour).UTC().Format(time.RFC3339)
 
-// v1CompareCase is one form of GET /api/v1/issues the comparison reads: its name, which says
-// where a corpus holds no row of the size the case names and the case reads the nearest it holds;
-// its query, without as_of, since each case is read at the present and at v1CompareCut; and
-// whether it is read while the roster's listener is down.
 type v1CompareCase struct {
 	name       string
 	query      string
 	rosterDown bool
 }
 
-// v1CompareRead is one read sent to both builds: its name (a case's names the case, the moment, the
-// trees header and the encoding), its path and query, whether it sends `Dispatch-Trees: 1`,
-// whether it asks for gzip, where it otherwise asks for identity, the login it reads as where it is
-// not the reader's, and the tag it names in If-None-Match, if any.
 type v1CompareRead struct {
 	name        string
 	path        string
@@ -78,14 +60,10 @@ type v1CompareRead struct {
 	ifNoneMatch string
 }
 
-// reads are the case's eight reads: at the present and at v1CompareCut, each without and with
-// `Dispatch-Trees: 1`, each in identity and in gzip.
 func (c v1CompareCase) reads() []v1CompareRead {
 	return c.readsAt("", v1CompareCut)
 }
 
-// readsAt are the case's reads at each of cuts, "" for the present: each without and with
-// `Dispatch-Trees: 1`, each in identity and in gzip.
 func (c v1CompareCase) readsAt(cuts ...string) []v1CompareRead {
 	var reads []v1CompareRead
 	for _, cut := range cuts {
@@ -117,7 +95,6 @@ func (c v1CompareCase) readsAt(cuts ...string) []v1CompareRead {
 	return reads
 }
 
-// v1Query writes pairs, key then value, as a query, each value escaped.
 func v1Query(pairs ...string) string {
 	parts := make([]string, 0, len(pairs)/2)
 	for index := 0; index+1 < len(pairs); index += 2 {
@@ -126,15 +103,8 @@ func v1Query(pairs ...string) string {
 	return strings.Join(parts, "&")
 }
 
-// v1Moment writes a stored time as a query value, to its microsecond, so a bound on it is that
-// boundary exactly.
 func v1Moment(moment time.Time) string { return moment.UTC().Format(time.RFC3339Nano) }
 
-// v1Fixture is what the matrix reads besides the corpus Seed answered, read from the seeded
-// database: how many issues the corpus holds; the two labels the most issues carry; an
-// updated_at in the middle of the issues' and two closed_at at a third and two thirds of the
-// closed issues', the boundary times of the time filters; the issue whose children are the most
-// open issues with no route among them; and the session ids the issues' `session:` routes name.
 type v1Fixture struct {
 	corpus                  issuelistseed.Corpus
 	issues                  int
@@ -147,8 +117,6 @@ type v1Fixture struct {
 	priorityAfter           string
 }
 
-// readV1Fixture reads the fixture of corpus from database, and fails t where the corpus holds no
-// open routed issue, which the rows of the roster that is down need.
 func readV1Fixture(t *testing.T, database *store.Store, corpus issuelistseed.Corpus) v1Fixture {
 	t.Helper()
 	ctx := context.Background()
@@ -207,7 +175,6 @@ func readV1Fixture(t *testing.T, database *store.Store, corpus issuelistseed.Cor
 	return f
 }
 
-// v1SessionRoutes are the session ids the issues' `session:` routes name, in their order.
 func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -231,7 +198,6 @@ func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	return sessions
 }
 
-// v1NearestProject is the project of projects whose size is nearest size, the first on a tie.
 func v1NearestProject(projects []issuelistseed.ProjectSize, size int) issuelistseed.ProjectSize {
 	distance := func(p issuelistseed.ProjectSize) int { return max(p.Issues-size, size-p.Issues) }
 	var nearest issuelistseed.ProjectSize
@@ -243,8 +209,6 @@ func v1NearestProject(projects []issuelistseed.ProjectSize, size int) issuelists
 	return nearest
 }
 
-// v1Pick answers the first of choices, pairs of a key and what it is, whose key the corpus holds,
-// and the last pair where it holds none of them.
 func v1Pick(choices ...string) (key, what string) {
 	for index := 0; index+1 < len(choices); index += 2 {
 		key, what = choices[index], choices[index+1]
@@ -255,15 +219,6 @@ func v1Pick(choices ...string) (key, what string) {
 	return key, what
 }
 
-// v1CompareMatrix is c-v1-same's matrix over f: each project size, every issue across projects,
-// parent, status repeated, label repeated, the priority levels and none, advances named, none and
-// any with own, open, moved, pinned and each route_status with the roster up; each judged
-// route_status with the roster down over a list with a routed issue (the base's 503) and over one
-// with none (the base's 200 and []), and route_status=unknown with it down; updated_since,
-// closed_since and closed_before on boundary times; pages at the first, a middle, the last and
-// a past-end offset; and priority cursor pages with their refusals on other forms and at a cut.
-// With no limit, offset or after, the present streams unless it judges route_status or serves one
-// priority's stored order. Where the corpus lacks the named size, the case names its substitute.
 func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	c := f.corpus
 	var cases []v1CompareCase
@@ -310,8 +265,6 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	add("priority none", v1Query("priority", "none"))
 	add("priority repeated: 0 and none", v1Query("priority", "0", "priority", "none"))
 
-	// An id no priority carries matches no issue rather than refusing, which is what a corpus with
-	// fewer priorities than a case names reads.
 	const noPriority = "00000000-0000-4000-8000-000000000000"
 	priorities := []string{noPriority, noPriority}
 	for index := range min(len(c.Priorities), 2) {
@@ -385,22 +338,13 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	return cases
 }
 
-// v1Roster is the Envoy listener both builds read the route roster from (ENVOY_URL), as the
-// processes the multiprocess tests start read startFakeListener's: an httptest server that answers
-// GET /v1/sessions with one fixed list, so every read of either build judges each route the same
-// way, whichever of them fetched the stored roster. Its list holds a live session that holds the
-// role implementer, which every `role:implementer` route names, and of the sessions the issues'
-// `session:` routes name the first third live and the second third unresponsive; the last third is
-// absent, so those routes have no holder. Down, it drops every connection unanswered, as a
-// listener that is not there: the roster is then unanswered on both builds once its stored answer
-// is older than its five seconds.
 type v1Roster struct {
 	server   *httptest.Server
 	sessions []byte
+	holders  []string
 	down     atomic.Bool
 }
 
-// startV1Roster serves the roster for the sessions sessionRoutes names until t ends.
 func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 	t.Helper()
 	type session struct {
@@ -424,6 +368,9 @@ func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 		t.Fatalf("encode the roster: %v", err)
 	}
 	roster := &v1Roster{sessions: encoded}
+	for _, session := range sessions {
+		roster.holders = append(roster.holders, session.SessionID)
+	}
 	roster.server = httptest.NewServer(http.HandlerFunc(roster.serve))
 	t.Cleanup(roster.server.Close)
 	return roster
@@ -445,10 +392,6 @@ func (r *v1Roster) serve(w http.ResponseWriter, request *http.Request) {
 	_, _ = w.Write([]byte(`{"error":"this listener answers GET /v1/sessions alone"}` + "\n"))
 }
 
-// v1Answer is one answer a build gave a read: its status; its headers; its body, decoded where it
-// came in gzip; whether it came in gzip; the User-Agent the read sent, which names its request line
-// in the server's log; and, where the body ended before its end, why, which is a body cut early, or
-// one that does not decode.
 type v1Answer struct {
 	status  int
 	header  http.Header
@@ -458,9 +401,21 @@ type v1Answer struct {
 	cut     error
 }
 
-// v1Reader sends the comparison's reads as login, where a read names no login of its own, on a
-// transport of its own, so no test server's close beside it closes a connection it reuses, and with
-// compression off, so each read asks for the encoding it names and its answer is read as it came.
+var v1GoneTakeable = regexp.MustCompile(`"holder_state":"gone","last_seen":null,"takeable_at":"([^"]+)"`)
+
+func (a v1Answer) requireGoneTakeable(t *testing.T, what, want string) {
+	t.Helper()
+	matches := v1GoneTakeable.FindAllSubmatch(a.body, -1)
+	if gone := bytes.Count(a.body, []byte(`"holder_state":"gone"`)); a.cut == nil && gone != len(matches) {
+		t.Errorf("%s: %d gone holders, but only %d have null last_seen and a takeable_at timestamp", what, gone, len(matches))
+	}
+	for _, match := range matches {
+		if string(match[1]) != want {
+			t.Errorf("%s: a gone holder with null last_seen has takeable_at=%s, want %s", what, match[1], want)
+		}
+	}
+}
+
 type v1Reader struct {
 	client *http.Client
 	login  string
@@ -473,7 +428,6 @@ func newV1Reader(t *testing.T, login string) *v1Reader {
 	return &v1Reader{client: &http.Client{Transport: transport}, login: login}
 }
 
-// read sends read to p and answers what it answered. Each read sends a User-Agent of its own.
 func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
 	t.Helper()
 	answer := v1Answer{agent: "v1-compare/" + strconv.FormatInt(r.agents.Add(1), 10)}
@@ -521,28 +475,18 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	return answer
 }
 
-// v1AnswerHeaders are the headers that carry an answer, which a comparison requires the same in
-// both builds' answers: the media type and the encoding, the tag and what a cache may do with it,
-// what the answer varies on, the successor Link, Deprecation and Sunset every /api/v1 answer
-// carries, and the cut an as_of read answers at with the members it leaves out.
 var v1AnswerHeaders = []string{
 	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation", "Sunset",
 	"Dispatch-As-Of", "Dispatch-As-Of-Absent",
 }
 
-// v1Comparison is one read from both builds.
 type v1Comparison struct {
 	read       v1CompareRead
 	head, base v1Answer
 }
 
-// completed is whether both builds' bodies came whole.
 func (c v1Comparison) completed() bool { return c.head.cut == nil && c.base.cut == nil }
 
-// difference names the read and says how the two answers differ: a body that ended early, two
-// statuses, one of v1AnswerHeaders, or the first byte at which the bodies differ, with the bytes
-// around it in each; "" where both builds answered whole bodies of the same status, the same
-// v1AnswerHeaders and the same bytes.
 func (c v1Comparison) difference() string {
 	clip := func(body []byte, at int) string {
 		return strconv.Quote(string(body[max(at-60, 0):min(at+60, len(body))]))
@@ -560,23 +504,23 @@ func (c v1Comparison) difference() string {
 			return fmt.Sprintf("%s: %s: the head sent %q and the base %q", c.read.name, name, inHead, inBase)
 		}
 	}
-	if bytes.Equal(c.head.body, c.base.body) {
+	head, base := c.head.body, c.base.body
+	if bytes.Equal(head, base) {
 		return ""
 	}
 	at := 0
-	for at < min(len(c.head.body), len(c.base.body)) && c.head.body[at] == c.base.body[at] {
+	for at < min(len(head), len(base)) && head[at] == base[at] {
 		at++
 	}
 	return fmt.Sprintf("%s: the %d bodies first differ at byte %d of the head's %d and the base's %d: head %s, base %s",
-		c.read.name, c.head.status, at, len(c.head.body), len(c.base.body), clip(c.head.body, at), clip(c.base.body, at))
+		c.read.name, c.head.status, at, len(head), len(base), clip(head, at), clip(base, at))
 }
 
-// v1Tally counts a run of comparisons: how many it plans, how many came whole from both builds,
-// how many were identical, how many answers of each build came in gzip, and what differed in each
-// comparison that was not identical, in the order read.
 type v1Tally struct {
 	expected, read, identical int
+	identicalBodies           int
 	gzippedHead, gzippedBase  int
+	goneHead, goneBase        int
 	differences               []string
 }
 
@@ -584,12 +528,17 @@ func (tally *v1Tally) add(c v1Comparison) {
 	if c.completed() {
 		tally.read++
 	}
+	if c.completed() && bytes.Equal(c.head.body, c.base.body) {
+		tally.identicalBodies++
+	}
 	if c.head.gzipped {
 		tally.gzippedHead++
 	}
 	if c.base.gzipped {
 		tally.gzippedBase++
 	}
+	tally.goneHead += len(v1GoneTakeable.FindAllIndex(c.head.body, -1))
+	tally.goneBase += len(v1GoneTakeable.FindAllIndex(c.base.body, -1))
 	if difference := c.difference(); difference == "" {
 		tally.identical++
 	} else {
@@ -597,12 +546,10 @@ func (tally *v1Tally) add(c v1Comparison) {
 	}
 }
 
-// report logs the tally's counts and fails t on any read that was not identical, naming the first
-// read and how it differs.
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
-	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d identical (%d of the head's answers and %d of the base's came in gzip)",
-		what, tally.expected, tally.read, tally.identical, tally.gzippedHead, tally.gzippedBase)
+	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d raw-identical decoded bodies, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip; %d head and %d base gone-holder timestamps observed)",
+		what, tally.expected, tally.read, tally.identicalBodies, tally.identical, tally.gzippedHead, tally.gzippedBase, tally.goneHead, tally.goneBase)
 	if len(tally.differences) == 0 {
 		return
 	}
@@ -612,18 +559,28 @@ func (tally *v1Tally) report(t *testing.T, what string) {
 	}
 }
 
-// v1Pair is a process of each build on one database: the head's, which booted first, and the
-// base's.
 type v1Pair struct {
 	head, base *dispatchProcess
 	reader     *v1Reader
 }
 
-// startV1Pair starts this tree's envoy-dispatch on databaseURL, then baseServer on the same
-// database, both reading roster, and reads both as login.
 func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
 	t.Helper()
-	options := dispatchOptions{SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
+	return startV1PairWithHead(t, databaseURL, "", baseServer, roster, login)
+}
+
+func startV1ListPair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
+	t.Helper()
+	headServer := os.Getenv(v1CompareHeadServerEnv)
+	if headServer == "" {
+		t.Fatalf("%s must name the head's evidence build with the same clock-input overlay as %s", v1CompareHeadServerEnv, v1CompareBaseServerEnv)
+	}
+	return startV1PairWithHead(t, databaseURL, headServer, baseServer, roster, login)
+}
+
+func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer string, roster *v1Roster, login string) *v1Pair {
+	t.Helper()
+	options := dispatchOptions{Binary: headServer, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
 	pair := &v1Pair{head: startDispatchProcessWith(t, databaseURL, options), reader: newV1Reader(t, login)}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -642,8 +599,6 @@ func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster,
 	return pair
 }
 
-// compare reads read from the head, runs between with its answer where it is given, and reads it
-// from the base.
 func (pair *v1Pair) compare(t *testing.T, read v1CompareRead, between func(head v1Answer)) v1Comparison {
 	t.Helper()
 	c := v1Comparison{read: read, head: pair.reader.read(t, pair.head, read)}
@@ -654,19 +609,25 @@ func (pair *v1Pair) compare(t *testing.T, read v1CompareRead, between func(head 
 	return c
 }
 
-// compareAll reads each of cases' reads from both builds into tally.
-func (pair *v1Pair) compareAll(t *testing.T, cases []v1CompareCase, tally *v1Tally) {
+func (pair *v1Pair) compareList(t *testing.T, read v1CompareRead, between func(head v1Answer)) v1Comparison {
+	t.Helper()
+	c := pair.compare(t, read, between)
+	c.head.requireGoneTakeable(t, read.name+" (head)", v1CompareNow)
+	c.base.requireGoneTakeable(t, read.name+" (base)", v1CompareNow)
+	return c
+}
+
+func (pair *v1Pair) compareAllLists(t *testing.T, cases []v1CompareCase, tally *v1Tally) {
 	t.Helper()
 	for _, c := range cases {
 		reads := c.reads()
 		tally.expected += len(reads)
 		for _, read := range reads {
-			tally.add(pair.compare(t, read, nil))
+			tally.add(pair.compareList(t, read, nil))
 		}
 	}
 }
 
-// v1Listed is the key and title of each issue of a listing's body.
 func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title string } {
 	t.Helper()
 	var listed []struct{ Key, Title string }
@@ -676,19 +637,118 @@ func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title strin
 	return listed
 }
 
-// TestEveryChangedV1IssueListFormAnswersTheBaseBytes is c-v1-same, and c-stream's fourth term: on
-// one seeded database a process of this tree's envoy-dispatch, which boots first, and one of the
-// envoy-dispatch built at the base commit that DISPATCH_BASE_SERVER names, booted second on the
-// same database, answer each read of the matrix (v1CompareMatrix) with the same status, the same
-// headers that carry the answer (v1AnswerHeaders) and the same bytes, gzip answers compared once
-// decoded: each case without and with `Dispatch-Trees: 1`, in identity and in gzip, at the present
-// and at the fixed cut v1CompareCut, where the base's refusal of pinned and route_status at a cut
-// is compared as a body. The corpus is issuelistseed.Production, or AccessTree where
-// ISSUE_LIST_V1_CORPUS=access-tree, as the issue pod runs it; storetest.Open migrates it with this
-// tree's migrations, so the base serves the head's schema. Both builds read their route roster from
-// v1Roster, which is down for the cases that read a judged route_status with no roster. It logs the
-// comparisons it expected, those it read and those that were identical, and fails naming the first
-// case and the header or byte that differ.
+func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
+	t.Parallel()
+	baseServer, laterServer := os.Getenv(v1CompareBaseServerEnv), os.Getenv(v1CompareLaterServerEnv)
+	if baseServer == "" && os.Getenv(v1CompareHeadServerEnv) == "" && laterServer == "" {
+		t.Skip("the v1 evidence binaries are unset; issue-list-run.sh v1-same builds them before this small HTTP proof")
+	}
+	if baseServer == "" || os.Getenv(v1CompareHeadServerEnv) == "" || laterServer == "" {
+		t.Fatalf("%s, %s and %s must name the base, head and head-plus-1ns evidence builds", v1CompareBaseServerEnv, v1CompareHeadServerEnv, v1CompareLaterServerEnv)
+	}
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(t.Context(), database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatalf("seed the small HTTP proof: %v", err)
+	}
+	roster := startV1Roster(t, v1SessionRoutes(t, database))
+	var knownGone string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select key from issues
+		where project_key = $1 and claimed_by->>'kind' = 'session'
+		  and not (claimed_by->>'id' = any($2::text[]))
+		order by key collate "C" limit 1
+	`, corpus.LargestProject, roster.holders).Scan(&knownGone); err != nil {
+		t.Fatalf("find a known claimed session omitted from the roster: %v", err)
+	}
+	reads := v1CompareCase{name: "the small HTTP clock proof", query: v1Query("project", corpus.LargestProject)}.readsAt("")
+	fixed, err := time.Parse(time.RFC3339Nano, v1CompareNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := fixed.Add(time.Nanosecond).Format(time.RFC3339Nano)
+	requireKnownGone := func(t *testing.T, what string, answer v1Answer, want string) {
+		t.Helper()
+		if answer.status != http.StatusOK || answer.cut != nil {
+			t.Fatalf("%s: status=%d cut=%v body=%.300s", what, answer.status, answer.cut, answer.body)
+		}
+		var listed []struct {
+			Key      string
+			Liveness struct {
+				HolderState string  `json:"holder_state"`
+				LastSeen    *string `json:"last_seen"`
+				TakeableAt  string  `json:"takeable_at"`
+			} `json:"claim_liveness"`
+		}
+		if err := json.Unmarshal(answer.body, &listed); err != nil {
+			t.Fatalf("%s: decode the response: %v", what, err)
+		}
+		for _, issue := range listed {
+			if issue.Key == knownGone {
+				live := issue.Liveness
+				if live.HolderState != "gone" || live.LastSeen != nil || live.TakeableAt != want {
+					t.Fatalf("%s: known gone holder at %s: %+v, want gone, null last_seen and takeable_at=%s", what, knownGone, live, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: the response omitted known gone-holder issue %s", what, knownGone)
+	}
+	equal := func(t *testing.T, titleControl bool) {
+		t.Helper()
+		pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+		var tally v1Tally
+		tally.expected = len(reads)
+		for _, read := range reads {
+			comparison := pair.compareList(t, read, nil)
+			requireKnownGone(t, read.name+" (head)", comparison.head, v1CompareNow)
+			requireKnownGone(t, read.name+" (base)", comparison.base, v1CompareNow)
+			tally.add(comparison)
+		}
+		tally.report(t, "small HTTP proof with equal clock inputs")
+		if titleControl {
+			v1NegativeControl(t, pair, database, corpus)
+		}
+	}
+	if !t.Run("equal clocks and title mutation", func(t *testing.T) { equal(t, true) }) {
+		return
+	}
+	if !t.Run("one-sided clock advanced 1ns", func(t *testing.T) {
+		pair := startV1ListPair(t, database.Pool.Config().ConnString(), laterServer, roster, corpus.PinnedBy)
+		for _, read := range reads {
+			comparison := pair.compare(t, read, nil)
+			requireKnownGone(t, read.name+" (fixed head)", comparison.head, v1CompareNow)
+			requireKnownGone(t, read.name+" (head plus 1ns)", comparison.base, later)
+			comparison.head.requireGoneTakeable(t, read.name+" (fixed head)", v1CompareNow)
+			comparison.base.requireGoneTakeable(t, read.name+" (head plus 1ns)", later)
+			difference := comparison.difference()
+			for _, want := range []string{read.name, "takeable_at", v1CompareNow, later} {
+				if !strings.Contains(difference, want) {
+					t.Fatalf("the raw comparator did not identify %q after a one-sided 1ns clock change: %s", want, difference)
+				}
+			}
+			t.Logf("the raw comparator rejected the one-sided 1ns timestamp change: %s", difference)
+		}
+	}) {
+		return
+	}
+	t.Run("equal clocks restored for acceptance", func(t *testing.T) { equal(t, false) })
+	t.Logf("small HTTP proof: %d corpus projects, %d seeded issues, known gone-holder issue %s, fixed Now %s and control Now %s",
+		len(corpus.Projects), corpus.Issues, knownGone, v1CompareNow, later)
+}
+
+// TestEveryChangedV1IssueListFormAnswersTheBaseBytes is c-v1-same, and c-stream's fourth term.
+// DISPATCH_HEAD_SERVER and DISPATCH_BASE_SERVER name builds of their respective source revisions
+// with the identical evidence-only clock-input overlay at routes.mount, after listener construction.
+// Both serve one seeded database, with the head booting first on its own migrations. Each read of
+// v1CompareMatrix must have matching status, v1AnswerHeaders and unchanged response bytes after
+// gzip decoding: trees/no-trees, identity/gzip, present/cut, including refusals at the cut.
+// Production is the default corpus; ISSUE_LIST_V1_CORPUS=access-tree selects AccessTree.
+// Each build's first list response must carry a unique cold reason tree on the final row of a
+// verified nonempty final block. v1Roster preserves live, unresponsive and omitted holders and
+// becomes unavailable for the roster-down cases. Gone-holder takeable_at values must equal the
+// fixed input v1CompareNow, without replacing any output.
 //
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
@@ -702,18 +762,12 @@ func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title strin
 // each.
 //
 // It skips, naming the build of the base, where DISPATCH_BASE_SERVER is unset, as CI leaves it.
-//
-// Base verdict: with the base build as both servers, the byte cases and the two refused rows in
-// the first block pass (the same bytes and the base's own 500; the negative control still finds
-// the changed title), and the two refused rows after the first block fail (the base answers two
-// whole 500s where they want the head's cut body), so those two are the head's alone.
 func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	t.Parallel()
 	baseServer := os.Getenv(v1CompareBaseServerEnv)
 	if baseServer == "" {
-		t.Skip(v1CompareBaseServerEnv + " is unset: it must name an envoy-dispatch built at the base commit, as " +
-			`b=$(mktemp -d) && git archive <base commit> packages/envoy | tar -x -C "$b" && go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch ` +
-			"builds one and packages/envoy/loadtest/job/issue-list-run.sh v1-same runs it; CI never sets it")
+		t.Skip(v1CompareBaseServerEnv + " is unset: it must name the base's evidence build; " +
+			"packages/envoy/loadtest/job/issue-list-run.sh v1-same builds both revisions with the identical clock-input overlay; CI leaves it unset")
 	}
 	profile := issuelistseed.Production
 	switch corpus := os.Getenv(v1CompareCorpusEnv); corpus {
@@ -723,7 +777,6 @@ func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	default:
 		t.Fatalf("%s=%q names no corpus: %s or %s", v1CompareCorpusEnv, corpus, issuelistseed.Production, issuelistseed.AccessTree)
 	}
-	// The two builds serve at once.
 	dispatchSlots.reserve(t, 2)
 	t.Run(profile.String(), func(t *testing.T) { compareV1Corpus(t, baseServer, profile) })
 	if os.Getenv(v1CompareScaleEnv) != "1" {
@@ -735,8 +788,6 @@ func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	}
 }
 
-// compareV1Corpus seeds profile on a database of its own, starts the two builds on it and reads
-// the matrix, the negative control and the refused rows from both.
 func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Profile) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -744,12 +795,15 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	if err != nil {
 		t.Fatalf("seed %s: %v", profile, err)
 	}
+	finalKey, finalReason := writeV1NoneComponents(t, database, corpus.LargestProject)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	f := readV1Fixture(t, database, corpus)
 	roster := startV1Roster(t, f.sessionRoutes)
-	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+	var tally v1Tally
+	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
 	f.priorityAfter = v1PriorityCursor(t, pair.reader, pair.head, corpus.Priorities[0].ID)
 	if baseAfter := v1PriorityCursor(t, pair.reader, pair.base, corpus.Priorities[0].ID); baseAfter != f.priorityAfter {
 		t.Fatalf("the first priority pages answered different cursors: head=%q base=%q", f.priorityAfter, baseAfter)
@@ -763,11 +817,10 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 			up = append(up, c)
 		}
 	}
-	t.Logf("%s: %d issues; the head is this tree's build, the base %s; %d cases, %d with the roster down, each read 8 ways at the present and at %s",
-		profile, f.issues, baseServer, len(cases), len(down), v1CompareCut)
+	t.Logf("%s: %d corpus projects, %d issues; head evidence binary %s, base evidence binary %s, fixed Now %s; %d named cases, %d with the roster down, each read 8 ways at the present and at %s",
+		profile, len(corpus.Projects), f.issues, os.Getenv(v1CompareHeadServerEnv), baseServer, v1CompareNow, len(cases), len(down), v1CompareCut)
 
-	var tally v1Tally
-	pair.compareAll(t, up, &tally)
+	pair.compareAllLists(t, up, &tally)
 	streamed := v1StreamedAnswers(pair.head)
 
 	t.Run("the negative control: a title changed between the two reads", func(t *testing.T) {
@@ -783,8 +836,6 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 		}
 	}
 
-	// The stored roster answers every read for five seconds: the head's judged read answers the
-	// base's 503 once a fetch since the listener went down has failed.
 	roster.down.Store(true)
 	judged := v1CompareRead{name: "route_status live with the roster down", path: "/api/v1/issues?route_status=live"}
 	testwait.Until(t, "the head to answer a judged route_status 503 with the roster down", func() (string, bool) {
@@ -792,14 +843,12 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 		return fmt.Sprintf("%d %.200s", answer.status, answer.body), answer.status == http.StatusServiceUnavailable
 	})
 	before := v1StreamedAnswers(pair.head)
-	pair.compareAll(t, down, &tally)
+	pair.compareAllLists(t, down, &tally)
 	roster.down.Store(false)
-	t.Logf("%s: the head streamed %d of its answers to the matrix (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
+	t.Logf("%s: the head streamed %d of its comparison answers (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
 	tally.report(t, "c-v1-same over "+profile.String())
 }
 
-// v1PriorityCursor waits for process to serve priority's first two-issue page from its stored
-// order, because only that page answers next_after, and answers that cursor.
 func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, priority string) string {
 	t.Helper()
 	read := v1CompareRead{name: "the first stored priority page", path: "/api/v1/issues?" + v1Query("advances", priority, "limit", "2")}
@@ -822,23 +871,16 @@ func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, 
 	})
 }
 
-// v1StreamedAnswers is how many of the comparison's reads p has logged as streamed answers so far:
-// request lines of its User-Agents that carry stream_fetches, which only a streamed answer's line
-// carries (accesslog's streamAttrs).
 func v1StreamedAnswers(p *dispatchProcess) int {
 	return len(p.logLines(`msg="dispatch: request"`, " user_agent=v1-compare/", " stream_fetches="))
 }
 
-// v1NegativeControl reads the unpaged listing of the corpus's largest project from the head,
-// changes the title of the first issue it lists, reads it from the base, and requires the
-// comparison to differ and its difference to name the case and the changed title. It puts the
-// title back.
 func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus issuelistseed.Corpus) {
 	ctx := context.Background()
 	const changed = " (changed between the two reads)"
 	read := v1CompareCase{name: "the negative control, project " + corpus.LargestProject, query: v1Query("project", corpus.LargestProject)}.readsAt("")[0]
 	var key, title string
-	comparison := pair.compare(t, read, func(head v1Answer) {
+	comparison := pair.compareList(t, read, func(head v1Answer) {
 		listed := v1Listed(t, "the head's answer to "+read.name, head.body)
 		if len(listed) == 0 {
 			t.Fatalf("%s listed no issue", read.name)
@@ -861,31 +903,16 @@ func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus
 	t.Logf("the negative control: the title of %s changed between the reads, and the comparison names it: %s", key, difference)
 }
 
-// v1RefusedRow is a stored state the listing refuses while it resolves its row: write writes it at
-// anchor, the first or the last issue of the unpaged listing, so its row comes first (first) or
-// last, and answers the row's key and what puts it right again.
 type v1RefusedRow struct {
 	name  string
 	write func(t *testing.T, database *store.Store, anchor string, first bool) (row string, repair func())
 }
 
-// v1RefusedRows are the two states the base answers 500 for before it writes (spec R3): a parent
-// chain past refs.IssueDepthCap and a claim that does not decode as an actor. No write of this
-// release makes either, so each is written in the database directly.
 var v1RefusedRows = []v1RefusedRow{
 	{name: "a parent chain past the depth cap", write: writeV1Chain},
 	{name: "a claim that does not decode as an actor", write: writeV1BrokenClaim},
 }
 
-// writeV1Chain writes a chain of refs.IssueDepthCap+2 issues in anchor's project, each the child
-// of the one before, as D/api/issue_repo_test.go writes one, so its last issue is IssueDepthCap+1
-// links below the first and its repository walk cannot finish: the listing refuses that row. Every
-// issue of the chain stands in anchor's status at anchor's rank and closed_at, so its place in the
-// listing's order (issueListOrder: status, rank, created_at, key) is set by its created_at: where
-// first, the chain is made before anchor, so it comes before it; otherwise its last issue is made
-// an hour after anchor and the others an hour after that, so the refused row comes right after
-// anchor and no issue of the chain before it, whose children the repair changes. The repair makes
-// the last issue a root, which leaves a chain the walk finishes.
 func writeV1Chain(t *testing.T, database *store.Store, anchor string, first bool) (string, func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -924,9 +951,6 @@ func writeV1Chain(t *testing.T, database *store.Store, anchor string, first bool
 	}
 }
 
-// writeV1BrokenClaim stores `[]` as anchor's claim actor beside a claimed_at, a claim that does
-// not decode as an actor, which the listing refuses for anchor's row. The repair puts back anchor's
-// own claim.
 func writeV1BrokenClaim(t *testing.T, database *store.Store, anchor string, _ bool) (string, func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -947,13 +971,6 @@ func writeV1BrokenClaim(t *testing.T, database *store.Store, anchor string, _ bo
 	}
 }
 
-// compareV1Refused writes row's state with its row in the first block of the unpaged listing of
-// every issue (first) or after it, reads that listing without and with `Dispatch-Trees: 1`, in
-// identity and in gzip, from both builds, and repairs the state. In the first block the head must
-// answer the base's 500 with the same bytes. After it the base must answer 500, and the head a 200
-// whose body ends early, with a request line that reads aborted=true and stream_end=database: R3's
-// one exception. Once the state is repaired, the base's whole listing must begin with the head's
-// cut body, which holds at least one whole block.
 func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1RefusedRow, first bool) {
 	every := v1CompareCase{name: row.name, query: ""}
 	whole := pair.reader.read(t, pair.head, every.readsAt("")[0])
@@ -972,8 +989,6 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	var repairOnce sync.Once
 	defer repairOnce.Do(repair)
 
-	// A page resolves only its own rows (scanIssuePage), so the head's two pages of the first block
-	// show whether the refused row is in it.
 	inFirstBlock := false
 	for offset := 0; offset < v1CompareStreamBlock; offset += 250 {
 		read := v1CompareRead{name: fmt.Sprintf("the head's page of 250 at %d", offset), path: fmt.Sprintf("/api/v1/issues?limit=250&offset=%d", offset)}
@@ -994,7 +1009,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		var tally v1Tally
 		tally.expected = len(reads)
 		for _, read := range reads {
-			c := pair.compare(t, read, nil)
+			c := pair.compareList(t, read, nil)
 			tally.add(c)
 			if c.base.status != http.StatusInternalServerError {
 				t.Errorf("%s: the base answered %d, want its 500 for the row %s", read.name, c.base.status, refused)
@@ -1006,7 +1021,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 
 	var cuts []v1Comparison
 	for _, read := range reads {
-		c := pair.compare(t, read, nil)
+		c := pair.compareList(t, read, nil)
 		if c.base.status != http.StatusInternalServerError || c.base.cut != nil {
 			t.Errorf("%s: the base answered %d (%v), want its 500 for the row %s", read.name, c.base.status, c.base.cut, refused)
 		}
@@ -1025,9 +1040,16 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	for _, c := range cuts {
 		repaired := pair.reader.read(t, pair.base, c.read)
 		rows := v1WholeIssues(c.head.body)
-		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(repaired.body, c.head.body) || rows < v1CompareStreamBlock {
-			t.Errorf("%s: the head's cut body of %d bytes and %d whole issues is no prefix of at least one block of the base's listing once %s is repaired (%d, %d bytes, %v)",
-				c.read.name, len(c.head.body), rows, refused, repaired.status, len(repaired.body), repaired.cut)
+		repaired.requireGoneTakeable(t, c.read.name+" (repaired base)", v1CompareNow)
+		head, base := c.head.body, repaired.body
+		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(base, head) || rows < v1CompareStreamBlock {
+			at := 0
+			for at < min(len(head), len(base)) && head[at] == base[at] {
+				at++
+			}
+			t.Errorf("%s: the head's cut body of %d bytes and %d whole issues is no prefix of at least one block of the base's listing once %s is repaired (%d, %d bytes, %v): they first differ at byte %d: head %q, base %q",
+				c.read.name, len(c.head.body), rows, refused, repaired.status, len(repaired.body), repaired.cut,
+				at, head[max(at-60, 0):min(at+60, len(head))], base[max(at-60, 0):min(at+60, len(base))])
 			continue
 		}
 		t.Logf("R3's one exception, %s at %s after the first block: %s: the head's 200 body ends after %d bytes and %d whole issues (%v), its request line reads aborted=true and stream_end=database, and the base answers %d: %.200s",
@@ -1035,7 +1057,6 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	}
 }
 
-// v1RequestLine waits for the line of the request whose User-Agent was agent in p's log.
 func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) string {
 	t.Helper()
 	return testwait.Until(t, "the request line of "+agent, func() (string, bool) {
@@ -1046,7 +1067,6 @@ func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) string {
 	})
 }
 
-// v1WholeIssues is how many whole issues an array body, or the start of one, holds.
 func v1WholeIssues(body []byte) int {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
@@ -1063,9 +1083,6 @@ func v1WholeIssues(body []byte) int {
 	return issues
 }
 
-// compareV1Scale seeds Scale(issues) on a database of its own, starts the two builds on it, and
-// reads its unpaged listings, of every issue and of its one project, from both: c-stream's fourth
-// term at 7,558 and 75,580 issues.
 func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	ctx := context.Background()
 	profile := issuelistseed.Scale(issues)
@@ -1074,23 +1091,127 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if err != nil {
 		t.Fatalf("seed %s: %v", profile, err)
 	}
+	finalKey, finalReason := writeV1NoneComponents(t, database, corpus.LargestProject)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
+	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
 	var tally v1Tally
-	pair.compareAll(t, []v1CompareCase{
+	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
+	pair.compareAllLists(t, []v1CompareCase{
 		{name: profile.String() + ": every issue", query: ""},
 		{name: profile.String() + ": project " + corpus.LargestProject, query: v1Query("project", corpus.LargestProject)},
 	}, &tally)
+	t.Logf("%s: %d corpus projects, %d seeded issues, 2 named cases and the cold-final-reason read, fixed Now %s",
+		profile, len(corpus.Projects), corpus.Issues, v1CompareNow)
 	t.Logf("%s: the head streamed %d of its answers (their request lines carry stream_fetches)", profile, v1StreamedAnswers(pair.head))
 	tally.report(t, "c-v1-same over "+profile.String())
 }
 
-// issueListQueryKeys are the query keys issueListQuery declares, as the /api/v1 OpenAPI document
-// that api.RenderOpenAPI renders from GET /api/v1/issues's shape (Params: issueListQuery{}) lists
-// them, less `session`, the one parameter every operation carries, which no route's shape names
-// (openapi.go's openAPISessionParameter).
+func writeV1NoneComponents(t *testing.T, database *store.Store, project string) (key, reason string) {
+	t.Helper()
+	written, err := database.Pool.Exec(context.Background(), `
+		insert into issue_components (issue_key, mode, reason)
+		select i.key, 'none', 'It touches no **component**: ' || i.title || ' changes a read alone.'
+		from issues i
+		where i.number % 9 = 4 and not exists (select 1 from issue_components own where own.issue_key = i.key)`)
+	if err != nil {
+		t.Fatalf("write the components of mode none: %v", err)
+	}
+	if written.RowsAffected() == 0 {
+		t.Fatal("UNKNOWN: no issue took components of mode none, so no read compares a components_reason_tree")
+	}
+	if err := database.Pool.QueryRow(context.Background(), `
+		with final_leaf as (
+			select i.key from issues i
+			where i.project_key = $1
+			  and not exists (select 1 from issues child where child.parent_key = i.key and child.project_key = i.project_key)
+			  and not exists (select 1 from issue_components own where own.issue_key = i.key and own.mode = 'explicit')
+			order by i.rank desc, i.created_at desc, i.key collate "C" desc limit 1
+		)
+		update issues i set rank = (select max(rank) || 'z' from issues where project_key = $1)
+		from final_leaf where i.key = final_leaf.key returning i.key
+	`, project).Scan(&key); err != nil {
+		t.Fatalf("place a leaf last by rank in %s: %v", project, err)
+	}
+	reason = "The cold final-block reason for " + key + ": it touches no **component**."
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)
+		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason
+	`, key, reason); err != nil {
+		t.Fatalf("write the final reason of %s: %v", key, err)
+	}
+	return key, reason
+}
+
+func requireV1ReasonTrees(t *testing.T, pair *v1Pair, database *store.Store, project, key, reason string, tally *v1Tally) {
+	t.Helper()
+	var stored bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from text_trees where sum = sha256(convert_to($1, 'UTF8')))
+	`, reason).Scan(&stored); err != nil {
+		t.Fatalf("check the cold reason of %s: %v", key, err)
+	}
+	if stored {
+		t.Fatalf("the reason of %s already has a stored tree before either build's first list read", key)
+	}
+	read := v1CompareRead{
+		name: "the cold final-block reason of project " + project + " (at the present, with Dispatch-Trees: 1, gzip)",
+		path: "/api/v1/issues?" + v1Query("project", project, "order", "rank"), trees: true, gzip: true,
+	}
+	comparison := pair.compareList(t, read, nil)
+	tally.expected++
+	tally.add(comparison)
+	for _, build := range []struct {
+		name   string
+		answer v1Answer
+	}{{"head", comparison.head}, {"base", comparison.base}} {
+		answer := build.answer
+		if answer.status != http.StatusOK || answer.cut != nil || !answer.gzipped {
+			t.Fatalf("%s: the %s answered status=%d cut=%v gzip=%v: %.300s", read.name, build.name, answer.status, answer.cut, answer.gzipped, answer.body)
+		}
+		var listed []struct {
+			Key        string
+			Components struct {
+				Mode          string
+				Reason        string
+				InheritedFrom *string `json:"inherited_from"`
+			}
+			ReasonTree json.RawMessage `json:"components_reason_tree"`
+		}
+		if err := json.Unmarshal(answer.body, &listed); err != nil {
+			t.Fatalf("%s: decode the %s's answer: %v", read.name, build.name, err)
+		}
+		if len(listed) <= v1CompareStreamBlock {
+			t.Fatalf("%s: the %s listed %d issues, want more than the first block of %d", read.name, build.name, len(listed), v1CompareStreamBlock)
+		}
+		finalStart := v1CompareStreamBlock + (len(listed)-v1CompareStreamBlock)/v1CompareStreamCap*v1CompareStreamCap
+		if finalStart == len(listed) {
+			t.Fatalf("%s: the %s's final fetch holds no issue", read.name, build.name)
+		}
+		final := listed[len(listed)-1]
+		if final.Key != key || final.Components.Mode != "none" || final.Components.Reason != reason || final.Components.InheritedFrom != nil {
+			t.Fatalf("%s: the %s's last row is %+v, want %s with its own reason %q", read.name, build.name, final, key, reason)
+		}
+		if tree := bytes.TrimSpace(final.ReasonTree); len(tree) == 0 || tree[0] != '{' || !bytes.Contains(tree, []byte(`"type"`)) {
+			t.Fatalf("%s: the %s's final row %s carries no components_reason_tree object: %s", read.name, build.name, key, final.ReasonTree)
+		}
+		for index, issue := range listed[:len(listed)-1] {
+			if issue.Components.Reason == reason {
+				t.Fatalf("%s: the %s's row %d (%s) could prime %s's reason before the final row", read.name, build.name, index, issue.Key, key)
+			}
+		}
+		t.Logf("%s: the %s's unique reason tree is at row %d in the final block [%d,%d)", read.name, build.name, len(listed)-1, finalStart, len(listed))
+		if build.name == "head" {
+			fetches := 2 + (len(listed)-v1CompareStreamBlock)/v1CompareStreamCap
+			line := v1RequestLine(t, pair.head, answer.agent)
+			if !slices.Contains(strings.Fields(line), "stream_fetches="+strconv.Itoa(fetches)) {
+				t.Fatalf("%s: want %d streamed fetches: %s", read.name, fetches, line)
+			}
+		}
+	}
+}
+
 func issueListQueryKeys(t *testing.T) []string {
 	t.Helper()
 	files, err := api.RenderOpenAPI()

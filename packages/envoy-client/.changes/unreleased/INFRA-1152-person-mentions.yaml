@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Use `dispatch comment --mention-person <login>` to mention a person without adding a link to the comment body. The recipient must have signed in and be able to read the project.
+time: 2026-12-21T07:18:34Z
+custom:
+    Issue: INFRA-1152

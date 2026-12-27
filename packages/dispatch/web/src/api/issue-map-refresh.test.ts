@@ -7,16 +7,10 @@ import { issueMapQuery } from "./issue-map";
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
-// The tree every rule is read against: CORE-4 is a child of CORE-3, which is a child of CORE-2,
-// which is a child of CORE-1, and CORE-9 stands in another tree. All five have their map open at
-// once - no page shows five, but one cache can hold the maps of every issue a reader has opened -
-// so a rule says which of the five an event marks stale and which it leaves alone.
 const OPEN_MAPS = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-9"] as const;
 
-/** CORE-4's parent chain, parent first, as the server writes it on each event of CORE-4. */
 const ABOVE_CORE_4 = ["CORE-3", "CORE-2", "CORE-1"];
 
-/** The maps of `OPEN_MAPS` that `event` marks stale, in that order. */
 function refreshedMaps(event: DispatchEvent): string[] {
   const queryClient = new QueryClient();
   for (const key of OPEN_MAPS) {
@@ -32,7 +26,6 @@ function refreshedMaps(event: DispatchEvent): string[] {
   );
 }
 
-/** An event of issue `key`, with the payload the server writes for its type. */
 function issueEvent(
   type: DispatchEvent["type"],
   key: string,
@@ -49,7 +42,6 @@ function issueEvent(
     seq: 1,
     type,
   };
-  // The feed's event union is wider than these rules need; this is the shape its reader reads.
   return event as unknown as DispatchEvent;
 }
 
@@ -107,8 +99,6 @@ test("moving an issue to a root still refreshes the maps of the tree it left", (
   expect(refreshedMaps(detached)).toEqual([...OPEN_MAPS]);
 });
 
-// A card draws neither the components of its issue nor its repository, and both are inherited
-// downward, so such a move changes every descendant's detail and no card of another tree.
 test("a components move and a repository move refresh the maps above the issue and its own, and no other tree's", () => {
   const components = issueEvent("issue.updated", "CORE-4", {
     ancestors: ABOVE_CORE_4,

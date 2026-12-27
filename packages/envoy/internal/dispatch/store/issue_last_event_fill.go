@@ -4,19 +4,24 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
+	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 // IssueNewestEventID is the id of the newest event of the issue whose key the SQL expression key
 // names, as a scalar subquery: null for an issue with no event, since the subquery then answers no
 // row. It is grouped by issue_key, which turns off the planner's min/max rewrite (order by id desc
 // limit 1), whose backward scan of the primary key would pass every newer event of other issues.
-// The broker's append (events.Broker) and the boot fill (FillIssueLastEventIDs) read it;
-// migration 20261203094525's triggers write the same read in their own SQL.
+// The broker's append (events.Broker) reads it for an issue with no row of issue_last_event, which,
+// once the fill (FillIssueLastEventIDs) has run, is one with no event yet; migration
+// 20261203094525's delete trigger writes the same read in its own SQL.
 func IssueNewestEventID(key string) string {
 	return `(select max(e.id) from events e where e.issue_key = ` + key + ` group by e.issue_key)`
 }
@@ -24,34 +29,29 @@ func IssueNewestEventID(key string) string {
 // IssueLastEventOnConflict is the conflict clause of an insert into issue_last_event aliased
 // alias: the row an issue already has takes the inserted last_event_id only where its own is
 // lower, so a newer id another writer stored stays. The broker's append (events.Broker) and the
-// boot fill (FillIssueLastEventIDs) write it; migration 20261203094525's triggers write the same
+// fill (FillIssueLastEventIDs) write it; migration 20261203094525's triggers write the same
 // guard in their own SQL.
 func IssueLastEventOnConflict(alias string) string {
 	return `on conflict (key) do update set last_event_id = excluded.last_event_id
 		  where ` + alias + `.last_event_id < excluded.last_event_id`
 }
 
-// IssueLastEventIDFillBatch is the number of issues with an event and no row of issue_last_event
-// that each committed batch of the boot fill locks and writes a row for.
-const IssueLastEventIDFillBatch = 1000
+// IssueLastEventIDFillEvents is the most events that one reading statement of the fill passes.
+const IssueLastEventIDFillEvents = 20000
 
-// issueLastEventUnfilled is the where clause of the boot fill over the issues aliased i: each issue
-// that has an event and no row of issue_last_event, which a batch locks and writes a row for and
-// the count after an empty batch counts.
-const issueLastEventUnfilled = `where not exists (select 1 from issue_last_event l where l.key = i.key)
-			  and exists (select 1 from events e where e.issue_key = i.key)`
+// IssueLastEventIDFillBatch is the most issues that one writing statement of the fill locks. The
+// statement can read each one's row from disk while it holds the locks of those before it.
+const IssueLastEventIDFillBatch = 100
 
 const (
-	issueLastEventIDFillInitialWait = 100 * time.Millisecond
-	issueLastEventIDFillMaxWait     = 2 * time.Second
-	issueLastEventIDFillWaitBound   = 5 * time.Minute
+	issueLastEventIDFillInitialWait   = 100 * time.Millisecond
+	issueLastEventIDFillMaxWait       = 2 * time.Second
+	issueLastEventIDFillWaitBound     = 5 * time.Minute
+	issueLastEventIDFillProgressEvery = 30 * time.Second
 )
 
-// issueLastEventIDFill holds the batch size, backoff waits, wait bound and optional test hooks
-// for filling issue_last_event. Production boots use FillIssueLastEventIDs with the defaults
-// above; tests construct a value with shorter waits and bound directly. Every caller sets the
-// first four fields.
 type issueLastEventIDFill struct {
+	events      int
 	batch       int
 	initialWait time.Duration
 	maxWait     time.Duration
@@ -62,21 +62,31 @@ type issueLastEventIDFill struct {
 
 // FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
 // issue whose events were written before 20261203094525's triggers went live, and returns the
-// number of rows it wrote. Boot runs it after migrations and before the server listens
-// (cmd/dispatch/main.go), so no process of this build serves changed_after over an unfilled table.
+// number of rows it wrote. The release pass issue-last-event-fill runs it after migrations, in
+// `envoy-dispatch migrate` or before a step-off server listens (cmd/dispatch/release_passes.go),
+// so no process of this build serves changed_after over an unfilled table.
 //
-// Each batch runs in a short transaction that locks up to IssueLastEventIDFillBatch issues that
-// have an event and no row, `for no key update skip locked`, and upserts each one's
-// max(events.id) under the triggers' guard (a stored row changes only where its id is lower, so a
-// newer id written by a concurrent append stays). An append locks its issue's row before it writes
-// the issue's row of issue_last_event (events.Broker), so it waits for a batch that holds the
-// issue, and a batch skips an issue an append holds rather than wait for it. Because `skip
-// locked` can yield an empty batch while another transaction still holds such an issue's row, an
-// empty batch is followed by a plain count with no lock wait: while any issue with an event still
-// has no row, the fill waits (backing off from 100 ms to 2 s) and tries again, failing if rows
-// stay unfilled past 5 minutes.
+// Every new build runs the pass, so the fill first asks whether any issue with an event has no
+// row, and ends there when none has. Otherwise it reads events once, from the newest id down, at
+// most IssueLastEventIDFillEvents to a statement, and leaves out each issue that has a row: the
+// first id it meets for an issue is the issue's largest. A release before this one serves
+// meanwhile, and its writers of an issue wait for whoever holds the issue's row, so no reading
+// statement locks one, and none grows with the events of an issue, which keeps each far from the
+// role's statement_timeout on a cold disk.
+//
+// Each writing statement is a transaction of its own that locks up to IssueLastEventIDFillBatch
+// issues, `for no key update skip locked`, reads their project keys under that lock and upserts
+// their rows under the triggers' guard (IssueLastEventOnConflict), so an id that an append stored
+// since the read stays. It skips an issue that another transaction holds rather than wait for it,
+// since that transaction can want another issue of the batch. The fill keeps the id it met for a
+// skipped issue, because an older range offers a lower one, and offers it again with each later
+// write. An issue deleted since the read needs no row and is let go. Once every event is read, the
+// fill waits for the issues still held (backing off from 100 ms to 2 s) and fails when none was
+// let go for 5 minutes. A fill that stops halfway keeps the rows it wrote, and the next one starts
+// again from the newest event.
 func (s *Store) FillIssueLastEventIDs(ctx context.Context) (int64, error) {
 	return (issueLastEventIDFill{
+		events:      IssueLastEventIDFillEvents,
 		batch:       IssueLastEventIDFillBatch,
 		initialWait: issueLastEventIDFillInitialWait,
 		maxWait:     issueLastEventIDFillMaxWait,
@@ -85,94 +95,181 @@ func (s *Store) FillIssueLastEventIDs(ctx context.Context) (int64, error) {
 }
 
 func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) {
-	var written, batches int64
-	var waitingSince time.Time
-	backoff := duty.Backoff{First: f.initialWait, Max: f.maxWait}
+	owed, err := issueLastEventIDsOwed(ctx, s)
+	if err != nil || !owed {
+		return 0, err
+	}
 
-	for {
-		rows, err := fillIssueLastEventIDsBatch(ctx, s, f.batch)
+	started := time.Now()
+	said := started
+	var written int64
+	progress := func(message string, held int) {
+		if now := time.Now(); now.Sub(said) >= issueLastEventIDFillProgressEvery {
+			said = now
+			slog.Info(message, "rows", written, "held", held, "elapsed", now.Sub(started))
+		}
+	}
+	newest := map[string]int64{}
+	for before := int64(math.MaxInt64); ; {
+		first, found, err := readNewestEventIDs(ctx, s, before, f.events)
 		if err != nil {
 			return written, err
 		}
-		if rows > 0 {
-			written += rows
-			batches++
-			waitingSince = time.Time{}
+		if first == nil {
+			break
+		}
+		for key, id := range found {
+			if _, held := newest[key]; !held {
+				newest[key] = id
+			}
+		}
+		rows, err := f.write(ctx, s, newest)
+		written += rows
+		if err != nil {
+			return written, err
+		}
+		before = *first
+		progress("dispatch: issue_last_event fill reads older events", len(newest))
+	}
+
+	backoff := duty.Backoff{First: f.initialWait, Max: f.maxWait}
+	waitingSince := time.Now()
+	for len(newest) > 0 {
+		held := len(newest)
+		rows, err := f.write(ctx, s, newest)
+		written += rows
+		if err != nil {
+			return written, err
+		}
+		if len(newest) < held {
 			backoff.Reset()
-			slog.Info("dispatch: issue_last_event fill committed a batch", "rows", rows, "written", written, "batches", batches)
-			if f.afterBatch != nil {
-				f.afterBatch(rows)
-			}
-			continue
-		}
-
-		// A pass that locked nothing under `skip locked` does not prove no unfilled issue remains:
-		// another transaction may hold the last unfilled row. Count with a plain read (no lock wait).
-		var remaining int64
-		if err := s.Pool.QueryRow(ctx, `
-			select count(*)
-			from issues i
-			`+issueLastEventUnfilled+`
-		`).Scan(&remaining); err != nil {
-			return written, fmt.Errorf("count the issues with an event and no issue_last_event row: %w", err)
-		}
-		if remaining == 0 {
-			if batches > 0 {
-				slog.Info("dispatch: issue_last_event fill finished", "rows", written, "batches", batches)
-			}
-			return written, nil
-		}
-
-		if waitingSince.IsZero() {
 			waitingSince = time.Now()
+			continue
 		}
 		elapsed := time.Since(waitingSince)
 		if elapsed >= f.waitBound {
-			return written, fmt.Errorf("fill issue_last_event: %d issue(s) with events still have no row after waiting %s", remaining, f.waitBound)
+			return written, fmt.Errorf("fill issue_last_event: %d issue(s) with events still have no row after waiting %s", held, f.waitBound)
 		}
+		progress("dispatch: issue_last_event fill waits for the issues that other transactions hold", held)
 		if f.afterEmpty != nil {
-			f.afterEmpty(remaining)
+			f.afterEmpty(int64(held))
 		}
 		if err := clock.Real().Sleep(ctx, min(backoff.Next(), f.waitBound-elapsed)); err != nil {
 			return written, err
 		}
 	}
+	slog.Info("dispatch: issue_last_event fill finished", "rows", written, "duration", time.Since(started))
+	return written, nil
 }
 
-func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64, error) {
-	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
-	// may take a second pooled connection while it is open.
-	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin an issue_last_event fill batch: %w", err)
+func (f issueLastEventIDFill) write(ctx context.Context, s *Store, newest map[string]int64) (int64, error) {
+	var written int64
+	for keys := range slices.Chunk(slices.Sorted(maps.Keys(newest)), f.batch) {
+		rows, held, err := writeIssueLastEventIDs(ctx, s, keys, newest)
+		if err != nil {
+			return written, err
+		}
+		for _, key := range keys {
+			if !slices.Contains(held, key) {
+				delete(newest, key)
+			}
+		}
+		written += rows
+		if rows > 0 && f.afterBatch != nil {
+			f.afterBatch(rows)
+		}
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Each issue's newest event id is IssueNewestEventID's grouped read, and its project key the
-	// issue row's, which the batch holds.
-	tag, err := tx.Exec(ctx, `
-		with batch as materialized (
-			select i.key, i.project_key
-			from issues i
-			`+issueLastEventUnfilled+`
-			limit $1
-			for no key update skip locked
-		), computed as (
-			select b.key, b.project_key,
-			  `+IssueNewestEventID("b.key")+` as max_id
-			from batch b
+	return written, nil
+}
+
+// issueLastEventIDsOwed reads whether an issue with an event has no row of issue_last_event. The
+// rowless issues are materialized and each one's event is a scalar subquery with a limit, so the
+// planner cannot join events whole: a filled table costs one probe for each issue that never had an
+// event, and an unfilled one stops at the first issue that has.
+func issueLastEventIDsOwed(ctx context.Context, s *Store) (bool, error) {
+	var owed bool
+	if err := s.Pool.QueryRow(ctx, `
+		with rowless as materialized (
+			select i.key from issues i
+			where not exists (select 1 from issue_last_event l where l.key = i.key)
 		)
-		insert into issue_last_event as l (key, project_key, last_event_id)
-		select c.key, c.project_key, c.max_id
-		from computed c
-		where c.max_id is not null
-		`+IssueLastEventOnConflict("l")+`
-	`, batch)
+		select exists (
+			select 1 from rowless r
+			where (select true from events e where e.issue_key = r.key limit 1)
+		)
+	`).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read whether an issue with an event has no issue_last_event row: %w", err)
+	}
+	return owed, nil
+}
+
+// readNewestEventIDs reads the newest limit events below the id before, and returns the lowest id
+// of them, nil when there is none, and the largest id of each issue among them that has no row of
+// issue_last_event. It counts events rather than ids, since a gap in the ids can be of any width.
+func readNewestEventIDs(ctx context.Context, s *Store, before int64, limit int) (*int64, map[string]int64, error) {
+	var first, last *int64
+	if err := s.Pool.QueryRow(ctx, `
+		select min(id), max(id) from (select id from events where id < $1 order by id desc limit $2) newest
+	`, before, limit).Scan(&first, &last); err != nil {
+		return nil, nil, fmt.Errorf("read the next range of events for issue_last_event: %w", err)
+	}
+	if first == nil {
+		return nil, nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `
+		with newest as materialized (
+			select e.issue_key, max(e.id) as id
+			from events e
+			where e.id between $1 and $2 and e.issue_key is not null
+			group by e.issue_key
+		)
+		select n.issue_key, n.id from newest n
+		where not exists (select 1 from issue_last_event l where l.key = n.issue_key)
+	`, *first, *last)
 	if err != nil {
-		return 0, fmt.Errorf("fill a batch of issue_last_event: %w", err)
+		return nil, nil, fmt.Errorf("read the newest event of each issue for issue_last_event: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit an issue_last_event fill batch: %w", err)
+	found := map[string]int64{}
+	var key string
+	var id int64
+	if _, err := pgx.ForEachRow(rows, []any{&key, &id}, func() error {
+		found[key] = id
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("read the newest event of each issue for issue_last_event: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return first, found, nil
+}
+
+func writeIssueLastEventIDs(ctx context.Context, s *Store, keys []string, newest map[string]int64) (int64, []string, error) {
+	ids := make([]int64, len(keys))
+	for at, key := range keys {
+		ids[at] = newest[key]
+	}
+	var written int64
+	var held []string
+	if err := s.Pool.QueryRow(ctx, `
+		with newest as (
+			select n.key, n.id from unnest($1::text[], $2::bigint[]) n(key, id)
+		), taken as materialized (
+			select i.key, i.project_key, n.id
+			from newest n
+			join issues i on i.key = n.key
+			for no key update of i skip locked
+		), written as (
+			insert into issue_last_event as l (key, project_key, last_event_id)
+			select t.key, t.project_key, t.id from taken t
+			`+IssueLastEventOnConflict("l")+`
+			returning l.key
+		)
+		select (select count(*) from written), array(
+			select n.key from newest n
+			join issues i on i.key = n.key
+			where not exists (select 1 from taken t where t.key = n.key)
+			  and not exists (select 1 from issue_last_event l where l.key = n.key)
+		)
+	`, keys, ids).Scan(&written, &held); err != nil {
+		return 0, nil, fmt.Errorf("write a batch of issue_last_event: %w", err)
+	}
+	return written, held, nil
 }

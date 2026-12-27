@@ -10,7 +10,9 @@
 --                          lower() is for the corpus's labels, all of them ASCII; parent= names
 --                          an issue the reader may read, else it keeps none;
 --   priority               the priority the issue resolves to: its own, else that of the nearest
---                          issue above it that has one, at most 32 links up (refs.IssueDepthCap);
+--                          issue above it that has one, at most 32 links up (refs.IssueDepthCap),
+--                          whatever project each issue of the chain is in, so every reader of the
+--                          issue reads the priority its whole stored chain resolves to;
 --                          priority=none keeps the issues that resolve to none, and several levels
 --                          together keep the union, so priority=0, 1, 2, 3 and none keep every
 --                          issue the reader may read;
@@ -35,16 +37,29 @@
 --                          anchor the reader may not read keeps none;
 --   changed_after          a null total, which a count would read each change after the cursor
 --                          to give, so its row is null;
---   key, ref               the issues named: the 100 keys, and the one issue a native key names.
+--   key, ref               the issues named: the 100 keys, and the one issue a native key names;
+--   q                      the issues whose title or key holds "cursor" in any case: the seed's
+--                          titles and keys are ASCII, which lower() folds as the server's ICU
+--                          lower does;
+--   roots                  the issues with no parent, or with a parent the reader may not read;
+--   open_asks              the open issues with an open ask;
+--   unread                 the issues whose last_seq is above the reader's read mark (0 with none).
+--                          The seed marks the same issues for each of its readers, so a token's
+--                          person reads as person-0 does;
+--   claim=takeable         the issues with no claim, or claimed by a session the roster does not
+--                          hold to it: one it lists live, or unresponsive and last seen within the
+--                          claim grace, blocks it, and a person's claim always does;
+--   claim=unclaimed        the issues with no claim.
 -- A project's form keeps those of its issues alone; the chains it reads cross projects.
 --
 -- Each form counts as its own reader (issuelist.go, v2Reader), whose projects a statement names as
 -- readable, a statement of the reader who sees every project naming none:
 --   every form but the two below's, the token lines: the reader who sees every project but the
---     private one. A personal token sees the public projects alone (access.VisibleProjectsSQL),
---     and its person, one of person-0 to person-6, is a full member and on no list of a private
---     project (check:token-readers-see-all-but-the-private-project), so it reads every public
---     project: readable is the public projects;
+--     private one. A personal token that lists no project, as every token the harness mints,
+--     sees the public projects alone (access.VisibleProjectsSQL), and its person, one of person-0
+--     to person-6, is a full member and on no list of a private project
+--     (check:token-readers-see-all-but-the-private-project), so it reads every public project:
+--     readable is the public projects;
 --   the listed- forms, person-7 in the identity header, and the pinned forms, person-0 in the
 --     identity header: the reader who sees every project. person-7 stands on the private
 --     project's list, and person-0 owns every project, the private one included
@@ -56,11 +71,12 @@
 --   the walk- forms, person-11 in the identity header: the walk reader, a restricted member listed
 --     on the largest project alone (check:walk-reader-reads-the-largest-project-alone): readable is
 --     that project, {il_big_project}, which its project route reads too.
--- A reader's view of a chain ends at the first issue it may not read (the cut chain): priority=
--- climbs, advances= walks down from the issues that state the priority, own=true looks above the
--- issue that states it, and ancestor= walks down from its anchor, each through readable issues
--- alone, so an issue under an issue the reader may not read takes neither priority nor advances
--- from above it, and nothing below a hidden issue is its anchor's.
+-- priority= climbs the whole stored chain, whatever the reader may read, and needs only the issue
+-- itself readable. Otherwise a reader's view of a chain ends at the first issue it may not read
+-- (the cut chain): advances= walks down from the issues that state the priority, own=true looks
+-- above the issue that states it, and ancestor= walks down from its anchor, each through readable
+-- issues alone, so an issue under an issue the reader may not read takes no advances from above
+-- it, and nothing below a hidden issue is its anchor's.
 -- check:private-projects admits one private project, the one the seed made private
 -- (writePrivateProject), whose key the corpus names (private_project).
 --
@@ -70,8 +86,10 @@
 -- ({il_largest_subtree}), largest_priority ({il_largest_priority}), updated_from, updated_to,
 -- closed_from and closed_to (each moment in RFC 3339 to the second), pinned_by (pinned_by),
 -- private_project (private_project) and keys (the 100 keys as one text[] literal); and from the
--- listener's roster, reached_sessions (the ids of the sessions it lists live or unresponsive) and
--- held_roles (the roles whose holder is one of them), each one text[] literal.
+-- listener's roster, reached_sessions (the ids of the sessions it lists live or unresponsive),
+-- held_roles (the roles whose holder is one of them) and blocking_sessions (those of the sessions
+-- whose claims cannot be taken: live, or unresponsive and last seen within
+-- contracts.IssueClaimUnresponsiveGrace of the read), each one text[] literal.
 
 select 'check:private-projects' as form, count(*) filter (where (p.visibility <> 'public') <> (p.key = :'private_project'))
 	+ 1 - least(count(*) filter (where p.key = :'private_project'), 1) as total
@@ -134,7 +152,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-priority' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority = 0);
@@ -146,7 +164,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-priority-all' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r)
@@ -159,7 +177,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-priority-levels' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority in (0, 1, 2, 3));
@@ -171,7 +189,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-priority-3' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority = 3);
@@ -268,6 +286,10 @@ with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-ref' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r) and i.key = :'leaf';
 
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-in-project' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r);
+
 -- GET /api/v2/projects/{key}/issues on the largest project, as that reader
 
 with readable as (select p.key from projects p where p.visibility = 'public')
@@ -296,7 +318,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-priority' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select start from climb where priority = 0);
@@ -309,7 +331,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-priority-all' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
@@ -323,7 +345,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-priority-levels' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select start from climb where priority in (0, 1, 2, 3));
@@ -336,7 +358,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-priority-3' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select start from climb where priority = 3);
@@ -607,7 +629,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-restricted-priority' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority = 0);
@@ -621,7 +643,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-restricted-priority-all' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r)
@@ -636,7 +658,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-restricted-priority-levels' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority in (0, 1, 2, 3));
@@ -650,7 +672,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-restricted-priority-3' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority = 3);
@@ -714,7 +736,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-restricted-priority' as form, count(*) as total from issues i
 where i.project_key = (select r.key from readable r) and i.key in (select start from climb where priority = 0);
@@ -729,7 +751,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-restricted-priority-all' as form, count(*) as total from issues i
 where i.project_key = (select r.key from readable r)
@@ -745,7 +767,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-restricted-priority-levels' as form, count(*) as total from issues i
 where i.project_key = (select r.key from readable r) and i.key in (select start from climb where priority in (0, 1, 2, 3));
@@ -760,7 +782,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-restricted-priority-3' as form, count(*) as total from issues i
 where i.project_key = (select r.key from readable r) and i.key in (select start from climb where priority = 3);
@@ -826,7 +848,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-walk-priority-none' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r)
@@ -841,7 +863,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-walk-priority-levels' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority in (0, 1, 2, 3));
@@ -855,7 +877,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-walk-priority-3' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority = 3);
@@ -870,7 +892,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-walk-priority-none' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
@@ -886,7 +908,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-walk-priority-levels' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select start from climb where priority in (0, 1, 2, 3));
@@ -901,7 +923,7 @@ with recursive readable as (
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1
 	from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-walk-priority-3' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select start from climb where priority = 3);
@@ -910,7 +932,7 @@ with recursive readable as (select p.key from projects p where p.visibility = 'p
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-priority-none' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r) and not exists (select 1 from climb w where w.start = i.key and w.priority is not null);
@@ -919,7 +941,7 @@ with recursive readable as (select p.key from projects p where p.visibility = 'p
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-priority-none' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
@@ -950,7 +972,7 @@ with recursive readable as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-restricted-priority-none' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r) and not exists (select 1 from climb w where w.start = i.key and w.priority is not null);
@@ -962,7 +984,7 @@ with recursive readable as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-restricted-priority-none' as form, count(*) as total from issues i
 where i.project_key = (select r.key from readable r) and not exists (select 1 from climb w where w.start = i.key and w.priority is not null);
@@ -974,7 +996,7 @@ with recursive readable as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-walk-priority' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority = 0);
@@ -986,7 +1008,7 @@ with recursive readable as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-walk-priority' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select start from climb where priority = 0);
@@ -998,7 +1020,7 @@ with recursive readable as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-walk-priority-all' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r)
@@ -1011,7 +1033,7 @@ with recursive readable as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
 	union all
 	select c.start, p.parent_key, p.priority, c.depth + 1 from climb c join issues p on p.key = c.parent_key
-	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+	where c.priority is null and c.depth < 32
 )
 select 'v2-project-walk-priority-all' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
@@ -1181,3 +1203,290 @@ with recursive readable as (
 )
 select 'v2-project-walk-advances' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select key from below);
+
+-- The board's filters on GET /api/v2/issues and the largest project's route as the reader who sees
+-- every project but the private one; the seed marks the same issues for each token's person as for person-0
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-q' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-q-key' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-q-none' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-roots' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-open-asks' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-unread' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-0'), 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-claim-takeable' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.claimed_by is null;
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-q' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-q-key' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-q-none' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-roots' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-open-asks' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-unread' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-0'), 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-claim-takeable' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and i.claimed_by is null;
+
+-- The board's filters as person-7, who sees every project
+
+select 'v2-listed-q' as form, count(*) as total from issues i
+where (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+select 'v2-listed-q-key' as form, count(*) as total from issues i
+where (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+select 'v2-listed-q-none' as form, count(*) as total from issues i
+where (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
+select 'v2-listed-roots' as form, count(*) as total from issues i
+where i.parent_key is null;
+
+select 'v2-listed-open-asks' as form, count(*) as total from issues i
+where i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+select 'v2-listed-unread' as form, count(*) as total from issues i
+where i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-7'), 0);
+
+select 'v2-listed-claim-takeable' as form, count(*) as total from issues i
+where (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+select 'v2-listed-claim-unclaimed' as form, count(*) as total from issues i
+where i.claimed_by is null;
+
+select 'v2-project-listed-q' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+select 'v2-project-listed-q-key' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+select 'v2-project-listed-q-none' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
+select 'v2-project-listed-roots' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.parent_key is null;
+
+select 'v2-project-listed-open-asks' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+select 'v2-project-listed-unread' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-7'), 0);
+
+select 'v2-project-listed-claim-takeable' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+select 'v2-project-listed-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.claimed_by is null;
+
+-- The board's filters as person-10, who sees one small project, which its project route reads
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-q' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-q-key' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-q-none' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-roots' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-open-asks' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-unread' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-10'), 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-claim-takeable' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.claimed_by is null;
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-q' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-q-key' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-q-none' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-roots' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-open-asks' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-unread' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-10'), 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-claim-takeable' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and i.claimed_by is null;

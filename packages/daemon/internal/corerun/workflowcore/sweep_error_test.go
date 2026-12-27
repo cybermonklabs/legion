@@ -24,10 +24,6 @@ func (failingStartFailureStore) StartFailure(context.Context, pgx.Tx, string, st
 	return "", false, errStartFailureRead
 }
 
-// If a carrier fails, the point transactions before it have already committed. The lanes report
-// them, and leave the failed point's row, and the rows after it, in the outbox, unspent, for their
-// retry. The alert point reads the step's recorded start error, as the outage point does, so with
-// that reader failing the work point commits and the alert point fails.
 func TestSweepReportsCommittedPointsBeforeACarrierFailure(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

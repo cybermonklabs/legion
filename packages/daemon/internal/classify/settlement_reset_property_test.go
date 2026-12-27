@@ -11,40 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// randomSettlementPairs is how many pairs of settlements of one head the property below draws
-// besides its named rows: each is judged in both orders after each of fenceResets, which took 2.3
-// seconds in a gVisor issue pod. The 2000 orders cover every classification: about 850 are
-// newer, 50 more newer for some checks and older for others, 640 stale, 410 duplicates, 30 newer
-// for their statuses alone and 15 conflicts.
 const randomSettlementPairs = 1000
 
-// A pull request remembers each settled head's fence (record.PullRequest.SettledHeads), and a
-// settlement of a head whose fence was reset is weighed against, and applied to, that remembered
-// fence (SettlementFor). So of two settlements of one head, the second is judged after any reset
-// between them - a reopen, a new generation's clear, the branch leaving the head and coming back,
-// with its pushes first or after - as it is with no reset: it is classified the same; where it is
-// newer, or newer for its statuses alone, it leaves the judgement and the head's remembered fence
-// that no reset leaves; where it is the newest settlement again, or of the same runs and
-// generation, it shows the remembered fence again; and where it is stale it changes nothing of
-// what the reset left. Wherever the fence stands at the head, each check's run is the one of
-// highest id the two named, its check failing or cancelled as that run concluded, and each
-// context's status is the one created last.
-//
-// The pairs are drawn as a listener's record of the head makes them: the earlier settlement, then
-// a later one of the same record, in which checks ran again, new checks and statuses appeared and
-// statuses changed state, its generation higher; or a later one of a record the bucket's TTL
-// removed and the reconcile wrote again, which numbers its settlements afresh and can name fewer
-// checks and statuses; or the same settlement again. An earlier settlement of the same record
-// delivered after the later one is stale against it, so after every reset it changes nothing:
-// newer then older is newer alone. One of a recreated record is not: it can name a check or a
-// status the later one does not, or come at a higher generation, and the later one's fence then
-// takes it in with no reset, as after one. With no reset the judgement is the release before this
-// memory's, which read it only for a head the fence did not stand at (releaseBefore). The named
-// rows are the shapes each of the three tests of a late settlement after a reset holds:
-// TestALateSettlementWithAnOlderStatusOfAHeadWhoseFenceWasResetChangesNothing,
-// TestALateSettlementNamingFewerChecksOfAHeadWhoseFenceWasResetChangesNothing and
-// TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing.
 func TestTheSecondOfTwoSettlementsOfAHeadIsJudgedAfterAResetAsWithNone(t *testing.T) {
+	t.Parallel()
 	pairs := []settlementPair{
 		{name: "an older commit status", sameRecord: true,
 			earlier: SettlementCandidate{Head: "head", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 5}}, Generation: 1, Snapshot: "head-1",
@@ -86,26 +56,18 @@ func TestTheSecondOfTwoSettlementsOfAHeadIsJudgedAfterAResetAsWithNone(t *testin
 	}
 }
 
-// settlementPair is two settlements of "head" as its listener's record made them, earlier first.
-// sameRecord is whether later is of the record earlier was: it then names every check and status
-// earlier did, none older, at a higher generation.
 type settlementPair struct {
 	name           string
 	earlier, later SettlementCandidate
 	sameRecord     bool
 }
 
-// fenceReset is one way a head's fence is reset between two of its settlements, from a pull
-// request whose fence stands at "head" with no head run open.
 type fenceReset struct {
 	name  string
 	reset func(t *testing.T, pr record.PullRequest) record.PullRequest
-	// close delivers what the reset left owed: the pushes of the moves a head run waits for. It
-	// is the identity for a reset that opens no run.
 	close func(t *testing.T, pr record.PullRequest) record.PullRequest
 }
 
-// otherSettled is the settlement of the head the branch moves to and back from.
 var otherSettled = SettlementCandidate{Head: "other", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1,
 	Snapshot: "other-1", Failing: []string{}, Cancelled: []string{}}
 
@@ -113,7 +75,6 @@ var fenceResets = []fenceReset{
 	{name: "no reset", reset: func(_ *testing.T, pr record.PullRequest) record.PullRequest { return pr }},
 	{name: "a reopen", reset: func(t *testing.T, pr record.PullRequest) record.PullRequest { return stored(t, Reopen(pr, "head")) }},
 	{name: "a new generation's clear", reset: func(t *testing.T, pr record.PullRequest) record.PullRequest {
-		// What Store.ClearGeneration writes of an open pull request's settlement.
 		pr.CheckedHead, pr.Failing, pr.Cancelled, pr.CheckRuns, pr.Statuses = "", []string{}, []string{}, []record.AttemptRun{}, []record.CommitStatus{}
 		return stored(t, pr)
 	}},
@@ -134,9 +95,6 @@ var fenceResets = []fenceReset{
 	}},
 }
 
-// judgedAfterEveryReset settles first on a head with no settlement, then second after each of
-// fenceResets, and says what is wrong with each judgement against second's with no reset. older
-// is whether second is an earlier settlement of first's listener record, which must be stale.
 func judgedAfterEveryReset(t *testing.T, first, second SettlementCandidate, older bool) []string {
 	var wrong []string
 	base, applied := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head", Failing: []string{}}, first)
@@ -198,11 +156,6 @@ func judgedAfterEveryReset(t *testing.T, first, second SettlementCandidate, olde
 	return wrong
 }
 
-// releaseBefore is first and then second as the release before the remembered fence judged them
-// with no reset between them: first applied to an empty fence of a head the pull request never
-// settled, and second to the fence it left. That release read its memory of settled heads only for
-// a settlement of a head the fence did not stand at, which with no reset is first alone, and it
-// remembered nothing of that head; ApplySettlement is as it was.
 func releaseBefore(first, second SettlementCandidate) record.PullRequest {
 	pr, _ := ApplySettlement(record.PullRequest{HeadSHA: "head", CheckedHead: "head", Failing: []string{}, Cancelled: []string{}}, first)
 	if applied, ok := ApplySettlement(pr, second); ok {
@@ -211,7 +164,6 @@ func releaseBefore(first, second SettlementCandidate) record.PullRequest {
 	return pr
 }
 
-// rememberedOf is pr's remembered fence of head, nil when it remembers none.
 func rememberedOf(pr record.PullRequest, head string) *record.Settlement {
 	for _, settled := range pr.SettledHeads {
 		if settled.Head == head {
@@ -221,15 +173,11 @@ func rememberedOf(pr record.PullRequest, head string) *record.Settlement {
 	return nil
 }
 
-// fenceOf is pr's fence in a line.
 func fenceOf(pr record.PullRequest) string {
 	return fmt.Sprintf("at %q runs %+v failing %v cancelled %v generation %d snapshot %q statuses %+v",
 		pr.CheckedHead, pr.CheckRuns, pr.Failing, pr.Cancelled, pr.Generation, pr.Snapshot, pr.Statuses)
 }
 
-// newestShown says what is wrong with pr's fence where it stands at "head", against the
-// settlements it was made of: each check's run must be the one of highest id they name, failing
-// or cancelled exactly as that run concluded, and each context's status the one created last.
 func newestShown(pr record.PullRequest, settlements ...SettlementCandidate) string {
 	if pr.CheckedHead != "head" {
 		return ""
@@ -278,9 +226,6 @@ func newestShown(pr record.PullRequest, settlements ...SettlementCandidate) stri
 	return ""
 }
 
-// The checks, contexts and conclusions a drawn settlement names. aggregate is a check named with
-// no run - an aggregate job whose needs never ran, so GitHub started nothing - which a settlement
-// lists failing or cancelled or not at all.
 var (
 	drawnChecks      = []string{"ci", "e2e", "lint"}
 	drawnContexts    = []string{"deploy", "license"}
@@ -288,8 +233,6 @@ var (
 	drawnStates      = []record.CommitStatusState{record.CommitStatusSuccess, record.CommitStatusFailure, record.CommitStatusError}
 )
 
-// drawnSettlement is a settlement of "head" as the listener's record holds it: each check's run
-// and what it concluded, the list aggregate is in, and each context's status.
 type drawnSettlement struct {
 	runs       map[string]record.AttemptRun
 	aggregate  record.RunConclusion
@@ -298,7 +241,6 @@ type drawnSettlement struct {
 	snapshot   string
 }
 
-// candidate is d as the listener sends it.
 func (d drawnSettlement) candidate() SettlementCandidate {
 	c := SettlementCandidate{Head: "head", CheckRuns: []record.AttemptRun{}, Generation: d.generation, Snapshot: d.snapshot,
 		Failing: []string{}, Cancelled: []string{}}
@@ -325,8 +267,6 @@ func (d drawnSettlement) candidate() SettlementCandidate {
 	return c
 }
 
-// drawSettlementPair draws the pair numbered i: two settlements of one listener record, two of a
-// record recreated between them, or one settlement twice.
 func drawSettlementPair(rng *rand.Rand, i int) settlementPair {
 	earlier := drawnSettlement{runs: map[string]record.AttemptRun{}, statuses: map[string]record.CommitStatus{},
 		aggregate: drawnConclusions[rng.IntN(3)], generation: 1 + rng.Int64N(3)}
@@ -353,13 +293,6 @@ func drawSettlementPair(rng *rand.Rand, i int) settlementPair {
 	}
 }
 
-// laterSettlement is a settlement the listener's record sends after earlier: some checks ran
-// again, to a run of higher id and a conclusion of its own, new checks and statuses appeared, and
-// statuses changed state, each created later. A record the bucket's TTL removed and the reconcile
-// wrote again (recreated) numbers its settlements afresh, at any generation, and names only some
-// of the checks and statuses earlier did, each no older, and the aggregate as it now reads; one
-// record names every check and status earlier did, at a higher generation, and the aggregate in
-// one of the two lists if earlier did.
 func laterSettlement(rng *rand.Rand, earlier drawnSettlement, recreated bool) drawnSettlement {
 	later := drawnSettlement{runs: map[string]record.AttemptRun{}, statuses: map[string]record.CommitStatus{},
 		aggregate: drawnConclusions[rng.IntN(3)], generation: earlier.generation + 1 + rng.Int64N(2)}

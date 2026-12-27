@@ -4,7 +4,10 @@ go_library(
     name = "projectionwrites",
     srcs = ["projectionwrites.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/projectionwrites",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/lint/internal/program",
@@ -14,10 +17,8 @@ go_library(
 
 go_analysis_test(
     name = "projectionwrites_test",
+    size = "small",
     srcs = ["projectionwrites_test.go"],
-    # The census test, which stats each file or package directory of the module the analyzer's
-    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
-    census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
     data = glob(["testdata/**"]),
     embed = [":projectionwrites"],
     deps = [

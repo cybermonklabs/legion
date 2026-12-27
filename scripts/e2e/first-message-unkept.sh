@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a listener report cannot start a role when its message was not kept.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

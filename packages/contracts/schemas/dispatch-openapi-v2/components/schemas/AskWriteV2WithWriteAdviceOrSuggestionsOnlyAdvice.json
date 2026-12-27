@@ -151,6 +151,12 @@
         "null"
       ]
     },
+    "people": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "priority": {
       "type": [
         "null",
@@ -162,6 +168,12 @@
     },
     "question_block_id": {
       "type": "string"
+    },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "question_tree": {
       "additionalProperties": true,

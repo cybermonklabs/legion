@@ -1,8 +1,3 @@
-// Command loadgen is the Dispatch load-test harness: it seeds a local stack through Dispatch's
-// API, runs one load step (sessions on NATS, an event generator, a request generator, dashboard
-// live sockets, samplers and profiles) and renders the tables of one or more steps. stack.sh,
-// run-step.sh and run-series.sh drive it; every endpoint and token comes from the stack's
-// stack.json (guard.go).
 package main
 
 import (
@@ -62,9 +57,6 @@ commands:
                    against a Dispatch on loopback, without the triggers, with them and without them
                    again, each kind's latency and WAL by relation reported in summary.json and
                    report.md, judged by nothing; exit 1 only where the harness could not run it
-  heap-only-kinds  c-heap-only's kinds phase of dispatch://INFRA-7548 (job/issue-list-run.sh): each
-                   kind of write alone against a Dispatch on loopback at rest, between readings of
-                   its WAL and row counts, into the files the script's kinds_summary reads
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -104,6 +96,9 @@ commands:
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
+  route-cost       the server time of seven reads (four required, the comment list, two GET-IF) over
+                   a step's window, from its dispatch.log access lines: each one's count, 304 count,
+                   other non-2xx count and elapsed_ms p95; writes route-cost.json
   series-sessions  print the session count of the series step at a load factor
   open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
                    Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
@@ -173,8 +168,6 @@ func main() {
 		err = runContinuationCost(os.Args[2:])
 	case "continuation-writes":
 		err = runContinuationWrites(os.Args[2:])
-	case "heap-only-kinds":
-		err = runHeapOnlyKinds(os.Args[2:])
 	case "continuation-judge":
 		err = runContinuationJudge(os.Args[2:])
 	case "refs-shape":
@@ -192,7 +185,7 @@ func main() {
 	case "loop-seed-export":
 		err = runLoopSeedExport(os.Args[2:])
 	case "plan-docs":
-		err = runPlanDocs(os.Args[2:])
+		err = runPlanDocs(os.Args[2:], os.Stdout)
 	case "tables":
 		err = runTables(os.Args[2:])
 	case "seed-finish":
@@ -223,6 +216,8 @@ func main() {
 		err = runBacklog(os.Args[2:])
 	case "restart-report":
 		err = runRestartReport(os.Args[2:])
+	case "route-cost":
+		err = runRouteCost(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
 	case "open-docs-day":

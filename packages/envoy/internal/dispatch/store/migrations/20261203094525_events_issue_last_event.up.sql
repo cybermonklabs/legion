@@ -8,17 +8,23 @@
 -- the issue's newest event. No production statement updates events.issue_key or deletes an event.
 --
 --   - after insert (referencing new table as appended): writes, for each issue the statement
---     inserted events of, greatest(coalesce(<the issue's stored id>, (select max(e.id) from events
---     e where e.issue_key = <the issue> group by e.issue_key)), <the largest id the statement
---     inserted for it>), upserting the issue's row only where it has none or a lower id, so an
---     insert that lands beside another writer of the row keeps the higher of the two.
+--     inserted events of, the largest id it inserted for that issue, upserting the issue's row only
+--     where it has none or a lower id, so an insert that lands beside another writer of the row
+--     keeps the higher of the two.
 --     events.Broker.QueueAppendWithLogins has already written its event's id to the row in the
 --     statement that appends it, so the trigger finds the row current and writes nothing for it.
 --     Every other writer - a pod of the older build during a rolling deploy, COPY with explicit
 --     ids out of order, and bare inserts - is kept in step in one set-based upsert per statement.
---     Where the issue has no row (one whose events the boot fill has not reached yet), coalesce
---     reads the issue's existing events too, so a write of a lower explicit id never leaves the
---     row below an existing one.
+--     Where the issue has no row (one whose events the boot fill has not reached yet), it reads
+--     the events above the inserted id too, so a write of a lower explicit id never leaves the row
+--     below an existing one. An issue can have hundreds of thousands of events and an append holds
+--     its row, so the trigger never reads an issue's events by the issue: it walks the primary key
+--     from the newest event down to the lowest id it needs, once for the whole statement, which for
+--     an id drawn from the sequence passes only the events of writers beside it. Where every issue
+--     of the statement has its row, as after each append of this build, it reads no event.
+--     The planner does not know that lowest id and expects a third of events above it, so where the
+--     rows lie far from the order of their ids it would read the whole table; enable_seqscan is off
+--     in the function to keep the read on the primary key.
 --   - after delete (referencing old table as removed): reads again the largest remaining event id
 --     of each issue the statement deleted events of, writes it where it moved, and deletes the
 --     issue's row where no event remains, so deleting an issue's newest event moves the row to the
@@ -32,24 +38,40 @@
 -- statement reads an existing row of events. The rows of the events stored before the triggers
 -- are written outside migrations by store.FillIssueLastEventIDs at boot, before the server
 -- listens.
-create function events_issue_last_event_insert() returns trigger language plpgsql as $$
+create function events_issue_last_event_insert() returns trigger language plpgsql
+  set enable_seqscan = off as $$
 begin
-  insert into issue_last_event as l (key, project_key, last_event_id)
-  select i.key, i.project_key, greatest(
-    -- The group by turns off the planner's min/max rewrite (order by id desc limit 1), whose
-    -- backward scan of the primary key would pass every newer event of other issues.
-    coalesce(s.last_event_id, (select max(e.id) from events e where e.issue_key = a.issue_key group by e.issue_key)),
-    a.max_id
+  with inserted as materialized (
+    select a.issue_key, max(a.id) as id
+    from appended a
+    where a.issue_key is not null
+    group by a.issue_key
+  ), rowless as materialized (
+    select n.issue_key, n.id
+    from inserted n
+    where not exists (select 1 from issue_last_event s where s.key = n.issue_key)
+  ), later as materialized (
+    select e.issue_key, max(e.id) as id
+    from (
+      -- offset 0 keeps the filter on the issue out of this scan, so it can use the primary key
+      -- alone: through the index on (issue_key, seq) it would read every event of the issue.
+      select e.issue_key, e.id
+      from events e
+      where exists (select 1 from rowless)
+        and e.id > (select min(r.id) from rowless r)
+      order by e.id desc
+      offset 0
+    ) e
+    where e.issue_key in (select r.issue_key from rowless r)
+    group by e.issue_key
   )
-  from (
-    select issue_key, max(id) as max_id
-    from appended
-    where issue_key is not null
-    group by issue_key
-  ) a
-  join issues i on i.key = a.issue_key
-  left join issue_last_event s on s.key = a.issue_key
-  where s.key is null or a.max_id > s.last_event_id
+  insert into issue_last_event as l (key, project_key, last_event_id)
+  select i.key, i.project_key, greatest(n.id, later.id)
+  from inserted n
+  join issues i on i.key = n.issue_key
+  left join issue_last_event s on s.key = n.issue_key
+  left join later on later.issue_key = n.issue_key
+  where s.key is null or n.id > s.last_event_id
   on conflict (key) do update set last_event_id = excluded.last_event_id
     where l.last_event_id < excluded.last_event_id;
   return null;

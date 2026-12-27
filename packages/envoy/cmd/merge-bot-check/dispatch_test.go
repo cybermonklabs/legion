@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// TestDispatchGetNamesTheReadByItsPath holds the errors writer, goal and private-names report for
-// a merge-bot read Dispatch does not answer: each names the read by its path below /api/v2/.
 func TestDispatchGetNamesTheReadByItsPath(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

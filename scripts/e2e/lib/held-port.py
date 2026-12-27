@@ -84,9 +84,9 @@ def receive(path):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as keeper:
             keeper.connect(path)
-            # Close-on-exec from the moment it arrives where the platform can (Linux's
-            # MSG_CMSG_CLOEXEC; darwin has none, so the descriptor is made so right after), so no
-            # copy but descriptor 3 reaches CMD.
+
+
+
             cloexec = getattr(socket, "MSG_CMSG_CLOEXEC", 0)
             _, fds, flags, _ = socket.recv_fds(keeper, 1, 1, cloexec)
             if not cloexec:
@@ -106,8 +106,8 @@ def receive(path):
     if (
         held.family not in (socket.AF_INET, socket.AF_INET6)
         or held.type != socket.SOCK_STREAM
-        # Linux answers 1 for a listening socket and darwin the option's own bit, so any non-zero
-        # answer is listening, as listenfd reads it.
+
+
         or held.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 0
     ):
         held.close()
@@ -174,7 +174,7 @@ def run_exec(args, command):
     argv = [substitute(word) for word in command]
     if args.port_file:
         write_port(args.port_file, port)
-    # Python ignores these two at start, and an ignored signal stays ignored across exec.
+
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
     try:

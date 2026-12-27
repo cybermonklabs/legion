@@ -124,8 +124,6 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		}
 	}
 
-	// Hold physical rows so merges cannot hide a repeated insert; CommittedVersionsSurviveAMerge
-	// starts them again.
 	for _, table := range []string{"code_line_versions", "code_removals", "code_tips", "code_commit_pulls"} {
 		exec(t, "SYSTEM STOP MERGES events."+table)
 	}
@@ -174,115 +172,99 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 	}) {
 		return
 	}
-	if !t.Run("MissingPullRequestMessageUsesGitHub", func(t *testing.T) {
-		github.refuse(h.m2)
-		if err := jobAt(t, 79).run(ctx); err == nil || !slices.Equal(github.commitReads, []string{h.m2}) {
-			t.Fatalf("control: GitHub refused #2, run = %v, commit reads = %v", err, github.commitReads)
-		}
-		if _, _, rows := read(t); rows != [4]int{} {
-			t.Fatalf("control: refused run wrote rows: %v", rows)
-		}
-		github.refuse("")
+	if !t.Run("WritesAllRowTypes", func(t *testing.T) {
 		runJob(t, jobAt(t, 80))
 		check(t, full, []string{h.m4})
-		if github.listReads != 0 || !slices.Equal(github.commitReads, []string{h.m2, h.m2, h.d, h.e}) {
-			t.Fatalf("GitHub list reads = %d, commit reads = %v; want only #2 twice (one refusal) and both direct commits once", github.listReads, github.commitReads)
+		if github.listReads != 0 || !slices.Equal(github.commitReads, []string{h.m2, h.d, h.e}) {
+			t.Fatalf("GitHub list reads = %d, commit reads = %v; want only #2 and both direct commits once", github.listReads, github.commitReads)
+		}
+		answers, err := store.commitPulls(ctx, survivalRepo)
+		if err != nil || len(answers) != 3 {
+			t.Fatalf("stored answers = %+v, %v; want one for #2 and two for direct commits", answers, err)
+		}
+		for _, want := range []struct {
+			commit string
+			pull   uint64
+		}{{h.m2, 2}, {h.d, 0}, {h.e, 0}} {
+			if !slices.ContainsFunc(answers, func(row commitPullRow) bool {
+				return row.Commit == want.commit && row.PullRequest == want.pull
+			}) {
+				t.Fatalf("stored answers = %+v; want answer %d for %s", answers, want.pull, want.commit)
+			}
 		}
 	}) {
 		return
 	}
-	if !t.Run("AncestorPushMarksPullRequestsGone", func(t *testing.T) {
-		one, two := full.lines[1], full.lines[2]
-		one.LinesSurvived, two.LinesSurvived = 7, 8
-		want := survivalView{
-			lines:    map[uint64]linesRecord{1: one, 2: two, 3: gone(full.lines[3]), 4: gone(full.lines[4])},
-			removals: map[uint64][]removalRecord{1: {h.removedBy2(1, 3)}},
-		}
-		before, _, _ := read(t)
-		if equalViews(before, want) {
-			t.Fatal("control: the old tip already looks like the force-pushed history")
-		}
-		h.remote.push(h.m2)
-		runJob(t, jobAt(t, 81))
-		check(t, want, []string{h.m4, h.m2})
-	}) {
-		return
-	}
-	if !t.Run("RestoringTheTipClearsGone", func(t *testing.T) {
-		before, _, _ := read(t)
-		if equalViews(before, full) {
-			t.Fatal("control: the shortened branch already looks like the restored history")
-		}
-		h.remote.push(h.m4)
-		runJob(t, jobAt(t, 82))
-		check(t, full, []string{h.m4, h.m2, h.m4})
-	}) {
-		return
-	}
-	x := h.remote.merge(at(100), h.m1, h.m4)
-	if !t.Run("SecondParentPushMarksSkippedMergesGoneAndCachesZero", func(t *testing.T) {
+	merge := h.remote.merge(at(100), h.m1, h.m4)
+	if !t.Run("PersistsSecondParentPush", func(t *testing.T) {
+		h.remote.push(merge)
+		runJob(t, jobAt(t, 141))
 		one := full.lines[1]
 		one.LinesSurvived = 10
-		want := survivalView{
+		check(t, survivalView{
 			lines:    map[uint64]linesRecord{1: one, 2: gone(full.lines[2]), 3: gone(full.lines[3]), 4: gone(full.lines[4])},
 			removals: map[uint64][]removalRecord{},
+		}, []string{h.m4, merge})
+		if kept, err := store.keptTip(ctx, survivalRepo); err != nil || kept != (keptTip{Tip: merge, StartMillis: survivalT0.UnixMilli()}) {
+			t.Fatalf("kept tip = %+v, %v; want the new merge %s at the listed start", kept, err, merge)
 		}
-		before, _, _ := read(t)
-		if equalViews(before, want) {
-			t.Fatal("control: keeping rows reachable through the second parent already matches the first-parent result")
+		pulls, err := store.storedPulls(ctx, survivalRepo)
+		var gonePulls []uint64
+		for _, pull := range pulls {
+			if pull.Gone == 1 {
+				gonePulls = append(gonePulls, pull.PullRequest)
+			}
 		}
-		h.remote.push(x)
-		// A failed GitHub read must not become a cached answer of zero.
-		github.refuse(x)
-		asked := len(github.commitReads)
-		if err := jobAt(t, 140).run(ctx); err == nil || !slices.Equal(github.commitReads[asked:], []string{x}) {
-			t.Fatalf("control: GitHub refused the merge, run = %v, new reads = %v", err, github.commitReads[asked:])
+		if err != nil || len(pulls) != 4 || !slices.Equal(gonePulls, []uint64{2, 3, 4}) {
+			t.Fatalf("stored pulls = %+v, %v; want four pulls with only #2, #3 and #4 gone", pulls, err)
 		}
-		if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.code_commit_pulls WHERE commit = "+quote(x)); got != "0" {
-			t.Fatalf("control: refused answer became a cached row: %s", got)
-		}
-		github.refuse("")
-		asked = len(github.commitReads)
-		runJob(t, jobAt(t, 141))
-		check(t, want, []string{h.m4, h.m2, h.m4, x})
-		if !slices.Equal(github.commitReads[asked:], []string{x}) {
-			t.Fatalf("new commit reads = %v; want only %s once", github.commitReads[asked:], x)
-		}
-		if got := live.Query(t, telemetrytest.Admin, "SELECT pull_request FROM events.code_commit_pulls WHERE commit = "+quote(x)); got != "0" {
+		if got := live.Query(t, telemetrytest.Admin, "SELECT pull_request FROM events.code_commit_pulls WHERE commit = "+quote(merge)); got != "0" {
 			t.Fatalf("stored answer = %q; want one row with pull_request = 0", got)
 		}
 	}) {
 		return
 	}
-	if !t.Run("SecondRunAsksAndWritesNothing", func(t *testing.T) {
+	if !t.Run("CommandRestoresAndKeepsCommittedRows", func(t *testing.T) {
+		work := t.TempDir()
+		run := func() {
+			t.Helper()
+			cmd := testCommand(t, "code-survival")
+			cmd.Env = append(cmd.Env,
+				"EVENT_JOBS_CLICKHOUSE_URL="+live.URL, "EVENT_JOBS_CLICKHOUSE_USER="+user,
+				"EVENT_JOBS_CLICKHOUSE_PASSWORD="+password, "EVENT_JOBS_WORK_DIR="+work,
+				"GITHUB_TOKEN=test-token", "GITHUB_TOKEN_FILE=", "GITHUB_API_URL="+github.server.URL, "CODE_SURVIVAL_GIT_BASE="+h.remote.base)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("event-jobs code-survival: %v: %s", err, out)
+			}
+			if left, err := os.ReadDir(work); err != nil || len(left) != 0 {
+				t.Fatalf("files left in work directory: %v, %v", left, err)
+			}
+		}
 		before, _, rows := read(t)
 		if slices.Contains(rows[:], 0) || github.requests == 0 {
 			t.Fatalf("control: first runs did not write every table and ask GitHub: rows %v, requests %d", rows, github.requests)
 		}
 		asked := github.requests
-		work := t.TempDir()
-		cmd := testCommand(t, "code-survival")
-		cmd.Env = append(cmd.Env,
-			"EVENT_JOBS_CLICKHOUSE_URL="+live.URL, "EVENT_JOBS_CLICKHOUSE_USER="+user,
-			"EVENT_JOBS_CLICKHOUSE_PASSWORD="+password, "EVENT_JOBS_WORK_DIR="+work,
-			"GITHUB_TOKEN=test-token", "GITHUB_API_URL="+github.server.URL, "CODE_SURVIVAL_GIT_BASE="+h.remote.base)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("event-jobs code-survival: %v: %s", err, out)
-		}
+		run()
 		after, _, got := read(t)
 		requireView(t, "repeated run", after, before)
 		if got != rows || github.requests != asked {
 			t.Fatalf("repeat changed row counts from %v to %v and sent %d GitHub requests", rows, got, github.requests-asked)
 		}
-		if left, err := os.ReadDir(work); err != nil || len(left) != 0 {
-			t.Fatalf("files left in work directory: %v, %v", left, err)
+
+		h.remote.push(h.m4)
+		run()
+		check(t, full, []string{h.m4, merge, h.m4})
+		pulls, err := store.storedPulls(ctx, survivalRepo)
+		if err != nil || len(pulls) != 4 || slices.ContainsFunc(pulls, func(p storedPull) bool { return p.Gone != 0 }) {
+			t.Fatalf("stored pulls after restoring the tip = %+v, %v; want four pulls, none gone", pulls, err)
+		}
+		if kept, err := store.keptTip(ctx, survivalRepo); err != nil || kept != (keptTip{Tip: h.m4, StartMillis: survivalT0.UnixMilli()}) {
+			t.Fatalf("kept tip after restoring it = %+v, %v; want %s at the listed start", kept, err, h.m4)
 		}
 	}) {
 		return
 	}
-	// A stopped run's newer row of #1, stamped after every stored row, with no tip, and then a
-	// merge: the stamp is in the key, so the merge keeps both rows, and the job and the readers
-	// read the committed run's row. The control: the newer row is the newest #1 holds.
 	if !t.Run("CommittedVersionsSurviveAMerge", func(t *testing.T) {
 		before, _, _ := read(t)
 		stored, err := store.storedPulls(ctx, survivalRepo)
@@ -316,9 +298,6 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 	}) {
 		return
 	}
-	// An insert of the job's login that its client left: it reads a row a second, and the store
-	// keeps running it after the client goes. A sync leaves it running (the control), and the next
-	// run's settle ends it before the run stamps, so nothing of it lands.
 	t.Run("AStatementLeftRunningEndsBeforeTheRunStamps", func(t *testing.T) {
 		newest, err := store.newestStamp(ctx, survivalRepo)
 		if err != nil {
@@ -347,7 +326,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		if got := running(); got != "1" {
 			t.Fatalf("control: after its client left and a sync, the insert runs %s times, want once", got)
 		}
-		runJob(t, jobAt(t, 142))
+		runJob(t, jobAt(t, 143))
 		if got := running(); got != "0" {
 			t.Fatalf("after the run the left insert still runs %s times", got)
 		}

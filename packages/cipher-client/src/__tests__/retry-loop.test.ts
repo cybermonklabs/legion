@@ -1,19 +1,3 @@
-// packages/cipher-client/src/__tests__/retry-loop.test.ts
-//
-// The token client's one retry loop per session (`BrokerTokenClient.token`), as one table: each
-// row is what the broker answers, trade by trade, and what the client must do about it. A row
-// asserts the caller's outcome, the trades the broker saw, the waits between them and the lines
-// the client logged at each wait. The clock and the waits are the test's own: a wait the client
-// asks for passes at once while the row's budget of waits lasts and then holds, so a schedule of
-// minutes runs at the test's speed and a loop that trades forever stops where the row reads it.
-// A trade's own timeout (`attemptMs`) is the client's, set on the fetch, on Bun's fake clock: the
-// row's waits (`until`) move that clock a millisecond at each turn of the event loop, so a row
-// whose broker leaves a trade unanswered sees it run out after `SILENT_ATTEMPT_MS` of turns, and
-// every other row gives a trade the client's own 30 s, so no machine is slow enough to turn a
-// trade the broker answered into one it did not. Real time bounds a wait only to name a hang. The
-// rows whose broker answers 503 with `Retry-After` replay its own answer through a key set that
-// cannot be read (`keySetOutage`).
-
 import { afterEach, expect, jest, test } from "bun:test";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -29,14 +13,10 @@ import {
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "../wire";
 import { accepted, asking, keySetOutage, type StubAnswer } from "./stub";
 
-/** The session name a pod of these rows trades under. */
 const SESSION = "implementer-g1";
 
-/** The broker's refusal of a pod whose session no registration names yet, in its own words
- *  (`registeredPodSession`, packages/envoy/internal/cipher/oauth/exchange.go). */
 const UNREGISTERED = `pod_session_not_registered: No registration says this pod may write under the session name '${SESSION}'. A pod writes under a session name its deployment registered for it.`;
 
-/** A pod's projected token, read afresh at each trade; random, as a real one is. */
 const POD: TokenSource = {
   read: async (): Promise<SubjectToken> => ({
     token: fixtureSecret("pod"),
@@ -45,25 +25,15 @@ const POD: TokenSource = {
   describe: () => "a pod's projected service-account token",
 };
 
-/** How long one trade may take before the client reads it as unanswered, in a row whose broker
- *  leaves a trade unanswered (`Row.attemptMs`). Every other row gives a trade the client's own
- *  `TRADE_ATTEMPT_MS`, which no row's test time reaches. */
 const SILENT_ATTEMPT_MS = 25;
 
-/** A caller that waits through the loop's retries, as the channel server's start does. */
 const READY = { waitForReady: true } as const;
 
-/** The broker's answer to a machine login's trade while Dispatch cannot be asked what kind of
- *  member the login's approver is (`approverUnreachable`,
- *  packages/envoy/internal/cipher/oauth/exchange.go), as through a restart of Dispatch. */
 const APPROVER_UNREACHABLE =
   "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.";
 
-/** The broker's answer to a trade whose subject token it could not check, because the key set of
- *  the token's issuer could not be read: 503 with `Retry-After: 5`, as its real server wrote it. */
 const KEY_SET_OUTAGE = await keySetOutage();
 
-/** What the broker does with one trade: one of these, or an answer of its own it sends whole. */
 type Answer =
   | "granted"
   | "pending"
@@ -74,8 +44,6 @@ type Answer =
   | "silent"
   | StubAnswer;
 
-/** The broker's answer, as the client's fetch returns or throws it. A broker that is silent takes
- *  the whole request first, as a broker that holds a request it was sent does. */
 async function respond(answer: Answer, init: RequestInit | undefined): Promise<Response> {
   const signal = init?.signal;
   if (typeof answer === "object") {
@@ -99,7 +67,6 @@ async function respond(answer: Answer, init: RequestInit | undefined): Promise<R
     case "refused":
       return Response.json({ error: "invalid_client" }, { status: 401 });
     case "connect refused":
-      // A real refused connection, the runtime's own error: nothing listens on port 1.
       return await fetch("http://127.0.0.1:1/", signal === null ? {} : { signal });
     case "silent":
       await new Response(init?.body).arrayBuffer();
@@ -109,22 +76,16 @@ async function respond(answer: Answer, init: RequestInit | undefined): Promise<R
   }
 }
 
-/** One row's client and what the row can read of it. */
 interface Rig {
   readonly client: BrokerTokenClient;
   readonly clock: { now: number };
   readonly waits: number[];
   readonly lines: string[];
-  /** The row's clock as each trade reached the broker, in order. */
   readonly arrivals: number[];
   trades(): number;
-  /** Lets the first held wait pass, moving the clock by its length. */
   advance(): void;
 }
 
-/** A pod's client against a broker answering `answer(n, now)` to its n-th trade, each trade given
- *  `attemptMs`; its first `budget` waits pass at once, and the rest hold until the row advances
- *  them. */
 async function rig(
   answer: (trade: number, now: number) => Answer,
   budget: number,
@@ -143,7 +104,6 @@ async function rig(
     subject: POD,
     session: SESSION,
     now: () => clock.now,
-    // The worst case of the jitter: every wait its whole length.
     random: () => 1,
     attemptMs,
     sleep: (ms: number, signal?: AbortSignal) => {
@@ -179,14 +139,10 @@ async function rig(
   };
 }
 
-/** Turns of the event loop until `ready()` holds, the fake clock moving a millisecond at each, so
- *  a trade's attempt runs out as the client set it; a wait that would not end fails at the row's
- *  deadline, naming `what`. */
 function until(ready: () => boolean, what: string): Promise<void> {
   return turnsUntil(what, ready, { each: () => jest.advanceTimersByTime(1) });
 }
 
-/** How `call` settled, once it has: its value, or what it rejected with. */
 function settlement(call: Promise<unknown>): { outcome?: { readonly value: unknown } } {
   const box: { outcome?: { readonly value: unknown } } = {};
   call.then(
@@ -200,25 +156,18 @@ function settlement(call: Promise<unknown>): { outcome?: { readonly value: unkno
   return box;
 }
 
-/** What `call` settles with, waited for as {@link until} waits: a call the client never answers
- *  fails the row naming `what`, not at the row's timeout. A call that rejects answers its error. */
 async function settledWith(call: Promise<unknown>, what: string): Promise<unknown> {
   const box = settlement(call);
   await until(() => box.outcome !== undefined, what);
   return box.outcome?.value;
 }
 
-/** What `call` settled with by a few turns of the event loop, with no clock moved, or "pending". */
 async function outcome(call: Promise<BrokerToken>): Promise<unknown> {
   const box = settlement(call);
   for (let turns = 0; turns < 3 && box.outcome === undefined; turns += 1) await turn();
   return box.outcome === undefined ? "pending" : box.outcome.value;
 }
 
-/** A row of the table: what the broker answers, the waits that pass at once, and the drive. A row
- *  whose broker leaves a trade unanswered gives each trade `SILENT_ATTEMPT_MS` and waits it out;
- *  every other row leaves `attemptMs` out, so each of its trades is given the client's own
- *  `TRADE_ATTEMPT_MS` and is read by what the broker answered, however slow the machine. */
 interface Row {
   readonly answer: (trade: number, now: number) => Answer;
   readonly budget: number;
@@ -226,21 +175,12 @@ interface Row {
   readonly drive: (rig: Rig) => Promise<void>;
 }
 
-/**
- * The rows of a renewal the broker answers `outage`, a 503 with `Retry-After`, and then grants:
- * the loop trades again `waitMs` later, the larger of its own 15 s step and that wait read as at
- * most 60 s, and through that wait the live token in hand answers every caller, the one waiting on
- * the renewal and one that comes during the wait, with no trade.
- */
 function waitsOut(outage: StubAnswer, waitMs: number): Row {
   return {
     answer: (n) => (n === 2 ? outage : "granted"),
     budget: 0,
     drive: async ({ client, clock, waits, lines, arrivals, trades, advance }) => {
       const first = await client.token();
-      // Past the half life of the token's 600 s, with 200 s of it left, so no wait here is cut to
-      // half of what is left: a caller that waits for ready starts the renewal, and the broker
-      // answers it 503.
       clock.now += 400_000;
       const waiting = client.token(new AbortController().signal, READY);
       await until(() => waits.length === 1, "at the wait after the 503");
@@ -256,8 +196,6 @@ function waitsOut(outage: StubAnswer, waitMs: number): Row {
       advance();
       await until(() => trades() === 3, "at the trade after the wait");
       expect((arrivals[2] as number) - (arrivals[1] as number)).toBe(waitMs);
-      // The renewal lands: once the first token has lapsed, a caller that waits for ready takes
-      // the renewal's, from the trade still out or from the hand once it has landed.
       clock.now = first.expiresAt.getTime();
       const renewed = await settledWith(
         client.token(new AbortController().signal, READY),
@@ -300,10 +238,7 @@ const ROWS: [string, Row][] = [
         const call = client.token(life.signal, READY);
         await until(() => waits.length === 5, "at its fifth wait");
         expect(trades()).toBe(5);
-        // The short schedule's first wait, then the long schedule's: a different failure starts
-        // no schedule over.
         expect(waits).toEqual([2_000, 15_000, 30_000, 60_000, 120_000]);
-        // The pending wait said once; each unanswered trade at its own wait.
         expect(lines).toHaveLength(5);
         for (const line of lines.slice(1)) {
           expect(line).toContain(
@@ -338,8 +273,6 @@ const ROWS: [string, Row][] = [
   [
     "B3: the broker cannot ask Dispatch a member kind through a 57 s restart of Dispatch, then grants: traded again with no person's action, and the caller takes the token",
     {
-      // Trades at 0, 15 and 45 s fall inside the restart (the longest measured, 57 s); the one
-      // at 105 s lands.
       answer: (n) => (n <= 3 ? "dispatch away" : "granted"),
       budget: 10,
       drive: async ({ client, waits, lines, trades }) => {
@@ -363,11 +296,9 @@ const ROWS: [string, Row][] = [
         expect((first as BrokerRefusedError).permanent).toBe(true);
         expect(trades()).toBe(1);
         expect(lines).toHaveLength(0);
-        // A caller at a NATS reconnect's pace, 2 s on: answered at once, with no trade.
         clock.now += 2_000;
         expect(await client.token().catch((error: unknown) => error)).toBe(first);
         expect(trades()).toBe(1);
-        // Past the slot, the next call trades again.
         clock.now += 15_000;
         expect(await client.token().catch((error: unknown) => error)).toBeInstanceOf(
           BrokerRefusedError
@@ -391,6 +322,7 @@ const ROWS: [string, Row][] = [
       },
     },
   ],
+  // If this test fails because it is brittle, delete it.
   [
     "never answers: the trade ends at its own timeout, and each caller is told what it waited for",
     {
@@ -398,9 +330,6 @@ const ROWS: [string, Row][] = [
       budget: 0,
       attemptMs: SILENT_ATTEMPT_MS,
       drive: async ({ client, waits }) => {
-        // A deadline before any trade has ended is told how far the trade still out has got, by
-        // the identity it trades: the caller's deadline is no answer about it, and a trade still
-        // reading its identity has not reached the broker.
         const early = new AbortController();
         const before = client.token(early.signal);
         early.abort(new Error("the caller's own deadline"));
@@ -409,10 +338,7 @@ const ROWS: [string, Row][] = [
         expect((unanswered as Error).message).toBe(
           "the trade of a pod's projected service-account token has not reached the secrets broker yet: this machine is still reading the identity to trade, and the trade goes on in the background"
         );
-        // A fail-fast caller with no deadline of its own is told when the trade's time runs out:
-        // a trade that never returns ends, and so does the wait on it.
         const fast = client.token().catch((error: unknown) => error);
-        // A caller that waits for ready waits on past the failure, and its deadline then names it.
         const late = new AbortController();
         const waiting = client.token(late.signal, READY).catch((error: unknown) => error);
         await until(() => waits.length === 1, "at its first wait");
@@ -443,7 +369,6 @@ const ROWS: [string, Row][] = [
           expect(await outcome(joined)).toBeInstanceOf(RegistrationPendingError);
         }
         expect(trades()).toBe(1);
-        // The schedule's own slot is what trades again.
         advance();
         await until(() => trades() === 2, "at its second trade");
         client.close();
@@ -451,13 +376,10 @@ const ROWS: [string, Row][] = [
       },
     },
   ],
+  // If this test fails because it is brittle, delete it.
   [
     "a registration that lands just after a trade at the cap is traded for within one capped wait, 30 s",
     {
-      // The registration lands 1 ms after the eighth pending trade, when the wait is at its cap.
-      // The row's clock moves only in the loop's waits, so it reads the schedule alone: the time
-      // from the landing to the trade that follows. That trade has its own 30 s, which the row's
-      // immediate answer does not spend.
       answer: (n, now) => {
         if (n === 8) LANDS_AT.at = now + 1;
         return n <= 8 || now < LANDS_AT.at ? "pending" : "granted";
@@ -468,7 +390,6 @@ const ROWS: [string, Row][] = [
         expect(token.accessToken).toStartWith("granted-");
         expect(trades()).toBe(9);
         const untilNextTrade = clock.now - LANDS_AT.at;
-        // The worst case of the schedule: the whole cap, with the jitter at its longest.
         expect(untilNextTrade).toBeLessThan(30_000);
         expect(waits).toEqual([2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000]);
       },
@@ -482,8 +403,6 @@ const ROWS: [string, Row][] = [
       attemptMs: SILENT_ATTEMPT_MS,
       drive: async ({ client, clock, trades }) => {
         const first = await client.token();
-        // Inside the 5-minute window ahead of the token's 600 s: the loop trades, and the broker
-        // does not answer.
         clock.now += 400_000;
         const deadline = new AbortController();
         const call = client.token(deadline.signal);
@@ -544,7 +463,6 @@ const ROWS: [string, Row][] = [
         const told = await settledWith(fast, "the fail-fast caller told");
         expect(told).toBeInstanceOf(TradeRetryingError);
         expect((told as Error).message).toContain("ECONNREFUSED");
-        // A caller arriving now is told the same at once, with no trade of its own.
         expect(await outcome(client.token())).toBeInstanceOf(TradeRetryingError);
         expect(trades()).toBe(1);
         expect(await outcome(ready)).toBe("pending");
@@ -568,7 +486,6 @@ const ROWS: [string, Row][] = [
         expect((told as Error).message).toContain("HTTP 503");
         advance();
         await until(() => trades() === 2 && waits.length === 2, "at its second wait");
-        // Pending: a fail-fast caller waits within its own deadline, as every caller does.
         const deadline = new AbortController();
         const pending = client.token(deadline.signal);
         expect(await outcome(pending)).toBe("pending");
@@ -592,12 +509,8 @@ const ROWS: [string, Row][] = [
   ],
 ];
 
-/** When the registration of the last row lands, on the row's clock. */
 const LANDS_AT = { at: Number.POSITIVE_INFINITY };
 
-// A fake clock left behind stops the timers of every file the same worker runs after this. A row
-// whose `rig` throws, or that its guard ends while it awaits the client, never reaches its own
-// `finally`, so the real clock comes back here, after every row.
 afterEach(() => {
   jest.useRealTimers();
 });

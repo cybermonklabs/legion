@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -153,6 +154,9 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	for _, migration := range added {
 		deployedFiles[migration.Version] = freshFiles[migration.Version]
 	}
+	for version, pinned := range pinnedByThePrefix(baseSet, lowestAdded) {
+		deployedFiles[version], freshFiles[version] = pinned, pinned
+	}
 	var differences []string
 	for i, store := range deployed {
 		differences = append(differences, appliedChecksumMismatches(t, ctx, store, fmt.Sprintf("the deployed order's clone %d", i+1), deployedFiles)...)
@@ -173,7 +177,14 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 }
 
 type appliedFile struct {
-	name, checksum string
+	name, checksum, baseline string
+}
+
+func (f appliedFile) clause() string {
+	if f.baseline != "" {
+		return fmt.Sprintf("the baseline it started from, %s, pins the checksum %s for %s", f.baseline, f.checksum, f.name)
+	}
+	return fmt.Sprintf("the file it applied, %s, has the checksum %s", f.name, f.checksum)
 }
 
 func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appliedFile {
@@ -183,6 +194,24 @@ func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appl
 		t.Fatalf("read %s: %v", migration.Name, err)
 	}
 	return appliedFile{name: migration.Name, checksum: pgmigrate.Checksum(text)}
+}
+
+func pinnedByThePrefix(baseSet []pgmigrate.Migration, lowestAdded int) map[int]appliedFile {
+	var prefix []pgmigrate.Migration
+	for _, migration := range baseSet {
+		if migration.Version < lowestAdded {
+			prefix = append(prefix, migration)
+		}
+	}
+	pinned := map[int]appliedFile{}
+	baseline := pgmigrate.PlanRun(prefix, nil, pgmigrate.Through(math.MaxInt)).Baseline
+	if baseline == nil {
+		return pinned
+	}
+	for _, covered := range baseline.Baseline.Covers {
+		pinned[covered.Version] = appliedFile{name: covered.Identity.Name, checksum: covered.Applied, baseline: baseline.Name}
+	}
+	return pinned
 }
 
 func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, which string, applied map[int]appliedFile) []string {
@@ -200,11 +229,9 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 		case !ok:
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d, and it applied no file of that version", which, version))
 		case checksum == nil:
-			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with no applied_checksum, and the file it applied, %s, has the checksum %s",
-				which, version, file.name, file.checksum))
+			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with no applied_checksum, and %s", which, version, file.clause()))
 		case *checksum != file.checksum:
-			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with the applied_checksum %s, and the file it applied, %s, has the checksum %s",
-				which, version, *checksum, file.name, file.checksum))
+			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with the applied_checksum %s, and %s", which, version, *checksum, file.clause()))
 		}
 		return nil
 	}); err != nil {
@@ -466,13 +493,21 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":   {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"check_results.commit_sha":  {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":        {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":     {meets: "check_results_verdict_check", literal: "'pass'"},
-	"check_state_sets.head_sha": {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
-	"check_states.head_sha":     {meets: "check_states_head_sha_check", literal: seedCommitSHA},
-	"check_states.state":        {meets: "check_states_state_check", literal: "'yes'"},
+	"block_grammar_owed.kind":        {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":             {meets: "check_results_role_check", literal: "'tester'"},
+	"check_results.verdict":          {meets: "check_results_verdict_check", literal: "'pass'"},
+	"check_run_verdicts.conclusion":  {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
+	"check_state_sets.head_sha":      {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
+	"check_state_serials.basis_owed": {meets: "the transaction that made an issue owe Verification repair", literal: "'1'::xid8"},
+	"check_state_serials.parent_verification_owed": {
+		meets:   "the transaction that made an issue owe the parent Verification repair",
+		literal: "'1'::xid8",
+	},
+	"check_states.head_sha":  {meets: "check_states_head_sha_check", literal: seedCommitSHA},
+	"check_states.state":     {meets: "check_states_state_check", literal: "'yes'"},
+	"ci_event_parked.reason": {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
+	"ci_loss_recovery.phase": {meets: "ci_loss_recovery_phase_check", literal: "'waiting'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
@@ -495,6 +530,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"component_depends": {
+		meets: "component_depends_kind_check: a build edge, and an edge with a null kind, as every edge stored before the kinds holds",
+		rows:  []map[string]string{{"kind": "'build'"}, {}},
+	},
 	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
 	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
@@ -504,6 +543,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"delivery_intents.post_kind":   {meets: "delivery_intents_post_kind_check", literal: "'comment'"},
+	"delivery_intents.reason":      {meets: "delivery_intents_reason_check", literal: "'mention'"},
+	"delivery_intents.state":       {meets: "delivery_intents_state_check", literal: "'pending'"},
 	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
 	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
 	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
@@ -511,17 +553,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha":           {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.image_digest":         {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
-	"deploys.program":              {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":               {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":            {meets: "design_gates_step_check", literal: "'spec'"},
-	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
-	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
+	"deploys.commit_sha":            {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.image_digest":          {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":               {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":                {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":             {meets: "design_gates_step_check", literal: "'spec'"},
+	"embedding_window_states.kind":  {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
+	"embeddings.kind":               {meets: "embeddings_kind_check", literal: "'issue'"},
+	"embeddings_write_counts.class": {meets: "embeddings_write_counts_class_check", literal: "'insert'"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"file_text.state": {meets: "file_text_state_check and file_text_text_in_state_text, a row in state text with the text the seed writes", literal: "'text'"},
 	"github_connections": {
 		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
 			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",
@@ -538,6 +582,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
+	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
+	"going_plans": {
+		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
+		rows:  []map[string]string{{"approver_kind": "'sign_in'"}, {}},
+	},
+	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -545,6 +595,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
 		},
 	},
+	"going_run_grants.kind": {meets: "going_run_grants_kind_check", literal: "'header'"},
+	"going_runs.kind":       {meets: "going_runs_kind_check", literal: "'new_issue'"},
+	"going_runs.level":      {meets: "going_runs_level_check", literal: "'fast'"},
+	"going_runs.line":       {meets: "going_runs_line_check", literal: "'ask'"},
+	"going_runs.mode":       {meets: "going_runs_mode_check", literal: "'ask'"},
+	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
 	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
 	"issue_continuation_keys": {
@@ -571,8 +627,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issues": {
+		meets: "issues_key_has_project_prefix, a key that begins with the key of the project the seed's key gives its row",
+		rows:  []map[string]string{{"key": "'SEEDA-1'"}, {"key": "'SEEDB-2'"}},
+	},
+	"item_person_mentions": {
+		meets: "item_person_mentions_check, a comment's mention and a message's",
+		rows: []map[string]string{
+			{"ask_id": "null", "message_id": "null"},
+			{"message_id": "(select id from messages order by id limit 1)"},
+		},
+	},
 	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
@@ -607,6 +674,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
 		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
+	"merge_window_label_writes.action":  {meets: "merge_window_label_writes_action_check", literal: "'add'"},
+	"merge_window_label_writes.outcome": {meets: "merge_window_label_writes_outcome_check", literal: "'written'"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",
@@ -662,8 +731,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":  {meets: "project_access_principal_kind_check", literal: "'person'"},
-	"project_rank_orders.rank_order": {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
+	"project_access.principal_kind":         {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_privacy_preparations.revision": {meets: "project_privacy_preparations_revision_check", literal: "1"},
+	"project_privacy_preparations.state":    {meets: "project_privacy_preparations_state_check", literal: "'preparing'"},
+	"project_privacy_acks.held":             {meets: "project_privacy_acks_held_check", literal: "'held'"},
+	"project_rank_orders.rank_order":        {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},
@@ -688,6 +760,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
 	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
+	"refs_one_source_owed.kind":           {meets: "refs_one_source_owed_kind_check", literal: "'comment'"},
+	"refs_one_source_seed_owed.kind":      {meets: "refs_one_source_seed_owed_kind_check", literal: "'comment'"},
 	"refs_result_forms_owed.kind":         {meets: "refs_result_forms_owed_kind_check", literal: "'comment'"},
 	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
@@ -737,6 +811,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source": "'event'", "state": "'done'", "verdict": "'asks_word_meaning'"},
 			{"source": "'define'"},
 		},
+	},
+	"workflow_run_reports": {
+		meets: "workflow_run_reports_state_check and the return reason check",
+		rows:  []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
 	},
 	"write_suggestions": {
 		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
@@ -2010,19 +2088,170 @@ func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 // The pairs are that migration and every later one,
 // and the comparison runs over the seed of the real prefix's tables, a non-transactional index in
 // the runner, and the dumps and digests of every real table, and finds both orders equal.
+// Both sides leave out the set's baselines (pgmigrate.WithoutBaselines): its subject is one pair of
+// ordinary files, and a base that lacks a file a baseline covers is a set Load refuses, while a
+// baseline in the head alone would be one more added migration, paired with every file above it.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	t.Parallel()
 	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
-	base := migrationSubset(t, migrationFiles, func(version int) bool { return version != addedVersion })
-	result := compareApplyOrders(t, context.Background(), base, migrationFiles, seedEveryTable(t.Logf), nil)
+	set := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
+	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
+	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
 	var want [][2]string
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version > addedVersion {
+		if migration.Version > addedVersion && migration.Baseline == nil {
 			want = append(want, [2]string{added, migration.Name})
 		}
 	}
 	requirePairs(t, result, want...)
 	if result.difference != "" {
 		t.Error(result.difference)
+	}
+}
+
+// An empty prefix and a head that adds a baseline: the base holds 0002_t and 0003_u, and the head
+// adds 0001_v below them and 0004_baseline, which covers all three. The fresh order starts from the
+// baseline on a version table that records nothing, and records every row in the baseline's one
+// transaction; the deployed order applies the three files, each in a transaction of its own, and
+// records the baseline. The comparison finds the two databases equal. Its control is the same head
+// with a baseline that creates no v: the comparison finds the schemas differ, naming the table.
+func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0002_t.up.sql": "create table t (n integer not null);\n",
+		"0003_u.up.sql": "create table u (n integer not null);\n",
+	}
+	added := map[string]string{"0001_v.up.sql": "create table v (n integer not null);\n"}
+	compare := func(t *testing.T, body string) applyOrderResult {
+		t.Helper()
+		head := craftedSet(base, added)
+		ordinary, err := pgmigrate.LoadBuilt(head, "migrations")
+		if err != nil {
+			t.Fatalf("load the files the baseline covers: %v", err)
+		}
+		covers := make([]pgmigrate.Covered, 0, len(ordinary))
+		for _, migration := range ordinary {
+			covers = append(covers, pgmigrate.CoveredRecord(migration))
+		}
+		head["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, body))}
+		transactions := map[string][]int{}
+		result := compareApplyOrders(t, context.Background(), craftedSet(base), head, seedStatements(),
+			func(ctx context.Context, order string, store *Store) error {
+				var count int
+				err := store.Pool.QueryRow(ctx, "select count(distinct applied_at) from schema_migrations").Scan(&count)
+				transactions[order] = append(transactions[order], count)
+				return err
+			})
+		requirePairs(t, result, [2]string{"0001_v.up.sql", "0002_t.up.sql"}, [2]string{"0001_v.up.sql", "0003_u.up.sql"})
+		if fresh := transactions["fresh"]; !slices.Equal(fresh, []int{1}) {
+			t.Errorf("the fresh order's clone records its rows in %v transactions, want the baseline's one", fresh)
+		}
+		for _, count := range transactions["deployed"] {
+			if count < 2 {
+				t.Errorf("a clone of the deployed order records its rows in %d transaction, want one for each file it applied", count)
+			}
+		}
+		return result
+	}
+	t.Run("a baseline that builds what its files build agrees", func(t *testing.T) {
+		t.Parallel()
+		if result := compare(t, base["0002_t.up.sql"]+base["0003_u.up.sql"]+added["0001_v.up.sql"]); result.difference != "" {
+			t.Errorf("the baseline's path and the files' path differ: %s", result.difference)
+		}
+	})
+	t.Run("control: a baseline that leaves out v differs, naming it", func(t *testing.T) {
+		t.Parallel()
+		requireDifferenceNames(t, compare(t, base["0002_t.up.sql"]+base["0003_u.up.sql"]), "CREATE TABLE public.v (")
+	})
+}
+
+const applyOrderBaselineAdded = "update t set n = n + 1;\n"
+
+func applyOrderBaselineBase(t *testing.T, edit bool) (map[string]string, pgmigrate.Covered) {
+	t.Helper()
+	files := map[string]string{
+		"0002_t.up.sql": "create table t (n integer not null);\n",
+		"0003_u.up.sql": "create table u (n integer not null);\n",
+	}
+	ordinary, err := pgmigrate.LoadBuilt(craftedSet(files), "migrations")
+	if err != nil {
+		t.Fatalf("load the files the baseline covers: %v", err)
+	}
+	covers := make([]pgmigrate.Covered, 0, len(ordinary))
+	for _, migration := range ordinary {
+		covers = append(covers, pgmigrate.CoveredRecord(migration))
+	}
+	files["0004_baseline.up.sql"] = baselineText(covers, files["0002_t.up.sql"]+files["0003_u.up.sql"]+"create table "+baselineRunnerCheckpoint(4)+" ();\n")
+	u := covers[1]
+	if edit {
+		files["0003_u.up.sql"] = "-- replaces: " + u.Identity.String() + "\n" + files["0003_u.up.sql"] + "-- an edit of a comment\n"
+	}
+	files["0006_w.up.sql"] = "update t set n = n + 2;\n"
+	return files, u
+}
+
+func compareOverABaselineBase(t *testing.T, base map[string]string, hook afterApply) applyOrderResult {
+	t.Helper()
+	checkpoint := baselineRunnerCheckpoint(4)
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"0005_x.up.sql": applyOrderBaselineAdded}),
+		seedStatements("insert into t (n) values (1)"), func(ctx context.Context, order string, store *Store) error {
+			var built bool
+			if err := store.Pool.QueryRow(ctx, "select to_regclass($1) is not null", checkpoint).Scan(&built); err != nil {
+				return err
+			}
+			if !built {
+				return fmt.Errorf("the clone holds no %s, so the seeded prefix was not built from 0004_baseline", checkpoint)
+			}
+			if hook == nil {
+				return nil
+			}
+			return hook(ctx, order, store)
+		})
+	requirePairs(t, result, [2]string{"0005_x.up.sql", "0006_w.up.sql"})
+	return result
+}
+
+// A migration added over a base whose prefix holds a baseline: the seeded database starts from the
+// baseline, both orders move it forward file by file, and the one pair commutes.
+func TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline(t *testing.T) {
+	t.Parallel()
+	base, _ := applyOrderBaselineBase(t, false)
+	if result := compareOverABaselineBase(t, base, nil); result.difference != "" {
+		t.Errorf("the pair over a base that holds a baseline differs: %s", result.difference)
+	}
+}
+
+// A file a baseline covers, edited after the cut as the edit rule permits, keeps the applied text
+// the baseline pinned in a database the baseline built: the seeded database recorded the version
+// from the baseline's covers line, and the edited file accepts that text, so each clone is held to
+// it rather than to the file's own text, and the comparison passes. The control holds the same
+// clones to each version's own file, the rule before a baseline could build the prefix: it reports
+// version 3 in each clone, with the pinned text and the edited file's.
+func TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText(t *testing.T) {
+	t.Parallel()
+	base, pinned := applyOrderBaselineBase(t, true)
+	ownText := map[int]appliedFile{5: {name: "0005_x.up.sql", checksum: pgmigrate.Checksum([]byte(applyOrderBaselineAdded))}}
+	for name, text := range base {
+		version, err := strconv.Atoi(name[:4])
+		if err != nil {
+			t.Fatalf("%s does not begin with a version: %v", name, err)
+		}
+		ownText[version] = appliedFile{name: name, checksum: pgmigrate.Checksum([]byte(text))}
+	}
+	ownTextMismatches := map[string][]string{}
+	result := compareOverABaselineBase(t, base, func(ctx context.Context, order string, store *Store) error {
+		ownTextMismatches[order] = append(ownTextMismatches[order], appliedChecksumMismatches(t, ctx, store, "the "+order+" order's clone", ownText)...)
+		return nil
+	})
+	if result.difference != "" {
+		t.Errorf("the comparison refuses the covered row the baseline recorded with its pinned text: %s", result.difference)
+	}
+	for order, clones := range map[string]int{"deployed": 2, "fresh": 1} {
+		line := "the " + order + " order's clone records version 3 with the applied_checksum " + pinned.Applied +
+			", and the file it applied, 0003_u.up.sql, has the checksum " + ownText[3].checksum
+		if got, want := ownTextMismatches[order], slices.Repeat([]string{line}, clones); !slices.Equal(got, want) {
+			t.Errorf("control: each version held to its own file reports, in the %s order:\n%s\nwant:\n%s", order, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
 }

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// storedMessage is a stream's stored message as $JS.API.STREAM.MSG.GET answers it, its header block
-// and body as the server stores them.
 type storedMessage struct {
 	Message *struct {
 		Subject string `json:"subject"`
@@ -31,18 +29,6 @@ type storedMessage struct {
 	} `json:"error"`
 }
 
-// ENVOY_NOTIFICATIONS's exported source limit admits the largest sourced head. The limit,
-// 87,197 bytes, is the figure the contracts' spec states in R5: a head of 82,589 bytes under a
-// 4,608-byte header block, sized with a subject token of 4,032 bytes, so it stays an upper bound as
-// the native session-id bound falls. By size: the shared case's head under its header block fits it,
-// and the head subject, as long as the head key's subject and at most SubjectMaxBytes, counts
-// toward no size. On a NATS server: a stream whose max_msg_size is the limit sources
-// KV_envoy_context_records through the head source's two filters and two transforms, and an
-// 82,589-byte value written to the head key of a session id at NativeSessionIDMaxBytes is stored on
-// its head subject with its Nats-Stream-Source header, whose header block is at most 4,608 bytes
-// and which with the body fits the limit. At the bound of 1,905 bytes that head is a 1,998-byte
-// subject, a 2,226-byte header block and the 82,589-byte body: 84,815 of the 87,197 bytes. The
-// value is opaque bytes: its encoding is the catch-up service's, and only its size is read here.
 func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	vectors := readContextRecordVectors(t)
 	limit := vectors.SourceLimit
@@ -81,6 +67,14 @@ func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	ctx := testnats.Context(t)
 	kv, err := js.KeyValue(ctx, native.ContextRecordsBucket)
 	require.NoError(t, err)
+	slotKey, err := native.ContextSlotKey(longestSessionID)
+	require.NoError(t, err)
+	readFenceKey, err := native.ContextReadFenceKey(longestSessionID)
+	require.NoError(t, err)
+	_, err = kv.Put(ctx, slotKey, []byte("slot"))
+	require.NoError(t, err)
+	_, err = kv.Put(ctx, readFenceKey, nil)
+	require.NoError(t, err)
 	head := bytes.Repeat([]byte("h"), limit.SourcedHeadBytes)
 	revision, err := kv.Put(ctx, headKey, head)
 	require.NoError(t, err)
@@ -114,6 +108,13 @@ func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	if len(message.Header) > limit.HeaderBlockBytes || len(message.Header)+len(message.Data) > native.NotificationsSourceLimitMinBytes {
 		t.Fatalf("the sourced head's header block is %d bytes and its body %d: want the block at most %d and both at most NotificationsSourceLimitMinBytes %d",
 			len(message.Header), len(message.Data), limit.HeaderBlockBytes, native.NotificationsSourceLimitMinBytes)
+	}
+	stream, err := js.Stream(ctx, notifications)
+	require.NoError(t, err)
+	info, err := stream.Info(ctx)
+	require.NoError(t, err)
+	if info.State.Msgs != 1 {
+		t.Fatalf("once the head is stored the stream holds %d messages, want the head alone: the head source took the slot key or the read-fence key of the %d-byte session id", info.State.Msgs, len(longestSessionID))
 	}
 	t.Logf("the sourced head at the native bound: a %d-byte subject, a %d-byte header block and a %d-byte body, %d of %d bytes", len(message.Subject), len(message.Header), len(message.Data), len(message.Header)+len(message.Data), native.NotificationsSourceLimitMinBytes)
 }

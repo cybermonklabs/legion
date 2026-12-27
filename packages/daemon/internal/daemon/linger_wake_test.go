@@ -14,12 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// heldReasonIn is the word a decoded admission block's held list gives issue, "" where it names
-// none.
 func heldReasonIn(t *testing.T, block any, issue string) string {
 	t.Helper()
 	encoded, err := json.Marshal(block)
@@ -40,8 +39,6 @@ func heldReasonIn(t *testing.T, block any, issue string) string {
 	return ""
 }
 
-// lastAdmissionMessage is the newest published state message that carries an admission event, and
-// that event's block, decoded.
 func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateMessage, any) {
 	t.Helper()
 	var message stateMessage
@@ -56,19 +53,6 @@ func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateMessage, any
 	return message, block
 }
 
-// The admission block's held list reads a root's linger against the pass's clock (record.Lingering
-// in HeldReasonOf's tree_closed word), so a member of a parked tree whose root still lingers reads
-// tree_closed, and the same member reads tree_parked once the linger runs out, with no write at all.
-// The pass that wrote the block reported that deadline to the daemon's one timer for it
-// (admit.Admission.UseLingerWake, lingerWake), and at the deadline the timer applies an admission
-// pass (wakeAtLingerDeadlines, intake.LingerDeadline): the changed block's admission event is
-// published then, with no fact the test applies and no tick, carrying the block GET
-// /legion/v1/state serves. That pass reports no deadline ahead, so the timer is armed for none, and
-// the loop ends with the daemon's stop.
-//
-// The deadline is real time a few seconds out, which the test waits for: the pass reads the
-// admission's own clock, and the deadline is what that clock must pass.
-//
 //nolint:paralleltest // it holds its first pass to end within 4 s of real time, before the linger's deadline, and the change to commit within 5 s after it, bounds the load of tests running beside it could push it past.
 func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *testing.T) {
 	const root, child = "LEGION-100", "LEGION-101"
@@ -79,15 +63,16 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
-	t.Cleanup(func() { stop(); <-stopped })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the linger wake loop to end", stopped) })
 
-	// A tree a person parked while it ran: its root left the workflow at backlog, its linger armed
-	// (the workflow's beginLinger puts the root at done), and its member waits in it.
 	until := time.Now().Add(4 * time.Second).UTC().Truncate(time.Microsecond)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		parked := r.root(root, "A", "backlog")
 		parked.LingerUntil = &until
 		if _, err := seedIssueAt(ctx, tx, records, parked, phase.Done); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -115,7 +100,6 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	}
 	published := len(r.publisher.publishes())
 
-	// No fact from here on: the timer alone runs the pass that publishes the change.
 	testwait.Eventually(t, "the admission event of the block the linger's deadline changed", func() bool {
 		r.drain(t)
 		return len(r.publisher.publishes()) > published

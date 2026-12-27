@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -16,13 +17,14 @@ import (
 // TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled holds store.FillIssueLastEventIDs and
 // the insert trigger's unfilled-row path to their contract: every issue with an event ends with a
 // row of issue_last_event at its largest event id and its own project, an issue with no event has
-// no row, a locked issue is never skipped for good, an issue held past the wait bound fails the
-// fill, and a second fill changes nothing.
+// no row, a locked issue is never skipped for good and gets no older id, an issue held past the
+// wait bound fails the fill, no writer of an issue waits for the fill to read events, and a second
+// fill changes nothing and reads no range of events.
 //
 // To stage rows "written before the migration" on a migrated test database, the test inserts the
 // issue and its events and then deletes the issue's row of issue_last_event directly rather than
 // disabling triggers. That produces the exact state a deployment holds right after the table and
-// trigger migrations commit and before the boot fill runs, while keeping the live trigger enabled
+// trigger migrations commit and before the fill runs, while keeping the live trigger enabled
 // for subsequent writes (such as the post-trigger COPY of a lower event id).
 //
 // Base verdict: fails at the base commit (FillIssueLastEventIDs and issue_last_event do not
@@ -166,6 +168,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		var releaseOnce sync.Once
 		var releaseErr error
 		fill := issueLastEventIDFill{
+			events:      10,
 			batch:       2,
 			initialWait: 10 * time.Millisecond,
 			maxWait:     20 * time.Millisecond,
@@ -225,6 +228,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		done := make(chan fillResult, 1)
 		go func() {
 			fill := issueLastEventIDFill{
+				events:      10,
 				batch:       10,
 				initialWait: 10 * time.Millisecond,
 				maxWait:     20 * time.Millisecond,
@@ -240,8 +244,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			done <- fillResult{written: written, err: err}
 		}()
 
-		// Observe two empty passes while k2 is still locked, proving the fill counted the
-		// remaining row, waited, and did not return early.
 		for pass := 1; pass <= 2; pass++ {
 			remaining := testwait.Receive(t, fmt.Sprintf("empty pass %d while %s is locked", pass, k2), emptyPasses)
 			if remaining != 1 {
@@ -294,6 +296,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		}
 
 		fill := issueLastEventIDFill{
+			events:      10,
 			batch:       10,
 			initialWait: 10 * time.Millisecond,
 			maxWait:     20 * time.Millisecond,
@@ -347,8 +350,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		insertEvent(t, ctx, s, k1, 1, &id100)
 		unfillLastEventIDs(t, ctx, s, k1)
 
-		// Now the trigger is live and the fill has not reached k1 yet: COPY event (seq=2, id=90).
-		// The trigger must count existing event 100 alongside 90 and write 100, not 90.
 		if _, err := s.Pool.CopyFrom(
 			ctx,
 			pgx.Identifier{"events"},
@@ -375,6 +376,86 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		assertSecondFillNoOp(t, ctx, s)
 	})
 
+	t.Run("an earlier build's append reads no older event of its issue, however far the rows lie from the order of their ids, and none once the issue has its row", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		k1 := seedIssue(t, ctx, s, 1)
+		if _, err := s.Pool.Exec(ctx, `
+			insert into events (id, issue_key, seq, type, actor, payload, notify)
+			select seq, $1, seq, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false
+			from generate_series(1, 5000) seq order by md5(seq::text)
+		`, k1); err != nil {
+			t.Fatalf("seed the events of %s: %v", k1, err)
+		}
+		if _, err := s.Pool.Exec(ctx, `select setval('events_id_seq', 5000)`); err != nil {
+			t.Fatalf("set the events sequence past the seeded ids: %v", err)
+		}
+		unfillLastEventIDs(t, ctx, s, k1)
+		if _, err := s.Pool.Exec(ctx, `analyze events`); err != nil {
+			t.Fatalf("analyze events: %v", err)
+		}
+
+		tx, err := connectForTest(t, ctx, s).Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the append: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		rowsRead := func() int64 {
+			t.Helper()
+			var read int64
+			if err := tx.QueryRow(ctx, `
+				select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) from pg_stat_xact_user_tables where relname = 'events'
+			`).Scan(&read); err != nil {
+				t.Fatalf("read the transaction's counts of events: %v", err)
+			}
+			return read
+		}
+		appendReads := func(seq int) int64 {
+			t.Helper()
+			before := rowsRead()
+			if _, err := tx.Exec(ctx, `
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				values ($1, $2, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false)
+			`, k1, seq); err != nil {
+				t.Fatalf("append event %d: %v", seq, err)
+			}
+			return rowsRead() - before
+		}
+		if read := appendReads(5001); read > 100 {
+			t.Errorf("the append to the issue with no row read %d events, want at most 100 of its 5,001", read)
+		}
+		if read := appendReads(5002); read != 0 {
+			t.Errorf("the append to the issue with its row read %d events, want none", read)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the append: %v", err)
+		}
+		assertEveryIssueMatchesEvents(t, ctx, s)
+	})
+
+	t.Run("one insert for two issues with no row keeps the newer id each has", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		k1, k2 := seedIssue(t, ctx, s, 1), seedIssue(t, ctx, s, 2)
+		id100, id50 := int64(100), int64(50)
+		insertEvent(t, ctx, s, k1, 1, &id100)
+		insertEvent(t, ctx, s, k2, 1, &id50)
+		unfillLastEventIDs(t, ctx, s, k1, k2)
+
+		if _, err := s.Pool.Exec(ctx, `
+			insert into events (id, issue_key, seq, type, actor, payload, notify)
+			values (90, $1, 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false),
+			       (200, $2, 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false)
+		`, k1, k2); err != nil {
+			t.Fatalf("insert an event of each issue: %v", err)
+		}
+		assertEveryIssueMatchesEvents(t, ctx, s)
+	})
+
 	t.Run("append during the fill keeps its new id", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -393,9 +474,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		}
 		unfillLastEventIDs(t, ctx, s, k1, k2, k3)
 
-		// Lock k3 while the fill starts so batch 1 fills k1 or k2; after batch 1 commits, append
-		// a new event to k3 inside the holder tx and to whichever of k1/k2 is still unfilled, so
-		// the fill meets both an already-advanced row and a freshly released appended row.
 		holderConn := connectForTest(t, ctx, s)
 		holderTx, err := holderConn.Begin(ctx)
 		if err != nil {
@@ -414,13 +492,13 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		var appendedOtherID int64
 
 		fill := issueLastEventIDFill{
+			events:      10,
 			batch:       1,
 			initialWait: 10 * time.Millisecond,
 			maxWait:     20 * time.Millisecond,
 			waitBound:   5 * time.Second,
 			afterBatch: func(written int64) {
 				once.Do(func() {
-					// Append to k3 inside holderTx and commit it.
 					if err := holderTx.QueryRow(ctx, `
 						insert into events (issue_key, seq, type, actor, payload, notify)
 						values ($1, 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false)
@@ -433,7 +511,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 						appendErr = fmt.Errorf("commit holder tx: %w", err)
 						return
 					}
-					// Find whichever of k1/k2 still has no row and append to it directly.
 					var key string
 					err := s.Pool.QueryRow(ctx, `
 						select i.key from issues i
@@ -472,4 +549,231 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		assertEveryIssueMatchesEvents(t, ctx, s)
 		assertSecondFillNoOp(t, ctx, s)
 	})
+
+	// traced is s over a pool of its own, which calls after with the text of each statement once it
+	// ends. The locks of a statement outside an explicit transaction are gone by then, so a writer
+	// that after runs cannot wait for them: traced itself fails a statement that locks issues and
+	// reads events.
+	traced := func(t *testing.T, s *Store, after func(sql string)) *Store {
+		t.Helper()
+		return &Store{Pool: tracedProcessPool(t, s, 2, statementEnd(func(sql string) {
+			if strings.Contains(sql, "for no key update") && strings.Contains(sql, "from events") {
+				t.Errorf("one statement of the fill locks issues and reads events:\n%s", sql)
+			}
+			after(sql)
+		}))}
+	}
+
+	// readsNewest is whether sql is the statement of the fill that reads the issues' newest events.
+	readsNewest := func(sql string) bool { return strings.Contains(sql, "max(e.id)") }
+
+	// besideTheRead runs change once, on a connection that waits at most a second for a lock, when
+	// the fill has read the newest event of an issue and not yet written its row.
+	besideTheRead := func(t *testing.T, ctx context.Context, s *Store, change string, args ...any) *Store {
+		t.Helper()
+		writer := connectForTest(t, ctx, s)
+		if _, err := writer.Exec(ctx, `set lock_timeout = '1s'`); err != nil {
+			t.Fatalf("bound the writer's lock wait: %v", err)
+		}
+		ran := false
+		t.Cleanup(func() {
+			if !ran {
+				t.Error("the fill read no issue's newest event")
+			}
+		})
+		return traced(t, s, func(sql string) {
+			if ran || !readsNewest(sql) {
+				return
+			}
+			ran = true
+			if _, err := writer.Exec(ctx, change, args...); err != nil {
+				t.Errorf("a writer beside the fill's read: %v", err)
+			}
+		})
+	}
+
+	t.Run("an append commits between the read and the write", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		k1, k2 := seedIssue(t, ctx, s, 1), seedIssue(t, ctx, s, 2)
+		before := insertEvent(t, ctx, s, k1, 1, nil)
+		insertEvent(t, ctx, s, k2, 1, nil)
+		unfillLastEventIDs(t, ctx, s, k1, k2)
+
+		fill := besideTheRead(t, ctx, s, `
+			with held as materialized (select key from issues where key = $1 for no key update)
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select key, 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false from held
+		`, k1)
+		if _, err := fill.FillIssueLastEventIDs(ctx); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		if got := readLastEventID(t, ctx, s, k1); got == nil || *got <= before {
+			t.Fatalf("%s last_event_id = %v, want the id of the event appended after %d", k1, got, before)
+		}
+		assertEveryIssueMatchesEvents(t, ctx, s)
+	})
+
+	t.Run("an issue moves to another project between the read and the write", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		if _, err := s.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('PZ', 'Moved to', 'alice');
+			alter table issues disable trigger issues_key_has_project_prefix
+		`); err != nil {
+			t.Fatalf("make a project to move to: %v", err)
+		}
+		k1 := seedIssue(t, ctx, s, 1)
+		insertEvent(t, ctx, s, k1, 1, nil)
+		unfillLastEventIDs(t, ctx, s, k1)
+
+		fill := besideTheRead(t, ctx, s, `update issues set project_key = 'PZ' where key = $1`, k1)
+		if _, err := fill.FillIssueLastEventIDs(ctx); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		assertEveryIssueMatchesEvents(t, ctx, s)
+	})
+
+	t.Run("an issue deleted between the read and the write holds nothing up", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		k1, k2 := seedIssue(t, ctx, s, 1), seedIssue(t, ctx, s, 2)
+		insertEvent(t, ctx, s, k1, 1, nil)
+		insertEvent(t, ctx, s, k2, 1, nil)
+		unfillLastEventIDs(t, ctx, s, k1, k2)
+
+		fill := issueLastEventIDFill{
+			events:      10,
+			batch:       10,
+			initialWait: 10 * time.Millisecond,
+			maxWait:     20 * time.Millisecond,
+			waitBound:   60 * time.Millisecond,
+		}
+		written, err := fill.run(ctx, besideTheRead(t, ctx, s, `
+			with emptied as (delete from events where issue_key = $1)
+			delete from issues where key = $1
+		`, k1))
+		if err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		if written != 1 {
+			t.Fatalf("fill wrote %d rows, want the 1 of %s", written, k2)
+		}
+		assertEveryIssueMatchesEvents(t, ctx, s)
+	})
+
+	t.Run("an issue held while its newest range is written keeps the newest id", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		k1 := seedIssue(t, ctx, s, 1)
+		insertEvent(t, ctx, s, k1, 1, nil)
+		insertEvent(t, ctx, s, k1, 2, nil)
+		unfillLastEventIDs(t, ctx, s, k1)
+
+		holderTx, err := connectForTest(t, ctx, s).Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin holder tx: %v", err)
+		}
+		if _, err := holderTx.Exec(ctx, `select key from issues where key = $1 for no key update`, k1); err != nil {
+			t.Fatalf("lock %s: %v", k1, err)
+		}
+		reads := 0
+		fill := issueLastEventIDFill{
+			events:      1,
+			batch:       10,
+			initialWait: 10 * time.Millisecond,
+			maxWait:     20 * time.Millisecond,
+			waitBound:   5 * time.Second,
+		}
+		if _, err := fill.run(ctx, traced(t, s, func(sql string) {
+			if !readsNewest(sql) {
+				return
+			}
+			if reads++; reads == 2 {
+				if err := holderTx.Rollback(ctx); err != nil {
+					t.Errorf("release holder tx: %v", err)
+				}
+			}
+		})); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		if reads != 2 {
+			t.Fatalf("the fill read %d ranges, want the 2 of one event each", reads)
+		}
+		assertEveryIssueMatchesEvents(t, ctx, s)
+	})
+
+	t.Run("a fill stopped after its first write keeps that row and the next one writes the rest", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		var keys []string
+		for number := 1; number <= 3; number++ {
+			keys = append(keys, seedIssue(t, ctx, s, number))
+			insertEvent(t, ctx, s, keys[number-1], 1, nil)
+		}
+		unfillLastEventIDs(t, ctx, s, keys...)
+
+		stopped, stop := context.WithCancel(ctx)
+		defer stop()
+		written, err := (issueLastEventIDFill{
+			events:     1,
+			batch:      1,
+			waitBound:  5 * time.Second,
+			afterBatch: func(int64) { stop() },
+		}).run(stopped, s)
+		if !errors.Is(err, context.Canceled) || written != 1 {
+			t.Fatalf("the stopped fill wrote %d rows and ended with %v, want 1 and its context's end", written, err)
+		}
+		written, err = s.FillIssueLastEventIDs(ctx)
+		if err != nil {
+			t.Fatalf("the next fill: %v", err)
+		}
+		if written != 2 {
+			t.Fatalf("the next fill wrote %d rows, want the 2 left", written)
+		}
+		assertEveryIssueMatchesEvents(t, ctx, s)
+	})
+
+	t.Run("a fill with nothing to write asks once and reads no range", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s := openMigratedTestStore(t, latestVersion)
+		seedProject(t, ctx, s)
+		seedIssue(t, ctx, s, 0)
+		insertEvent(t, ctx, s, seedIssue(t, ctx, s, 1), 1, nil)
+
+		var statements []string
+		written, err := traced(t, s, func(sql string) { statements = append(statements, sql) }).FillIssueLastEventIDs(ctx)
+		if err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		if written != 0 || len(statements) != 1 {
+			t.Fatalf("the fill wrote %d rows in %d statements, want 0 in 1:\n%s", written, len(statements), strings.Join(statements, "\n"))
+		}
+	})
+}
+
+// statementEnd is a pgx tracer that calls itself with the text of each statement as it ends.
+type statementEnd func(sql string)
+
+type statementEndText struct{}
+
+func (s statementEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, statementEndText{}, data.SQL)
+}
+
+func (s statementEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if sql, ok := ctx.Value(statementEndText{}).(string); ok {
+		s(sql)
+	}
 }

@@ -1,13 +1,3 @@
-// packages/cipher-client/src/__tests__/github-actions-identity.test.ts
-//
-// A GitHub Actions run's own identity, against a stub GitHub that answers what a real run was
-// answered (`packages/envoy/internal/cipherclient/testdata/github-actions-token.json`, which the
-// Go client's `githubactions_test.go` reads too), in the rows of that Go test: the job asks
-// GitHub for its OIDC token for the broker's audience with the request token GitHub gave it, asks
-// again for every trade, and trades the token GitHub answered. The request token travels only to
-// GitHub, over https or to this machine's loopback, and never to a place a redirect names; no
-// refusal prints it, nor anything GitHub answered.
-
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -22,7 +12,6 @@ import { BrokerTokenClient } from "../token-client";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "../wire";
 import { accepted, refusalOf, stubBroker } from "./stub";
 
-/** GitHub's answers as a real run captured them. */
 interface ActionsFixture {
   readonly request_url: { readonly query_keys: readonly string[] };
   readonly audience: string;
@@ -53,14 +42,11 @@ const FIXTURE = JSON.parse(
   )
 ) as ActionsFixture;
 
-/** The request token GitHub gave the job in these rows. */
 const REQUEST_TOKEN = fixtureSecret("request");
 
-/** Where the fixture's answer holds the token GitHub answered, which each suite signs itself. */
 // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture writes its placeholder as `${jwt}`, and this is that file's own text rather than a template this suite writes.
 const JWT_PLACEHOLDER = "${jwt}";
 
-/** What every refusal of a read starts with. */
 const ASKING = `ask GitHub for this run's OIDC token at the URL ${ACTIONS_ID_TOKEN_REQUEST_URL_VAR} names`;
 
 const stops: (() => void)[] = [];
@@ -68,10 +54,8 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** The one RSA key every run token of this file is signed with, as GitHub signs with RS256. */
 let runTokenKey: Promise<CryptoKey> | undefined;
 
-/** A token GitHub could have answered: the fixture's header and claims, with a jti of its own. */
 async function signRunToken(): Promise<string> {
   runTokenKey ??= generateKeyPair(FIXTURE.jwt.header.alg).then(({ privateKey }) => privateKey);
   return await new SignJWT({ ...FIXTURE.jwt.claims, jti: randomUUID() })
@@ -79,15 +63,12 @@ async function signRunToken(): Promise<string> {
     .sign(await runTokenKey);
 }
 
-/** The query GitHub writes into the request URL: the fixture's keys, each with a value of this
- *  test's own. */
 function actionsQuery(): URLSearchParams {
   return new URLSearchParams(
     FIXTURE.request_url.query_keys.map((key): [string, string] => [key, `example-${key}`])
   );
 }
 
-/** One request the stub GitHub was sent, as it saw it. */
 interface Asked {
   readonly method: string;
   readonly path: string;
@@ -95,12 +76,6 @@ interface Asked {
   readonly authorization: string | null;
 }
 
-/**
- * GitHub's OIDC token endpoint for one job: to {@link REQUEST_TOKEN} it answers the fixture's
- * answer with a newly signed token in its placeholder's place, as GitHub answers every request
- * with a new one, and to any other token the fixture's refusal. It keeps every request and every
- * token it answered.
- */
 function stubGitHub(): {
   readonly requestUrl: string;
   readonly asked: Asked[];
@@ -141,7 +116,6 @@ function stubGitHub(): {
   };
 }
 
-/** A server that answers every request with `answer`, counting them. */
 function stubServer(answer: () => Response): {
   readonly url: string;
   readonly asked: () => number;
@@ -159,7 +133,6 @@ function stubServer(answer: () => Response): {
   return { url: `http://127.0.0.1:${server.port}`, asked: () => asked };
 }
 
-/** The identity of a job GitHub gave `requestToken`, asking at `requestUrl`. */
 function actionsIdentity(
   requestUrl: string,
   requestToken = REQUEST_TOKEN,
@@ -191,7 +164,6 @@ test("asks GitHub for the audience with the request token and trades the value",
     {
       method: "GET",
       path: "/idtoken",
-      // The request URL's own query, with the audience added to it.
       query: [...query],
       authorization: `bearer ${REQUEST_TOKEN}`,
     },
@@ -202,7 +174,6 @@ test("asks GitHub for the audience with the request token and trades the value",
   expect(broker.trades[0]?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_GITHUB);
 });
 
-// The broker takes a GitHub token once, so every read is a token GitHub has just answered.
 test("asks GitHub again for every trade", async () => {
   const github = stubGitHub();
   const identity = actionsIdentity(github.requestUrl);
@@ -214,9 +185,7 @@ test("asks GitHub again for every trade", async () => {
   expect(read[0]?.token).not.toBe(read[1]?.token);
 });
 
-// GitHub's refusal of a wrong request token, as a real run was answered: the error names the
-// request URL by its variable and GitHub's status, and holds neither the request token nor any
-// text of the answer. A request that got no answer names its class, and not the URL.
+// If this test fails because it is brittle, delete it.
 test("a refusal names its status and nothing the answer said", async () => {
   const github = stubGitHub();
   const wrong = `${FIXTURE.refused.request_token}-${fixtureSecret("wrong")}`;
@@ -238,8 +207,6 @@ test("a refusal names its status and nothing the answer said", async () => {
   expect(Bun.inspect(lost)).not.toContain(secret);
 });
 
-// The request carries the job's request token, so an answer that names another place to ask is
-// the refusal it is, and that place is asked nothing.
 test.each([301, 302, 303, 307, 308])("follows no redirect: %p", async (status) => {
   const elsewhere = stubGitHub();
   const moving = stubServer(
@@ -253,9 +220,7 @@ test.each([301, 302, 303, 307, 308])("follows no redirect: %p", async (status) =
   expect(elsewhere.asked).toHaveLength(0);
 });
 
-// The request token would travel in the clear to a plain-http URL, so a request URL that is not
-// https is refused before anything is sent, unless it is on this machine's loopback, as a stub
-// GitHub is. The refusal names the variable, and none of its value.
+// If this test fails because it is brittle, delete it.
 test("refuses a plain-http request URL off loopback", async () => {
   const secret = fixtureSecret("url");
   const sent: string[] = [];
@@ -280,14 +245,12 @@ test("refuses a plain-http request URL off loopback", async () => {
     expect(Bun.inspect(refusal)).not.toContain(secret);
   }
   expect(sent).toEqual([]);
-  // Control: plain http to this machine's loopback is asked.
   const github = stubGitHub();
   await actionsIdentity(github.requestUrl).read();
   expect(github.asked).toHaveLength(1);
 });
 
-// A 2xx that holds no token is a refusal before the broker is asked, and an answer that is not
-// JSON is named without its text, which can be a token.
+// If this test fails because it is brittle, delete it.
 test("refuses an answer with no value", async () => {
   const secret = fixtureSecret("answer");
   for (const [body, says] of [

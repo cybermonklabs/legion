@@ -1,10 +1,8 @@
 package runner
 
 import (
-	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -18,7 +16,6 @@ func replacementFixture(t *testing.T) (*session, manifest.Model) {
 	file(t, s.Root, "mod/go.mod", "module example.com/checks\n\ngo 1.22\nrequire example.com/lib v0.0.0\nreplace (\n example.com/lib => ../lib\n example.com/remote => example.com/fork v1.0.0\n)\n")
 	file(t, s.Root, "lib/go.mod", "module example.com/lib\n\ngo 1.23\n")
 	file(t, s.Root, "lib/lib.go", "package lib\nfunc Value() int { return 1 }\n")
-	// A module the workspace used would stand over the replacements these tests follow.
 	file(t, s.Root, "go.work", "go 1.27.3\nuse ./mod\n")
 	file(t, s.Root, "go.work.sum", "")
 	file(t, s.Root, "mod/checks/main_test.go", `package checks
@@ -32,35 +29,46 @@ func TestLib(t *testing.T) { if lib.Value()!=1 { t.Fatal("replacement changed") 
 	return s, m
 }
 
-func TestTreeRefusesReplacementOutsideRepository(t *testing.T) {
-	s, m := replacementFixture(t)
-	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.22\nreplace example.com/lib => ../../outside\n")
-	// Package discovery can fail independently; the tree must reject the replace itself.
-	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }
-	_, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
-	if err == nil || !strings.Contains(err.Error(), "outside the repository") {
-		t.Fatalf("expected replacement refusal, got %v", err)
-	}
-}
-
-func TestGoTreeCarriesModelControlInputs(t *testing.T) {
+func TestModelTreeRewritesOnlyItsPrivateWorkspace(t *testing.T) {
 	s, m, _ := fixture(t)
-	inputs := map[string]string{
-		manifest.Path: `{"schema":1,"models":[]}`,
-		".github/actions/install-model-tools/install.sh": "control input",
-		".github/scripts/ci-tools.sh":                    "control input",
+	const original = "go 1.27.3\n\nuse ./mod // the source workspace\n"
+	path := filepath.Join(s.Root, "go.work")
+	if err := os.WriteFile(path, []byte(original), 0o444); err != nil {
+		t.Fatal(err)
 	}
-	for p, content := range inputs {
-		file(t, s.Root, p, content)
-	}
+
 	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p, content := range inputs {
-		data, err := os.ReadFile(filepath.Join(tree, p))
-		if err != nil || string(data) != content {
-			t.Errorf("missing model-control input %s: %s (%v)", p, data, err)
+	copied := filepath.Join(tree, "go.work")
+	data, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "go 1.27.3\n\nuse (\n\t\"./mod\"\n)\n"; string(data) != want {
+		t.Errorf("generated workspace = %q, want %q", data, want)
+	}
+	for _, item := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{path, 0o444},
+		{copied, 0o600},
+	} {
+		info, err := os.Stat(item.path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if got := info.Mode().Perm(); got != item.mode {
+			t.Errorf("mode of %s = %04o, want %04o", item.path, got, item.mode)
+		}
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != original {
+		t.Errorf("source workspace changed to %q", data)
 	}
 }

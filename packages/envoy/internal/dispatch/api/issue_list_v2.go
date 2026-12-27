@@ -177,6 +177,7 @@ type v2IssueListTextKey struct {
 	examined     bool
 	count        bool
 	index        bool
+	board        bool
 	stored       bool
 	drops        bool
 	counted      bool
@@ -203,6 +204,9 @@ func (k v2IssueListTextKey) name() string {
 	}
 	if k.index {
 		name += "_index"
+	}
+	if k.board {
+		name += "_board"
 	}
 	if k.stored {
 		name += "_stored"
@@ -245,7 +249,11 @@ func issueSeenV2(viewerParam string) func(alias string) string {
 	return func(alias string) string { return access.ProjectClause(alias+".project_key", viewerParam) }
 }
 
-var issuePriorityFilterTermsV2WithAccess = refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"), issuePriorityDescentSeedV2) + `, priority_inherited as (
+func issueKeySeenV2(key, viewerParam string) string {
+	return access.ProjectClause(`split_part(`+key+`, '-', 1)`, viewerParam)
+}
+
+var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_descent", issuePriorityDescentSeedV2) + `, priority_inherited as (
 		select key, level as priority from priority_descent where depth > 0
 	), priority_none as (
 		select i.key from issues i
@@ -257,11 +265,7 @@ const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::bool
 
 var (
 	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
-	v2ReaderHidesTheLesser   = `(select coalesce(sum(p.next_number) filter (where not ` + access.ProjectClause("p.key", "$19") + `), 0)
-			<= coalesce(sum(p.next_number) filter (where ` + access.ProjectClause("p.key", "$19") + `), 0) from projects p)`
-	v2ReaderCuts           = `not (` + v2ReaderSeesEveryProject + `)`
-	v2ReaderCutsFromHidden = v2ReaderCuts + ` and ` + v2ReaderHidesTheLesser
-	v2ReaderCutsFromSeen   = v2ReaderCuts + ` and not ` + v2ReaderHidesTheLesser
+	v2ReaderCuts             = `not (` + v2ReaderSeesEveryProject + `)`
 )
 
 func v2ProjectsOfReader(seen bool) string {
@@ -280,22 +284,18 @@ const (
 const livePriorityIDArray = `array(select p.id from priority_nodes p where p.kind = '` + prioritystore.KindPriority +
 	`' and p.state = '` + prioritystore.StateLive + `')`
 
-const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and r.priority is not null and (r.priority = any($7::smallint[]) or $8::boolean)`
-
 var v2CutRoots = `v2_cut_roots as (
 		select unnest(array(
 			select c.key
-			from issues p ` + refs.IssueChildrenLateral("c", "p.key") + `
-			where ` + v2ReaderCutsFromHidden + ` and p.project_key = any(` + v2ProjectsOfReader(false) + `)
-			  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-			union all
-			select c.key
 			from issues c
-			join issues p on p.key = c.parent_key
-			where ` + v2ReaderCutsFromSeen + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-			  and p.project_key = any(` + v2ProjectsOfReader(false) + `)
+			where ` + v2ReaderCuts + ` and ` + issueCrossParentSQL("c") + `
+			  and ` + issueSeenV2("$19")("c") + ` and not ` + issueKeySeenV2("c.parent_key", "$19") + `
 		)) as key
 	)`
+
+func issueCrossParentSQL(alias string) string {
+	return `split_part(` + alias + `.parent_key, '-', 1) <> ` + alias + `.project_key`
+}
 
 func issueChainFilterTermsV2Stored(drops bool) string {
 	return issueChainWalksV2Stored + `, ` + priorityStoredSideV2(drops)
@@ -342,15 +342,6 @@ var issueChainWalksV2Stored = v2CutRoots + `, advances_tainted as (
 			select 1 from issues p join advances_tainted t on t.key = p.parent_key
 			where p.key = m.issue_key and t.priority = m.priority_id
 		  ))
-	), priority_tainted as (
-		select c.key, 0 as depth
-		from v2_cut_roots c
-		join issue_resolved r on r.issue_key = c.key
-		where r.priority_source is not null and ` + issuePriorityAskedV2 + `
-		union all
-		select c.key, t.depth + 1
-		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
-		where c.priority is null and t.depth < ` + parentDepthCapSQL + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
 	)`
 
 var issueListAdvancesFilterV2Stored = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
@@ -365,37 +356,58 @@ var issueListAdvancesFilterV2Stored = `((cardinality($11::text[]) = 0 and not $1
 		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
 
 func priorityStoredSideV2(drops bool) string {
-	name, asked, cut := "priority_keys", priorityResolvedAskedV2, priorityCutAskedV2
+	name, asked := "priority_keys", priorityResolvedAskedV2
 	if drops {
-		name, asked, cut = "priority_drop", "("+asked+") is not true", "("+cut+") is not true"
+		name, asked = "priority_drop", "("+asked+") is not true"
 	}
 	return name + ` as (
 		select r.issue_key as key
 		from issue_resolved r
-		where ` + v2ReaderSeesEveryProject + ` and ` + asked + `
-		union all
-		select r.issue_key
-		from issue_resolved r
-		left join priority_tainted t on t.key = r.issue_key
-		where ` + v2ReaderCuts + ` and (cardinality($7::smallint[]) > 0 or $8::boolean)
-		  and ` + cut + `
+		where ` + asked + `
 	)`
 }
 
 const priorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
-
-const priorityCutAskedV2 = `case
-			when r.priority_source is null then ` + priorityResolvedAskedV2 + `
-			when t.key is null then r.priority = any($7::smallint[])
-			else $8::boolean
-		  end`
 
 var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow, issueSeenV2("$19"))
 
 var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.key from issues named_parent where named_parent.key = $3 and ` +
 	issueSeenV2("$19")("named_parent") + `))`
 
-const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1
+const issueBoardFiltersV2Parameters = 6
+
+const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1 + issueBoardFiltersV2Parameters
+
+func issueQArmV2(q, viewer string, walk bool) string {
+	needle := `(select lower(` + q + ` collate "und-x-icu"))`
+	matched := `case when strpos(q_fold.key_folded, ` + needle + `) > 0 or strpos(q_fold.title_folded, ` + needle + `) > 0
+		      then (cardinality($1::text[]) = 0 or q_fold.project_key = any($1::text[])) and ` + access.ProjectClause("q_fold.project_key", viewer) + `
+		      else false end`
+	if walk {
+		return `(` + q + `::text = '' or i.key in (
+		    select q_fold.key from issue_folds q_fold
+		    where ` + matched + `
+		  ))`
+	}
+	return `(` + q + `::text = '' or exists (
+		    select 1 from issue_folds q_fold
+		    where q_fold.key = i.key and ` + matched + `
+		  ))`
+}
+
+var issueBoardFilterArmsV2 = `
+		  and ` + issueQArmV2("$20", "$19", false) + `
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and ` + issueBoardRootsArmV2("$23", "$19") + `
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
 
 const issuePlainOneProjectFilterV2 = `i.project_key = ($1::text[])[1]`
 
@@ -414,7 +426,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 var issuePlainFilterArmsV2 = issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
+		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
 func issuePlainStoredFilterArmsV2(drops bool) string {
 	return issuePlainStoredFilterArmsOver(drops, issueListWindowsOnRow)
@@ -434,7 +446,7 @@ func issuePlainStoredFilterArmsOver(drops bool, windows issueListWindows) string
 		  and ` + windows.closed + `
 		  and ` + issueListAdvancesFilterV2Stored + `
 		  and ` + windows.updatedTo + `
-		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
+		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 }
 
 type issueListWindows struct{ updatedFrom, updatedTo, closed string }
@@ -456,7 +468,7 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	if k.pinned {
 		from = issuePlainPinnedFromV2(param(), k.filters.ProjectScan)
 	}
-	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2WithAccess
+	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2
 	if k.stored {
 		terms = issueChainFilterTermsV2Stored(k.drops)
 		from = `issues i
@@ -511,7 +523,7 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 	case k.filters.ProjectScan:
 		arm = issuePlainOneProjectFilterV2
 	}
-	last, with := issueListFiltersV2WithAccessParameters, `with recursive `+issueAdvancesFilterTermsV2+`, `+issuePriorityFilterTermsV2WithAccess+`, `
+	last, with := issueListFiltersV2WithAccessParameters, `with recursive `+issueAdvancesFilterTermsV2+`, `+issuePriorityFilterTermsV2+`, `
 	arms := issuePlainFilterArmsV2
 	switch {
 	case k.index:
@@ -552,20 +564,47 @@ func issuePlainPinnedFromV2(login string, oneProject bool) string {
 }
 
 func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
+	board, limit := "", 4
+	if k.board {
+		board, limit = issueBoardIndexArmsV2, 9
+	}
 	read := func(columns string) string {
 		return `select ` + columns + `
 	from issues i
-	` + issuePlainIndexFiltersV2(k.filters.ProjectScan)
+	` + issuePlainIndexFiltersV2(k.filters.ProjectScan) + board
 	}
 	if k.count {
 		return read(`count(*)`) + `
 `
 	}
-	return read(`i.key`) + `
-	order by ` + k.order.terms() + `
-	limit $4 offset $5
-`
+	columns := `i.key`
+	if k.counted {
+		columns = `i.key, count(*) over ()`
+	}
+	return read(columns) + `
+	order by ` + k.order.terms() + fmt.Sprintf(`
+	limit $%d offset $%d
+`, limit, limit+1)
 }
+
+func issueBoardRootsArmV2(roots, viewer string) string {
+	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + issueKeySeenV2(`i.parent_key`, viewer) + `)`
+}
+
+var issueBoardIndexArmsV2 = `
+	  and ` + issueBoardRootsArmV2("$4", "$3") + `
+	  and ($5::text[] is null or i.key not in (
+	    select claimed.key from issues claimed
+	    where claimed.claimed_by is not null
+	      and (claimed.claimed_by->>'kind' = 'session' and not (claimed.claimed_by->>'id' = any($5::text[]))) is not true
+	  ))
+	  and (not $6::boolean or i.key not in (select claimed.key from issues claimed where claimed.claimed_by is not null))
+	  and ($7::text is null or i.key not in (
+	    select read_mark.issue_key from user_issue_state read_mark
+	    where read_mark.login = $7
+	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
+	  ) and i.key not in (select never.key from issues_never_appended never))
+	  and ` + issueQArmV2("$8", "$3", true)
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
@@ -574,7 +613,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		for _, key := range []v2IssueListTextKey{
 			{}, {count: true}, {routes: true},
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
-			{index: true}, {index: true, count: true},
+			{index: true}, {index: true, count: true}, {index: true, board: true}, {index: true, board: true, count: true}, {index: true, board: true, counted: true},
 			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
 			{stored: true, drops: true}, {stored: true, drops: true, count: true}, {stored: true, drops: true, counted: true},
 			{counted: true},
@@ -584,6 +623,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				key.order = order
 				switch {
 				case (key.count || key.counted) && order != v2OrderStatus:
+				case key.board && order.rank():
 				case order.rank() && !key.pinned && !key.count && !key.routes:
 					add(key)
 					if !plain.ProjectScan {
@@ -681,7 +721,7 @@ func (s *server) V2IssueListTexts() map[string]string {
 	return texts
 }
 
-const issueFilteredCandidateColumns = `key, project_key, parent_key, status, priority, rank, labels, repo, route, updated_at, created_at, closed_at`
+const issueFilteredCandidateColumns = `key, project_key, parent_key, status, priority, rank, labels, repo, route, updated_at, created_at, closed_at, title, claimed_by, last_seq`
 
 func issueFilteredCandidateColumnsOf(alias string) string {
 	return alias + "." + strings.ReplaceAll(issueFilteredCandidateColumns, ", ", ", "+alias+".")
@@ -786,7 +826,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 		terms = append(terms, `filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
-		where `+refs.IssuePrioritySeenOpen+` and (cardinality($7::smallint[]) > 0 or $8::boolean)
+		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
 	), filter_priority as (
 		select c.start as key, max(c.priority) as priority
 		from filter_priority_chain c
@@ -866,7 +906,7 @@ func issueFilteredRowFilterOver(oneProject, routes bool, windows issueListWindow
 		  and ` + windows.updatedTo + `
 		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
-		  and ` + windows.closed + movedTypeGuard
+		  and ` + windows.closed + issueBoardFilterArmsV2 + movedTypeGuard
 }
 
 func issueKeyedSummaryTerms(chain string) string {
@@ -899,7 +939,7 @@ func issueKeyedSummaryTerms(chain string) string {
 			` + issueComponentsModelJoin + `
 			where m.issue_key = o.owner_key
 		) cm
-	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOnSeen(chain) + `, parent_seen as (
+	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
 		where c.depth = 1 and c.seen_open
@@ -908,7 +948,7 @@ func issueKeyedSummaryTerms(chain string) string {
 
 var listingValuesSeenV2 = listingValues{
 	parent:          `parent_seen.parent_key`,
-	priorityColumns: refs.IssuePriorityColumns,
+	priorityColumns: refs.IssuePriorityResolved + `, case when ` + issueKeySeenV2(refs.IssuePrioritySource, "$19") + ` then ` + refs.IssuePrioritySource + ` end`,
 	repoColumns:     refs.IssueRepoColumns,
 }
 
@@ -1297,16 +1337,24 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
-func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2) ([]issueListItemV2, bool) {
-	if !slices.ContainsFunc(items, func(item issueListItemV2) bool { return item.Route != nil }) {
+func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
+	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
+		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
+	}) {
 		return items, true
 	}
-	roster, ok := s.resolveRosterForListing(w, r, "")
-	if !ok {
-		return nil, false
+	var roster routeRoster
+	if known != nil {
+		roster = *known
+	} else {
+		var ok bool
+		if roster, ok = s.resolveRosterForListing(w, r, ""); !ok {
+			return nil, false
+		}
 	}
+	now := s.clock().Now()
 	for i := range items {
-		items[i].IssueRouteReach = roster.reach(items[i].Route)
+		roster.judge(&items[i].IssueSummary, now)
 	}
 	return items, true
 }
@@ -1327,6 +1375,7 @@ type v2IssueListRead struct {
 	routeStatus   string
 	page          pageQuery
 	noProjectSeen bool
+	known         *routeRoster
 }
 
 func (read v2IssueListRead) text(routes bool) (string, error) {
@@ -1394,6 +1443,7 @@ func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool
 		moved, false, "", "",
 		(*time.Time)(nil),
 		viewer,
+		"", false, (*string)(nil), false, []string(nil), false,
 		pageKeys,
 		len(pageKeys), 0,
 	}
@@ -1477,8 +1527,9 @@ func (s *server) readRouteStatusPage(
 		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
 		return nil, false
 	}
+	now := s.clock().Now()
 	for i := range items {
-		items[i].IssueRouteReach = roster.reach(items[i].Route)
+		roster.judge(&items[i].IssueSummary, now)
 	}
 	return items, true
 }
@@ -1506,7 +1557,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items)
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
 		if !ok {
 			return
 		}
@@ -1515,7 +1566,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, nil, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {
@@ -1562,6 +1613,7 @@ type v2PlainRead struct {
 	statuses    []string
 	viewer      []byte
 	login       string
+	board       []any
 	moved       bool
 	routeStatus string
 	page        pageQuery
@@ -1586,7 +1638,7 @@ func (read v2PlainRead) text(count, routes bool) (string, error) {
 func (read v2PlainRead) arguments(page bool) []any {
 	var arguments []any
 	if read.texts.index {
-		arguments = []any{read.projects, read.statuses, read.viewer}
+		arguments = append([]any{read.projects, read.statuses, read.viewer}, read.board...)
 	} else {
 		arguments = slices.Grow(slices.Clone(read.common), 4)
 		if read.texts.pinned {
@@ -1632,7 +1684,10 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			return err
 		}
-		if !read.texts.counted || len(keys) == 0 {
+		switch {
+		case read.page.Offset == 0 && len(keys) < read.page.Limit:
+			total = len(keys)
+		case !read.texts.counted || len(keys) == 0:
 			countText, err := read.text(true, false)
 			if err != nil {
 				return err
@@ -1652,12 +1707,13 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if read.listed != nil {
+		now := s.clock().Now()
 		for i := range items {
-			items[i].IssueRouteReach = read.listed.reach(items[i].Route)
+			read.listed.judge(&items[i].IssueSummary, now)
 		}
 	} else {
 		var ok bool
-		if items, ok = s.enrichIssueListV2(w, r, items); !ok {
+		if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
 			return
 		}
 	}
@@ -1759,7 +1815,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items)
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
 		if !ok {
 			return
 		}
@@ -1769,7 +1825,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, nil, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {

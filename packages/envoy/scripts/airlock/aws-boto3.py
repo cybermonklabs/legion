@@ -26,7 +26,6 @@ ENDPOINT, OUT = sys.argv[1], sys.argv[2]
 BODY = b"k6 chunk-signed upload " * 1024
 result = {"boto3": boto3.__version__, "botocore": botocore.__version__}
 
-
 class ChunkSignedAuth(S3SigV4Auth):
     """The seed signature of a chunk-signed upload: the canonical request's payload hash is the
     streaming constant, which is what says every chunk carries a signature of its own."""
@@ -34,14 +33,11 @@ class ChunkSignedAuth(S3SigV4Auth):
     def payload(self, request):
         return STREAMING
 
-
 def sign(key, message):
     return hmac.new(key, message.encode(), hashlib.sha256).digest()
 
-
 def text(value):
     return value.decode() if isinstance(value, bytes) else value
-
 
 def frame(request, **_):
     """Replace the body with the aws-chunked framing a chunk-signed upload sends: each chunk's
@@ -67,17 +63,14 @@ def frame(request, **_):
     request.headers["Content-Length"] = str(len(framed))
     result["chunks"], result["decoded_length"] = 2, len(BODY)
 
-
 def chunk_headers(params, **_):
     params["headers"]["Content-Encoding"] = "aws-chunked"
     params["headers"]["x-amz-decoded-content-length"] = str(len(BODY))
-
 
 def capture(response_dict=None, **_):
     if response_dict:
         body = response_dict.get("body") or b""
         result["chunk_answer"] = f"{response_dict.get('status_code')} {body[:400].decode(errors='replace')}".strip()
-
 
 AUTH_TYPE_MAPS["s3v4"] = ChunkSignedAuth
 signed = botocore.config.Config(signature_version="s3v4")

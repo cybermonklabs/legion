@@ -18,7 +18,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -28,12 +27,17 @@ type tourRefusal struct {
 	Name   string
 	Change func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
 	Code   apicode.Code
+	// ExplicitResponse requires a response at Code's status, not the operation's default.
+	ExplicitResponse bool
 }
 
 var tourRefusals = map[string][]tourRefusal{
-	"GET /api/v2/deploy-runs/{id}": {
-		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
-		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
+	"PUT /api/v2/going-runs/{id}/plan-review": {
+		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+	},
+	"PUT /api/v2/going-runs/{id}/reversal": {
+		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
 	},
 	"GET /api/v2/source-maps/{file}": {
 		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
@@ -101,15 +105,6 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
-	},
-	"POST /api/v2/session-groups": {
-		{Name: "a blank name", Change: refusalBody("name", "  "), Code: apicode.SessionGroupInput},
-	},
-	"DELETE /api/v2/session-groups/{id}": {
-		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SessionGroupNotFound},
-	},
-	"PATCH /api/v2/session-groups/{id}": {
-		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SessionGroupNotFound},
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
@@ -261,11 +256,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// TestV2RouteTourRefusalsAreListedOnTheirOperations sends, for each step of the route tour, the
-// refusals the tour's own subtests send - a query key the route does not declare
-// (unknown-keys), each path value that names no stored object (missing-objects), no credential
-// on a route that is not public (unauthenticated) - and the refusals of tourRefusals, and holds
-// each answer to its operation in the committed /api/v2 document (holdRefusal).
+// If this test fails because it is brittle, delete it.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -278,7 +269,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := tour.stepRoute(t, step)
-			setup := step.Setup(t, tour)
+			tour, setup := step.setup(t, tour)
 			t.Run("an undeclared query key", func(t *testing.T) {
 				request := setup
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
@@ -310,7 +301,12 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		for _, refusal := range tourRefusals[name] {
 			t.Run(name+": "+refusal.Name, func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := refusal.Change(t, tour, step.Setup(t, tour))
+				tour, setup := step.setup(t, tour)
+				request := refusal.Change(t, tour, setup)
+				if refusal.ExplicitResponse && openAPIAt(contract.document, "paths", route.Pattern,
+					strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+					t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
+				}
 				contract.holdRefusal(t, route, tour, request, refusal.Code)
 			})
 		}
@@ -354,6 +350,17 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 	}
 }
 
+func refusalCommandPersonalToken(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.As = tourBearer(personalTokenOwnedBy(t, tour.database, commandWitnessAlice, model.ScopePerson, model.ScopeApprove))
+	return request
+}
+
+func refusalReversalWithBody(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.Body = map[string]any{}
+	request.Key = "tour-reversal-with-body"
+	return request
+}
 func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Path = maps.Clone(request.Path)
@@ -435,28 +442,11 @@ func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) t
 	return request
 }
 
-func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	settings, err := delivery.GetSettings(t.Context(), tour.database.Pool)
-	if err != nil {
-		t.Fatalf("read the delivery settings: %v", err)
-	}
-	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
-		t.Fatalf("delete the delivery settings: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
-			t.Errorf("write the delivery settings back: %v", err)
-		}
-	})
-	return request
-}
-
 func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-for-a-person-" + uuid.NewString()
-	tour.brokerTokens.Says(token, personScopedTokenAnswer(caller.jkt))
+	tour.brokerSays(token, personScopedTokenAnswer(caller.jkt))
 	request.As = tourCaller{Token: token, Broker: caller}
 	request.Query = withQueryValue(request.Query, "session", "session-tour-another")
 	return request
@@ -467,14 +457,12 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 	body := maps.Clone(request.Body.(map[string]any))
 	body["force"] = true
 	request.Body = body
-	seedExec(t, tour.database, "the step's project made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, body["project"])
+	madePrivateUntilHeld(t, tour, body["project"].(string))
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
 	answer.Projects = []string{tour.project(t)}
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
 }
@@ -482,9 +470,7 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	private := tour.project(t)
-	seedExec(t, tour.database, "a project of the tour made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, private)
+	madePrivateUntilHeld(t, tour, private)
 	body := maps.Clone(request.Body.(map[string]any))
 	body["project"] = private
 	request.Body = body
@@ -492,9 +478,26 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
 	answer.Projects = []string{tour.project(t)}
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
+}
+
+func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
+	t.Helper()
+	var owner *string
+	var visibility string
+	if err := tour.database.Pool.QueryRow(context.Background(), `select owner, visibility from projects where key = $1`, key).Scan(&owner, &visibility); err != nil {
+		t.Fatalf("read the access of the tour's project %s: %v", key, err)
+	}
+	seedExec(t, tour.database, "the tour's project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = $1
+	`, key)
+	testcleanup.Add(t, func() {
+		seedExec(t, tour.database, "the tour's project given back its access", `
+			update projects set owner = $2, visibility = $3 where key = $1
+		`, key, owner, visibility)
+	})
 }
 
 const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"

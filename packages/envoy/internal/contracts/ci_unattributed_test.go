@@ -2,9 +2,6 @@ package contracts
 
 import "testing"
 
-// unattributedRun is a completed check_run delivery of acme/widgets, from the App appID as GitHub
-// writes an App's id, whose check suite's head branch is branch and whose pull_requests list is
-// pulls.
 func unattributedRun(appID float64, branch string, pulls []any) map[string]any {
 	return map[string]any{
 		"action": "completed",
@@ -26,8 +23,6 @@ func unattributedRun(appID float64, branch string, pulls []any) map[string]any {
 	}
 }
 
-// unattributedSuite is a check_suite delivery of acme/widgets in action, from the App appID, whose
-// pull_requests list is pulls.
 func unattributedSuite(action string, appID float64, pulls []any) map[string]any {
 	return map[string]any{
 		"action": action,
@@ -48,20 +43,11 @@ func unattributedSuite(action string, appID float64, pulls []any) map[string]any
 	}
 }
 
-// GithubCIUnattributed maps a CI delivery that names no pull request to the observation
-// GithubCIObservations would map it to for one, with Number empty, under the same verdict and
-// suite rules; and it maps nothing where GithubCIObservations takes the delivery itself, which is
-// every delivery that names a pull request, through its pull_requests list or through a
-// refs/pull/<n>/head head branch.
 func TestGithubCIUnattributedMapsADeliveryThatNamesNoPullRequest(t *testing.T) {
 	t.Parallel()
-	// The verdict App's id, as the handler's setting writes it and as GitHub writes it in a body;
-	// actionsApp is GitHub Actions' App, whose suite can hold a head, and otherApp one whose
-	// cannot (GithubSuiteCanHold).
 	const verdictApp, verdictAppID = "77", float64(77)
 	const actionsApp, otherApp = float64(15368), float64(99)
 	listed := []any{map[string]any{"number": float64(7)}}
-	// attributed is what GithubCIObservations maps body to for the one pull request it names.
 	attributed := func(t *testing.T, event string, body map[string]any) CIObservation {
 		t.Helper()
 		observations := GithubCIObservations(event, body, verdictApp)

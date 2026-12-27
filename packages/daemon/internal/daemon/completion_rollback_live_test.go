@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -171,7 +172,8 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	var registration claim.RegisterRequest
 	if subcase == "rollback-r-continuation" {
 		r.await("the H architect and tester to be idle before the paced R boot", time.Minute, func() bool {
-			return r.claim(r.token(claim.RoleArchitect)).State == "idle" && r.claim(r.token(claim.RoleTester)).State == "idle"
+			return twoTreeClaimHeldIn(r.claim(r.token(claim.RoleArchitect)), supervise.StateIdle) &&
+				twoTreeClaimHeldIn(r.claim(r.token(claim.RoleTester)), supervise.StateIdle)
 		})
 		idle = r.twoTree.pane(r.token(claim.RoleTester))
 		registration = r.rollbackRegistration(idle)
@@ -221,8 +223,6 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			r.rollbackRecord(claim.RoleTester, phase.Testing, "r-served-test-record")
 			r.testRecord = r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, held.Session, "test", phase.Reviewing, claim.RoleReviewer)
 			reviewerToken := r.token(claim.RoleReviewer)
-			// Native pacing precedes registration; a queued launch can outlast its registration bound.
-			// Pacing, then the default registration deadline of 120 s × 3 (config/keytable.go).
 			if !testwait.Holds(testwait.Remaining(t, testwait.Span(15*time.Minute)), time.Second, func() bool {
 				select {
 				case <-r.twoTree.exited:
@@ -318,7 +318,7 @@ func (r *lateCompletionLive) rollbackLatePaneAtSupport(role claim.Role) {
 	r.step("retained-h-"+string(role)+"-at-support", func() {
 		before := r.twoTree.pane(r.token(role))
 		input := r.twoTreeInputs
-		if before.PluginCommit != input.Client.Commit || before.Claim.PluginContract != input.Client.Contract || before.Claim.State != "working" {
+		if before.PluginCommit != input.Client.Commit || before.Claim.PluginContract != input.Client.Contract || !twoTreeClaimHeldIn(before.Claim, supervise.StateWorking) {
 			r.t.Fatalf("retained-h-%s: expected the original working H pane, got %+v", role, twoTreePaneEvidence(before))
 		}
 		r.stopHeadForCompletionRollback()
@@ -354,7 +354,7 @@ func (r *lateCompletionLive) rollbackReviewerCompletion() {
 func (r *lateCompletionLive) rollbackRegistration(pane twoTreePane) claim.RegisterRequest {
 	r.t.Helper()
 	if pane.Claim.PluginContract != r.twoTreeInputs.Client.Contract || pane.PluginCommit != r.twoTreeInputs.Client.Commit ||
-		pane.Claim.State != "idle" {
+		!twoTreeClaimHeldIn(pane.Claim, supervise.StateIdle) {
 		r.t.Fatalf("idle-h-before-support: expected an actual idle H pane, got %+v", twoTreePaneEvidence(pane))
 	}
 	env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pane.HostPID))
@@ -400,7 +400,7 @@ func (r *lateCompletionLive) rollbackIdleReplacement(before twoTreePane, registr
 	r.t.Helper()
 	h, support := r.twoTree, r.twoTreeInputs.Server
 	atRefusal := h.pane(before.Claim.Token)
-	if !sameRollbackPane(before, atRefusal) || atRefusal.Claim.State != "idle" {
+	if !sameRollbackPane(before, atRefusal) || !twoTreeClaimHeldIn(atRefusal.Claim, supervise.StateIdle) {
 		r.t.Fatalf("idle-h-refusal: R did not retain the original idle H identity before its native re-registration probe: %+v", twoTreePaneEvidence(atRefusal))
 	}
 	queued, due := r.rollbackQueuedWake(before.Claim.Token)
@@ -422,7 +422,7 @@ func (r *lateCompletionLive) rollbackIdleReplacement(before twoTreePane, registr
 			status, before.Claim.PluginContract, support.Contract)
 	}
 	afterRefusal := h.pane(before.Claim.Token)
-	if !sameRollbackPane(before, afterRefusal) || afterRefusal.Claim.State != "idle" {
+	if !sameRollbackPane(before, afterRefusal) || !twoTreeClaimHeldIn(afterRefusal.Claim, supervise.StateIdle) {
 		r.t.Fatalf("idle-h-refusal: refusal changed the original idle H identity before its paced replacement: %+v", twoTreePaneEvidence(afterRefusal))
 	}
 	queued, due = r.rollbackQueuedWake(before.Claim.Token)
@@ -441,7 +441,7 @@ func (r *lateCompletionLive) rollbackIdleReplacement(before twoTreePane, registr
 		c := r.claim(before.Claim.Token)
 		return c.Session != "" && c.PluginContract == support.Contract && c.Generation > before.Claim.Generation &&
 			c.Locator != nil && c.Locator.Incarnation != before.Claim.Locator.Incarnation &&
-			(c.State == "idle" || c.State == "ready")
+			(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
 	})
 	h.observeRegistration(before.Claim.Token, support.Contract)
 	replacement := h.pane(before.Claim.Token)
@@ -478,7 +478,7 @@ func (r *lateCompletionLive) rollbackRetained(checkpoint string, before twoTreeP
 		r.t.Fatalf("%s: cannot observe original pane PID %d: %v", checkpoint, before.PanePID, err)
 	}
 	after := r.twoTree.pane(before.Claim.Token)
-	if !sameRollbackPane(before, after) || after.Claim.State != "working" {
+	if !sameRollbackPane(before, after) || !twoTreeClaimHeldIn(after.Claim, supervise.StateWorking) {
 		r.t.Fatalf("%s: before session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v; after session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v",
 			checkpoint, before.Session, before.PanePID, before.ShimPID, before.BridgePID, before.HostPID, before.HostStart, before.Claim.Generation, before.Claim.PluginContract, before.ShimDigest, before.BridgeDigest, before.PluginDigests,
 			after.Session, after.PanePID, after.ShimPID, after.BridgePID, after.HostPID, after.HostStart, after.Claim.Generation, after.Claim.PluginContract, after.ShimDigest, after.BridgeDigest, after.PluginDigests)
@@ -544,8 +544,6 @@ func (r *lateCompletionLive) rollbackRecord(role claim.Role, want phase.Phase, n
 	})
 }
 
-// rollbackReleaseCompletion releases call, a completion of role carrying its word report, and
-// answers the record the daemon wrote for it under session.
 func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role claim.Role, session, word string, next phase.Phase, started claim.Role) handoffRecord {
 	r.t.Helper()
 	before := r.claim(r.token(role))
@@ -584,9 +582,6 @@ func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role clai
 	return handoff
 }
 
-// DeliveredAt is the prompt's acknowledgement, not proof that the task arrived
-// (supervise.Delivery): the daemon leaves it unset when the turn's start reaches it first, so it
-// is recorded as observed and not required.
 func (r *lateCompletionLive) rollbackDelivered(role claim.Role, want phase.Phase) {
 	r.t.Helper()
 	c := r.claim(r.token(role))
@@ -679,7 +674,6 @@ func (r *lateCompletionLive) stopHeadForCompletionRollback() {
 	r.twoTree.stop()
 }
 
-// The documentation, rather than a version cutoff or a second SQL inventory, selects this chain.
 func (r *lateCompletionLive) applyDocumentedCompletionRollback(target twoTreeBuild, omitStepRuns bool) []migrations.Migration {
 	r.t.Helper()
 	t := r.t

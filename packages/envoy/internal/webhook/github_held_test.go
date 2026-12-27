@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// heldSHA is the commit of the deliveries below, and heldRepository the repository that sent them.
 const heldSHA = "abcdef1234567890abcdef1234567890abcdef12"
 
-// heldRunBody is a completed check_run delivery of name from the App appID, listing pulls (none
-// where it is empty), whose check suite's head branch is branch.
 func heldRunBody(name, appID, branch string, pulls []any) map[string]any {
 	return map[string]any{
 		"action": "completed",
@@ -39,8 +36,6 @@ func heldRunBody(name, appID, branch string, pulls []any) map[string]any {
 	}
 }
 
-// heldRepository is the repository of these deliveries, whose default branch a finished Actions
-// job of no pull request is published for.
 func heldRepository() map[string]any {
 	return map[string]any{
 		"name":           "example-repo",
@@ -50,8 +45,6 @@ func heldRepository() map[string]any {
 	}
 }
 
-// postHeld posts body as a signed delivery of event and answers the handler's response and its
-// log.
 func postHeld(t *testing.T, handler http.HandlerFunc, logged *capturedLog, event string, body map[string]any) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -68,10 +61,6 @@ func postHeld(t *testing.T, handler http.HandlerFunc, logged *capturedLog, event
 	return response, logged.String()
 }
 
-// A CI delivery that names no pull request goes onto the records the listener already holds of its
-// commit, under the attributed path's own rules: the verdict rule for a run, the suite rules for a
-// suite, and no commit status. A delivery that names a pull request takes the attributed path
-// alone, and a finished Actions job of the default branch is published as before.
 func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	const verdictApp = "77"
 	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
@@ -125,8 +114,6 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		recorder := &mockRecorder{heldErr: fmt.Errorf("store unavailable")}
 		publisher := &mockPublisher{}
 		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-		// A finished Actions job of the default branch, which the envelope path would publish:
-		// nothing published shows the held write comes first and its failure ends the delivery.
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
 		failures := linesStarting(lines, "github ci record ")
 		if response.Code != http.StatusServiceUnavailable || len(failures) != 1 {
@@ -151,9 +138,6 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 	t.Run("a held write that a record past its bounds refuses", func(t *testing.T) {
 		logged := captureLog(t)
-		// The store wrote #7 and a record past its bounds refused the run (bus.ErrTooLarge), as it
-		// refuses every run of that record: the refusal logs the line the webhook-refused alarm
-		// counts, and the delivery goes on, so a finished job of the default branch is published.
 		refused := fmt.Errorf("publish: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", bus.ErrTooLarge, heldSHA)
 		recorder := &mockRecorder{heldHeads: held, heldErr: refused}
 		publisher := &mockPublisher{}
@@ -197,6 +181,44 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		response, lines = postHeld(t, handler, logged, "check_suite", suite)
 		if response.Code != http.StatusServiceUnavailable || len(linesStarting(lines, "github ci suite record ")) == 0 {
 			t.Fatalf("status=%d after a failed held suite write, want 503 and the `github ci suite record failed` line", response.Code)
+		}
+	})
+	t.Run("a workflow_run that names no pull request", func(t *testing.T) {
+		logged := captureLog(t)
+		recorder := &mockRecorder{heldHeads: held}
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		rerun := func(pulls []any) map[string]any {
+			return map[string]any{
+				"action": "completed",
+				"workflow_run": map[string]any{
+					"id": float64(70), "check_suite_id": float64(900), "event": "pull_request", "path": ".github/workflows/ci.yaml",
+					"run_attempt": float64(2), "run_started_at": "2026-12-17T03:00:00Z", "head_sha": heldSHA, "head_branch": "feature/x",
+					"status": "completed", "conclusion": "success", "pull_requests": pulls,
+				},
+				"repository": heldRepository(),
+			}
+		}
+		response, lines := postHeld(t, handler, logged, "workflow_run", rerun([]any{}))
+		if response.Code != http.StatusOK || len(recorder.heldEventCalls) != 1 || len(recorder.eventCalls) != 0 {
+			t.Fatalf("status=%d held suite event calls=%+v attributed ones=%+v, want 200 and one held call", response.Code, recorder.heldEventCalls, recorder.eventCalls)
+		}
+		if o := recorder.heldEventCalls[0]; o.SuiteID != "900" || o.Event != "pull_request" || o.Attempt != 2 || o.SHA != heldSHA || o.Number != "" {
+			t.Fatalf("the held call carried %+v, want attempt 2 of suite 900's pull_request run at %s with no number", o, heldSHA)
+		}
+		want := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d held=%q",
+			"d-held", "202", "workflow_run", "example-org/example-repo", "70", heldSHA, "7", "900", "pull_request", 2, "true")
+		if recordedLines := linesStarting(lines, "github recorded "); len(recordedLines) != 1 || recordedLines[0] != want {
+			t.Fatalf("recorded lines = %q, want one %q", recordedLines, want)
+		}
+		response, _ = postHeld(t, handler, logged, "workflow_run", rerun([]any{map[string]any{"number": float64(7)}}))
+		if response.Code != http.StatusOK || len(recorder.eventCalls) != 1 || len(recorder.heldEventCalls) != 1 {
+			t.Fatalf("status=%d attributed calls=%+v held calls=%+v, want 200 and one attributed call beside the first held one",
+				response.Code, recorder.eventCalls, recorder.heldEventCalls)
+		}
+		recorder.heldErr = fmt.Errorf("store unavailable")
+		response, lines = postHeld(t, handler, logged, "workflow_run", rerun([]any{}))
+		if response.Code != http.StatusServiceUnavailable || len(linesStarting(lines, "github ci suite event record ")) == 0 {
+			t.Fatalf("status=%d after a failed held suite event write, want 503 and the `github ci suite event record failed` line", response.Code)
 		}
 	})
 	t.Run("a tester run from an untrusted App", func(t *testing.T) {
@@ -255,7 +277,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 
 func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
-	const topic = "notifications.github.example-org.example-repo.ci.check_run.completed"
+	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
 	for _, row := range []struct {
 		name            string
 		heldErr         error
@@ -272,7 +294,7 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 			logged := captureLog(t)
 			recorder := &mockRecorder{heldHeads: held, heldErr: row.heldErr}
 			publisher := &mockPublisher{err: row.copyErr}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies())
 			response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
 			if response.Code != row.wantCode || len(recorder.heldCalls) != 1 {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)
@@ -284,8 +306,12 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				}
 				return
 			}
-			if len(publisher.published) != 1 || publisher.published[0].Topic != topic {
-				t.Fatalf("publishes = %+v, want one attempt on %s", publisher.published, topic)
+			wantPublishes := 2
+			if row.copyErr != nil {
+				wantPublishes = 1
+			}
+			if len(publisher.published) != wantPublishes || publisher.published[0].Topic != topic {
+				t.Fatalf("publishes = %+v, want %d starting on %s", publisher.published, wantPublishes, topic)
 			}
 			copyLine := "github published "
 			if row.copyErr != nil {

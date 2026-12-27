@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// OutgoingRows lists the same edges, order, visibility and de-duplication by to_id as Outgoing,
-// resolving artifact and live-block targets without joining artifact_versions or populating
-// Versions.
 func TestOutgoingRowsMatchesOutgoingWithoutVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

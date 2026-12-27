@@ -2,24 +2,20 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 )
 
-// issueListCaptureDirEnv names a directory TestTheRequestLineNamesTheAdvancesFormAndNoID writes
-// the request lines of the four forms of GET /api/v1/issues that the load harness's judge groups
-// (advancesFormsCapture) to: packages/envoy/loadtest/testdata/accesslog holds them. Unset, the test
-// writes nothing.
 const issueListCaptureDirEnv = "ISSUE_LIST_CAPTURE_DIR"
 
-// advancesFormsCapture is the file, under issueListCaptureDirEnv's directory, that holds the lines
-// of GET /api/v1/issues with advances=<id>, advances=any, advances=none and two ids, in that order.
 const advancesFormsCapture = "issue-list-advances-forms.txt"
 
 // Each issue-list route names the form of its advances filter on its request line as
@@ -28,8 +24,9 @@ const advancesFormsCapture = "issue-list-advances-forms.txt"
 // without advances names no form. The list of one priority is the lines that name one, so a
 // reader of the log counts it apart from the keyword reads and the unions, though no line holds
 // the id.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, _ := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "PA")
 	first := createTestPriority(t, handler, map[string]any{"id": "request-line-first", "title": "The first priority"}, "alice").ID
@@ -42,11 +39,9 @@ func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
 		{"/api/v2/projects/{key}/issues", "/api/v2/projects/PA/issues"},
 	}
 	rows := []struct {
-		name  string
-		query url.Values
-		// form is the advances_form the line names, "" for none.
-		form string
-		// captured marks the rows of advancesFormsCapture, which GET /api/v1/issues writes.
+		name     string
+		query    url.Values
+		form     string
 		captured bool
 	}{
 		{name: "one priority", query: url.Values{"advances": {first}}, form: "one", captured: true},
@@ -91,5 +86,38 @@ func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, advancesFormsCapture), []byte(strings.Join(captured, "\n")+"\n"), 0o644); err != nil {
 			t.Fatalf("write %s to %s: %v", advancesFormsCapture, dir, err)
 		}
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares(t *testing.T) {
+	logged := captureLog(t)
+	paths := map[string]string{
+		"/api/v1/issues":                "/api/v1/issues",
+		"/api/v2/issues":                "/api/v2/issues",
+		"/api/v2/projects/{key}/issues": "/api/v2/projects/PA/issues",
+	}
+	read := 0
+	for _, route := range (&server{}).routes() {
+		path, list := paths[route.Pattern]
+		if !list || route.Method != http.MethodGet {
+			continue
+		}
+		read++
+		handler := accesslog.Handler(route.Pattern, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
+		for _, key := range declaredQueryOf(route) {
+			mark := logged.Len()
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path+"?"+key+"=x", nil))
+			lines := accesslogtest.Lines(logged.String()[mark:])
+			if len(lines) != 1 {
+				t.Fatalf("GET %s?%s wrote %d request lines, want one:\n%s", path, key, len(lines), strings.Join(lines, "\n"))
+			}
+			if named, _ := horizontest.Field(lines[0], "query_keys"); named != key {
+				t.Errorf("%s declares the parameter %s, and its line names query_keys %q: add the name to accesslog's issueListQueryKeys", route.Pattern, key, named)
+			}
+		}
+	}
+	if read != len(paths) {
+		t.Fatalf("the route table holds %d of the %d issue-list routes", read, len(paths))
 	}
 }

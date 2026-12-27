@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The context-id vectors, packages/contracts/fixtures/envoy-native/context.json, which
-// src/envoy-native-context.test.ts runs too.
-
 package native_test
 
 import (
@@ -13,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Each context id is its vector's, whatever the projects' order or duplicates, and changes with
-// read_only and the session; the mixed-case and code-point lists sort by UTF-8 bytes, never by
-// locale or UTF-16 units; and each vector's id is the SHA-256 of the JSON text it names.
 func TestContextIDVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

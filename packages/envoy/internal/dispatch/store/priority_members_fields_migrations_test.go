@@ -14,74 +14,34 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The first and the last of the migrations of the fields priority_members stores: the columns
-// and the recompute that writes them, then the triggers on issues with the title's lock, then the
-// fill's progress row. priorityMembersTwinVersion is the first of the two migrations before them
-// that twin the triggers on priority_tuples and on issue_components, so every twin exists by the
-// commit that makes a trigger take the lock shared.
 const (
 	priorityMembersTwinVersion       = 20261206010000
 	priorityMembersFieldsVersion     = 20261206010100
 	priorityMembersFieldsFillVersion = 20261206010102
 )
 
-// priorityMembersFieldsMigrationFiles are the three migrations of the stored fields, in the order
-// a runner applies them: the columns' migration takes ACCESS EXCLUSIVE on priority_members for its
-// catalog write, the trigger's SHARE ROW EXCLUSIVE on issues, and the fill's progress row locks no
-// existing table.
 var priorityMembersFieldsMigrationFiles = []migrationLockSpec{
 	{"20261206010100_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
 	{"20261206010101_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
 	{"20261206010102_priority_members_fields_fill.up.sql", map[string][]string{}, []string{"priority_members_fields_fill"}},
 }
 
-// priorityMembersLockedMigrationFiles are the migrations of the twins on priority_tuples and on
-// issue_components, which take SHARE ROW EXCLUSIVE on their one table each, and after them the
-// three migrations of the stored fields, in the order a runner applies them.
 var priorityMembersLockedMigrationFiles = append([]migrationLockSpec{
 	{"20261206010000_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}, []string{"priority_tuples"}},
 	{"20261206010001_issue_components_priority_members_exclusive.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}}, []string{"issue_components"}},
 }, priorityMembersFieldsMigrationFiles...)
 
-// The first and the last of the transactional migrations of the order priority_members stores
-// (the rank and the creation time a page of one priority's issues is read in): the columns, the
-// recompute that writes them and the rank trigger's function, then the rank trigger on issues, then
-// the fill's progress row. The index after them (priorityMembersOrderIndexVersion) is built
-// concurrently, outside any transaction, and is held by its own test.
 const (
 	priorityMembersOrderVersion     = 20261206095642
 	priorityMembersOrderFillVersion = 20261206095644
 )
 
-// priorityMembersOrderMigrationFiles are the three transactional migrations of the stored order, in
-// the order a runner applies them: the columns' migration takes ACCESS EXCLUSIVE on
-// priority_members for its catalog write, the rank trigger's SHARE ROW EXCLUSIVE on issues, and the
-// fill's progress row locks no existing table.
 var priorityMembersOrderMigrationFiles = []migrationLockSpec{
 	{"20261206095642_priority_members_order.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
 	{"20261206095643_priority_members_rank_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
 	{"20261206095644_priority_members_order_fill.up.sql", map[string][]string{}, []string{"priority_members_order_fill"}},
 }
 
-// TestPriorityMembersFieldsMigrationsLockOneTableEach proves that the migrations of the twins on
-// priority_tuples and on issue_components, each of the three migrations of the fields
-// priority_members stores after them, and each of the three transactional migrations of the order it
-// stores, lock one existing table at most above ACCESS SHARE, and wait for no reader of issues,
-// priority_tuples or issue_components, the tables every writer of priority_members and
-// issue_resolved writes first, by reading pg_locks while a reader holds the three
-// (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
-// each existing table to the migration's exact set: SHARE ROW EXCLUSIVE on priority_tuples for
-// 20261206010000 and on issue_components for 20261206010001, ACCESS EXCLUSIVE on priority_members
-// for 20261206010100 and 20261206095642, which add their columns in the catalog alone and so hold
-// it for that write, SHARE ROW EXCLUSIVE on issues for 20261206010101, whose replacement of
-// events_session_title locks no table, and for 20261206095643, and none for 20261206010102 and
-// 20261206095644. The two deploys are read apart, each from the version before its first
-// migration, since the concurrent index builds between them (20261206010103, 20261206023335 to
-// 20261206023337) run outside any transaction.
-//
-// Negative control: an `alter table issues add column zz int;` added to 20261206010100, or to
-// 20261206095642, asks ACCESS EXCLUSIVE on issues, which the reader holds, and the test fails
-// naming issues and AccessExclusiveLock as soon as that request waits.
 func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
 	for _, deploy := range []struct {
@@ -99,36 +59,6 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	}
 }
 
-// TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites proves that the three fields
-// migrations apply beside an issue insertion and a status move without a wait cycle.
-// Each migration must touch at most one of priority_members and issues (pgmigrate.TouchedTables).
-// This static check rejects a migration that could hold one table while waiting for the other,
-// regardless of the order in which PostgreSQL grants the locks.
-//
-// Both writes start on issues before the migrations start, and only their commits remain.
-// requireMigrationsApplyBesideWritesInBothLockOrders requires opposite lock orders and a second
-// statement in each write, so it does not fit this scenario. This test reuses openWriteTx,
-// underLocking and theRunnersPause without adding statements to either write.
-// The columns' migration takes priority_members, which neither write holds before its commit.
-// The trigger migration waits behind both writes' holds on issues.
-// The issue insertion's deferred recompute writes priority_members at commit, with no migration
-// then holding that table.
-//
-// Every migration runs through Locking.RetryLockTimeouts around applyMigrationOnce.
-// An attempt's lock timeout (55P03) is retried, not failed. The store uses production's Timeout
-// and threeAttempts' retry budget on a clocktest.Fake, which moves only past an armed retry pause
-// after both writes end.
-// Every poll during the concurrent steps reads pg_blocking_pids in both directions.
-// A wait cycle, a deadlock (40P01), a final runner error, or a missing application or version
-// record fails the test. No verdict measures real time, and no wait has a bound of its own.
-// Both writes must commit their effects. FillPriorityMembersFields then runs and checks each
-// row's exact status, including the status move written before 20261206010101's trigger exists.
-//
-// Negative control: move 20261206010101's trigger into the columns migration 20261206010100.
-// The two-table check rejects this independently of scheduling.
-// The cycle check alone rejects it only when the cycle forms and is observed before the first
-// attempt's 500 ms lock_timeout. If that timeout ends the attempt first, the runner retries after
-// both writes end, when no cycle forms.
 func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -177,14 +107,6 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	}
 }
 
-// TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites holds the order migrations
-// (20261206095642 to 20261206095644) to the same lock-cycle, retry and committed-write checks as
-// the fields migrations (requirePriorityMembersMigrationsBesideWrites), beside an issue insertion
-// and a rank move. The order fill then writes each member's rank and creation time, including the
-// rank moved before 20261206095643's trigger existed.
-//
-// Negative control: move 20261206095643's rank trigger into the columns migration 20261206095642.
-// The two-table check rejects this independently of scheduling, as for the fields migrations.
 func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -254,8 +176,6 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 	}
 }
 
-// priorityMembersMigrationWrite is an open write whose commit runs beside the fields or order
-// migrations: its connection identifies its backend, and committed reads the effects it must keep.
 type priorityMembersMigrationWrite struct {
 	name      string
 	conn      *pgx.Conn
@@ -263,10 +183,6 @@ type priorityMembersMigrationWrite struct {
 	committed string
 }
 
-// requirePriorityMembersMigrationsBesideWrites applies the shipped migrations from first through
-// last beside writes, checking the one-table rule, wait cycles, retries, version records and each
-// write's committed effects. Only an armed retry pause moves the store's fake clock, and only
-// after every write has ended.
 func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Context, db *Store, first, last, wantMigrations int, writes []priorityMembersMigrationWrite) {
 	t.Helper()
 	migrations := shippedMigrations(t)
@@ -322,7 +238,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 	}
 
-	db.locking = threeAttempts
+	db.locking.RetryBudget = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
@@ -341,7 +257,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
+				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
@@ -365,9 +281,9 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $1::int[])
-		`, writers).Scan(&waits); err != nil {
-			t.Fatalf("read whether a migration waits behind the writes: %v", err)
+			select exists (select 1 from pg_stat_activity where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $2::int[])
+		`, migrationLockKey, writers).Scan(&waits); err != nil {
+			t.Fatalf("read whether the runner's migration waits behind the writes: %v", err)
 		}
 		if waits {
 			return "a migration waits behind the writes of issues", true
@@ -399,7 +315,6 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		steps = append(steps, step{write.name + "'s commit", err})
 	}
 
-	// Both commits have returned. Only a retry pause the runner has armed may move the fake.
 	var results []applied
 	testwait.Until(t, "the migrations to end, moving only armed retry pauses after both writes end", func() (string, bool) {
 		readTheCycles()
@@ -466,43 +381,12 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 	}
 }
 
-// inFlightIndexVersion is 20261206010103_issues_in_flight, the concurrent build of a partial index
-// on issues.
 const inFlightIndexVersion = 20261206010103
 
-// aboveShareUpdateExclusive are the table lock modes stronger than SHARE UPDATE EXCLUSIVE, the mode
-// a concurrent index build takes on its table: each of them conflicts with the ROW EXCLUSIVE every
-// write of the table takes, so a session that holds or asks one holds the table's writers off.
 var aboveShareUpdateExclusive = map[string]bool{
 	"ShareLock": true, "ShareRowExclusiveLock": true, "ExclusiveLock": true, "AccessExclusiveLock": true,
 }
 
-// TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues applies 20261206010103_issues_in_flight as the
-// runner applies a marked migration, in one attempt on a connection of its own and outside any
-// transaction (applyMigrationOnce, applyNonTransactionalMigration), while a second session holds an
-// uncommitted write of issues, as a request's transaction does. A concurrent build waits for every
-// transaction that holds a lock on its table when it begins, so the build waits for that one.
-//
-// Once pg_blocking_pids says a backend of the test's database waits behind the second session, which
-// is the build's, the test reads that backend's locks on issues in pg_locks, granted or not. It fails
-// on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the backend holds
-// SHARE UPDATE EXCLUSIVE on issues, which a concurrent build holds while it waits. Then a third
-// session writes another issue, outside any transaction, and the test holds that the write commits
-// rather than queue behind the build (lockwaittest.Waiting), and that the build still waits behind
-// the second session once it has. Last, it commits the second session's write and holds that the
-// build's attempt ends without an error, that the runner recorded the migration, and that the index
-// is valid and ready.
-//
-// A pass shows that the boot that applies this migration in production waits for a request's open
-// write of issues and holds off no new one. It does not show how long the build waits.
-//
-// Negative control: the same statement without `concurrently`. Kept as a marked migration, the set
-// does not load: every test that loads it fails with `load migrations: migration
-// 20261206010103_issues_in_flight.up.sql: non-transactional migration must be CREATE [UNIQUE]
-// INDEX CONCURRENTLY IF NOT EXISTS`, this one before it builds anything. Without the marker too,
-// the runner applies it as an ordinary migration in its transaction, which asks SHARE on issues
-// behind the second session's write, and the test fails naming ShareLock (granted false) and the
-// third session's write, which waits behind the build.
 func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	t.Parallel()
 	requireTheConcurrentBuildHoldsOffNoWrite(t, concurrentBuild{
@@ -518,34 +402,8 @@ func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 	})
 }
 
-// priorityMembersOrderIndexVersion is 20261206095645_priority_members_order_index, the concurrent
-// build of the index of each priority's members in the listing's order, which a page of one
-// priority's issues reads.
 const priorityMembersOrderIndexVersion = 20261206095645
 
-// TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers applies
-// 20261206095645_priority_members_order_index as the runner applies a marked migration, in one
-// attempt on a connection of its own and outside any transaction, while a second session holds an
-// uncommitted write of priority_members, as a request's transaction holds one from the moment its
-// deferred triggers fire at its commit until the commit ends: a status move of a member issue whose
-// trigger (issues_priority_members_fields) the session fires at once (set constraints … immediate),
-// so its transaction holds ROW EXCLUSIVE on priority_members. It holds what
-// TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues holds of the build of issues_in_flight
-// (requireTheConcurrentBuildHoldsOffNoWrite), of this build on priority_members: the build waits
-// behind the second session holding SHARE UPDATE EXCLUSIVE on the table and nothing above it; a
-// third session's status move of another member, outside any transaction, whose trigger writes that
-// member's rows of priority_members at its commit, commits while the build waits; and once the
-// second session commits, the build ends, the runner records the migration, and the index is valid
-// and ready.
-//
-// A pass shows that the boot that applies this migration in production waits for a request's open
-// write of priority_members and holds off no new one, whichever build makes it. It does not show
-// how long the build waits.
-//
-// Negative control: the same statement without `concurrently` and without the marker, which the
-// runner applies as an ordinary migration in its transaction: it asks SHARE on priority_members
-// behind the second session's write, and the test fails naming ShareLock (granted false) and the
-// third session's write, whose commit waits behind the build.
 func TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers(t *testing.T) {
 	t.Parallel()
 	requireTheConcurrentBuildHoldsOffNoWrite(t, concurrentBuild{
@@ -567,10 +425,6 @@ func TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers(t *testing.T)
 	})
 }
 
-// concurrentBuild is one marked migration that builds index on table concurrently
-// (requireTheConcurrentBuildHoldsOffNoWrite): the statements that seed the table's rows before it,
-// the statements of the older write, which leave its transaction holding a lock on the table, and
-// the write beside the build, outside any transaction, which writes the table.
 type concurrentBuild struct {
 	version      int
 	index, table string
@@ -578,21 +432,6 @@ type concurrentBuild struct {
 	beside       string
 }
 
-// requireTheConcurrentBuildHoldsOffNoWrite applies build's migration as the runner applies a marked
-// migration, in one attempt on a connection of its own and outside any transaction
-// (applyMigrationOnce, applyNonTransactionalMigration), while a second session holds build's older
-// write uncommitted, as a request's transaction does. A concurrent build waits for every
-// transaction that holds a lock on its table when it begins, so the build waits for that one.
-//
-// Once pg_blocking_pids says a backend of the test's database waits behind the second session,
-// which is the build's, it reads that backend's locks on the table in pg_locks, granted or not. It
-// fails on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the
-// backend holds SHARE UPDATE EXCLUSIVE on the table, which a concurrent build holds while it waits.
-// Then a third session runs build's write beside it, outside any transaction, and it holds that the
-// write commits rather than queue behind the build (lockwaittest.Waiting), and that the build still
-// waits behind the second session once it has. Last, it commits the second session's write and
-// holds that the build's attempt ends without an error, that the runner recorded the migration, and
-// that the index is valid and ready.
 func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuild) {
 	t.Helper()
 	ctx := context.Background()
@@ -625,9 +464,9 @@ func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuil
 		var pid int
 		if err := db.Pool.QueryRow(ctx, `
 			select coalesce((select pid from pg_stat_activity
-			                 where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
-			                 limit 1), 0)`, olderPID).Scan(&pid); err != nil {
-			t.Fatalf("read which backend waits behind the older write: %v", err)
+			                 where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and $2 = any(pg_blocking_pids(pid))
+			                 limit 1), 0)`, migrationLockKey, olderPID).Scan(&pid); err != nil {
+			t.Fatalf("read whether the runner's build waits behind the older write: %v", err)
 		}
 		return pid, pid != 0
 	})

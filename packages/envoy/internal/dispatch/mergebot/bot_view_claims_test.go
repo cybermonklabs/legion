@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// claimTakesWindow is botWindow (newBotWindow) whose evaluator keeps WouldTake's answers
-// (mergebot.TakeCache) and loads the snapshot the merge bot judges, by explicit claims; asked
-// answers how many times the bot has read #1's issue results.
 func claimTakesWindow(t *testing.T) (*botWindow, func() int) {
 	t.Helper()
 	w := newBotWindow(t, mergebot.ModePrint)
@@ -29,10 +26,6 @@ func claimTakesWindow(t *testing.T) (*botWindow, func() int) {
 	}
 }
 
-// A body claim of ACME-1 by another open pull request, #2 on ACME-1's part branch, changes the
-// open heads the gate places for ACME-1, so the window does not keep #1's WouldTake answer across
-// it: the claim changes from none to ACME-1 at the same head, and the next pass reads #1's issue
-// results again.
 func TestTheBotsKeptAnswerMovesWithAnotherPullRequestsClaim(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -57,10 +50,6 @@ func TestTheBotsKeptAnswerMovesWithAnotherPullRequestsClaim(t *testing.T) {
 	}
 }
 
-// A claim that goes stale at the same key changes the gate's placement too: #3's broad attribution
-// names ACME-1 and its current claim names none, so the gate leaves #3 out of ACME-1's placement.
-// A head write that carries no claim leaves the claim unread, and the gate then keeps #3 as a
-// possible part, so the next pass reads #1's issue results again.
 func TestTheBotsKeptAnswerMovesWhenAnotherClaimGoesStale(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// treeShape is what a layout's parent links come to: each issue's children, the roots of its
-// trees, and how many issues have a parent and how many of those a parent in another project.
 type treeShape struct {
 	children               [][]int
 	roots                  []int
@@ -34,7 +33,6 @@ func shapeOf(l *layout) treeShape {
 	return s
 }
 
-// under answers how many issues stand below index and how many links below it the deepest does.
 func (s treeShape) under(index int) (issues, depth int) {
 	type step struct{ index, depth int }
 	walk := []step{{index, 0}}
@@ -50,8 +48,6 @@ func (s treeShape) under(index int) (issues, depth int) {
 	return issues, depth
 }
 
-// specialTrees are the issues below the root of each tree larger than the largest regular tree
-// (regularTreeSizes), largest first, each with its depth: the special trees.
 func (s treeShape) specialTrees() [][2]int {
 	var trees [][2]int
 	for _, root := range s.roots {
@@ -76,8 +72,10 @@ func indexOf(l *layout, key string) int {
 // deeper than production's deepest; and the shares of the issues with a parent and of those with
 // a parent in another project within 1% of Production's. The corpus names the largest subtree, the
 // parent of 20, the tree 6 levels deep and a leaf, and no subtree of 869 or 525 issues, and its walk
-// reader, LargestProjectReader, whom Seed lists on P01 alone.
+// reader, LargestProjectReader, whom Seed lists on P01 alone. Its share of titles that hold a
+// character outside ASCII is at least production's (843 of 28,591), and Production holds none.
 func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
+	t.Parallel()
 	production, tenfold := productionLayout(), tenfoldLayout()
 	production.count()
 	tenfold.count()
@@ -141,6 +139,18 @@ func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 	within(t, "Tenfold's share of issues with a parent", share(tenfoldShape.parented, len(tenfold.issues)), parented-10, parented+10)
 	cross := share(productionShape.crossProject, productionShape.parented)
 	within(t, "Tenfold's share of parents in another project", share(tenfoldShape.crossProject, tenfoldShape.parented), cross-10, cross+10)
+	nonASCII := func(l *layout) int {
+		n := 0
+		for _, node := range l.issues {
+			if len(node.title) != utf8.RuneCountInString(node.title) {
+				n++
+			}
+		}
+		return n
+	}
+	if got, none := nonASCII(tenfold), nonASCII(production); got*28591 < 843*len(tenfold.issues) || none != 0 {
+		t.Errorf("%d of Tenfold's %d titles and %d of Production's hold a character outside ASCII, want at least production's share (843 of 28,591) and none", got, len(tenfold.issues), none)
+	}
 
 	for _, named := range []struct {
 		what          string
@@ -170,6 +180,7 @@ func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 }
 
 func TestTheCorpusWritesTheServersVocabulary(t *testing.T) {
+	t.Parallel()
 	if !slices.Equal(inFlightStatuses, model.IssueStatusesInFlight) {
 		t.Errorf("the corpus's in-flight statuses are %v, the server's %v", inFlightStatuses, model.IssueStatusesInFlight)
 	}

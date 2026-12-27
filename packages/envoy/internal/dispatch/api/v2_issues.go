@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -47,8 +48,9 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field, one sent again or one at or below the version the plan holds, appends none. The event is published on " +
+	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
+	"field, or one sent again, appends none. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
 	"notifies nobody."
@@ -114,6 +116,7 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
+		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
@@ -141,6 +144,10 @@ func attestationWriteRefusals() []apicode.Refusal {
 
 var issuePinnedAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
+}
+
+var issueUnreadAuthority = authorityRule{
+	Where: authorityWhere{In: partQuery, Name: "unread"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
 
 const (
@@ -182,7 +189,13 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, "+
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
-	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
+	"the person scope; q is a case-insensitive literal substring of the issue key or title (up to 200 characters); "+
+	"roots=true keeps the rows that read as roots to their reader: no parent, or one the reader may not see; "+
+	"open_asks=true keeps open issues with an open ask; unread=true compares "+
+	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
+	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
+	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
+	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
@@ -191,14 +204,17 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; blocked_by and needs list only the blockers the reader may "+
-	"see; progress counts only the children it may see; resolved_priority and priority_from are null where the "+
-	"priority comes from, or passes through, an issue the reader may not see, which priority= reads alike (none "+
-	"answers such a row and no level does); and advances lists no entry inherited from, or through, such an issue, "+
-	"which advances= and own= read alike (none answers a row whose every entry is dropped so, and own=true counts a "+
-	"priority as carried from above only where the reader may see the issue that states it and each issue between), "+
-	"while what a row takes from the issues the reader may see below the first one it may not stays. limit 1 to %d "+
+	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
+	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
+	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
+	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
+	"answers a row whose every entry is dropped so, and own=true counts a priority as carried from above only where "+
+	"the reader may see the issue that states it and each issue between), while what a row takes from the issues "+
+	"the reader may see below the first one it may not stays. limit 1 to %d "+
 	"(default %d) and "+
-	"offset; total counting every readable issue the filters match (null under changed_after). "+
+	"offset; total counting every readable issue the filters match (null under changed_after). This route does "+
+	"not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 QUERY_KEY_UNKNOWN, and "+
+	"a read-only token that carries a cut with 403 "+contracts.DispatchAsOfTokenNotServed+". "+
 	"continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and "+
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds `+
 	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads `+
@@ -238,6 +254,7 @@ type issueContinuationV2 struct {
 type issueFiltersV2 struct {
 	pageQuery
 	issueContinuationV2
+	issuelist.BoardFilters
 	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`
 	Parent       string     `query:"parent"`
@@ -269,7 +286,7 @@ type projectIssuesV2Query struct {
 }
 
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -287,6 +304,7 @@ type issueReadV2 struct {
 	Legion               *legionIssueResponse     `json:"legion,omitempty"`
 	StartWait            string                   `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
 	StartHoldReason      string                   `json:"start_hold_reason,omitempty"`
+	BlockerEvidence      *issueBlockerEvidence    `json:"blocker_evidence,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
@@ -324,13 +342,16 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	fields := body.updateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
-		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
+		fields.Assignee != nil ||
 		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
-	input := statusChangeInput{ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor}
+	input := statusChangeInput{
+		ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor,
+		ExternalLinks: fields.ExternalLinks, Repo: fields.Repo, Parent: fields.Parent,
+	}
 	if fields.Status != nil {
 		input.Status = *fields.Status
 	}
@@ -474,7 +495,7 @@ type issueChecksV2Query struct {
 
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 type issueChecksV2 struct {
@@ -524,7 +545,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		refKeys = named
 	}
-	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -538,7 +559,7 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -556,8 +577,13 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2, owner string) {
+	q, fits := filters.Text()
+	if !fits {
+		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
+		return
+	}
 	login := ""
-	if filters.Pinned {
+	if filters.Pinned || filters.Unread {
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
 			return
@@ -611,6 +637,23 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	routeStatus := filters.RouteStatus
+	takeable := filters.Claim == "takeable"
+	unclaimed := filters.Claim == "unclaimed"
+	var claimRoster *routeRoster
+	var blockingClaimHolders []string
+	if takeable {
+		roster, ok := s.boardClaimRoster(w, r)
+		if !ok {
+			return
+		}
+		claimRoster = &roster
+		blockingClaimHolders = roster.blockingClaimHolders(time.Now())
+	}
+	var unreadLogin *string
+	if filters.Unread {
+		unreadLogin = &login
+	}
+	board := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable || unclaimed
 	open := filters.Open || routeStatus != ""
 	statuses := parseStatusFilter(filters.Status)
 	parent := strings.TrimSpace(filters.Parent)
@@ -661,10 +704,12 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		filters.Moved, filters.Own, labelsFrom, labelsTo,
 		store.MicrosecondCeiling(filters.UpdatedTo),
 		viewerArg,
+		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
 	}
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
-	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
+	boardIndex := board && !filters.OpenAsks && !order.rank()
+	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
 	read := v2IssueListRead{
@@ -672,6 +717,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
+		known: claimRoster,
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -688,7 +734,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			stored, drops = s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances)
 		}
 		switch {
-		case unfiltered && plainPage && index:
+		case unfiltered && plainPage && index && !board:
 			read.continued = v2IssueListTextKey{filters: keyFilters, order: order, continued: true, index: true}
 		case stored:
 			read.continued = v2IssueListTextKey{filters: keyFilters, order: order, continued: true, stored: true, drops: drops}
@@ -712,17 +758,28 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
-	counted := plainPage && !index && parent == "" && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
+	walkCounted := index && (q != "" || filters.Roots)
+	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	plain := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index,
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
+		listed: claimRoster,
+	}
+	if plain.texts.board {
+		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
 	}
 	if !filters.Pinned && routeStatus != "" {
-		roster, rosterErr := s.readListingRoster(r.Context(), routeStatus)
+		var roster routeRoster
+		var rosterErr error
+		if claimRoster != nil {
+			roster = *claimRoster
+		} else {
+			roster, rosterErr = s.readListingRoster(r.Context(), routeStatus)
+		}
 		plain.fetched, plain.fetchErr = &roster, rosterErr
 		if listingRosterJudges(roster, rosterErr, routeStatus) {
 			argument, err := routeStatusArgumentOf(roster, routeStatus)
@@ -834,6 +891,13 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.StartWait = state.startWait
 		answer.StartHoldReason = state.startHoldReason
 	}
+	if wants("blocker_evidence") {
+		answer.BlockerEvidence, err = s.readIssueBlockerEvidence(r.Context(), key, parts.issue.LastSeq, parts.issue.CreatedAt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
@@ -843,7 +907,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
-	read := askV2Read{order: "a.created_at, a.id"}
+	who := s.requestReader(r)
+	read := askV2Read{order: "a.created_at, a.id", scopeFor: &who}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
 	if inDocument != "" {
@@ -853,7 +918,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -1100,7 +1165,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
+	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1129,14 +1194,14 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
@@ -1283,6 +1348,9 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
 		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		if body.StartOrdinal != nil {
+			held.StartOrdinal = stored.StartOrdinal
+		}
 		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }

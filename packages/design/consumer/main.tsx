@@ -4,8 +4,6 @@ import { Radio, RadioGroup } from "@legion/design/ui";
 import { type ComponentType, StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
-/** A page of the consumer: `pages/<task>.tsx`, which each task adds, exporting its title and its
- *  page. The page list is the directory, so no two tasks edit one file here. */
 interface ConsumerPage {
   readonly title: string;
   readonly Page: ComponentType;
@@ -19,7 +17,6 @@ function currentId(): string {
   return window.location.hash.slice(1) || (PAGES[0]?.id ?? "");
 }
 
-/** The schemes the switch offers: the browser's, as Dispatch follows it, or one held. */
 const SCHEMES = [
   ["browser", "As the browser"],
   ["light", "Light"],
@@ -27,11 +24,8 @@ const SCHEMES = [
 ] as const;
 type Scheme = (typeof SCHEMES)[number][0];
 
-/** Each dark block's own condition, kept the first time the switch rewrites it. */
 const conditions = new WeakMap<CSSMediaRule, string>();
 
-/** The page's dark blocks: each `@media (prefers-color-scheme: dark)` of its stylesheets, the
- *  theme's among them, at any depth. */
 function darkBlocks(rules: CSSRuleList): CSSMediaRule[] {
   return [...rules].flatMap((rule) => {
     if (
@@ -44,8 +38,6 @@ function darkBlocks(rules: CSSRuleList): CSSMediaRule[] {
   });
 }
 
-/** Draws `scheme` with the theme's own dark mechanism: each dark block applies under its own
- *  condition, always or never. The theme file stays as Dispatch will import it. */
 function drawScheme(scheme: Scheme): void {
   for (const sheet of document.styleSheets) {
     for (const block of darkBlocks(sheet.cssRules)) {

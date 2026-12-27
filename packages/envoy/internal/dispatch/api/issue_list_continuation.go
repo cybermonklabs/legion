@@ -70,7 +70,10 @@ type continuedFirstPage struct {
 func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, owner string) {
 	ctx := r.Context()
 	var roster routeRoster
-	if read.routeStatus != "" {
+	switch {
+	case read.known != nil:
+		roster = *read.known
+	case read.routeStatus != "":
 		var ok bool
 		if roster, ok = s.resolveRosterForListing(w, r, read.routeStatus); !ok {
 			return
@@ -90,12 +93,13 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	items := page.items
 	if read.routeStatus == "" {
 		var ok bool
-		if items, ok = s.enrichIssueListV2(w, r, items); !ok {
+		if items, ok = s.enrichIssueListV2(w, r, items, read.known); !ok {
 			return
 		}
 	} else {
+		now := s.clock().Now()
 		for i := range items {
-			items[i].IssueRouteReach = roster.reach(items[i].Route)
+			roster.judge(&items[i].IssueSummary, now)
 		}
 	}
 	if page.expires != nil {
@@ -338,7 +342,7 @@ func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
 		}
 	}
 	if terms.Priority {
-		with += issuePriorityFilterTermsV2WithAccess + `, `
+		with += issuePriorityFilterTermsV2 + `, `
 	}
 	return with
 }
@@ -535,7 +539,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		writeError(w, r, apicode.PageTokenExpired, pageTokenLostMessage)
 		return
 	}
-	if items, ok = s.enrichIssueListV2(w, r, items); !ok {
+	if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
 		return
 	}
 	if next := place + len(items); next < total {

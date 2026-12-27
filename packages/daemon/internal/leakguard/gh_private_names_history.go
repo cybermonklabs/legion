@@ -8,8 +8,6 @@ import (
 
 const ghCreateCommitOnBranch = "createCommitOnBranch"
 
-// privateNamesHistoryContent adds the decoded bytes of a scoped contents or blob write.
-// Other records, including blobs sent as plain text, are already collected by GhCall.
 func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[string]string) ([]Record, error) {
 	blob := api.Content == GhAPIBlob
 	endpoint, err := url.Parse(api.Endpoint)
@@ -37,8 +35,6 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 		if p := param(key); p != nil {
 			return p, !p.seen
 		}
-		// For --input, gh turns field maps into URL parameters and discards parent keys.
-		// Do not let a bracketed key introduce a second interpretation of either parameter.
 		if strings.ContainsAny(key, "[]") {
 			for part := range strings.FieldsFuncSeq(key, func(r rune) bool { return r == '[' || r == ']' }) {
 				if param(part) != nil {
@@ -95,7 +91,6 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 			if ghAPIPlaceholder.MatchString(text) {
 				return nil, unreadablePrivateHistoryContent()
 			}
-			// gh preserves the type in JSON but formats typed scalars in the URL.
 			n, parseErr := strconv.Atoi(text)
 			if parseErr == nil || text == "true" || text == "false" || text == "null" {
 				if api.Input == "" && !strings.EqualFold(api.Method, "GET") {
@@ -116,7 +111,7 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 		if !ok {
 			return nil, unreadablePrivateHistoryContent()
 		}
-		fields, ok := privateGraphQLJSON(text)
+		fields, ok := decodeGhJSONBody(text, false)
 		if !ok {
 			return nil, unreadablePrivateHistoryContent()
 		}
@@ -174,7 +169,6 @@ func (op ghPrivateOperation) commitAdditions(variables map[string]any, unprovenV
 		case []any:
 			additions = value
 		case map[string]any:
-			// GraphQL also accepts a single input object for a list.
 			additions = []any{value}
 		default:
 			return false

@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Drives the model-gated OMP acceptance scenarios against a running native Dispatch stack.
 set -euo pipefail
-# This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
-# no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
-# NATS_NKEY_SEED or NATS_NKEY_SEED_FILE.
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 readonly mode="${1:-E4}"
@@ -68,9 +64,6 @@ readonly extension="$pi_envoy_dir/dist/envoy.js"
 readonly session_dir="$(mktemp -d "/tmp/dispatch-omp-${mode,,}-sessions.XXXXXX")"
 readonly work_dir="$(mktemp -d "/tmp/dispatch-omp-${mode,,}-work.XXXXXX")"
 readonly tmux_session="dispatch-i1-${mode,,}-$$"
-# The acceptance runs its own tmux server on a socket in its work directory, so its cleanup can end
-# only the session it started (`tmux kill-session` on the shared default server could end anyone's),
-# and that server takes the environment exported below, where an existing server would keep its own.
 readonly tmux_socket="$work_dir/tmux.sock"
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 
@@ -159,7 +152,7 @@ await_role_claim() {
   local deadline=$((SECONDS + 30))
   local holder
   while ((SECONDS < deadline)); do
-    holder="$(curl --silent --show-error --fail "$ENVOY_URL/v1/roles/$role" 2>/dev/null | jq -r '.session_id // empty' || true)"
+    holder="$(curl --silent --show-error --fail "$ENVOY_URL/v1/roles/$role" 2>/dev/null | jq -r '.holder // empty' || true)"
     if [[ "$holder" == "$session_id" ]]; then
       return 0
     fi

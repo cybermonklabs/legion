@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// appendWrittenIssueColumns is every column of issues that the event append's update writes, on
-// every event of an issue (events.Broker.QueueAppendWithLogins). No index of issues covers one of
-// them, so Postgres can make that update heap-only, which adds no entry to any index of issues; an
-// index that covered one would take an entry on every append.
 var appendWrittenIssueColumns = []string{"last_seq", "last_event_at", "last_event_at_seq", "updated_at"}
 
 // The two indexes of issues in the listing's order (migrations 20261204123440_issues_list_order
@@ -29,10 +25,9 @@ var appendWrittenIssueColumns = []string{"last_seq", "last_event_at", "last_even
 // key, with project_key first in the project's index. A status added to model.IssueStatuses
 // without a migration that builds the indexes again fails here, naming each index, rather than
 // turning the page into a sort of every issue. Each index's include columns are the ones that,
-// with its key, let a read of the keys answer project_key and status from the index alone, and in
-// the project's index parent_key too, which the stored texts' cut roots read by project
-// (issueChainFilterTermsV2Stored); each key column is ascending with nulls last, as the listing
-// reads it; neither index has a predicate;
+// with its key, let a read of the keys answer project_key and status from the index alone, and
+// parent_key too, which the Board's roots= reads on both routes; each key column is ascending
+// with nulls last, as the listing reads it; neither index has a predicate;
 // and no column an index covers, in its key, its expression or its include columns (pg_depend), is
 // one the append writes.
 func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
@@ -45,7 +40,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 		keys    []string
 		include []string
 	}{
-		{"issues_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status"}},
+		{"issues_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status", "parent_key"}},
 		{"issues_project_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status", "parent_key"}},
 	} {
 		t.Run(want.index, func(t *testing.T) {
@@ -89,7 +84,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 					want.index, strings.Join(keys, ", "), strings.Join(want.keys, ", "), want.index)
 			}
 			if include := columns[keyCount:]; !slices.Equal(include, want.include) {
-				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause and a status filter, and a read of one project's parents its cut roots, from the index alone",
+				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause, a status filter and the Board's roots= from the index alone",
 					want.index, strings.Join(include, ", "), strings.Join(want.include, ", "))
 			}
 			rows, err = database.Pool.Query(ctx, `
@@ -114,11 +109,6 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	}
 }
 
-// deparsedIssueStatusCase is the `case` issueStatusCase holds, as PostgreSQL deparses it in
-// an index's key (pg_get_indexdef of the column): the text an index of issues on that expression
-// shows. It builds such an index in a transaction it rolls back, on a temporary table named i, the
-// listing's alias of issues, with issues' own columns (`like issues`), so the `case`, which names
-// i.status, parses there as the listing writes it, and deparses as an index of issues does.
 func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 	t.Helper()
 	ctx := context.Background()

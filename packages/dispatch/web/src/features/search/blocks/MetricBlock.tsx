@@ -4,8 +4,6 @@ import { textPrimaryOnSurface } from "../../../theme/classes";
 import { textMutedOnSurface } from "../../../theme/shell-classes";
 import { type BlockOf, cellText } from "./block-cells";
 
-/** A metric: the one number of the read's one row, named by its label, and the one comparison
- *  beside it where the spec names one. */
 export function MetricBlock({ block }: { readonly block: BlockOf<"metric"> }): ReactNode {
   const row = block.rows[0];
   if (row === undefined) {

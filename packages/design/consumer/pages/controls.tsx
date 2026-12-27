@@ -14,12 +14,18 @@ import {
   RadioGroup,
   Switch,
   Textarea,
+  TextButton,
   Tooltip,
   TooltipsOff,
 } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 
 export const title = "Controls";
+
+const ICON_ROWS = [
+  ["icons", ICON_NAMES.slice(0, 4)],
+  ["icons-more", ICON_NAMES.slice(4)],
+] as const;
 
 function Section({ heading, children }: { heading: string; children: ReactNode }) {
   const id = useId();
@@ -33,7 +39,6 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
   );
 }
 
-/** Every control of the package in each of its states, each row of controls on one line. */
 export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);
@@ -63,10 +68,28 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Text buttons">
+        <div className="flex w-64 flex-col gap-4">
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press}>
+              Nightly release pipeline on the shared build cluster
+            </TextButton>
+            <Button onClick={press}>Revoke</Button>
+          </div>
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press}>Laptop</TextButton>
+            <Button onClick={press}>Rename</Button>
+          </div>
+        </div>
+      </Section>
       <Section heading="Icons">
-        <div className={CONTROL_ROW} data-row="icons">
-          {ICON_NAMES.map((name) => (
-            <IconButton icon={name} key={name} label={name} />
+        <div className="flex flex-col gap-4">
+          {ICON_ROWS.map(([row, names]) => (
+            <div className={CONTROL_ROW} data-row={row} key={row}>
+              {names.map((name) => (
+                <IconButton icon={name} key={name} label={name} />
+              ))}
+            </div>
           ))}
         </div>
       </Section>

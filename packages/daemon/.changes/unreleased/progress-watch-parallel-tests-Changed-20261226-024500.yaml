@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  Leakguard tests watch for premature cancellation throughout the pack-completion
+  observation span and document their process-wide state changes. The pure
+  session-table flag test runs in parallel.
+time: 2026-12-26T02:45:00Z
+custom:
+    Issue: progress-watch-parallel-tests

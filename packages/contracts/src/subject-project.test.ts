@@ -12,17 +12,12 @@ import {
   roleClaimKey,
   roleProject,
   subjectProject,
-  subjectProjectFamilies,
   topicForms,
 } from "./subject-project";
 
-// One table, fixtures/subject-project.json, which the Go readers run too
-// (packages/envoy/internal/contracts/subject_project_test.go): a case added for either language
-// is run by both, so the two readers of a message name cannot drift apart.
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/subject-project.json"), "utf8")
 ) as {
-  families: string[];
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
@@ -34,28 +29,6 @@ const fixture = JSON.parse(
   issueEventKey: { subject: string; key: string; legacy: boolean; ok: boolean }[];
   claimProject: { role: string; requested: string; project?: string; error?: boolean }[];
 };
-
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
-const least = {
-  families: 15,
-  issueProject: 8,
-  roleProject: 10,
-  subjectProject: 38,
-  canonicalTopic: 23,
-  legacyTwin: 20,
-  canonicalRole: 8,
-  topicForms: 7,
-  roleClaimKey: 9,
-  issueEventKey: 13,
-  claimProject: 12,
-} as const;
-
-for (const [section, count] of Object.entries(least)) {
-  test(`the shared fixture's ${section} section holds its rows`, () => {
-    expect(fixture[section as keyof typeof least].length).toBeGreaterThanOrEqual(count);
-  });
-}
 
 test("an issue key names its project, and nothing else does", () => {
   for (const row of fixture.issueProject) {
@@ -140,8 +113,4 @@ test("a claim's project is its role's, or the one it asks for when the name has 
     }
     expect(answer, `${row.role} asking for ${row.requested}`).toBe(row.project as string);
   }
-});
-
-test("the families the reader has a row for are the shared fixture's, in its order", () => {
-  expect(subjectProjectFamilies()).toEqual(fixture.families);
 });

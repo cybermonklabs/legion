@@ -1,9 +1,3 @@
-/** What the page received from Dispatch: each answer's decoded body and each live-socket frame,
- *  with when it ended (`performance.now()`). The transports write it, `observeResourceReads` adds
- *  the `/api/` and `/auth/` answers the browser fetches for elements (an image artifact's `<img>`),
- *  and the first-load record (`lib/first-load.ts`) reads it. It imports nothing, so they meet only
- *  here. */
-
 export interface ObservedRead {
   readonly path: string;
   readonly bytes: number;
@@ -15,8 +9,6 @@ interface LiveFrame {
   readonly at: number;
 }
 
-/** A first load ends at 15 s; what ended earlier than this before the newest entry is read by
- *  no record still open. */
 const KEPT_MS = 60_000;
 
 let nextRead = 0;
@@ -38,15 +30,12 @@ function noteRead(path: string, bytes: number, at: number): void {
   lastEnd = Math.max(lastEnd, at);
 }
 
-/** A read of `path` has gone out; `endRead` takes the id this answers. */
 export function beginRead(path: string): number {
   nextRead += 1;
   inFlight.set(nextRead, path);
   return nextRead;
 }
 
-/** The read `id` has ended with `decodedBytes` of body received: a failed read ends too, with
- *  what arrived of its body. A read ends once. */
 export function endRead(id: number, decodedBytes: number): void {
   const path = inFlight.get(id);
   if (path === undefined) return;
@@ -54,16 +43,12 @@ export function endRead(id: number, decodedBytes: number): void {
   noteRead(path, decodedBytes, performance.now());
 }
 
-/** One frame of the live socket arrived, `bytes` long. */
 export function noteLiveFrame(bytes: number): void {
   const at = performance.now();
   forgetOld(frames, at);
   frames.push({ at, bytes });
 }
 
-/** Adds each same-origin `/api/` and `/auth/` answer the browser fetched for an element, not for
- *  a script (`fetch` or `XMLHttpRequest`, which the transports count), with its decoded body.
- *  `main.tsx` calls it once. */
 export function observeResourceReads(): void {
   if (
     observingResources ||
@@ -87,13 +72,10 @@ export function readsInFlight(): number {
   return inFlight.size;
 }
 
-/** When the latest read ended. */
 export function lastReadEnd(): number {
   return lastEnd;
 }
 
-/** Every read that ended from `from` to `to`, in the order they were noted, and the bytes of the
- *  live frames that arrived then. */
 export function observedBetween(
   from: number,
   to: number
@@ -103,7 +85,6 @@ export function observedBetween(
   return { liveBytes, reads: reads.filter((read) => read.at >= from && read.at <= to) };
 }
 
-/** Forgets every read and frame, for a test's next row. */
 export function resetReadObservation(): void {
   inFlight.clear();
   reads.length = 0;

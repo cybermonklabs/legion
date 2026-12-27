@@ -194,7 +194,7 @@ func declaredRead(name string) readEntry {
 	return v2AsOf(route.Read)
 }
 
-// with no cut (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on
+// (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route
 func v2AsOf(entry readEntry) readEntry {
 	if entry.AsOf != asOfCaller && entry.AsOf != asOfMemberReads {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""
