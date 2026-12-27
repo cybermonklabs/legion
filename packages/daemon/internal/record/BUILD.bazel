@@ -234,6 +234,7 @@ go_test(
         "holder_lifetime_test.go",
         "holder_state_test.go",
         "hook_prompt_pairs_test.go",
+        "in_flight_hold_test.go",
         "intake_failures_test.go",
         "intake_held_review_test.go",
         "intake_notice_test.go",
