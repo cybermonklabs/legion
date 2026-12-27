@@ -54,8 +54,44 @@ func reachedBy(notices []stoppedEvent) []string {
 	return keys
 }
 
-// issueIn makes an issue of the named project, which legionStatusRig.issue cannot: it always
-// writes in brokerTestProject, and every case here needs two projects.
+type stopNoticeCase struct {
+	name string
+	want map[string]int
+}
+
+func checkBacklogNotices(t *testing.T, source string, notices []stoppedEvent, cases ...stopNoticeCase) {
+	t.Helper()
+	byIssue := make(map[string][]stoppedEvent)
+	for _, notice := range notices {
+		byIssue[notice.issue] = append(byIssue[notice.issue], notice)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for issue, want := range tc.want {
+				got := byIssue[issue]
+				if len(got) != want {
+					t.Errorf("the backlog of %s wrote %d issue.stopped notices for %s, want %d",
+						source, len(got), issue, want)
+				}
+				for _, notice := range got {
+					if notice.by != source || notice.cause != "backlog" {
+						t.Errorf("the notification on %s carries by %q and cause %q, want %q and %q",
+							notice.issue, notice.by, notice.cause, source, "backlog")
+					}
+				}
+				delete(byIssue, issue)
+			}
+		})
+	}
+	t.Run("unexpected_recipients", func(t *testing.T) {
+		if len(byIssue) != 0 {
+			t.Errorf("the backlog of %s notified unexpected recipients: %v", source, byIssue)
+		}
+	})
+}
+
+// issueIn writes an issue in the named project. legionStatusRig.issue always writes in
+// brokerTestProject.
 func (rig *legionStatusRig) issueIn(t *testing.T, project, parent, status string, labels ...string) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": rig.title(), "force": true}
@@ -94,15 +130,9 @@ func (rig *legionStatusRig) lastSeqOf(t *testing.T, key string) int64 {
 	return seq
 }
 
-// stopFanoutChain is the shape every case below shares: a root in P1, a same-project child, a
-// cross-project grandchild, a same-project issue beneath that grandchild (the P1 -> P2 -> P1 leg
-// that P1's own daemon cannot reach, because its walk does not cross the P2 link), a second
-// cross-project child, a **closed** cross-project child, an **icebox** cross-project child, and
-// another team's root beneath nothing of this tree.
-//
-// The closed child and the icebox child are both here because one of them alone cannot tell the
-// two readings of "open" apart: a closed issue has `closed_at` set, an icebox one does not, so a
-// walk filtering on `closed_at is null` alone excludes the first and notifies the second.
+// stopFanoutChain has a root and child in P1, with four grandchildren in P2: two open, one
+// done, and one in icebox. A P1 issue beneath the first open P2 grandchild exercises the
+// stop crossing back into P1. The outside root belongs to a separate tree.
 type stopFanoutChain struct {
 	root, child, grandchild, under, second, closed, iceboxed, outsider string
 }
@@ -136,32 +166,32 @@ func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing
 	t.Parallel()
 	rig := newLegionStatusRig(t)
 	chain := seedStopFanoutChain(t, rig)
+	directIcebox := rig.issueIn(t, legionOtherProject, chain.root, "icebox", "legion")
+	openBeneathIcebox := rig.issueIn(t, legionOtherProject, directIcebox, "in_progress", "legion")
 
 	// The premise, read as a positive first: the chain exists and no stop has been written. A rig
 	// that wrote nothing at all would otherwise pass every "not notified" assertion below.
 	if notices := stopNotices(t, rig); len(notices) != 0 {
 		t.Fatalf("premise: the chain already holds stop notifications %+v, want none before the stop", notices)
 	}
-	t.Logf("premise: %s/%s -> %s/%s -> %s/%s -> %s/%s, with %s/%s a second cross-project child, %s/%s a closed one, %s/%s an icebox one and %s/%s another team's root",
-		brokerTestProject, chain.root, brokerTestProject, chain.child, legionOtherProject, chain.grandchild,
-		brokerTestProject, chain.under, legionOtherProject, chain.second, legionOtherProject, chain.closed,
-		legionOtherProject, chain.iceboxed, legionOtherProject, chain.outsider)
 
 	rig.moveAsPerson(t, chain.root, "backlog")
 
 	notices := stopNotices(t, rig)
-	want := []string{chain.grandchild, chain.second, chain.under}
-	slices.Sort(want)
-	if got := reachedBy(notices); !slices.Equal(got, want) {
-		t.Fatalf("the backlog of %s notified %v, want exactly %v: its own project's daemon walks %s itself, "+
-			"%s is closed, %s is in the icebox and %s is beneath nothing of this tree",
-			chain.root, got, want, chain.child, chain.closed, chain.iceboxed, chain.outsider)
-	}
+	checkBacklogNotices(t, chain.root, notices,
+		stopNoticeCase{name: "direct_icebox_branch", want: map[string]int{directIcebox: 1, openBeneathIcebox: 0}},
+		stopNoticeCase{name: "icebox_beneath_local_child", want: map[string]int{chain.iceboxed: 1}},
+		stopNoticeCase{name: "foreign_grandchild", want: map[string]int{chain.grandchild: 1}},
+		stopNoticeCase{name: "second_foreign_grandchild", want: map[string]int{chain.second: 1}},
+		stopNoticeCase{name: "local_issue_beneath_foreign_grandchild", want: map[string]int{chain.under: 1}},
+		stopNoticeCase{name: "local_child", want: map[string]int{chain.child: 0}},
+		stopNoticeCase{name: "done_descendant", want: map[string]int{chain.closed: 0}},
+		stopNoticeCase{name: "unrelated_root", want: map[string]int{chain.outsider: 0}},
+	)
 	stopSeq := rig.lastSeqOf(t, chain.root)
 	for _, notice := range notices {
-		if notice.by != chain.root || notice.cause != contracts.DispatchStopCauseBacklog || notice.bySeq != stopSeq {
-			t.Errorf("the notification on %s = by %q, cause %q, by_seq %d; want %s, %s, %d",
-				notice.issue, notice.by, notice.cause, notice.bySeq, chain.root, contracts.DispatchStopCauseBacklog, stopSeq)
+		if notice.bySeq != stopSeq {
+			t.Errorf("the notification on %s carries by_seq %d, want %d", notice.issue, notice.bySeq, stopSeq)
 		}
 		// by_seq names the source's sequence, never the recipient's. Where a recipient's own
 		// sequence happened to equal the source's, a fill of the wrong one would read as correct,
@@ -171,6 +201,29 @@ func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing
 				"this case cannot tell the source's sequence from the recipient's", notice.issue, notice.bySeq)
 		}
 	}
+}
+
+func TestABacklogStopReachesAnIceboxGrandchildBeneathAnOpenForeignChild(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	const thirdProject = "THR"
+	seedProject(t, rig.brokerTokenRig, legionOtherProject, "Other")
+	seedProject(t, rig.brokerTokenRig, thirdProject, "Third")
+	root := rig.issueIn(t, brokerTestProject, "", "in_progress", "legion")
+	child := rig.issueIn(t, legionOtherProject, root, "in_progress", "legion")
+	iceboxGrandchild := rig.issueIn(t, thirdProject, child, "icebox", "legion")
+	doneGrandchild := rig.issueIn(t, thirdProject, child, "done", "legion")
+
+	if notices := stopNotices(t, rig); len(notices) != 0 {
+		t.Fatalf("premise: the chain already holds stop notifications %+v, want none before the stop", notices)
+	}
+	rig.moveAsPerson(t, root, "backlog")
+
+	checkBacklogNotices(t, root, stopNotices(t, rig),
+		stopNoticeCase{name: "open_foreign_child", want: map[string]int{child: 1}},
+		stopNoticeCase{name: "foreign_icebox_grandchild", want: map[string]int{iceboxGrandchild: 1}},
+		stopNoticeCase{name: "done_grandchild", want: map[string]int{doneGrandchild: 0}},
+	)
 }
 
 func TestAWriteThatStopsNothingFansOutNothing(t *testing.T) {

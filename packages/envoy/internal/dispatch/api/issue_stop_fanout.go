@@ -39,12 +39,10 @@ import (
 // P1's walk cannot reach across the P2 link; and in P1 -> P2(closed) -> P2 the open P2 grandchild is
 // notified, because no P2 walk ever starts from a closed row that was not notified.
 //
-// "Open" here is the reading the rest of this package already uses for a descendant of another
-// project, `refuseOpenForeignChildren`'s `status not in ('done', 'icebox')`, and not merely
-// `closed_at is null`. A fixture whose only excluded descendant is closed cannot tell the two
-// apart, which is how an icebox descendant would have been notified with no case noticing; the
-// fixture carries one of each.
-const stopFanoutOpenSQL = `i.closed_at is null and i.status not in ('done', 'icebox')`
+// The verified-close guard counts icebox children as open because their status differs from
+// done. The daemon's local walk follows parent links through every status, so Dispatch also
+// includes icebox descendants when it sends stops across projects.
+const stopFanoutOpenSQL = `i.closed_at is null and i.status <> 'done'`
 
 var stopFanoutWalkStatement = `
 	with recursive reached as (
