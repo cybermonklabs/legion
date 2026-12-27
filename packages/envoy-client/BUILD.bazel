@@ -521,17 +521,13 @@ filegroup(
 
 filegroup(
     name = "docs_reference_inputs",
-    srcs = [
-        "src/dispatch-command.ts",
-        "src/dispatch-command-help.ts",
-        "src/dispatch-envoy-credential-command.ts",
-        "src/dispatch-file-text.ts",
-        "src/dispatch-login-command.ts",
-        "src/dispatch-proxy-command.ts",
-        "src/errors.ts",
-        "src/go-space.ts",
-        "src/shell-quote.ts",
-    ],
+    srcs = glob(
+        ["src/**/*.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "src/__tests__/**",
+        ],
+    ),
     visibility = ["//docs/site:__pkg__"],
 )
 
