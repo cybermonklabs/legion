@@ -519,6 +519,7 @@ func TestTheReadStopsComparingAtTheFirstMergeThatHoldsTheHead(t *testing.T) {
 	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
 	holding := repo.Commit(t, "task", map[string]string{"more": "after the task\n"}, "A later commit that holds the task's work")
 	holdingToo := repo.Commit(t, "task", map[string]string{"most": "later still\n"}, "A commit after that, which holds it too")
+	stray := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "Another task's head, which no merge holds")
 	compares := &comparedPairs{}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		compares.saw(req.URL.Path)
@@ -533,8 +534,10 @@ func TestTheReadStopsComparingAtTheFirstMergeThatHoldsTheHead(t *testing.T) {
 	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
 	putOutboxIssue(t, pool, records, issue)
 	seedLiveReason(t, ctx, pool, records, issue, "default", passed, since)
-	// Both merges of the issue hold the head, so whichever the read takes first answers it, and a
-	// read that went on would compare the other one too. The test does not depend on the order.
+	// A head no merge holds is compared against every merge, which shows both merges reach the read.
+	seedLiveReason(t, ctx, pool, records, issue, "other", stray, since)
+	// Both merges of the issue hold the passed head, so whichever the read takes first answers it,
+	// and a read that went on would compare the other one too. The test does not depend on the order.
 	holders := []string{holding, holdingToo}
 	seedMergedHead(t, ctx, pool, records, issue, 12, holding, now)
 	seedMergedPull(t, ctx, pool, records, issue, 13, "main", holdingToo, now)
@@ -546,18 +549,26 @@ func TestTheReadStopsComparingAtTheFirstMergeThatHoldsTheHead(t *testing.T) {
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(capturedUnmergedHeads(t, handler), func(head unmergedHeadEvidence) bool { return head.Head == passed }) {
+	unmerged := capturedUnmergedHeads(t, handler)
+	if slices.ContainsFunc(unmerged, func(head unmergedHeadEvidence) bool { return head.Head == passed }) {
 		t.Fatalf("the read named %s as unmerged, want it held by the merges at %v", passed, holders)
 	}
-	got := compares.calls()
-	if len(got) != 1 {
-		t.Fatalf("the read compared %d pairs, want only %s against the first of the merges at %v, which both hold it: %v", len(got), passed, holders, got)
+	if !slices.ContainsFunc(unmerged, func(head unmergedHeadEvidence) bool { return head.Head == stray }) {
+		t.Fatalf("the read did not name %s as unmerged, and no merge holds it", stray)
 	}
-	for pair := range got {
-		base, head, _ := strings.Cut(pair, "...")
-		if !(slices.Contains(holders, base) && head == passed || base == passed && slices.Contains(holders, head)) {
-			t.Fatalf("the read compared %q, want %s against one of %v", pair, passed, holders)
+	// GitHub is asked about a candidate head against a merged one, as candidate...merged.
+	got := compares.calls()
+	if len(got) != 3 {
+		t.Fatalf("the read compared %d pairs, want 3: %s against each of the merges at %v, and %s against only the first of them, which both hold it: %v",
+			len(got), stray, holders, passed, got)
+	}
+	for _, merged := range holders {
+		if got[stray+"..."+merged] == 0 {
+			t.Fatalf("the read did not compare %s against the merge at %s: %v", stray, merged, got)
 		}
+	}
+	if got[passed+"..."+holding] == 0 && got[passed+"..."+holdingToo] == 0 {
+		t.Fatalf("the read did not compare %s against either merge at %v: %v", passed, holders, got)
 	}
 }
 
