@@ -169,7 +169,8 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
-	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
+	"Each is one row: its own fields (%s), status_seq, legion_label_seq and legion_label_by as GET "+
+	"/api/v2/issues/{key} answers them, its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
 	"offset; total counting every issue the filters match.",
@@ -225,6 +226,7 @@ type issueReadV2Query struct {
 
 type issueReadV2 struct {
 	model.Issue
+	model.IssueHandoverFacts
 	Blocks               *[]string                `json:"blocks,omitempty"`
 	CommentCount         *int                     `json:"comment_count,omitempty"`
 	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
@@ -650,7 +652,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue}
+	answer := issueReadV2{Issue: parts.issue, IssueHandoverFacts: parts.handover}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
 			s.writeHandlerError(w, r, err)

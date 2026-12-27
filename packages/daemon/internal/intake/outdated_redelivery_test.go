@@ -78,7 +78,7 @@ func answerEvent(id, seq int64) outdatedEvent {
 
 func sessionLabelled(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	if issue.LabelledTriageRoot() {
-		issue.LabelSetter = "session"
+		issue.LabelHandover = dispatch.LabelForController
 	}
 	return issue, nil
 }

@@ -214,7 +214,8 @@ func TestAHeldListingWritesNoTodoOverAPersonWhoTookTheIssueBackMeanwhile(t *test
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", log)
-	board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 1}, fenced: true}
+	board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 1,
+		StatusSeq: 1, LegionLabelSeq: 1, LegionLabelBy: "user"}, fenced: true}
 	runner := &outbox{pool: pool, records: records, log: log, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runHandovers := func(queuedBy string) {
 		t.Helper()
@@ -240,7 +241,8 @@ func TestAHeldListingWritesNoTodoOverAPersonWhoTookTheIssueBackMeanwhile(t *test
 		}
 	}
 
-	labelled := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Title: "Handed over by a person", Status: "triage", Rank: "A", HandedOver: true, LabelSetter: "user", Seq: board.issue.LastSeq}
+	labelled := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Title: "Handed over by a person", Status: "triage", Rank: "A", HandedOver: true,
+		LabelHandover: board.issue.LabelHandover(), Seq: board.issue.LastSeq}
 	if err := store.TransactScoped(ctx, pool, "the boot's reconcile", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{labelled}, target, intake.DispatchConsumerPosition{}); err != nil {

@@ -1768,9 +1768,11 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
-			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
-				return issue, err
+			now, err := w.dispatch.IssueRow(ctx, issue.Key)
+			if err != nil {
+				return issue, fmt.Errorf("read %s from Dispatch for its label and status facts before applying its event %d: %w", issue.Key, issue.Seq, err)
 			}
+			issue.LabelHandover = now.LabelHandover()
 		}
 		prepared, err := w.prepareUnrecorded(ctx, issue, false)
 		if err != nil {
@@ -1790,29 +1792,12 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 			issue.CreatedAt = event.CreatedAt
 		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
-		if issue.LabelledTriageRoot() {
-			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
-				return issue, err
-			}
-		}
 	}
 	prepared, err := w.prepareUnrecorded(ctx, issue, false)
 	if err != nil {
 		return prepared, err
 	}
 	return w.withAncestry(ctx, prepared, nil, observe)
-}
-
-func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, error) {
-	events, err := w.dispatch.EventsAfter(ctx, key, 0)
-	if err != nil {
-		return "", fmt.Errorf("read the event log of %s from Dispatch for who set its label: %w", key, err)
-	}
-	setter, err := intake.LabelSetter(events)
-	if err != nil {
-		return "", fmt.Errorf("read who set the label of %s from its event log: %w", key, err)
-	}
-	return setter, nil
 }
 
 func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
@@ -1828,16 +1813,6 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	if listed := slices.IndexFunc(parked, func(issue dispatch.IssueSummary) bool { return issue.Key == fact.Key }); listed >= 0 {
 		issue := parked[listed].Issue()
 		fact.Issue = &issue
-	}
-	if !fact.NeedsEventLog() {
-		return fact, nil
-	}
-	events, err := w.dispatch.EventsAfter(ctx, fact.Key, 0)
-	if err != nil {
-		return fact, fmt.Errorf("read the event log of %s from Dispatch for a change of its status after the approval at %d: %w", fact.Key, fact.Mark.Seq, err)
-	}
-	if fact, err = fact.WithStatusChange(events); err != nil {
-		return fact, fmt.Errorf("read a change of the status of %s after the approval at %d from its event log: %w", fact.Key, fact.Mark.Seq, err)
 	}
 	return fact, nil
 }

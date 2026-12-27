@@ -103,6 +103,18 @@
     "last_seq": {
       "type": "integer"
     },
+    "legion_label_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "legion_label_seq": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "moved_at": {
       "format": "date-time",
       "type": "string"
@@ -197,6 +209,12 @@
     "status": {
       "type": "string"
     },
+    "status_seq": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "title": {
       "type": "string"
     },
@@ -235,6 +253,9 @@
     "route_status",
     "route_holder",
     "route_status_reason",
+    "status_seq",
+    "legion_label_seq",
+    "legion_label_by",
     "created_by",
     "created_at",
     "updated_at",

@@ -150,6 +150,9 @@ type scratchIssue struct {
 	PrimaryArtifactID string   `json:"primary_artifact_id"`
 	LastSeq           int64    `json:"last_seq"`
 	Parent            *string  `json:"parent"`
+	StatusSeq         *int64   `json:"status_seq"`
+	LegionLabelSeq    *int64   `json:"legion_label_seq"`
+	LegionLabelBy     *string  `json:"legion_label_by"`
 }
 
 type scratchEvent struct {
@@ -1183,6 +1186,29 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 		t.Fatalf("Legion holds %s, moved back to triage and retitled by a person, in its line or a slot\nstate %s", handed.Key, body)
 	}
 	t.Logf("the recorded root %s, moved back to triage and retitled by the person, got no todo:\n%s", handed.Key, body)
+}
+
+// A person creates an issue in triage with the label, in one event: Dispatch's row names that
+// event for both the status and the label, and the daemon queues the person's handover once.
+func TestAPersonsIssueCreatedInTriageWithTheLabelIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+
+	created := r.create(asPerson, "Rollout filed and handed over at once", map[string]any{"labels": []string{"legion"}})
+	shown := r.issue(created.Key)
+	if shown.StatusSeq == nil || shown.LegionLabelSeq == nil || shown.LegionLabelBy == nil || *shown.StatusSeq != 1 || *shown.LegionLabelSeq != 1 ||
+		*shown.LegionLabelBy != "user" {
+		t.Fatalf("Dispatch shows %s with status_seq %v, legion_label_seq %v and legion_label_by %v; want 1, 1 and user: its creation set both",
+			created.Key, deref(shown.StatusSeq), deref(shown.LegionLabelSeq), deref(shown.LegionLabelBy))
+	}
+	r.queuedByThePerson(created.Key, "event", 1)
+	if notices := r.triageNotices(created.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d triage notices on %s, which a person created labelled in triage; want none", notices, created.Key)
+	}
+	if todos := r.daemonTodos(created.Key); len(todos) != 1 {
+		t.Fatalf("the daemon wrote todo on %s at %v, want once", created.Key, todos)
+	}
 }
 
 func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {

@@ -44,6 +44,7 @@ const (
 	versionCountsReleasePass
 	taskRunStartsReleasePass
 	issueSessionsReleasePass
+	issueHandoverFactsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -103,6 +104,16 @@ var releasePasses = [...]releasePass{
 			filled, err := env.Database.FillIssueSessions(ctx)
 			if err == nil && filled > 0 {
 				slog.Info("dispatch: filled issue_sessions", "rows", filled)
+			}
+			return err
+		},
+	},
+	issueHandoverFactsReleasePass: {
+		Name: readiness.PassIssueHandoverFacts,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillIssueHandoverFacts(ctx)
+			if err == nil && filled > 0 {
+				slog.Info("dispatch: filled the handover facts of the issues stored before this release", "issues", filled)
 			}
 			return err
 		},

@@ -31,6 +31,7 @@ type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
 	IssueSessionsFillRows          int
+	IssueHandoverFactsFillRows     int
 	CursorFillBatchSize            int
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error

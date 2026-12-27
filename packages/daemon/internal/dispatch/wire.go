@@ -24,6 +24,9 @@ type issueSummaryResponse struct {
 	Eligible          *bool             `json:"eligible"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
+	StatusSeq         *int64            `json:"status_seq"`
+	LegionLabelSeq    *int64            `json:"legion_label_seq"`
+	LegionLabelBy     *string           `json:"legion_label_by"`
 }
 
 func (r issueSummaryResponse) summary() IssueSummary {
@@ -44,6 +47,9 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		Eligible:          r.Eligible,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
+		StatusSeq:         deref(r.StatusSeq),
+		LegionLabelSeq:    deref(r.LegionLabelSeq),
+		LegionLabelBy:     deref(r.LegionLabelBy),
 	}
 }
 
@@ -66,6 +72,9 @@ type issueResponse struct {
 	Eligible               *bool             `json:"eligible"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
+	StatusSeq              *int64            `json:"status_seq"`
+	LegionLabelSeq         *int64            `json:"legion_label_seq"`
+	LegionLabelBy          *string           `json:"legion_label_by"`
 }
 
 func (r issueResponse) issue() Issue {
@@ -90,6 +99,9 @@ func (r issueResponse) issue() Issue {
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
+		StatusSeq:              deref(r.StatusSeq),
+		LegionLabelSeq:         deref(r.LegionLabelSeq),
+		LegionLabelBy:          deref(r.LegionLabelBy),
 	}
 }
 

@@ -169,6 +169,18 @@
     "last_seq": {
       "type": "integer"
     },
+    "legion_label_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "legion_label_seq": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "needs": {
       "items": {
         "type": "string"
@@ -280,6 +292,12 @@
     "status": {
       "type": "string"
     },
+    "status_seq": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "takeable_at": {
       "format": "date-time",
       "type": [
@@ -343,6 +361,9 @@
     "holder_state",
     "last_seen",
     "takeable_at",
+    "status_seq",
+    "legion_label_seq",
+    "legion_label_by",
     "progress",
     "artifacts",
     "open_asks",

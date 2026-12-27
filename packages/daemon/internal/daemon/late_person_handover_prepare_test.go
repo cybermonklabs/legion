@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -30,30 +29,20 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 	}
 	approval := intake.DispatchArtifact{Key: key, ArtifactID: "art-1", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: person,
 		Mark: record.EventMark{Seq: 9, At: approved}}
-	logEvent := func(seq int64, typ, payload string) json.RawMessage {
-		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":%q,"actor":{"kind":%q,"id":%q},"payload":%s}`,
-			seq, key, seq, typ, person.Kind, person.ID, payload))
-	}
-	issueEvent := func(seq int64, typ, status, title string) json.RawMessage {
-		return logEvent(seq, typ, fmt.Sprintf(`{"key":%q,"status":%q,"title":%q,"labels":[%q]}`, key, status, title, dispatch.LegionLabel))
-	}
-	approvalEvent := logEvent(9, "artifact.approved", `{"artifact_id":"art-1","version":1}`)
-	parkedAgain := []json.RawMessage{issueEvent(1, "issue.created", "triage", key), issueEvent(5, "issue.updated", "icebox", key), approvalEvent,
-		issueEvent(10, "issue.updated", "todo", key), issueEvent(11, "issue.updated", "icebox", key)}
 	for _, tc := range []struct {
-		name  string
-		order []intake.Fact
-		log   []json.RawMessage
-		want  int
+		name      string
+		order     []intake.Fact
+		statusSeq int64
+		want      int
 	}{
+		// Dispatch's row: the status last moved at 5, before the approval at 9, and a rename at 11 moved no status.
 		{name: "no change of status after the approval queues the handover",
-			order: []intake.Fact{event(5, "icebox"), approval}, want: 1,
-			log: []json.RawMessage{issueEvent(1, "issue.created", "triage", key), issueEvent(5, "issue.updated", "icebox", key), approvalEvent,
-				issueEvent(11, "issue.updated", "icebox", key+", renamed")}},
+			order: []intake.Fact{event(5, "icebox"), approval}, statusSeq: 5, want: 1},
+		// Dispatch's row: the person set todo at 10 and parked the root again at 11, after the approval.
 		{name: "the todo applies after the second park, then the approval",
-			order: []intake.Fact{event(5, "icebox"), event(11, "icebox"), event(10, "todo"), approval}, log: parkedAgain},
+			order: []intake.Fact{event(5, "icebox"), event(11, "icebox"), event(10, "todo"), approval}, statusSeq: 11},
 		{name: "the replay applies the approval, then the todo",
-			order: []intake.Fact{event(5, "icebox"), event(11, "icebox"), approval, event(10, "todo")}, log: parkedAgain},
+			order: []intake.Fact{event(5, "icebox"), event(11, "icebox"), approval, event(10, "todo")}, statusSeq: 11},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -64,10 +53,9 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 			branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
 			branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
 			shown := shownUnder(key, "icebox", "", true)
-			shown.PrimaryArtifactID, shown.LastSeq = "art-1", 11
+			shown.PrimaryArtifactID, shown.LastSeq, shown.StatusSeq = "art-1", 11, tc.statusSeq
 			client := &eventLogDispatch{}
 			client.issues = map[string]dispatch.Issue{key: shown}
-			client.logs = map[string][]json.RawMessage{key: tc.log}
 			w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: quietLogger()}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
@@ -99,8 +87,8 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 				t.Fatalf("read the status writes of %s: %v", key, err)
 			}
 			if handovers != tc.want {
-				t.Fatalf("the approval at sequence 9 queued %d person's handovers of %s, want %d (the prepared approval's StatusChangedSeq is %d)",
-					handovers, key, tc.want, preparedApproval.StatusChangedSeq)
+				t.Fatalf("the approval at sequence 9 queued %d person's handovers of %s, want %d (the prepared approval's read shows the status last moved at %d)",
+					handovers, key, tc.want, preparedApproval.Issue.StatusSeq)
 			}
 		})
 	}

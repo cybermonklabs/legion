@@ -246,6 +246,7 @@ var undoneReleasePass = map[string]struct{ change, table, verb, when, missing st
 	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
 	readiness.PassTaskRunStartsFill:  {`delete from release_pass_receipts where pass = 'task-run-starts-fill'`, "release_pass_receipts", "insert", "new.pass = 'task-run-starts-fill'", "pass task-run-starts-fill"},
 	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "", "pass issue-sessions-fill"},
+	readiness.PassIssueHandoverFacts: {`insert into issue_handover_facts_fill default values`, "issue_handover_facts_fill", "delete", "", "pass issue-handover-facts-fill"},
 	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
 	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
@@ -453,6 +454,8 @@ func seedReleaseFill(t *testing.T, db *store.Store, documents int) {
 		delete from issue_sessions;
 		delete from issue_sessions_fill;
 		insert into issue_sessions_fill default values;
+		delete from issue_handover_facts_fill;
+		insert into issue_handover_facts_fill default values;
 		update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false;`)
 }
 
@@ -492,6 +495,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				`select count(*) = 2 from session_titles`:                                            seeded,
 				`select count(*) = 2 from issue_sessions`:                                            seeded,
 				`select not exists(select 1 from issue_sessions_fill)`:                               true,
+				`select not exists(select 1 from issue_handover_facts_fill)`:                         true,
 				`select not exists(select 1 from projects where owner is null)`:                      true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {

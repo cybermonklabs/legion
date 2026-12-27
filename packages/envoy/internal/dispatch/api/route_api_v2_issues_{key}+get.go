@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
 			"statement on the issue's documents. It carries " + issuePriorityFields +
-			". include= adds, each as a member of its " +
+			". It carries " + issueHandoverFields + ". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, its spec's task-list items and its direct " +
@@ -46,7 +46,8 @@ var _ = declareRow(func(s *server) routeRow {
 			" A plan task's needs is null if the plan did not record its dependencies." +
 			childStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
-			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
+			"/api/v1/issues/{key} with status_seq, legion_label_seq and legion_label_by beside them, without artifacts " +
+			"or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. This read " +
 			"does not query documents, versions, asks, comments, events or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +

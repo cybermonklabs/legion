@@ -2,10 +2,30 @@ package intake
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func logEvent(seq int, typ, kind string, payload string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":%q,"actor":{"kind":%q,"id":"%s-1"},"notify":true,"created_at":"2026-10-14T17:00:%02dZ","payload":%s}`,
+		seq, seq, typ, kind, kind, seq, payload))
+}
+
+func payloadlessLogEvent(seq int, typ string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":%q,"actor":{"kind":"user","id":"user-1"},"notify":true,"created_at":"2026-10-14T17:00:%02dZ"}`,
+		seq, seq, typ, seq))
+}
+
+func issueLogEvent(seq int, typ, kind string, labels ...string) json.RawMessage {
+	quoted := make([]string, len(labels))
+	for i, label := range labels {
+		quoted[i] = fmt.Sprintf("%q", label)
+	}
+	return logEvent(seq, typ, kind, fmt.Sprintf(`{"key":"LEGION-755","status":"triage","title":"Queue a person's handover","labels":[%s]}`, strings.Join(quoted, ",")))
+}
 
 func TestWalkIssueEventsGivesEachIssueEventAndPassesOverTheRest(t *testing.T) {
 	t.Parallel()
@@ -40,6 +60,29 @@ func TestWalkIssueEventsGivesEachIssueEventAndPassesOverTheRest(t *testing.T) {
 		if event.Seq == 1 {
 			break
 		}
+	}
+}
+
+func TestWalkIssueEventsPassesOverADeletedPostsEventsWithNoError(t *testing.T) {
+	t.Parallel()
+	const deleted = `"deleted_at":"2026-10-14T17:30:00Z","deleted_by":{"kind":"user","id":"user-1"}`
+	events := []json.RawMessage{
+		issueLogEvent(1, "issue.created", "user"),
+		logEvent(2, "message.created", "user", `{"id":"m-1","issue_key":"LEGION-755",`+deleted+`}`),
+		logEvent(3, "comment.created", "user", `{"id":"c-1","issue_key":"LEGION-755",`+deleted+`}`),
+		logEvent(4, "message.deleted", "user", `{"id":"m-1","issue_key":"LEGION-755","body":"",`+deleted+`}`),
+		logEvent(5, "message.edited", "user", `{"id":"m-2","issue_key":"LEGION-755","body":"Still green.","edited_at":"2026-10-14T17:30:00Z"}`),
+		issueLogEvent(6, "issue.updated", "session", "legion"),
+	}
+	var given []int64
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			t.Fatalf("walkIssueEvents over a log holding a deleted post's events: %v", err)
+		}
+		given = append(given, event.Seq)
+	}
+	if !slices.Equal(given, []int64{1, 6}) {
+		t.Fatalf("walkIssueEvents gave the events at %v, want the issue's own, at 1 and 6", given)
 	}
 }
 

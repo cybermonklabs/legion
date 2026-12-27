@@ -279,7 +279,7 @@ func issueListFilteredAtCut(filters, columns, pinnedJoin string) string {
 
 const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
-		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
+		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at, ` + issueHandoverColumns
 
 const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerms
 
@@ -528,8 +528,13 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at`
+	       i.closed_at,
+	       ` + issueHandoverColumns
 }
+
+// issueHandoverColumns is the columns of model.IssueHandoverFacts, which every issue read and
+// every row of an issue listing carries, in the order of the struct's fields.
+const issueHandoverColumns = `i.status_seq, i.legion_label_seq, i.legion_label_by`
 
 const issueMovedColumns = `moved.created_at, moved.actor`
 
@@ -1186,6 +1191,13 @@ func appendJSONIntPtr(out []byte, p *int) []byte {
 	return strconv.AppendInt(out, int64(*p), 10)
 }
 
+func appendJSONInt64Ptr(out []byte, p *int64) []byte {
+	if p == nil {
+		return append(out, "null"...)
+	}
+	return strconv.AppendInt(out, *p, 10)
+}
+
 func appendJSONStringSlice(out []byte, items []string) []byte {
 	if items == nil {
 		return append(out, "null"...)
@@ -1419,6 +1431,12 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = appendJSONStringPtr(w.out, issue.RouteHolder)
 	w.out = append(w.out, `,"route_status_reason":`...)
 	w.out = appendJSONStringPtr(w.out, issue.RouteStatusReason)
+	w.out = append(w.out, `,"status_seq":`...)
+	w.out = appendJSONInt64Ptr(w.out, issue.StatusSeq)
+	w.out = append(w.out, `,"legion_label_seq":`...)
+	w.out = appendJSONInt64Ptr(w.out, issue.LegionLabelSeq)
+	w.out = append(w.out, `,"legion_label_by":`...)
+	w.out = appendJSONStringPtr(w.out, issue.LegionLabelBy)
 	w.out = append(w.out, `,"created_by":`...)
 	w.out = appendActorJSON(w.out, issue.CreatedBy)
 	w.out = append(w.out, `,"created_at":`...)
@@ -1476,7 +1494,13 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
+	targets = append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
+	return append(targets, issueHandoverTargets(&r.issue.IssueHandoverFacts)...)
+}
+
+// issueHandoverTargets is where a row's issueHandoverColumns are scanned to, in their order.
+func issueHandoverTargets(facts *model.IssueHandoverFacts) []any {
+	return []any{&facts.StatusSeq, &facts.LegionLabelSeq, &facts.LegionLabelBy}
 }
 
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
@@ -1640,6 +1664,7 @@ type issueDetail struct {
 	Blocks []string `json:"blocks,omitzero"`
 	model.IssueRouteReach
 	model.IssueClaimLiveness
+	model.IssueHandoverFacts
 	Progress             model.IssueProgress             `json:"progress"`
 	PullRequest          *issuePullRequest               `json:"pull_request,omitzero"`
 	ApprovalGate         []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
@@ -1685,6 +1710,7 @@ var everyIssueReadPart = issueReadParts{
 
 type issueRead struct {
 	issue             model.Issue
+	handover          model.IssueHandoverFacts
 	progress          model.IssueProgress
 	blocks            []string
 	artifacts         []model.Artifact
@@ -1707,7 +1733,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		return issueDetail{}, err
 	}
 	read := issueDetail{
-		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
+		Issue: parts.issue, IssueHandoverFacts: parts.handover, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
@@ -1738,12 +1764,12 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	boundIssueReadAtCut(ctx, first)
 	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
 	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := scanIssueRow(row)
+		issue, progress, handover, err := scanIssueRowWithHandover(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
 		}
-		read.issue, read.progress = issue, progress
+		read.issue, read.progress, read.handover = issue, progress, handover
 		return err
 	})
 	first.Queue(issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
@@ -2056,7 +2082,8 @@ var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumen
 
 var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')`
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'),
+		       ` + issueHandoverColumns
 
 const issueRowFrom = `
 		from issues i
@@ -2114,7 +2141,16 @@ func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
 }
 
 func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {
+	issue, progress, _, err := scanIssueRowWithHandover(row, extra...)
+	return issue, progress, err
+}
+
+// scanIssueRowWithHandover is scanIssueRow that also gives the row's model.IssueHandoverFacts,
+// which a read answers beside the issue. scanIssueRow drops them, for an event payload and a
+// write's answer carry none.
+func scanIssueRowWithHandover(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, model.IssueHandoverFacts, error) {
 	var issue model.Issue
+	var handover model.IssueHandoverFacts
 	var createdBy []byte
 	var components componentsScan
 	var claim claimScan
@@ -2138,12 +2174,13 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
 	targets = append(targets, &issue.DueDate)
+	targets = append(targets, issueHandoverTargets(&handover)...)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
-		return model.Issue{}, model.IssueProgress{}, err
+		return model.Issue{}, model.IssueProgress{}, model.IssueHandoverFacts{}, err
 	}
 	own, resolvedRepo, err := repo.resolve(issue.Key)
 	if err != nil {
-		return model.Issue{}, model.IssueProgress{}, err
+		return model.Issue{}, model.IssueProgress{}, model.IssueHandoverFacts{}, err
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
@@ -2153,13 +2190,13 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	issue.Components = components.resolve(issue.Key)
 	resolved, err := claim.resolve(issue.Key)
 	if err != nil {
-		return model.Issue{}, model.IssueProgress{}, err
+		return model.Issue{}, model.IssueProgress{}, model.IssueHandoverFacts{}, err
 	}
 	issue.Claim = resolved
 	if err := json.Unmarshal(createdBy, &issue.CreatedBy); err != nil {
-		return model.Issue{}, model.IssueProgress{}, fmt.Errorf("decode issue actor: %w", err)
+		return model.Issue{}, model.IssueProgress{}, model.IssueHandoverFacts{}, fmt.Errorf("decode issue actor: %w", err)
 	}
-	return issue, progress.resolve(), nil
+	return issue, progress.resolve(), handover, nil
 }
 
 func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {

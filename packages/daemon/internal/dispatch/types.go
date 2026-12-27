@@ -191,6 +191,46 @@ func CarriesLegionLabel(labels []string) bool {
 	return false
 }
 
+// LabelHandover is what one read of an issue says of a person's handover of it by the legion label,
+// decided by the facts Dispatch keeps on the issue's row: the event that last moved its status, and
+// the event, and the kind of actor, that last added the label.
+type LabelHandover uint8
+
+const (
+	// LabelForController is a label a session or the controller added, or a read that does not say who
+	// added it or when the status last moved, as a Dispatch older than those facts answers.
+	LabelForController LabelHandover = iota
+	// LabelOwed is a label a person added to a triage issue whose status has not moved since.
+	LabelOwed
+	// LabelAnswered is a person's label that a later status move answered, or a read that shows the
+	// label off or the issue out of triage.
+	LabelAnswered
+)
+
+func (h LabelHandover) String() string {
+	switch h {
+	case LabelOwed:
+		return "owed"
+	case LabelAnswered:
+		return "answered"
+	}
+	return "controller"
+}
+
+func labelHandoverOf(status string, labels []string, statusSeq, labelSeq int64, labelBy string) LabelHandover {
+	switch {
+	case status != "triage" || !CarriesLegionLabel(labels):
+		return LabelAnswered
+	case statusSeq == 0 || labelSeq == 0 || !(Actor{Kind: labelBy}).Person():
+		return LabelForController
+	case statusSeq <= labelSeq:
+		return LabelOwed
+	}
+	return LabelAnswered
+}
+
+func statusUnmovedSince(statusSeq, seq int64) bool { return statusSeq > 0 && statusSeq < seq }
+
 type IssueSummary struct {
 	Key               string
 	CreatedAt         time.Time
@@ -208,6 +248,13 @@ type IssueSummary struct {
 	Eligible          *bool
 	ClaimedBy         string
 	ClaimUnread       bool
+	StatusSeq         int64
+	LegionLabelSeq    int64
+	LegionLabelBy     string
+}
+
+func (s IssueSummary) LabelHandover() LabelHandover {
+	return labelHandoverOf(s.Status, s.Labels, s.StatusSeq, s.LegionLabelSeq, s.LegionLabelBy)
 }
 
 func (s IssueSummary) Issue() Issue {
@@ -217,7 +264,8 @@ func (s IssueSummary) Issue() Issue {
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
 		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo,
-		Eligible: s.Eligible, Claim: claim, ClaimUnread: s.ClaimUnread}
+		Eligible: s.Eligible, Claim: claim, ClaimUnread: s.ClaimUnread,
+		StatusSeq: s.StatusSeq, LegionLabelSeq: s.LegionLabelSeq, LegionLabelBy: s.LegionLabelBy}
 }
 
 type Issue struct {
@@ -241,7 +289,18 @@ type Issue struct {
 	ClaimUnread            bool
 	Links                  []IssueLink
 	LinksKnown             bool
+	StatusSeq              int64
+	LegionLabelSeq         int64
+	LegionLabelBy          string
 }
+
+func (i Issue) LabelHandover() LabelHandover {
+	return labelHandoverOf(i.Status, i.Labels, i.StatusSeq, i.LegionLabelSeq, i.LegionLabelBy)
+}
+
+// StatusUnmovedSince says Dispatch served the event that last moved the issue's status, and that it
+// came before seq.
+func (i Issue) StatusUnmovedSince(seq int64) bool { return statusUnmovedSince(i.StatusSeq, seq) }
 
 type IssueChild struct {
 	Key    string `json:"key"`

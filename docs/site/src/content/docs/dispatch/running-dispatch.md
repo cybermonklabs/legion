@@ -508,7 +508,8 @@ order:
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
   this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
+  its table is missing, with or without a dashboard build), `pass issue-handover-facts-fill`
+  (while its progress row remains or its table is missing), `pass decisions-phase-1` (while this
   build's receipt is missing), `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -1439,6 +1440,13 @@ What the release passes leave, and how each one fails:
 - The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
   `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
   the Legion board read the table, so neither starts before the fill ends.
+- The issue handover facts fill writes `status_seq`, `legion_label_seq` and `legion_label_by` on
+  the issues stored before their migration, from each issue's `issue.created`, `issue.updated` and
+  `issue.closed` events, in batches of up to 500 issues. Each batch locks its issues as a write
+  does, so no event lands on them while it reads their events, and it never replaces a fact the
+  trigger wrote since the migration. A fact whose history is not whole stays null, which the Legion
+  daemon takes for unknown, never for a person. It keeps its cursor in `issue_handover_facts_fill`
+  and deletes that row after its last batch.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
