@@ -143,11 +143,11 @@ export function isGapLossHeader(value: string): boolean {
   return isDigestHex(value);
 }
 
-function isOriginProject(value: string): boolean {
+export function isOriginProject(value: string): boolean {
   return value === "" || PROJECT_KEY_PATTERN.test(value);
 }
 
-function isOriginSubject(value: string): boolean {
+export function isOriginSubject(value: string): boolean {
   return (
     value !== "" && utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken)
   );
