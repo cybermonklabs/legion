@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"context"
 	"encoding/json"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -665,34 +667,45 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
+//nolint:paralleltest // scratch
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
+	for round := range 2 {
+		t.Run(fmt.Sprintf("ready %d", round), zzReady)
+		t.Run(fmt.Sprintf("step %d", round), zzStep)
+	}
+}
+
+func zzReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
+	nameServerConnections(t, env)
 	var blocked atomic.Bool
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
+	zzHoldFor(t, db, "dashboard_build_assets where build", 12*time.Second)
 
 	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}
-	waitForPostgresStats(t)
+	endServerConnectionsToReportStats(t, db)
 	before := readScans()
 	for _, table := range tables {
 		if before[table] == 0 {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
 		}
 	}
+	waitReadyz(t, p)
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)
 	}
 	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "ten seconds after the database is back", time.After(10*time.Second))
+	endServerConnectionsToReportStats(t, db)
 	after := readScans()
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)
@@ -703,4 +716,21 @@ func requireServedAsset(t *testing.T, p *dispatchProcess) {
 	if body := p.call(t, http.MethodGet, releaseAssetPath, "", http.StatusOK); string(body) != "console.log('release');" {
 		t.Fatalf("served asset = %q", body)
 	}
+}
+
+func zzHoldFor(t *testing.T, db *store.Store, used string, hold time.Duration) {
+	t.Helper()
+	pid := migrateRead[int](t, db, `select pid from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid() and query like '%' || $1 || '%' order by query_start desc limit 1`, used)
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatalf("hold process %d: %v", pid, err)
+	}
+	t.Logf("held process %d, the last to use %s, for %v", pid, used, hold)
+	resume := sync.OnceFunc(func() {
+		if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+			t.Errorf("release process %d: %v", pid, err)
+		}
+	})
+	t.Cleanup(resume)
+	time.AfterFunc(hold, resume)
 }
