@@ -365,7 +365,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 	if err := r.checkLocator(*k.Locator); err != nil {
 		return 0, err
 	}
-	return r.replaceRoundPod(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, marking(due), "claim", string(k.Claim))
+	return r.replaceRoundPod(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, "", marking(due), "claim", string(k.Claim))
 }
 
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (runtime.RoundMark, error) {
@@ -373,20 +373,20 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	if err != nil {
 		return 0, fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
-	return r.replaceRoundPod(ctx, name, podUID, marking(due), "issue", issue)
+	return r.replaceRoundPod(ctx, name, podUID, "", marking(due), "issue", issue)
 }
 
-func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string,
-	apply func(context.Context, func() error) error) (runtime.RoundMark, error) {
+func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, op runtime.RoundOperation,
+	apply func(context.Context, func() error, bool) error) (runtime.RoundMark, error) {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return 0, fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
-	return r.replaceRoundPod(ctx, name, podUID, apply, "issue", issue)
+	return r.replaceRoundPod(ctx, name, podUID, op, apply, "issue", issue)
 }
 
-func marking(due func(context.Context) error) func(context.Context, func() error) error {
-	return func(ctx context.Context, mark func() error) error {
+func marking(due func(context.Context) error) func(context.Context, func() error, bool) error {
+	return func(ctx context.Context, mark func() error, _ bool) error {
 		if err := due(ctx); err != nil {
 			return err
 		}
@@ -473,8 +473,8 @@ func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) 
 	return pod, nil
 }
 
-func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
-	apply func(context.Context, func() error) error, key, of string) (runtime.RoundMark, error) {
+func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op runtime.RoundOperation,
+	apply func(context.Context, func() error, bool) error, key, of string) (runtime.RoundMark, error) {
 	release, err := r.lockPod(ctx, name)
 	if err != nil {
 		return 0, fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
@@ -488,10 +488,18 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 	if podTaken(s, v.pod, podUID) {
 		return runtime.PodGone, nil
 	}
+	decided := s.Annotations[roundDisplacedAnnotation] == podUID
+	replay := false
+	if op != "" {
+		decided = decidedMarks(s.Annotations, podUID)
+		replay = s.Annotations[roundDisplacedAnnotation] == podUID && s.Annotations[roundOperationAnnotation] == string(op)
+	}
 	mark := runtime.AlreadyMarked
-	if s.Annotations[roundDisplacedAnnotation] != podUID {
-		if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
-			return 0, err
+	if !decided || replay {
+		if !replay {
+			if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+				return 0, err
+			}
 		}
 		var (
 			mu            sync.Mutex
@@ -504,6 +512,10 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 				return runtime.ErrMarkSpent
 			}
 			spent = true
+			if replay {
+				marked = true
+				return nil
+			}
 			stands, err := r.apiPod(ctx, name)
 			if err != nil {
 				return fmt.Errorf("replace %s's pod: read the pod it replaces: %w", of, err)
@@ -511,12 +523,12 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 			if podTaken(s, stands, podUID) {
 				return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing: %w", of, podUID, runtime.ErrPodGone)
 			}
-			if _, err := r.recordEnding(ctx, s, stands, true, roundReplacement); err != nil {
+			if _, err := r.recordEnding(ctx, s, stands, true, roundReplacement, op); err != nil {
 				return fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
 			}
 			marked = true
 			return nil
-		})
+		}, replay)
 		mu.Lock()
 		spent = true
 		mu.Unlock()
@@ -534,7 +546,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 		return mark, fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err)
 	}
 	r.log.Info("sandbox runtime: an update round decided to replace the pod; its roles are stopped, and the next launch into its sandbox evicts it",
-		"sandbox", name, "pod", podUID, key, of, "mark", mark.String())
+		"sandbox", name, "pod", podUID, key, of, "mark", mark.String(), "operation", string(op), "replayed", replay)
 	return mark, nil
 }
 

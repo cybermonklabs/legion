@@ -87,7 +87,7 @@ func TestALaunchsDecidedPodIsReadAsDecidedAndStillRunning(t *testing.T) {
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
-	if _, err := g.r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement); err != nil {
+	if _, err := g.r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement, ""); err != nil {
 		t.Fatalf("record a launch's decision over the pod it replaces: %v", err)
 	}
 	g.eventually("the store to hold the launch's decision", func() bool {

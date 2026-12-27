@@ -94,6 +94,8 @@ type Runtime struct {
 	roundTook             map[string]bool
 	decided               map[string]bool
 	goneAtMark            map[string]bool
+	markedOp              map[string]string
+	markedByALaunch       map[string]bool
 	replaced              map[string]string
 	built                 int
 	sandboxGone           map[string]bool
@@ -115,26 +117,28 @@ type gatewayWrite struct {
 
 func NewRuntime() *Runtime {
 	fake := &Runtime{
-		Now:           time.Now,
-		failures:      map[string]error{},
-		drift:         map[claim.Token]runtime.DriftReasons{},
-		issueDrift:    map[string]runtime.DriftReasons{},
-		repository:    map[claim.Token]string{},
-		gone:          map[claim.Token]bool{},
-		probesOf:      map[claim.Token][]ProbeResult{},
-		issuePods:     map[string]string{},
-		keptVolumes:   map[string]time.Time{},
-		sessions:      map[claim.Token]string{},
-		work:          map[string]runtime.WorkspaceWork{},
-		replaced:      map[string]string{},
-		suspendedOver: map[string]bool{},
-		took:          map[string]bool{},
-		roundTook:     map[string]bool{},
-		decided:       map[string]bool{},
-		goneAtMark:    map[string]bool{},
-		sandboxGone:   map[string]bool{},
-		gatewayWrites: map[runtime.GatewayClassTarget]gatewayWrite{},
-		stopped:       map[stoppedProcess]bool{},
+		Now:             time.Now,
+		failures:        map[string]error{},
+		drift:           map[claim.Token]runtime.DriftReasons{},
+		issueDrift:      map[string]runtime.DriftReasons{},
+		repository:      map[claim.Token]string{},
+		gone:            map[claim.Token]bool{},
+		probesOf:        map[claim.Token][]ProbeResult{},
+		issuePods:       map[string]string{},
+		keptVolumes:     map[string]time.Time{},
+		sessions:        map[claim.Token]string{},
+		work:            map[string]runtime.WorkspaceWork{},
+		replaced:        map[string]string{},
+		suspendedOver:   map[string]bool{},
+		took:            map[string]bool{},
+		roundTook:       map[string]bool{},
+		decided:         map[string]bool{},
+		goneAtMark:      map[string]bool{},
+		markedOp:        map[string]string{},
+		markedByALaunch: map[string]bool{},
+		sandboxGone:     map[string]bool{},
+		gatewayWrites:   map[runtime.GatewayClassTarget]gatewayWrite{},
+		stopped:         map[stoppedProcess]bool{},
 	}
 	fake.pending = sync.NewCond(&fake.mu)
 	return fake

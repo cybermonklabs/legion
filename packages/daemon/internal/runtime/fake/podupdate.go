@@ -72,6 +72,25 @@ func (r *Runtime) ScriptPodGoneAtTheMark(issue string) {
 	r.goneAtMark[issue] = true
 }
 
+// ScriptRoundMarkedWith records that the Sandbox already carries a round's decision over pod,
+// made by op: a checked replacement that names the same pod and the same operation replays its own
+// mark, and one that names another operation, or none, finds it foreign.
+func (r *Runtime) ScriptRoundMarkedWith(pod string, op runtime.RoundOperation) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.decided[pod] = true
+	r.markedOp[pod] = string(op)
+}
+
+// ScriptRoundMarkedByALaunch records that pod is named by a launch's own decision alone, which no
+// operation made, so a checked replacement over it runs no apply and answers AlreadyMarked.
+func (r *Runtime) ScriptRoundMarkedByALaunch(pod string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.decided[pod] = true
+	r.markedByALaunch[pod] = true
+}
+
 func (r *Runtime) HoldReplaceCheckedIssuePod(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -264,6 +283,22 @@ func (r *Runtime) podGone(issue, pod string) bool {
 	return gone
 }
 
+// replaysOwnMark tells whether the decision the fake records over pod is the one op made, which a
+// call naming that operation replays. The caller holds r.mu.
+func (r *Runtime) replaysOwnMark(pod string, op runtime.RoundOperation) bool {
+	return op != "" && r.decided[pod] && !r.markedByALaunch[pod] && r.markedOp[pod] == string(op)
+}
+
+// foreignMark tells whether the decision the fake records over pod stops the caller before its
+// apply. A caller that names no operation reads only a round's own mark, as the daemon's rounds
+// do; one that names an operation reads every other decision, a launch's own included, as foreign.
+func (r *Runtime) foreignMark(pod string, op runtime.RoundOperation) bool {
+	if op == "" {
+		return r.decided[pod] && !r.markedByALaunch[pod]
+	}
+	return r.decided[pod] && !r.replaysOwnMark(pod, op)
+}
+
 func (r *Runtime) podTaken(issue, pod string) bool {
 	return r.took[pod] || r.decided[pod] || r.podGone(issue, pod)
 }
@@ -310,11 +345,13 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	return runtime.Marked, nil
 }
 
-// ReplaceCheckedIssuePod answers as the sandbox runtime does: a pod gone or already marked runs no
-// apply; apply that calls no mark is Declined; the mark writes at most once, and only while apply
-// runs; a mark then apply's error answers Marked with that error.
-func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string,
-	apply func(context.Context, func() error) error) (runtime.RoundMark, error) {
+// ReplaceCheckedIssuePod answers as the sandbox runtime does: a pod gone runs no apply; a decision
+// the caller's own operation did not make answers AlreadyMarked and runs no apply; a decision that
+// operation made replays, so apply runs with replay true and its mark writes nothing; apply that
+// calls no mark is Declined; the mark writes at most once, and only while apply runs; a mark then
+// apply's error answers Marked with that error.
+func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, op runtime.RoundOperation,
+	apply func(context.Context, func() error, bool) error) (runtime.RoundMark, error) {
 	r.mu.Lock()
 	hold := r.holdChecked
 	r.mu.Unlock()
@@ -331,7 +368,7 @@ func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID stri
 		r.calls = append(r.calls, call)
 		r.mu.Unlock()
 		return runtime.PodGone, nil
-	case r.replaceAlreadyMarked:
+	case r.replaceAlreadyMarked, r.foreignMark(podUID, op):
 		call.Method = "ReplaceCheckedIssuePodAlreadyMarked"
 		r.calls = append(r.calls, call)
 		r.mu.Unlock()
@@ -342,6 +379,9 @@ func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID stri
 		once          sync.Mutex
 		spent, marked bool
 	)
+	r.mu.Lock()
+	replay := r.replaysOwnMark(podUID, op)
+	r.mu.Unlock()
 	err := apply(ctx, func() error {
 		once.Lock()
 		defer once.Unlock()
@@ -349,6 +389,10 @@ func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID stri
 			return runtime.ErrMarkSpent
 		}
 		spent = true
+		if replay {
+			marked = true
+			return nil
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if err := r.failures["ReplaceCheckedIssuePod"]; err != nil {
@@ -360,9 +404,10 @@ func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID stri
 			return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing: %w", issue, podUID, runtime.ErrPodGone)
 		}
 		r.decided[podUID] = true
+		r.markedOp[podUID] = string(op)
 		marked = true
 		return nil
-	})
+	}, replay)
 	once.Lock()
 	spent = true
 	once.Unlock()

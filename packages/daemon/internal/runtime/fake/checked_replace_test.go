@@ -18,7 +18,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 		r := NewRuntime()
 		r.ScriptIssuePod(issue, pod)
 		applied := 0
-		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error {
 			applied++
 			return write()
 		})
@@ -36,7 +36,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 	t.Run("apply declines", func(t *testing.T) {
 		r := NewRuntime()
 		r.ScriptIssuePod(issue, pod)
-		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(context.Context, func() error) error { return nil })
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(context.Context, func() error, bool) error { return nil })
 		if err != nil || mark != runtime.Declined {
 			t.Fatalf("the checked replacement whose apply marked nothing = %s, %v; want %s", mark, err, runtime.Declined)
 		}
@@ -45,7 +45,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 	t.Run("apply fails before its mark", func(t *testing.T) {
 		r := NewRuntime()
 		r.ScriptIssuePod(issue, pod)
-		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(context.Context, func() error) error { return refused })
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(context.Context, func() error, bool) error { return refused })
 		if !errors.Is(err, refused) || mark != 0 {
 			t.Fatalf("the checked replacement whose apply failed = %s, %v; want no mark with the apply's error", mark, err)
 		}
@@ -54,7 +54,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 	t.Run("apply fails after its mark", func(t *testing.T) {
 		r := NewRuntime()
 		r.ScriptIssuePod(issue, pod)
-		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error {
 			if err := write(); err != nil {
 				return err
 			}
@@ -69,7 +69,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 		r := NewRuntime()
 		r.ScriptIssuePod(issue, pod)
 		var second error
-		if _, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+		if _, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error {
 			if err := write(); err != nil {
 				return err
 			}
@@ -87,7 +87,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 		r := NewRuntime()
 		r.ScriptIssuePod(issue, "uid-pod-of-another-round")
 		applied := 0
-		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error {
 			applied++
 			return write()
 		})
@@ -101,7 +101,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 		r.ScriptIssuePod(issue, pod)
 		r.FindPodAlreadyMarked(true)
 		applied := 0
-		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error {
 			applied++
 			return write()
 		})
@@ -114,7 +114,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 		r := NewRuntime()
 		r.ScriptIssuePod(issue, pod)
 		r.FailReplaceCheckedIssuePod(refused)
-		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error { return write() })
+		mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error { return write() })
 		if !errors.Is(err, refused) {
 			t.Fatalf("the checked replacement the fake was told to fail = %s, %v; want %v", mark, err, refused)
 		}
@@ -125,7 +125,7 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 		r.ScriptIssuePod(issue, pod)
 		held := 0
 		r.HoldReplaceCheckedIssuePod(func() { held++ })
-		if _, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error { return write() }); err != nil {
+		if _, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error { return write() }); err != nil {
 			t.Fatal(err)
 		}
 		if held != 1 {
@@ -142,7 +142,7 @@ func TestTheFakesMarkAnswersThePodGoneWhileItsApplyRan(t *testing.T) {
 	r.ScriptIssuePod(issue, pod)
 	r.ScriptPodGoneAtTheMark(issue)
 	var marked error
-	mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+	mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, "", func(_ context.Context, write func() error, _ bool) error {
 		marked = write()
 		return marked
 	})
@@ -157,5 +157,45 @@ func TestTheFakesMarkAnswersThePodGoneWhileItsApplyRan(t *testing.T) {
 	}
 	if state, err := r.actState(issue, runtime.PodAct(pod)); err != nil || state != runtime.ActMade {
 		t.Fatalf("the act over the pod that went = %v, %v; want it made: another pod stands", state, err)
+	}
+}
+
+func TestTheFakeAnswersEveryBranchOfARoundsOperation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const issue, pod = "LEGION-208", "uid-pod-1"
+	const own, another runtime.RoundOperation = "op-start-1", "op-start-2"
+	for name, tc := range map[string]struct {
+		mark    func(*Runtime)
+		op      runtime.RoundOperation
+		want    runtime.RoundMark
+		applied bool
+		replay  bool
+	}{
+		"its own operation replays":                      {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, own) }, op: own, want: runtime.Marked, applied: true, replay: true},
+		"another operation is foreign":                   {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, another) }, op: own, want: runtime.AlreadyMarked},
+		"a mark that names no operation is foreign":      {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, "") }, op: own, want: runtime.AlreadyMarked},
+		"a launch's own decision is foreign to an op":    {mark: func(r *Runtime) { r.ScriptRoundMarkedByALaunch(pod) }, op: own, want: runtime.AlreadyMarked},
+		"a launch's own decision reaches an empty op":    {mark: func(r *Runtime) { r.ScriptRoundMarkedByALaunch(pod) }, want: runtime.Marked, applied: true},
+		"a round's own mark stops a caller with no op":   {mark: func(r *Runtime) { r.ScriptRoundMarkedWith(pod, own) }, want: runtime.AlreadyMarked},
+		"no mark at all runs the apply of any operation": {mark: func(*Runtime) {}, op: own, want: runtime.Marked, applied: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := NewRuntime()
+			r.ScriptIssuePod(issue, pod)
+			tc.mark(r)
+			applied, replayed := false, false
+			mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, tc.op, func(_ context.Context, write func() error, replay bool) error {
+				applied, replayed = true, replay
+				return write()
+			})
+			if err != nil || mark != tc.want {
+				t.Fatalf("the checked replacement = %s, %v; want %s", mark, err, tc.want)
+			}
+			if applied != tc.applied || replayed != tc.replay {
+				t.Fatalf("apply ran %t with replay %t, want %t and %t", applied, replayed, tc.applied, tc.replay)
+			}
+		})
 	}
 }

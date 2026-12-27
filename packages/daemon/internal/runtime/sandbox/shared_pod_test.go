@@ -298,7 +298,7 @@ func TestARefusedEvictionKeepsThePodAndARolesOwnExitIsADeath(t *testing.T) {
 		}
 		return true, nil, errors.New("the server is currently unable to handle the request")
 	})
-	if _, err := g.r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement); err != nil {
+	if _, err := g.r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement, ""); err != nil {
 		t.Fatalf("record a launch's decision over the pod it replaces: %v", err)
 	}
 	if _, err := g.r.EvictIssuePod(g.ctx, testTree, runtime.PodIdentity{Name: name, UID: architectLoc.Sandbox.PodUID}); err == nil {

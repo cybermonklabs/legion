@@ -25,7 +25,7 @@ func TestACheckedReplacementMarksInsideApplyWhileTheTurnIsHeld(t *testing.T) {
 	var beforeMark, afterMark string
 	var heldInApply bool
 	var launchWroteInApply []action
-	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, func(ctx context.Context, write func() error) error {
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, "", func(ctx context.Context, write func() error, _ bool) error {
 		beforeMark = g.sandbox(name).Annotations[roundDisplacedAnnotation]
 		if err := write(); err != nil {
 			return err
@@ -82,7 +82,7 @@ func TestACheckedReplacementWhoseApplyMarksNothingWritesNothing(t *testing.T) {
 			loc := g.spawn(workerSpec(t))
 			g.clearActions()
 			stops := stopsSent(g, workerToken)
-			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, func(context.Context, func() error) error {
+			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, "", func(context.Context, func() error, bool) error {
 				return tc.answer
 			})
 			if mark != tc.want || !errors.Is(err, tc.answer) || (tc.answer == nil && err != nil) {
@@ -109,7 +109,7 @@ func TestACheckedReplacementsMarkWritesAtMostOnce(t *testing.T) {
 		loc := g.spawn(workerSpec(t))
 		g.clearActions()
 		var second error
-		mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, func(_ context.Context, write func() error) error {
+		mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, "", func(_ context.Context, write func() error, _ bool) error {
 			if err := write(); err != nil {
 				return err
 			}
@@ -132,7 +132,7 @@ func TestACheckedReplacementsMarkWritesAtMostOnce(t *testing.T) {
 		loc := g.spawn(workerSpec(t))
 		g.clearActions()
 		var kept func() error
-		mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, func(_ context.Context, write func() error) error {
+		mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, "", func(_ context.Context, write func() error, _ bool) error {
 			kept = write
 			return nil
 		})
@@ -153,7 +153,7 @@ func TestACheckedReplacementWhoseApplyFailsAfterItsMarkIsMarkedAndStopsTheRoles(
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	stops := stopsSent(g, workerToken)
-	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, func(_ context.Context, write func() error) error {
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, "", func(_ context.Context, write func() error, _ bool) error {
 		if err := write(); err != nil {
 			return err
 		}
@@ -199,7 +199,7 @@ func TestACheckedReplacementOfAPodGoneOrAlreadyMarkedCallsNoApply(t *testing.T) 
 			setUp(t, g, loc)
 			g.clearActions()
 			applied := 0
-			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, func(_ context.Context, write func() error) error {
+			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, "", func(_ context.Context, write func() error, _ bool) error {
 				applied++
 				return write()
 			})
@@ -224,7 +224,7 @@ func TestACheckedReplacementWhoseMarkFindsThePodGoneRecordsNothing(t *testing.T)
 	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
 	g.clearActions()
 	var marked error
-	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, func(_ context.Context, write func() error) error {
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, "", func(_ context.Context, write func() error, _ bool) error {
 		g.update(g.pod(name), func(p *corev1.Pod) { p.UID = "uid-pod-in-its-place" })
 		marked = write()
 		return marked

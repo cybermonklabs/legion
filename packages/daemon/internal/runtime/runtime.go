@@ -267,15 +267,30 @@ type IssuePodReplacer interface {
 // wrapping ErrPodGone, and a call whose apply returns that error answers no RoundMark (the zero
 // value) with it.
 type CheckedIssuePodReplacer interface {
-	ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, apply func(ctx context.Context, mark func() error) error) (RoundMark, error)
+	ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, op RoundOperation,
+		apply func(ctx context.Context, mark func() error, replay bool) error) (RoundMark, error)
 }
+
+// RoundOperation names the caller's operation, which a round's mark carries beside the pod uid, so
+// that a retry of that operation can tell its own mark from another's: a caller whose own commit is
+// lost after the mark landed calls again with the same operation and replays its own decision.
+// A call that names the pod of a mark its own operation made runs apply with replay true, under the
+// pod's launch turn; that apply's mark writes nothing, answers nil, and the call answers Marked,
+// because the mark stands. Any other mark over that pod, one another operation made, one made with
+// no operation, or a launch's own decision, answers AlreadyMarked and runs no apply. An empty
+// operation records none, so nothing replays it, and the call behaves exactly as IssuePodReplacer
+// does: it reads a round's own mark alone, so a pod that a launch decided, named by displaced-pod
+// only, still reaches apply. A caller that names an operation reads every other decision over that
+// pod as foreign, a launch's own included.
+type RoundOperation string
 
 // ErrMarkSpent is the answer of a round's mark called a second time, or after its apply returned;
 // such a call writes nothing.
 var ErrMarkSpent = errors.New("the round's mark was already written, or its apply returned")
 
 // RoundMark is which branch an update round's replacement took. Only Marked wrote the round's
-// decision. AlreadyMarked and PodGone ran no caller's callback and wrote nothing; Declined ran it,
+// decision, or replayed one its own operation had written. AlreadyMarked and PodGone ran no
+// caller's callback and wrote nothing; Declined ran it,
 // and it wrote nothing. A replacement that fails before its mark answers no RoundMark (the zero
 // value) with its error, its mark's own ErrPodGone included, and one that fails after its mark
 // (its roles' stop, or the caller's apply) answers Marked with that error.
@@ -285,8 +300,9 @@ const (
 	// Marked: the caller's callback ran, and the Sandbox records the round's decision over the
 	// recorded pod.
 	Marked RoundMark = iota + 1
-	// AlreadyMarked: the Sandbox already recorded a round's decision over the recorded pod, so no
-	// callback ran and nothing was written; the roles still running in the pod were asked to stop.
+	// AlreadyMarked: the Sandbox already records a decision over the recorded pod that the caller's
+	// own operation did not make, so no callback ran and nothing was written; the roles still
+	// running in the pod were asked to stop.
 	AlreadyMarked
 	// PodGone: the recorded pod is not the Sandbox's (no Sandbox, a Suspended one, or another
 	// instance stands), so no callback ran and nothing was written.

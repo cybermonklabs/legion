@@ -382,7 +382,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 					return fail("stop the roles of the pod its update round decided to replace", err)
 				}
 			}
-			if s, err = r.recordEnding(bounded, s, pod, live, kind); err != nil {
+			if s, err = r.recordEnding(bounded, s, pod, live, kind, ""); err != nil {
 				return fail("record the end of its previous pod on its sandbox", err)
 			}
 			if resumed {
@@ -531,7 +531,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if decided, marked := s.Annotations[roundDisplacedAnnotation]; marked && decided != string(pod.UID) {
-		if s, err = r.annotate(bounded, s, map[string]*string{roundDisplacedAnnotation: nil}); err != nil {
+		if s, err = r.annotate(bounded, s, map[string]*string{roundDisplacedAnnotation: nil, roundOperationAnnotation: nil}); err != nil {
 			return fail("clear the update round's decision over the pod it replaced", err)
 		}
 	}
@@ -1974,6 +1974,7 @@ func labelPatchPath(key string) string {
 const (
 	displacedAnnotation      = "legion.dev/displaced-pod"
 	roundDisplacedAnnotation = "legion.dev/round-displaced-pod"
+	roundOperationAnnotation = "legion.dev/round-operation"
 )
 
 const (
@@ -1988,11 +1989,17 @@ const (
 	roundReplacement  replacementKind = true
 )
 
-func displacing(uid types.UID, kind replacementKind) map[string]*string {
+func displacing(uid types.UID, kind replacementKind, op runtime.RoundOperation) map[string]*string {
 	displaced := string(uid)
 	annotations := map[string]*string{displacedAnnotation: &displaced}
-	if kind == roundReplacement {
-		annotations[roundDisplacedAnnotation] = &displaced
+	if kind != roundReplacement {
+		return annotations
+	}
+	annotations[roundDisplacedAnnotation] = &displaced
+	annotations[roundOperationAnnotation] = nil
+	if op != "" {
+		operation := string(op)
+		annotations[roundOperationAnnotation] = &operation
 	}
 	return annotations
 }
@@ -2006,11 +2013,12 @@ func replacedAct(kind replacementKind) string {
 
 const daemonEvictedAct = "the daemon evicted the pod"
 
-func (r *Runtime) recordEnding(ctx context.Context, s *sandbox, pod *corev1.Pod, live bool, kind replacementKind) (*sandbox, error) {
+func (r *Runtime) recordEnding(ctx context.Context, s *sandbox, pod *corev1.Pod, live bool, kind replacementKind,
+	op runtime.RoundOperation) (*sandbox, error) {
 	annotations := map[string]*string{}
 	switch {
 	case live:
-		names := displacement{uid: pod.UID, kind: kind}
+		names := displacement{uid: pod.UID, kind: kind, op: op}
 		names.meanToEnd(ctx, r, s)
 		annotations = names.annotations()
 	case s.mode() != modeSuspended && ownedBy(pod, s.UID):
@@ -2038,13 +2046,14 @@ type suspensionNames interface {
 type displacement struct {
 	uid  types.UID
 	kind replacementKind
+	op   runtime.RoundOperation
 }
 
 func (d displacement) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 	r.meanToEndPod(string(d.uid), replacedAct(d.kind))
 }
 
-func (d displacement) annotations() map[string]*string { return displacing(d.uid, d.kind) }
+func (d displacement) annotations() map[string]*string { return displacing(d.uid, d.kind, d.op) }
 
 type ownEnd struct {
 	uid types.UID
@@ -2099,7 +2108,8 @@ func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, 
 
 func (r *Runtime) annotateChanged(ctx context.Context, s *sandbox, annotations map[string]*string) (*sandbox, error) {
 	for key, value := range annotations {
-		if held, carried := s.Annotations[key]; carried && value != nil && held == *value {
+		held, carried := s.Annotations[key]
+		if !carried && value == nil || carried && value != nil && held == *value {
 			delete(annotations, key)
 		}
 	}
