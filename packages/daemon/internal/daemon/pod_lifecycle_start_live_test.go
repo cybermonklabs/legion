@@ -36,12 +36,14 @@ const (
 
 func (p *podLife) startStepRuns() map[string]func(*upgradeStep) {
 	return map[string]func(*upgradeStep){
-		"a-start-replaces-the-pod-only-after-the-siblings-turn":       func(s *upgradeStep) { p.startOverActivity(s, "running turn") },
-		"a-start-replaces-the-pod-only-after-the-siblings-writer":     func(s *upgradeStep) { p.startOverActivity(s, "background writer") },
-		"a-start-replaces-only-the-pod-it-judged":                     p.startOverStaleTarget,
-		"a-start-loses-its-replacement-answer":                        p.startLosesAnswer,
-		"the-boot-settles-the-starts-act-once":                        p.bootSettlesStart,
-		"a-moved-stream-address-replaces-the-pod-only-after-the-turn": p.movedStreamAddress,
+		"a-start-replaces-the-pod-only-after-the-siblings-turn":                          func(s *upgradeStep) { p.startOverActivity(s, "running turn") },
+		"a-start-replaces-the-pod-only-after-the-siblings-writer":                        func(s *upgradeStep) { p.startOverActivity(s, "background writer") },
+		"a-start-replaces-only-the-pod-it-judged":                                        p.startOverStaleTarget,
+		"a-start-loses-its-replacement-answer":                                           p.startLosesAnswer,
+		"the-boot-settles-the-starts-act-once":                                           p.bootSettlesStart,
+		"a-moved-stream-address-replaces-the-pod-only-after-the-turn":                    p.movedStreamAddress,
+		"a-start-over-an-unbound-launcher-replaces-the-pod-only-after-the-siblings-turn": func(s *upgradeStep) { p.startOverUnboundLauncher(s, true) },
+		"a-start-over-an-unbound-launcher-replaces-the-idle-pod":                         func(s *upgradeStep) { p.startOverUnboundLauncher(s, false) },
 	}
 }
 
@@ -540,4 +542,138 @@ func (p *podLife) loggedMessages(s *upgradeStep, msg string) []string {
 		details = append(details, detail)
 	}
 	return details
+}
+
+const podLifeUnboundReason = "the pod's launchers are not bound to it"
+
+func (p *podLife) unbindLauncher(s *upgradeStep) (string, time.Time) {
+	r := p.upgradeRun
+	ctx, cancel := context.WithTimeout(p.t.Context(), 30*time.Second)
+	defer cancel()
+	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleMerger, claim.RolePlanner, claim.RoleArchitect} {
+		name := r.pod1.Sandbox + "-" + string(role) + "-boot"
+		if _, err := r.kube.CoreV1().Secrets(podLifeNamespace).Get(ctx, name, metav1.GetOptions{}); err != nil {
+			continue
+		}
+		s.note("planting: delete the %s's launcher Secret %s of Sandbox %s while pod %s runs", role, name, r.pod1.Sandbox, r.pod1.UID)
+		planted := time.Now().UTC()
+		if err := r.kube.CoreV1().Secrets(podLifeNamespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+			s.fail("UNKNOWN: delete the launcher Secret %s: %v", name, err)
+		}
+		return name, planted
+	}
+	s.fail("UNKNOWN: Sandbox %s holds no launcher Secret of a role other than the implementer and the tester", r.pod1.Sandbox)
+	return "", time.Time{}
+}
+
+func (p *podLife) unboundJudgment(s *upgradeStep) (store.PodReplacement, bool) {
+	r := p.upgradeRun
+	for _, row := range p.issueActs(s) {
+		var rec replacementRecord
+		if json.Unmarshal(row.Record, &rec) == nil && rec.Why == podLifeUnboundReason && row.PodUID == r.pod1.UID {
+			return row, true
+		}
+	}
+	return store.PodReplacement{}, false
+}
+
+func (p *podLife) startOverUnboundLauncher(s *upgradeStep, held bool) {
+	r := p.upgradeRun
+	if held {
+		if ok, read := p.active(s, "running turn"); !ok {
+			s.fail("UNKNOWN: the implementer's turn is not running before the fault: %s", read)
+		}
+	} else {
+		p.awaitIdle(s)
+	}
+	w := p.window()
+	sandbox := p.sandboxUID(r.pod1.Sandbox)
+	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), false)
+	secret, planted := p.unbindLauncher(s)
+	quiet := planted.Add(20 * time.Second)
+	s.await(time.Minute, "pod "+r.pod1.UID+" to keep running without the launcher Secret "+secret, func() (bool, string) {
+		if r.podGone(s, r.pod1) || p.sandboxUID(r.pod1.Sandbox) != sandbox || len(p.gate.suspensionsSince(planted)) != 0 {
+			s.fail("UNKNOWN: pod %s was replaced or suspended after the launcher Secret %s went and before any start: suspensions %+v",
+				r.pod1.UID, secret, p.gate.suspensionsSince(planted))
+		}
+		return !time.Now().Before(quiet), "observing"
+	})
+	s.note("pod %s of Sandbox %s (%s) kept running for 20s without the launcher Secret %s", r.pod1.UID, r.pod1.Sandbox, sandbox, secret)
+	answered := p.spawnSibling(s)
+	window := podLifeStartWindow
+	if !held {
+		window = 5 * time.Minute
+	}
+	var caught podLifeCaught
+	select {
+	case caught = <-rule.caught:
+	case <-time.After(window):
+	}
+	judged, recorded := p.unboundJudgment(s)
+	turn := operatorClaimOf(r.listed(r.implementer))
+	running, read := p.active(s, "running turn")
+	if !caught.At.IsZero() {
+		close(rule.release)
+		if !recorded {
+			s.fail("UNKNOWN: the start's suspension names pod %s, but no recorded act of the start gives %q for it: %s", caught.Displaced, podLifeUnboundReason, podLifeActLine(p.issueActs(s)))
+		}
+		s.note("the start judged pod %s with %q (operation %s) and sent its suspension at %s", judged.PodUID, podLifeUnboundReason, judged.Operation, caught.At.Format(time.RFC3339Nano))
+		if held && running {
+			p.failSuspendedOverTurn(s, w, caught, turn, read)
+		}
+	} else {
+		if !held {
+			s.fail("the start of the %s did not replace the idle pod %s over its unbound launcher within %s: recorded acts %s", podLifeSibling, r.pod1.UID, window,
+				podLifeActLine(p.issueActs(s)))
+		}
+		if !recorded {
+			s.fail("UNKNOWN: within %s the start recorded no act with %q for pod %s, so the trigger did not fire: recorded acts %s", window, podLifeUnboundReason,
+				r.pod1.UID, podLifeActLine(p.issueActs(s)))
+		}
+		if !running {
+			s.fail("the implementer's turn ended while the start waited, before the driver ended it: %s; %s", read, p.siblingSeen(s, "running turn"))
+		}
+		s.note("over %s the start judged pod %s with %q and did not suspend it while the implementer's turn ran", window, r.pod1.UID, podLifeUnboundReason)
+		ended := p.endActivity(s, "running turn")
+		caught = rule.await(s, 5*time.Minute, "the start's suspension of pod "+r.pod1.UID+" once the turn ended")
+		close(rule.release)
+		if caught.At.Before(ended) {
+			s.fail("the start suspended pod %s at %s, before the turn ended at %s", r.pod1.UID, caught.At, ended)
+		}
+	}
+	s.await(5*time.Minute, "the start to replace pod "+r.pod1.UID, func() (bool, string) {
+		return p.uidGone(s, r.pod1), r.pod1.UID
+	})
+	p.requireAuditedDelete(s, w, r.pod1)
+	p.siblingRunsInANewPod(s, answered)
+	p.noRead(s, w)
+}
+
+func (p *podLife) failSuspendedOverTurn(s *upgradeStep, w podLifeWindow, caught podLifeCaught, turn api.OperatorClaim, read string) {
+	r := p.upgradeRun
+	var patches []podLifeAuditAct
+	s.await(time.Minute, "the API server to audit the start's suspension of Sandbox "+r.pod1.Sandbox, func() (bool, string) {
+		patches = slices.DeleteFunc(p.auditSince(s, w).actsOn("sandboxes", r.pod1.Sandbox, "patch"), func(act podLifeAuditAct) bool {
+			return act.User != podLifeDaemonUsername || act.At.Before(caught.At)
+		})
+		return len(patches) != 0, "no audited patch yet"
+	})
+	var ended time.Time
+	s.await(3*time.Minute, "the implementer's turn to end", func() (bool, string) {
+		now := operatorClaimOf(r.listed(r.implementer))
+		if now.InTurn {
+			return false, upgradeClaimLine(r.listed(r.implementer))
+		}
+		ended = time.Now().UTC()
+		if now.LastTurnEnd != nil {
+			ended = *now.LastTurnEnd
+		}
+		return true, ""
+	})
+	start := "unknown"
+	if turn.LastTurnStart != nil {
+		start = turn.LastTurnStart.Format(time.RFC3339Nano)
+	}
+	s.fail("the start of the %s suspended pod %s while the implementer's turn ran: the driver's gate held the suspension at %s, the API server audited %+v; the turn started %s and ended %s; the implementer before the suspension: %s; the gate's suspensions %+v",
+		podLifeSibling, r.pod1.UID, caught.At.Format(time.RFC3339Nano), patches, start, ended.Format(time.RFC3339Nano), read, p.gate.suspensionsSince(caught.At.Add(-time.Second)))
 }

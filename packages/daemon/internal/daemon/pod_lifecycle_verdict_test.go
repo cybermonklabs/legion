@@ -39,6 +39,10 @@ var podLifeArms = map[string][]string{
 		"the-boot-settles-the-starts-act-once", "no-controller-took-a-turn"},
 	"start-moved-address": {"boot-with-the-first-image", "prepare-the-first-pod", "a-moved-stream-address-replaces-the-pod-only-after-the-turn",
 		"no-controller-took-a-turn"},
+	"start-unbound-launcher": {"boot-with-the-first-image", "prepare-the-first-pod",
+		"a-start-over-an-unbound-launcher-replaces-the-pod-only-after-the-siblings-turn", "no-controller-took-a-turn"},
+	"start-unbound-launcher-idle": {"boot-with-the-first-image", "prepare-the-first-pod",
+		"a-start-over-an-unbound-launcher-replaces-the-idle-pod", "no-controller-took-a-turn"},
 }
 
 type podLifeControl struct {

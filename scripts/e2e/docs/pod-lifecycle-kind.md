@@ -35,9 +35,10 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
 ## Starts that replace a live pod
 
 These arms check R44's replacement sentence, *"Only the matching pod can be replaced when due and when applicable turn and background-work holds end"*, on a pod the daemon replaces by itself, with no update round.
-All but the last give the issue's Sandbox a volume claim template the daemon does not render, check that the pod keeps running, and then have the operator start the issue's tester in that pod.
+`start-turn`, `start-writer`, `start-stale` and both `start-lost-answer` arms give the issue's Sandbox a volume claim template the daemon does not render, check that the pod keeps running, and then have the operator start the issue's tester in that pod.
 The start cannot run in the pod, so it replaces it.
-The last moves a fixed facet of the pod instead; no added role or image change is the trigger of any of them.
+On kind the Agent Sandbox API refuses that change, since a Sandbox's volume claim templates are immutable, so these arms fail before any start; their trigger needs a kept-volume microVM pod.
+`start-moved-address` moves a fixed facet of the pod instead, and the `start-unbound-launcher` arms remove a launcher Secret; no added role or image change is the trigger of any of them.
 
 - `start-turn` starts the tester while the implementer's turn runs, and `start-writer` while the implementer's background writer runs.
   For three minutes the pod must stay, the sibling's turn or writer must keep running, and nothing may suspend the Sandbox.
@@ -52,6 +53,12 @@ The last moves a fixed facet of the pod instead; no added role or image change i
 
 - `start-moved-address` restarts the daemon with its worker stream on another port while the implementer's turn runs, so a fixed facet of the pod moved.
   For three minutes the pod must stay and the turn must keep running; once the driver ends the turn, the pod must go after that end.
+
+- `start-unbound-launcher` deletes the launcher Secret of a role other than the implementer and the tester while the implementer's turn runs, checks that the pod keeps running for 20 seconds, and has the operator start the tester.
+  The trigger is a planted outside change to a launcher Secret; on kind the production triggers (a kept-volume disk-shape change) cannot fire, because a gVisor issue pod keeps no volume (`issuePod.disk` in `packages/daemon/internal/runtime/sandbox/podkind.go`).
+  The start must not suspend the pod while the turn runs; the driver's gate holds the start's suspension to read the start's recorded act, then lets it go.
+  The run says `UNKNOWN` in its `FAIL` line when the start recorded no act that gives the unbound launchers as its reason for the judged pod, or when the pod went before the start.
+- `start-unbound-launcher-idle` runs the same fault with the implementer between turns, where the replacement is correct: the start must replace the pod, and the tester must run in the new pod.
 
 ## Run the proof
 
