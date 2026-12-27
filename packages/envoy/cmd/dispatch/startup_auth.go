@@ -73,15 +73,10 @@ func oidcOptions(boot bootConfig) []oidc.LazyOption {
 }
 
 func oidcGiveUp(giveUp clock.Deadline) oidc.LazyOption {
-	if giveUp.IsZero() {
-		return oidc.WithWaitArm(nil)
-	}
-	return oidc.WithWaitArm(func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-		return giveUp.WithTimeout(clock.Real(), ctx, bound)
-	})
+	return oidc.WithWaitArm(giveUpArm(giveUp))
 }
 
-func brokerTokenArm(giveUp clock.Deadline) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+func giveUpArm(giveUp clock.Deadline) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
 	if giveUp.IsZero() {
 		return nil
 	}
@@ -90,23 +85,16 @@ func brokerTokenArm(giveUp clock.Deadline) func(context.Context, time.Duration) 
 	}
 }
 
-func proofStore(arm dpopreplay.WaitArm, database *store.Store) *dpopreplay.DPoPProofs {
-	if arm == nil {
-		return dpopreplay.NewDPoPProofs(database.Pool)
-	}
-	return dpopreplay.NewArmedDPoPProofs(database.Pool, arm)
-}
-
 func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string) (*ciphertoken.Verifier, error) {
 	if boot.AgentSecretsURL == "" {
 		return nil, nil
 	}
-	arm := brokerTokenArm(boot.BrokerTokenGiveUp)
+	arm := giveUpArm(boot.BrokerTokenGiveUp)
 	return ciphertoken.New(ciphertoken.Options{
 		BrokerURL:         boot.AgentSecretsURL,
 		Account:           ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:           proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
-		Replay:            proofStore(arm, database),
+		Replay:            dpopreplay.NewArmedDPoPProofs(database.Pool, arm),
 		WaitArm:           arm,
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,

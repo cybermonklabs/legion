@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -442,39 +444,50 @@ func brokerTokenGiveUpEndsEachWait(t *testing.T) {
 	})
 	database := storetest.Open(t)
 	accountToken := writeFile(t, "account-token", "dispatchs-own-account-token")
-	verify := func(t *testing.T, giveUp clock.Deadline) error {
+	verifierFor := func(t *testing.T, giveUp clock.Deadline) *ciphertoken.Verifier {
 		t.Helper()
 		boot := bootConfig{AgentSecretsURL: broker.Server.URL, AgentSecretsTokenFile: accountToken, BrokerTokenGiveUp: giveUp}
 		verifier, err := brokerTokenVerifier(boot, database, origin)
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
 		}
-		_, err = verifier.Verify(testwait.Context(t), caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token))
-		return err
+		return verifier
 	}
 
 	t.Run("the introspection", func(t *testing.T) {
 		asked := broker.Count()
-		err := verify(t, clock.DeadlineAt(time.Now().Add(-time.Minute), true))
+		_, err := verifierFor(t, clock.DeadlineAt(time.Now().Add(-time.Minute), true)).
+			Verify(testwait.Context(t), caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token))
 		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !errors.Is(err, context.DeadlineExceeded) || broker.Count() != asked {
 			t.Errorf("a check under a give-up already past: err = %v, %d introspections; want the introspection ended at its give-up before it asked", err, broker.Count()-asked)
 		}
 	})
 	t.Run("the proof's spend", func(t *testing.T) {
+		// Past the spend's own 2 s bound, counted from the moment the spend queues behind the hold.
+		const hold = 2500 * time.Millisecond
+		verifier := verifierFor(t, clock.DeadlineAt(testwait.GiveUpAt(t)))
+		signed := caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token)
+		ctx := testwait.Context(t)
 		holder, err := database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatalf("begin the transaction that holds the proof table: %v", err)
 		}
+		var rolledBack sync.Once
+		release := func() { rolledBack.Do(func() { _ = holder.Rollback(context.Background()) }) }
+		t.Cleanup(release)
 		if _, err := holder.Exec(t.Context(), `lock table dpop_proofs in exclusive mode`); err != nil {
 			t.Fatalf("hold the proof table: %v", err)
 		}
-		held := time.AfterFunc(2500*time.Millisecond, func() { _ = holder.Rollback(context.Background()) })
-		t.Cleanup(func() {
-			held.Stop()
-			_ = holder.Rollback(context.Background())
-		})
-		if err := verify(t, clock.DeadlineAt(testwait.GiveUpAt(t))); err != nil {
-			t.Errorf("a check under the test's give-up while the proof table is held past the spend's own bound: %v, want the spend to wait for the table", err)
+		verified := make(chan error, 1)
+		go func() {
+			_, err := verifier.Verify(ctx, signed)
+			verified <- err
+		}()
+		storetest.WaitForStatementBehind(t, database, holder, dpopreplay.SpendStatement)
+		held := time.AfterFunc(hold, release)
+		t.Cleanup(func() { held.Stop() })
+		if err := testwait.Receive(t, "the check whose proof's spend waits for the held table", verified); err != nil {
+			t.Errorf("a check under the test's give-up while the proof table is held %v past the moment its spend queued: %v, want the spend to wait for the table", hold, err)
 		}
 	})
 }

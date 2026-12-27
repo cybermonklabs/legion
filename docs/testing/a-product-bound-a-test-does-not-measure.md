@@ -44,7 +44,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `TestTheSpendGivesUpAtItsTimeout` and the held-lock case of `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself, with `dpopreplay.NewDPoPProofs`.
 
 - Dispatch's own verifier (`brokerTokenVerifier` in `packages/envoy/cmd/dispatch`) arms both of those waits, the introspection and the proof's spend, from `bootConfig.BrokerTokenGiveUp`.
-  Give a Dispatch process that a test starts `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, with `DISPATCH_TEST_HOOKS=1`, when the process checks broker tokens against the test's own stub broker and database, as the `with-hooks` leg of `TestOpenAPIDocumentLive` does.
+  Give a Dispatch process that a test starts `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, with `DISPATCH_TEST_HOOKS=1`, when the process checks broker tokens against the test's own stub broker and database, as `auth_series_multiprocess_test.go` does.
   An in-process test that builds the verifier from a `bootConfig` sets `BrokerTokenGiveUp` instead, as `TestDispatchReadsItsProofOrigins` does.
   A process with no test hooks, or a released build older than the setting, keeps both bounds.
 
