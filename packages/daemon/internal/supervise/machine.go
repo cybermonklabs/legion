@@ -533,6 +533,8 @@ type Machine struct {
 	asked                 askedTask
 	askConfirmed          carriedAsk
 	askRetired            *retiredAsk
+	updateOutdated        outdatedByUpdate
+	retryAfter            retryAfterTurn
 	unsaved               bool
 	owedWrite             *owedClaimWrite
 	rowState              ClaimState
@@ -722,6 +724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, carriedAsk{}, nil
+	m.updateOutdated, m.retryAfter = outdatedByUpdate{}, retryAfterTurn{}
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil

@@ -183,12 +183,6 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 		}
 		restored.ConfirmedAt = time.Time{}
 		restored.Ran = false
-		// The refused turn's retry stands at a later revision than the assignment's, as after an
-		// update answer in that turn: mark it, so that only a later send, never that turn, completes it.
-		if !r.expires.IsZero() && restored.PhaseAssignment && restored.PhaseAssignmentRevision != r.retryRevision {
-			revision := r.retryRevision
-			restored.UpdateRetryRevision = &revision
-		}
 		m.claim.Pending = &restored
 		if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
 			m.carryPending = true
@@ -197,27 +191,6 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 		return m.saved(m.writeFailed("PutClaimAndDelivery", m.putClaimAndPending(ctx)))
 	}
 	return nil
-}
-
-// updateRetryOwnsResult tells whether send id of pending update retry p is one this daemon issued
-// at the retry's own revision, after the update answer: only such a send's result may complete p.
-func (m *Machine) updateRetryOwnsResult(p *Delivery, id string) bool {
-	i := m.issuedAt(p.ID, id)
-	return i >= 0 && m.issued[i].RetryRevision != nil && *m.issued[i].RetryRevision == *p.UpdateRetryRevision
-}
-
-// retryRevisionMayMove tells whether a send of update retry id may take the claim's current work
-// revision: only while no earlier send of the retry went out in this launch. The worker shim
-// answers a later send of a delivery with the result of an earlier send whose turn ran
-// (shimwire.Dedupe), under the later send's ID, so a result cannot show which send's turn made it.
-// A later send therefore keeps the revision of the first, which an invalidation since then outdates.
-func (m *Machine) retryRevisionMayMove(id string) bool {
-	for _, s := range m.issued {
-		if s.delivery == id && s.Generation == m.claim.Generation && s.RetryRevision != nil {
-			return false
-		}
-	}
-	return true
 }
 
 func askerMoved(live, asker Claim) bool {
