@@ -1,0 +1,27 @@
+Control pass-takes-its-own-answer of fanout-v-engine: partition 0's pass goroutine takes its own answer
+(Partition.passed: the owner's stop, which hands back the run's deliveries, or the control a pass that stored
+nothing holds), beside the partition's goroutine, which takes the owner's stop at the end of the run the pass
+outlives, so the two hand back the deliveries with nothing to order them.
+It must fail TestAPassThatOutlivesItsRunTouchesNoStateOfThePartition with the race detector's report, in its
+race target and in a race run:
+  bazel test //packages/envoy/internal/fanout/scan:scan_pass_race_test
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 600s -run '^TestAPassThatOutlivesItsRunTouchesNoStateOfThePartition$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1707,11 +1707,13 @@
+ 		defer p.runs.Done()
+ 		defer stop()
+ 		defer cancel()
+-		done <- p.authority.Pass(passCtx)
++		// Control pass-takes-its-own-answer: the pass's goroutine takes its own answer, beside the
++		// partition's goroutine.
++		done <- p.passed(passCtx, p.authority.Pass(passCtx))
+ 	}()
+ 	select {
+ 	case err := <-done:
+-		return p.passed(p.running, err)
++		return err
+ 	case <-ctx.Done():
+ 		p.passing = done
+ 		return ctx.Err()

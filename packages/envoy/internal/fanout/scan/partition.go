@@ -1633,7 +1633,15 @@ func (p *Partition) Pass(ctx context.Context) error {
 	if p.authority == nil {
 		return fmt.Errorf("scan: partition %d's owner writes no authority: partition 0's does", p.partition)
 	}
-	err := p.authority.Pass(ctx)
+	return p.passed(ctx, p.authority.Pass(ctx))
+}
+
+// passed takes err, the answer of partition 0's authority pass, as Pass says. A failed pass answers
+// the owner's stop, or ctx's error where ctx has ended, rather than hold control: ctx is Pass's
+// caller's, or p.running, which only Close ends, for a pass of the partition's own (runPass). It
+// reads and writes the state of the partition's steps, so it runs on their goroutine, never on a
+// pass's own.
+func (p *Partition) passed(ctx context.Context, err error) error {
 	if err == nil {
 		p.controlHeld = false
 		return nil
@@ -1656,31 +1664,37 @@ func (p *Partition) passIfDue(ctx context.Context) error {
 		return nil
 	}
 	p.nextPass = p.clock.Now().Add(cmp.Or(p.cfg.Authority.PassEvery, store.AuthorityPassEvery))
-	if err := p.runPass(ctx); err != nil {
-		if p.passing != nil {
-			return err
-		}
-		if stop := p.stopped(ctx); stop != nil {
-			return stop
-		}
-		p.log.Warn("partition 0's authority pass was refused; it runs again at its next interval", "error", err)
+	err := p.runPass(ctx)
+	if p.passing != nil {
+		return err
 	}
+	return p.refused(ctx, err)
+}
+
+// refused answers err, the error of partition 0's pass, with the end of the run that took it: the
+// owner's stop, or ctx's error once ctx has ended. Otherwise it reports err, and the next pass comes
+// at its next interval.
+func (p *Partition) refused(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if stop := p.stopped(ctx); stop != nil {
+		return stop
+	}
+	p.log.Warn("partition 0's authority pass was refused; it runs again at its next interval", "error", err)
 	return nil
 }
 
-// runPass runs Pass on a context that ctx's end does not cut and the end of the partition's
-// intervals (Close) does, and answers the pass's error, or ctx's where ctx ends first. A write of
-// the pass cut before its answer has an unknown outcome, which stops the owner, so the end of an
-// owner's run cuts none: the run starts no next pass, and the one under way goes on until it ends,
-// which Drain, or the next run before its first pass, waits for (passing).
+// runPass runs partition 0's authority pass on a context that ctx's end does not cut and the end
+// of the partition's intervals (Close) does, and answers the pass's error, or ctx's where ctx ends
+// first. A write of the pass cut before its answer has an unknown outcome, which stops the owner,
+// so the end of an owner's run cuts none: the run starts no next pass, and the one under way goes
+// on until it ends, which Drain, or the next run before its first step, waits for (passing). The
+// pass's goroutine runs the authority writer's pass alone; this goroutine takes its answer
+// (passed).
 func (p *Partition) runPass(ctx context.Context) error {
-	if p.passing != nil {
-		select {
-		case <-p.passing:
-			p.passing = nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := p.awaitPass(ctx); err != nil {
+		return err
 	}
 	if err := p.running.Err(); err != nil {
 		return err
@@ -1693,13 +1707,33 @@ func (p *Partition) runPass(ctx context.Context) error {
 		defer p.runs.Done()
 		defer stop()
 		defer cancel()
-		done <- p.Pass(passCtx)
+		done <- p.authority.Pass(passCtx)
 	}()
 	select {
 	case err := <-done:
-		return err
+		return p.passed(p.running, err)
 	case <-ctx.Done():
 		p.passing = done
+		return ctx.Err()
+	}
+}
+
+// awaitPass waits for partition 0's pass that the last run ended under (runPass), and takes its
+// answer as passIfDue takes the answer of one that ends within its run, so its caller takes no step
+// beside the pass and keeps the pass's answer. No deadline bounds the wait, only ctx's end, Close
+// or the owner's stop: the authority writer stores the pass record again each retry interval for as
+// long as ENVOY_NOTIFICATIONS refuses it for room (writePass, in store). The scan arm and the router
+// run each owner once and then end it, so only a caller that drives a Partition again by hand,
+// after a run or turn whose ctx ended under a pass, waits here.
+func (p *Partition) awaitPass(ctx context.Context) error {
+	if p.passing == nil {
+		return nil
+	}
+	select {
+	case err := <-p.passing:
+		p.passing = nil
+		return p.refused(ctx, p.passed(p.running, err))
+	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
@@ -1711,13 +1745,14 @@ func (p *Partition) runPass(ctx context.Context) error {
 // (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at once wherever its
 // window is full and a commit makes room in it (commitDue); once each LagReadEvery it reads its
 // oldest owed source (ReadOwedNow); and each turn ends by publishing the sessions it holds
-// (HeldSessions). A pull waits at most until the next checkpoint or read is due,
-// so a retire waits at most that long for its turn. Where a read of the sources a delivery skipped
-// found damage, the owner takes no step until the damage ends (store.Owner.HoldDamaged), and then
-// reads them again. A step's read that decides nothing (store.ErrUndecided), among them each read
-// after a writer hold whose request failed (recoverAfterHold), is made again a retry interval later
-// and ends nothing. Where the run ends with another error while ctx runs, the owner stops
-// (Abandon).
+// (HeldSessions). Its first turn first waits for partition 0's pass that the run before it ended
+// under, however long that pass takes (awaitPass). Past that, a pull waits at most until the next
+// checkpoint or read is due, so a retire waits at most that long for its turn. Where a read of the
+// sources a delivery skipped found damage, the owner takes no step until the damage ends
+// (store.Owner.HoldDamaged), and then reads them again. A step's read that decides nothing
+// (store.ErrUndecided), among them each read after a writer hold whose request failed
+// (recoverAfterHold), is made again a retry interval later and ends nothing. Where the run ends
+// with another error while ctx runs, the owner stops (Abandon).
 func (p *Partition) Run(ctx context.Context) error {
 	err := p.run(ctx)
 	p.Abandon(ctx, err)
@@ -1747,6 +1782,9 @@ func (p *Partition) run(ctx context.Context) error {
 // turn is one turn of Run; commitAt is when its checkpoint interval ends, which the turn that
 // takes the interval's CommitStep moves.
 func (p *Partition) turn(ctx context.Context, commitAt *time.Time) error {
+	if err := p.awaitPass(ctx); err != nil {
+		return err
+	}
 	if err := p.owner.HoldDamaged(ctx); err != nil {
 		return err
 	}
@@ -1855,10 +1893,10 @@ func (p *Partition) untilPass() time.Duration {
 // (CommitStep): it then hands back every delivery, keeps the liveness key and answers that error.
 func (p *Partition) Drain(ctx context.Context) error {
 	if p.passing != nil {
-		select {
-		case <-p.passing:
-		case <-ctx.Done():
-		}
+		cut := context.AfterFunc(ctx, p.Close)
+		// The drain answers its commit's error, which the stop of an owner the pass stopped is too.
+		_ = p.passed(p.running, <-p.passing)
+		cut()
 		p.passing = nil
 	}
 	p.Close()

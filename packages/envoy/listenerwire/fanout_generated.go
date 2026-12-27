@@ -305,23 +305,26 @@ type FanoutFence struct {
 }
 
 // FanoutCheckpoint is the value of envoy_fanout's key checkpoint.<partition>: the last source of
-// the partition every copy of which is stored, the identities it was read and copied under, the
-// coverage position of its copies, the restore it last passed, the agent-input cut mapped to the
-// current source identity, the newest authority pass record the partition applied, its lowest held
-// source, its first unlinked position and first withheld source, the position of each of its
-// readers of envoy_presence and envoy_session_positions, the rebuild its owner decided at a
-// recovery from a restore until the rebuild has passed its boundary, the start of the owner's start
-// wait, and the cursor of the head source's writes. Each position is a stream identity with a
-// sequence, written in the same batch as the state it covers and compared only under its own
-// identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether
-// fan-out has copied every source at or below a sequence. Compatibility: a field added later is
-// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
-// after its own fields when it writes the record again, and refuses a record that lacks a required
-// field.
+// the partition every copy of which is stored (or, during an open rebuild, a position decided
+// before the owner recovered from the restore, which can exceed the sources whose copies are
+// stored), the identities it was read and copied under, the coverage position of its copies, the
+// restore it last passed, the agent-input cut mapped to the current source identity, the newest
+// authority pass record the partition applied, its lowest held source, its first unlinked position
+// and first withheld source, the position of each of its readers of envoy_presence and
+// envoy_session_positions, the rebuild its owner decided at a recovery from a restore until the
+// rebuild has passed its boundary, the start of the owner's start wait, and the cursor of the head
+// source's writes. Each position is a stream identity with a sequence, written in the same batch as
+// the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it,
+// with its lowest held source and any open rebuild, to answer whether fan-out has copied every
+// source at or below a sequence. Compatibility: a field added later is optional; a reader keeps
+// each field it does not know in Unknown and writes it back unchanged after its own fields when it
+// writes the record again, and refuses a record that lacks a required field.
 type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS that source_seq is a sequence of.
 	SourceStreamID string `json:"source_stream_id"`
-	// The last source of the partition whose every copy is stored; 0 before the first.
+	// The last source of the partition whose every copy is stored, or during an open rebuild a
+	// position decided before the owner recovered from the restore, which can exceed open_rebuild's
+	// stored-copy bound; 0 before the first.
 	SourceSeq uint64 `json:"source_seq"`
 	// The identity of ENVOY_MAILBOXES the copies up to source_seq were written under.
 	MailboxStreamID string `json:"mailbox_stream_id"`

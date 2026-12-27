@@ -503,7 +503,7 @@ export const FANOUT_SHAPES = {
       ["positions_stream_id", "positions_seq"],
       ["cursor_stream_id", "cursor_seq", "cursor_phase", "cursor_mailbox_hash"],
     ],
-    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, the position of each of its readers of envoy_presence and envoy_session_positions, the rebuild its owner decided at a recovery from a restore until the rebuild has passed its boundary, the start of the owner's start wait, and the cursor of the head source's writes. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether fan-out has copied every source at or below a sequence.",
+    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored (or, during an open rebuild, a position decided before the owner recovered from the restore, which can exceed the sources whose copies are stored), the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, the position of each of its readers of envoy_presence and envoy_session_positions, the rebuild its owner decided at a recovery from a restore until the rebuild has passed its boundary, the start of the owner's start wait, and the cursor of the head source's writes. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source and any open rebuild, to answer whether fan-out has copied every source at or below a sequence.",
     fields: [
       {
         name: "source_stream_id",
@@ -515,7 +515,7 @@ export const FANOUT_SHAPES = {
         name: "source_seq",
         go: "SourceSeq",
         type: seq(0),
-        doc: "The last source of the partition whose every copy is stored; 0 before the first.",
+        doc: "The last source of the partition whose every copy is stored, or during an open rebuild a position decided before the owner recovered from the restore, which can exceed open_rebuild's stored-copy bound; 0 before the first.",
       },
       {
         name: "mailbox_stream_id",

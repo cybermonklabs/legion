@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 
@@ -16,10 +16,20 @@ go_library(
     ],
 )
 
+_RESTORE_TEST = anchored(["TestCopiedThroughAnswersNotYetForRefusedQueuedCopyDuringOpenRebuild"])
+
 go_test(
     name = "fanoutread_test",
     size = "small",  # keep
-    srcs = ["fanoutread_live_test.go"],
+    srcs = [
+        "fanoutread_live_test.go",
+        "restore_live_test.go",
+        "rig_live_test.go",
+    ],
+    args = [
+        "-test.skip",
+        _RESTORE_TEST,
+    ],  # keep
     deadline = 60,  # keep
     tagged = "natslive",  # keep
     tags = [
@@ -28,6 +38,7 @@ go_test(
     ],  # keep
     deps = [
         ":fanoutread",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
@@ -44,4 +55,42 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test(
+    name = "fanoutread_restore_test",
+    srcs = [
+        "restore_live_test.go",
+        "rig_live_test.go",
+    ],  # keep
+    args = [
+        "-test.run",
+        _RESTORE_TEST,
+    ],  # keep
+    deadline = 300,  # keep
+    gotags = ["natslive"],  # keep
+    race = "on",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        ":fanoutread",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/nativeaccounts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],  # keep
 )

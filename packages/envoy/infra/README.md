@@ -100,9 +100,10 @@ The publish subjects of those direct gets are `$JS.API.DIRECT.GET.KV_envoy_fanou
 The subscribe grant is the caller's inbox prefix followed by `.>`.
 
 Missing, stale or malformed readiness, missing checkpoints, and mismatched stream identities or partition counts answer not yet.
-`copied-through` also answers not yet while a checkpoint holds a source at or below the requested sequence, or a held source under another identity.
-`applied-through` ignores those held copies.
-A checkpoint through C means each owed write through C committed, except held copies and markers.
+`copied-through` also answers not yet while a checkpoint holds a source at or below the requested sequence, holds a source under another identity, or carries an open rebuild under another identity or whose `max(after, progress)` is below the requested sequence.
+`applied-through` ignores held copies and open copy rebuilds.
+A checkpoint through C means each owed write through C committed, except held copies and markers and copies an open rebuild has not yet stored.
+Between a restore of `ENVOY_MAILBOXES` and the first committed checkpoint that carries the rebuild the owner decided from it, a yes from `copied-through` can stand for copies that the restored stream no longer holds; that rebuild stores them again or covers them with gap markers.
 Under C7's mark rules, a mark through C was applied or answered refused, except one that missed the batch bound and settled without an answer.
 Only the owner's retry of the same N reveals that mark's outcome.
 In read-once layout, a quiet partition can wait for the router's next commit step before either barrier passes.

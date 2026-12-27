@@ -50,7 +50,7 @@ The five share one module, which pins their dependency versions, and one image; 
   It imports no fan-out engine package.
   Its readiness decoder shares the stored-time freshness rule with catch-up's ownership reader, but only the ownership reader judges owner phases.
   Every newly constructed checkpoint names its writer's configured partition count, and a progress read refuses to answer yes when a checkpoint disagrees with readiness.
-  `CopiedThrough` also checks held copies; `AppliedThrough` omits that check and keeps the mark retry caveat documented by the package.
+  `CopiedThrough` also checks held copies and lagging open rebuilds; `AppliedThrough` omits both copy-specific checks and keeps the mark retry caveat documented by the package.
 
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.

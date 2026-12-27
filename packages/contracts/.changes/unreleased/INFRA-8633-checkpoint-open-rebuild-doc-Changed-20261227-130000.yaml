@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `FanoutCheckpoint` documents its open rebuild, beside its lowest held source, as input to
+  `fanoutread.CopiedThrough`, and that during an open rebuild `source_seq` can stand at a position
+  decided before the owner recovered from the restore, above the rebuild's stored-copy bound. The
+  wire fields and codec version are unchanged.
+time: 2026-12-27T13:00:00Z
+custom:
+  Issue: INFRA-8633

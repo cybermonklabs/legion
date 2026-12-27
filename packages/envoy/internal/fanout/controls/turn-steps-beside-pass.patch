@@ -1,0 +1,20 @@
+Control turn-steps-beside-pass of fanout-v-engine: a run's turn takes its steps without waiting for the
+partition 0 pass the last run ended under (awaitPass), so where no new pass is due the next run never takes
+the outliving pass's answer and stores copies past a pass that stored nothing.
+It must fail the control-held row of TestAPassThatOutlivesItsRunIsTakenOnThePartitionsGoroutine:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAPassThatOutlivesItsRunIsTakenOnThePartitionsGoroutine$/^the_next_run_holds_control_after_a_pass_that_stored_nothing$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1782,9 +1782,8 @@
+ // turn is one turn of Run; commitAt is when its checkpoint interval ends, which the turn that
+ // takes the interval's CommitStep moves.
+ func (p *Partition) turn(ctx context.Context, commitAt *time.Time) error {
+-	if err := p.awaitPass(ctx); err != nil {
+-		return err
+-	}
++	// Control turn-steps-beside-pass: a run's turn takes its steps without waiting for the pass the
++	// last run ended under; only a pass that comes due takes that pass's answer (runPass).
+ 	if err := p.owner.HoldDamaged(ctx); err != nil {
+ 		return err
+ 	}

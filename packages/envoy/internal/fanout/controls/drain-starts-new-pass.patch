@@ -6,8 +6,8 @@ It must fail the drain row of each arm, TestADrainStartsNoNewPassAndLetsTheInFli
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1067,6 +1067,11 @@
- 		}
+@@ -1899,6 +1899,11 @@
+ 		cut()
  		p.passing = nil
  	}
 +	// Control drain-starts-new-pass: once the pass under way has ended, the drain starts a new one

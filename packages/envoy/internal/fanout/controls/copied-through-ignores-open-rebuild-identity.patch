@@ -1,0 +1,17 @@
+Control copied-through-ignores-open-rebuild-identity: copied progress passes while a checkpoint's
+open rebuild names another notifications identity, once its after or progress reaches the
+requested sequence.
+It must fail TestCopiedThroughUsesOpenRebuildProgressAndIdentity/another_rebuild_identity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestCopiedThroughUsesOpenRebuildProgressAndIdentity$/^another_rebuild_identity$' ./fanoutread/
+
+--- a/packages/envoy/fanoutread/read.go
++++ b/packages/envoy/fanoutread/read.go
+@@ -173,7 +173,7 @@
+ 	if open == nil {
+ 		return false
+ 	}
+-	if open.StreamID != identity {
++	if false && open.StreamID != identity {
+ 		return true
+ 	}
+ 	through := open.After

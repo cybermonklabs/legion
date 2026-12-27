@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Partition 0's fan-out owner no longer touches its partition's state from the goroutine of an
+  authority pass that outlives the run that started it. That goroutine now runs the authority
+  writer's pass alone, and the owner takes the pass's answer on its own goroutine: within the run,
+  before the first step of the next run or turn on the same partition, or in its drain. Before,
+  such a pass handed back the run's deliveries and set or cleared the control it holds beside the
+  run's own stop or the next run's steps, a data race the race detector reported. A pass that
+  stored nothing after its run ended now holds the control before the next run's first step, as a
+  pass that ends within its run does.
+time: 2026-12-27T12:45:00Z
+custom:
+  Issue: INFRA-8633

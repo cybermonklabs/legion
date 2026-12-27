@@ -157,6 +157,9 @@ func (p *Partition) routedTurn(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
 	}
+	if err := p.awaitPass(ctx); err != nil {
+		return err
+	}
 	if err := p.stopped(ctx); err != nil {
 		return err
 	}
