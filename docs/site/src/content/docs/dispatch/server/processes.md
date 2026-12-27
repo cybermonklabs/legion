@@ -696,7 +696,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   From then on, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
   A release from `legion-envoy-v46.0.0` up to the last one before this release fills `task_run_starts` by reading every version: if any version with text lacks it, that release's start-up or `migrate` step reads every version over deltas and can pass the 30-second statement timeout.
   Before a rollback to one of them, the query below must answer `false`.
-  If it answers `true`, start one process of this release first, or run its `migrate`, so that its fill writes the missing records.
+  If it answers `true`, run this release's `migrate`, or, with `DISPATCH_MIGRATE_STEP` off, start one process of it, so that its fill writes the missing records.
   A version the fill cannot read keeps the answer `true`: the fill logs `dispatch: defer task run starts for an unreadable version` with the document and the first such version, and each such version must be repaired before the rollback.
 
   ```sql

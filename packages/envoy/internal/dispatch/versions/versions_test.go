@@ -1326,16 +1326,44 @@ func TestReadableTaskRunStartsFillSkipsPrefilledDocuments(t *testing.T) {
 	}
 }
 
+func TestReadableTaskRunStartsFillFillsEveryPendingDocument(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	first := seedDocument(t, db, "MANY", "MANY-1", 1, "pending-1")
+	const documents = 129
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		select issue_key, project_key, 'pending-' || n, 'pending-' || n || '.md', kind, is_primary, created_by
+		from artifacts, generate_series(2, $2) n where id = $1`, first, documents); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown) select id, 1, $1 from artifacts`, task); err != nil {
+		t.Fatal(err)
+	}
+	if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || written != documents {
+		t.Fatalf("FillReadableTaskRunStarts wrote %d versions, %v; want %d", written, err, documents)
+	}
+	var filled int
+	if err := db.Pool.QueryRow(ctx, `
+		select count(*) from artifact_version_forms where task_run_starts = '{"review": 1}'`).Scan(&filled); err != nil || filled != documents {
+		t.Fatalf("%d documents hold their task's run start, %v; want %d", filled, err, documents)
+	}
+}
+
 func TestFindTaskRunPlanHistoriesPagesBy128(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := storetest.Open(t)
 	document := seedDocument(t, db, "PAGE", "PAGE-1", 1, "plan")
 	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const pageSize = 128
 	if _, err := db.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown)
-		select $1, n, case when n = 260 then $2 else 'plain version ' || n end
-		from generate_series(1, 260) n`, document, task); err != nil {
+		select $1, n, case when n = $3 then $2 else 'plain version ' || n end
+		from generate_series(1, $3) n`, document, task, pageSize+1); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1359,7 +1387,7 @@ func TestFindTaskRunPlanHistoriesPagesBy128(t *testing.T) {
 		}
 	}
 	if planPages < 3 {
-		t.Fatalf("FindTaskRunPlanHistories issued %d page queries over 260 versions, want at least 3 at 128 rows per page", planPages)
+		t.Fatalf("FindTaskRunPlanHistories issued %d page queries over %d versions, want 3: a full page, the last version and an empty page", planPages, pageSize+1)
 	}
 }
 
