@@ -69,11 +69,11 @@ async function setup(shared = false) {
       if (request.headers.get("authorization") !== `Bearer ${listenerToken}`) {
         return Response.json({ error: "listener credential required" }, { status: 401 })
       }
-      if (url.pathname === "/v1/interests/subscribe" && typeof body?.session_id === "string") {
+      if (url.pathname === "/v1/interests/subscribe" && typeof body?.["session_id"] === "string") {
         return Response.json({
           ...sessionEntry,
           ...body,
-          delivery: consumerDelivery(body.session_id),
+          delivery: consumerDelivery(body["session_id"]),
         })
       }
       if (url.pathname === "/v1/sessions" && request.method === "GET") {
@@ -84,7 +84,7 @@ async function setup(shared = false) {
           event_id: "fixture-send",
           source: "agent",
           source_event_id: "fixture-send",
-          source_session: body?.source_session,
+          source_session: body?.["source_session"],
           topic: "notifications.agent.peer-thread",
           dedupe_key: "fixture-send",
           issued_at: 1,
