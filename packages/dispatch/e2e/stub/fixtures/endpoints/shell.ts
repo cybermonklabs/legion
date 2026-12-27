@@ -1,4 +1,5 @@
 import { answers, type Endpoint } from "../endpoint";
+import { myReplies } from "./threads";
 
 /** The reads every signed-in page sends before it draws anything of its own. One file answers
  *  them for every row, which is the point: a change here is one file, not one recording a row. */
@@ -8,19 +9,7 @@ export const shellEndpoints: readonly Endpoint[] = [
     method: "GET",
     path: "/auth/whoami",
   },
-  {
-    answer: (world, ask) =>
-      answers({
-        as_of: world.at,
-        limit: Number(ask.query.get("limit") ?? 0),
-        offset: 0,
-        rows: [],
-        total: 0,
-      }),
-    method: "GET",
-    path: "/api/v1/me/replies",
-    queries: ["kind", "limit", "state"],
-  },
+  myReplies,
   {
     answer: (world) => answers({ pending: world.credentialRequests }),
     method: "GET",
