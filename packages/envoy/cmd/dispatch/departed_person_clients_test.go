@@ -39,7 +39,7 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 	secret := []string{clientTestSecret, "--", "printenv", clientTestSecret}
 
 	t.Run("machine login through the helper", func(t *testing.T) {
-		r := newCredentialsRig(t, rigOptions{brokerHoldTimingScale: departedBrokerScale})
+		r := newCredentialsRig(t, rigOptions{holdTimingScale: departedHoldScale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		machineFile := filepath.Join(t.TempDir(), "machine.json")
@@ -100,7 +100,7 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 	})
 
 	t.Run("person's sign-in without a helper", func(t *testing.T) {
-		r := newCredentialsRig(t, rigOptions{machineSignIn: true, brokerHoldTimingScale: departedBrokerScale})
+		r := newCredentialsRig(t, rigOptions{machineSignIn: true, holdTimingScale: departedHoldScale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		r.google.RefuseRefreshOf(ada.email)
