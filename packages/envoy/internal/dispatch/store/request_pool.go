@@ -33,9 +33,24 @@ func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	requests := *system
-	requests.Pool = pool
-	return &requests, nil
+	return system.WithPool(pool), nil
+}
+
+// WithPool is s on another pool of its database. It has decided no search ranking: the ranking that
+// a boot settled, and the end of its move to BM25, are read from the store that settled it
+// (SearchRead).
+func (s *Store) WithPool(pool *Pool) *Store {
+	return &Store{
+		Pool:                           pool,
+		TextVersionsReachMargin:        s.TextVersionsReachMargin,
+		IssueSessionsFillRows:          s.IssueSessionsFillRows,
+		CursorFillBatchSize:            s.CursorFillBatchSize,
+		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
+		beforeBaseline:                 s.beforeBaseline,
+		inBaseline:                     s.inBaseline,
+		retirementHooks:                s.retirementHooks,
+		locking:                        s.locking,
+	}
 }
 
 // OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.

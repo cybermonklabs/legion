@@ -94,6 +94,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			if cookies := header.Values("Set-Cookie"); len(cookies) != 0 {
 				t.Errorf("%s under the bearer set the cookies %q, want none", what, cookies)
 			}
+			requireTokenExpiry(t, what+" under the owner's bearer", header, token)
 		}
 	})
 
@@ -131,8 +132,13 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		rig := newAgentBearerRig(t, nil)
 		token := rig.mint(t, "a token that sets P0 alone", "p0")
 
-		if whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)); whoami.Code != http.StatusUnauthorized {
-			t.Fatalf("whoami under a bearer without the person scope answered %d %s, want 401", whoami.Code, whoami.Body.String())
+		readOnly := rig.mint(t, "a read-only token that acts for no person", "read")
+		for what, minted := range map[string]mintedToken{"a P0-only bearer": token, "a read-only bearer": readOnly} {
+			whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", minted.Token, nil))
+			if whoami.Code != http.StatusUnauthorized {
+				t.Fatalf("whoami under %s answered %d %s, want 401", what, whoami.Code, whoami.Body.String())
+			}
+			requireTokenExpiry(t, "whoami's 401 under "+what, whoami.Header(), minted)
 		}
 		if status, body := rig.refusedUpgrade(t, bearerHeader(token.Token)); status != http.StatusUnauthorized {
 			t.Fatalf("the document socket under a bearer without the person scope answered %d %s, want its upgrade refused 401", status, body)
@@ -893,8 +899,24 @@ func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 }
 
 type mintedToken struct {
-	ID    string `json:"id"`
-	Token string `json:"token"`
+	ID        string `json:"id"`
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+func requireTokenExpiry(t *testing.T, what string, header http.Header, token mintedToken) {
+	t.Helper()
+	want, err := time.Parse(time.RFC3339Nano, token.ExpiresAt)
+	if err != nil {
+		t.Fatalf("the minted token's expires_at %q: %v", token.ExpiresAt, err)
+	}
+	values := header.Values("Dispatch-Token-Expires")
+	if len(values) != 1 {
+		t.Fatalf("%s carries Dispatch-Token-Expires %q, want the one value %s", what, values, token.ExpiresAt)
+	}
+	if got, err := time.Parse(time.RFC3339Nano, values[0]); err != nil || !got.Equal(want) {
+		t.Fatalf("%s carries Dispatch-Token-Expires %q, want the token's expiry %s", what, values[0], token.ExpiresAt)
+	}
 }
 
 func (rig *agentBearerRig) mint(t *testing.T, name string, scopes ...string) mintedToken {

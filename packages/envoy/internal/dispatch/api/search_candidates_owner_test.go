@@ -57,14 +57,23 @@ func TestTheKeywordCandidateStatementReadsNoTableItself(t *testing.T) {
 		}
 		return tables
 	}
-	read := func(parameters searchParameters, path searchBM25Path) (statement string, arguments []any) {
+	reads := map[string]func(searchParameters) (statement string, names bool){
+		searchBuiltinPath: func(parameters searchParameters) (string, bool) {
+			parameters.builtin = true
+			return parameters.builtinRead()
+		},
+	}
+	for path := range searchBM25Paths {
+		reads[path.String()] = func(parameters searchParameters) (string, bool) { return parameters.bm25Read(path) }
+	}
+	read := func(parameters searchParameters, statementOf func(searchParameters) (string, bool)) (statement string, arguments []any) {
 		t.Helper()
 		parameters.limit, parameters.who, parameters.viewer = searchDefaultLimit, model.BrowserActor("alice"), viewer
 		engine, err := readSearchEngine(ctx, tx, parameters.text)
 		if err != nil {
 			t.Fatal(err)
 		}
-		statement, names := parameters.bm25Read(path)
+		statement, names := statementOf(parameters)
 		return statement, searchBM25ReadArguments(parameters, engine, names)
 	}
 	comments, _ := parseSearchKinds([]string{"comment"})
@@ -78,10 +87,10 @@ func TestTheKeywordCandidateStatementReadsNoTableItself(t *testing.T) {
 					{project: "PLANA", until: &until}, {projects: []string{"PLANA", "PLANB"}, until: &until},
 				} {
 					parameters.text, parameters.kinds, parameters.missingIndexes = text, kinds, missing
-					for path := range searchBM25Paths {
+					for path, statementOf := range reads {
 						name := fmt.Sprintf("the %s read of %q, kinds %d, missing indexes %d, project %q, projects %v, until %t",
 							path, text, kinds, missing, parameters.project, parameters.projects, parameters.until != nil)
-						statement, arguments := read(parameters, path)
+						statement, arguments := read(parameters, statementOf)
 						if tables := tablesOf(name, statement, arguments); len(tables) > 0 {
 							t.Errorf("%s names the tables %v, which the owner reads past every policy; want each row from a function that applies the caller's", name, tables)
 						}
@@ -89,7 +98,7 @@ func TestTheKeywordCandidateStatementReadsNoTableItself(t *testing.T) {
 				}
 			}
 		}
-		statement, arguments := read(searchParameters{text: text, project: "PLANA"}, searchBM25Narrow)
+		statement, arguments := read(searchParameters{text: text, project: "PLANA"}, reads[searchBM25Narrow.String()])
 		planted := strings.Replace(statement, "from public.dispatch_status_comments() c", "from public.comments c", 1)
 		if tables := tablesOf("the control", planted, arguments); !slices.Contains(tables, "comments") {
 			t.Errorf("the plan of %q with a read of comments planted names the tables %v, so the check would miss one", text, tables)

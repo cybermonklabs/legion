@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Telemetry's private-check result tests run public stage-visit filtering and
+  check-run exclusion from issue intervals in separate test parts. Each part
+  keeps its altered-view control, migrated ClickHouse fixture, 2,500 MiB
+  resource reservation and 60-second deadline.
+time: 2026-12-27T04:02:59Z
+custom:
+  Issue: INFRA-9590

@@ -1,0 +1,16 @@
+# nats-verify-refusal-line-names-no-reach: a refusal's printed line leaves out the creator, the stream and the capture it names, so the refusals of one import that differ only there print the same line.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/shared-delivery-prefix
+# must fail: TestTheVerifierRefuses/imported-deliver-over-capture
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -92,9 +92,6 @@
+ 			named = append(named, field.name+" "+field.value)
+ 		}
+ 	}
+-	if len(named) > 0 {
+-		text += " (" + strings.Join(named, ", ") + ")"
+-	}
+ 	return text
+ }
+ 

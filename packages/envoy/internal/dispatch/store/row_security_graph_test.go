@@ -292,9 +292,11 @@ func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T
 		if len(files) == 0 {
 			continue
 		}
-		migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
+		if err := migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
 			return candidate > previous && candidate <= version
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		previous = version
 		if !t.Run(fmt.Sprint(version), func(t *testing.T) {
 			requestID := fmt.Sprintf("91000000-0000-4000-8000-%012d", index*2+1)

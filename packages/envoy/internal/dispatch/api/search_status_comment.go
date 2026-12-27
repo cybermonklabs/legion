@@ -78,7 +78,7 @@ func searchStatusCommentVectorSQL(body string) string {
 }
 
 func searchStatusStoredAuthorSQL(id string) string {
-	return `(select c.author from public.comments c where c.id = ` + store.CanonicalUUID(id) + `)`
+	return `(select c.author from public.comments c where c.id = ` + id + `)`
 }
 
 const searchBM25StatusCommentsName = "status_comments"

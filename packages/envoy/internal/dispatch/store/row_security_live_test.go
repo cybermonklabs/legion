@@ -220,9 +220,11 @@ func TestLiveMigrationPreservesEarlierChildrenOnIssueMove(t *testing.T) {
 	}
 	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 		values ($1, 'reviewer', 'HOME-1', 'comment.created', 1, 'expired', now())`, event)
-	migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
+	if err := migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
 		return candidate > 20261225224902
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	changeRow(t, database, `update key_fill_control set paused = false`)
 	fillRowSecurityKeys(t, database)
 	for _, phase := range []string{"after_migration", "after_write"} {
@@ -482,9 +484,11 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		}
 		previous = version
 	}
-	migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
+	if err := migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
 		return candidate > previous && candidate <= 20261226000503
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var changed int64
 	if err := database.Pool.QueryRow(ctx, searchTermQueueFillStatementSQL(), "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || changed != 0 {
 		t.Fatalf("changed-xmin legacy fill changed=%d (%v), want 0", changed, err)
@@ -536,9 +540,11 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 				t.Fatalf("required committed stage %d has files=%v (%v)", stage.version, files, err)
 			}
 			if stage.version > 20261226000503 {
-				migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
+				if err := migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
 					return candidate > 20261226000503 && candidate <= stage.version
-				})
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			upload(t, "PREFIXB")
 			move(t, stage.reader)

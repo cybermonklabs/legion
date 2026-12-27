@@ -6,21 +6,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func (p *Pool) query(ctx context.Context, owner bool, statement string, args []any) error {
-	if owner {
-		return p.sendViewed(ctx)
+func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgxpool.TxOptions) error {
+	return pool.BeginTx(ctx, options)
+}
+
+func (p *Pool) sendViewed(ctx context.Context, sql string, args []any) error {
+	return p.pool.SendBatch(ctx, sql)
+}
+
+func (p *Pool) startViewed(ctx context.Context, sql string, args []any) error {
+	if len(args) == 0 {
+		return p.sendViewed(ctx, sql, args)
 	}
-	return p.pool.Query(ctx, statement, args...)
+	return beginOn(ctx, p.pool, pgxpool.TxOptions{})
 }
-
-func beginOn(ctx context.Context, pool *pgxpool.Pool) error {
-	return pool.BeginTx(ctx, pgxpool.TxOptions{})
-}
-
-func (p *Pool) sendViewed(ctx context.Context) error {
-	return p.pool.SendBatch(ctx, nil)
-}
-
-func BeginUntracked(ctx context.Context) error { return beginOn(ctx, &pgxpool.Pool{}) }
-
-func SendUntracked(ctx context.Context) error { return (&Pool{}).sendViewed(ctx) }

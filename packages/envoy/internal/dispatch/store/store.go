@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,7 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
+	ranking                        atomic.Pointer[SearchRanking]
 }
 
 func (s *Store) clk() clock.Clock {
@@ -457,6 +459,13 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
+		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+			return nil, err
+		}
+		migrations = withoutTextsearchCreation(migrations)
+	}
+	migrations = withVectorUpdateWhereAllowed(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {

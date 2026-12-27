@@ -35,6 +35,11 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 	if err != nil {
 		return "", err
 	}
+	return oneIssueRefKey(ref, keys)
+}
+
+// oneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
+func oneIssueRefKey(ref string, keys []string) (string, error) {
 	switch len(keys) {
 	case 0:
 		return "", pgx.ErrNoRows

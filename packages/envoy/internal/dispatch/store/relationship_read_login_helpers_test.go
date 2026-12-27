@@ -34,9 +34,11 @@ func testRelationshipReadMigrations(t *testing.T, version int, migrations []rela
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader')`).Scan(&exists); err != nil || exists {
 		t.Fatalf("the private reader-grant server already has dispatch_reader: exists = %t, %v", exists, err)
 	}
-	migrateSubset(t, ctx, database, migrationFiles, func(v int) bool {
+	if err := migrateSubset(t, ctx, database, migrationFiles, func(v int) bool {
 		return v >= 20261225163050 && v <= version
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, present := range []bool{false, true} {
 		name := "role_absent"

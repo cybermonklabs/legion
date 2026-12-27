@@ -248,12 +248,12 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 	}
 	ctx, cancel := d.server.socketReadContext(readCtx)
 	defer cancel()
-	marks, arguments, err := d.server.ownMarksInSight(ctx, socketReaderActor(ctx), []any{ids})
+	selection, seen, arguments, err := d.server.eventsInSight(ctx, socketReaderActor(ctx), []any{ids})
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.server.readEventRows(ctx, model.Actor{}, eventSelect+`
-		where e.id = any($1::bigint[]) and `+eventPeopleKnown+marks+` order by e.id asc
+	rows, err := d.server.readEventRows(ctx, model.Actor{}, selection+`
+		where e.id = any($1::bigint[]) and `+seen+` order by e.id asc
 	`, arguments...)
 	if err != nil {
 		return nil, err
@@ -341,13 +341,13 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		if !unchanged {
 			return nil, errSocketEventLogChanged
 		}
-		var marks string
+		var selection, seen string
 		arguments := []any{ids}
-		if marks, arguments, err = d.server.ownMarksInSight(ctx, socketReaderActor(ctx), arguments); err != nil {
+		if selection, seen, arguments, err = d.server.eventsInSight(ctx, socketReaderActor(ctx), arguments); err != nil {
 			return nil, err
 		}
-		rows, err = d.server.readEventRows(ctx, model.Actor{}, eventSelect+`
-			where e.id = any($1::bigint[]) and `+eventPeopleKnown+marks+` order by e.id asc
+		rows, err = d.server.readEventRows(ctx, model.Actor{}, selection+`
+			where e.id = any($1::bigint[]) and `+seen+` order by e.id asc
 		`, arguments...)
 	} else {
 		rows, err = d.server.readEventRows(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
@@ -530,12 +530,12 @@ func (s *server) scopedReplayThrough(ctx context.Context, from, published int64,
 		reader.Viewer = &fresh
 		readCtx = socketReaderContext(ctx, reader)
 	}
-	marks, arguments, err := s.ownMarksInSight(readCtx, socketReaderActor(readCtx), []any{from, published, maxLiveReplay})
+	selection, seen, arguments, err := s.eventsInSight(readCtx, socketReaderActor(readCtx), []any{from, published, maxLiveReplay})
 	if err != nil {
 		return eventReplay{lag: lag}, err
 	}
-	missed, err := s.readEventRows(readCtx, model.Actor{}, eventSelect+`
-		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+`
+	missed, err := s.readEventRows(readCtx, model.Actor{}, selection+`
+		where e.id > $1 and e.id <= $2 and `+seen+`
 		order by e.id asc limit $3
 	`, arguments...)
 	if err != nil {

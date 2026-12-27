@@ -4,11 +4,8 @@ go_library(
     name = "lockwaits",
     srcs = [
         "lockwaits.go",
-        "sessionlock.go",
         "sql.go",
         "statements.go",
-        "triggerlock.go",
-        "triggertexts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/lockwaits",
     visibility = [
@@ -20,24 +17,14 @@ go_library(
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",
         "//packages/envoy/internal/pgmigrate",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
-        "@com_github_wasilibs_go_pgquery//:go-pgquery",
-        "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/ast/edge",
-        "@org_golang_x_tools//go/ast/inspector",
     ],
 )
 
 go_analysis_test(
     name = "lockwaits_test",
     size = "small",
-    srcs = [
-        "cached_source_locks_test.go",
-        "lock_executor_test.go",
-        "lockwaits_test.go",
-        "propagation_locks_test.go",
-    ],
+    srcs = ["lockwaits_test.go"],
     data = glob(["testdata/**"]),
     embed = [":lockwaits"],
     deps = [

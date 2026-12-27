@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -255,7 +256,7 @@ func (cfg listenerDeliveryHandlerConfig) refusalStands(ctx context.Context, sess
 }
 
 func (cfg listenerDeliveryHandlerConfig) holdsRoleOf(ctx context.Context, sessionID string, item contracts.Envelope) (bool, error) {
-	role, lane := roleOfLaneTopic(item.Topic)
+	role, lane := roleframe.RoleOfTopic(item.Topic)
 	if !lane {
 		role = item.Role
 	}

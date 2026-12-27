@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -104,7 +105,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		cancelAuth()
 		if authErr != nil || !allowed {
 			f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
-			role, _ := roleOfLaneTopic(forward.item.Topic)
+			role, _ := roleframe.RoleOfTopic(forward.item.Topic)
 			reason := roleRecipientWithheld
 			if authErr != nil {
 				reason = roleRecipientUnread
