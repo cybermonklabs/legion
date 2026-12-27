@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -100,15 +101,20 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		r.await("the second reviewer's claim queued with no process", 2*time.Minute, func() bool {
 			return claimHeldIn(r.d.claim(reviewer2), supervise.StateQueued, nil) && r.rt.current(reviewer2) == nil
 		})
-		time.Sleep(35 * time.Second)
-		if view := r.d.claim(reviewer2); !claimHeldIn(view, supervise.StateQueued, nil) {
-			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still queued", view)
-		}
-		if pane := r.rt.current(reviewer2); pane != nil {
-			t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)
-		}
-		if n := firstMessageLaunchCount(r, reviewer2); n != 0 {
-			t.Fatalf("the backlogged issue's reviewer was launched %d times, want none", n)
+		var view api.OperatorClaim
+		var pane *localPane
+		var launched int
+		if testwait.Holds(35*time.Second, 500*time.Millisecond, func() bool {
+			view, pane, launched = r.d.claim(reviewer2), r.rt.current(reviewer2), firstMessageLaunchCount(r, reviewer2)
+			return !claimHeldIn(view, supervise.StateQueued, nil) || pane != nil || launched != 0
+		}) {
+			if !claimHeldIn(view, supervise.StateQueued, nil) {
+				t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still queued", view)
+			}
+			if pane != nil {
+				t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)
+			}
+			t.Fatalf("the backlogged issue's reviewer was launched %d times, want none", launched)
 		}
 	})
 }
