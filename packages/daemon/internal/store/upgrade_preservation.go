@@ -32,7 +32,6 @@ var capturedRowKeys = map[string]string{
 	"pod_replacements":                       "jsonb_build_array(r.project, r.operation)::text",
 	"pod_resumes":                            "r.id::text",
 	"pod_wake_backstops":                     "r.id::text",
-	"listener_reports":                       "r.project",
 	"pod_release_give_ups":                   "r.id::text",
 	"project_pause_pod_holds":                "r.id::text",
 	"pod_holds":                              "r.id::text",
@@ -116,8 +115,11 @@ var rowCaptures = []rowCapture{
 	{version: 20261225235258, statement: "258:190", relation: "pod_replacements", where: "r.pause_hold_id is not null"},
 	{version: 20261225235258, statement: "258:192", relation: "pod_resumes", where: "r.closed_at is null"},
 	{version: 20261225235258, statement: "258:194", relation: "pod_wake_backstops", where: "not r.fired"},
-	{version: 20261225235258, statement: "258:195", relation: "listener_reports", where: "true"},
-	{version: 20261225235258, statement: "258:196", relation: "pod_release_give_ups", where: "true"},
+	{version: 20261225235258, statement: "258:196", relation: "pod_release_give_ups",
+		where: `exists (select 1 from pod_resumes w where w.project = r.project and w.issue = r.issue and w.closed_at is null)
+  or exists (select 1 from outbox o where o.issue = r.issue and o.held_by_pause is not null)
+  or exists (select 1 from project_pause_stops s join project_pauses p on p.id = s.pause_id
+    where s.issue = r.issue and p.ended_at is null)`},
 	{version: 20261225235258, statement: "258:197", relation: "project_pause_pod_holds", where: "r.ended_at is null"},
 
 	{version: 20261225235259, statement: "259:33", relation: "claims", where: "r.suspended_by in ('operator', 'controller')", original: true},

@@ -78,7 +78,6 @@ var preservedRowKeys = map[string]string{
 	"pod_replacements":                       "jsonb_build_array(r.project, r.operation)::text",
 	"pod_resumes":                            "r.id::text",
 	"pod_wake_backstops":                     "r.id::text",
-	"listener_reports":                       "r.project",
 	"pod_release_give_ups":                   "r.id::text",
 	"project_pause_pod_holds":                "r.id::text",
 	"pod_holds":                              "r.id::text",
@@ -194,12 +193,9 @@ var preservedStatements = []preservedRows{
 	{name: "258:194 an unfired backstop",
 		version: idleRelease, statement: "258:194", relation: "pod_wake_backstops",
 		counted: []string{"1"}, controls: []string{"2"}, outcome: preservedGone},
-	{name: "258:195 every listener report",
-		version: idleRelease, statement: "258:195", relation: "listener_reports",
-		counted: []string{"legion"}, outcome: preservedGone},
-	{name: "258:196 every release give-up",
+	{name: "258:196 a release give-up an open wake, a pause-held message or an open pause's stop reads, and no other",
 		version: idleRelease, statement: "258:196", relation: "pod_release_give_ups",
-		counted: []string{"1"}, outcome: preservedGone},
+		counted: []string{"1", "2", "3"}, controls: []string{"4"}, outcome: preservedGone},
 	{name: "258:197 an open pause pod hold",
 		version: idleRelease, statement: "258:197", relation: "project_pause_pod_holds",
 		counted: []string{"1"}, controls: []string{"2"}, outcome: preservedGone},
@@ -453,6 +449,10 @@ func runPreservation(t *testing.T, dsn string, variant preservationVariant) pres
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	repair := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == migrations.UpgradeRepair })
+	if repair < 0 {
+		t.Fatalf("this build embeds no migration %d", migrations.UpgradeRepair)
+	}
 	recorded := make(map[int]bool, len(sOldVersions))
 	for _, version := range sOldVersions {
 		recorded[version] = true
@@ -473,8 +473,8 @@ func runPreservation(t *testing.T, dsn string, variant preservationVariant) pres
 		if err := tx.QueryRow(ctx, "select gen_random_uuid()::text").Scan(&c.id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, preservationCaptureTables); err != nil {
-			return fmt.Errorf("create the capture tables: %w", err)
+		if _, err := tx.Exec(ctx, all[repair].SQL); err != nil {
+			return fmt.Errorf("run the repair migration ahead of the pending files: %w", err)
 		}
 		images := map[string]map[string]string{}
 		for _, rows := range preservedStatements {
@@ -500,16 +500,10 @@ func runPreservation(t *testing.T, dsn string, variant preservationVariant) pres
 				}
 			}
 			if variant.files {
-				if migration.Version == migrations.RetainedTaskHistory {
-					if _, err := tx.Exec(ctx, "select set_config('legion.migrating_project', $1, true)", c.project); err != nil {
-						return err
-					}
-				}
-				if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				if err := tx.Apply(ctx, migration); err != nil {
 					return fmt.Errorf("apply %s: %w", migration.Name, err)
 				}
-			}
-			if _, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version); err != nil {
+			} else if _, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version); err != nil {
 				return err
 			}
 			if steps.after != nil {
@@ -698,47 +692,6 @@ func checkPreservedExtras(ctx context.Context, t *testing.T, tx *pg.MigrationTx,
 	}
 }
 
-const preservationCaptureTables = `
-create table if not exists upgrade_captured_rows (
-	conversion_id uuid not null,
-	version bigint not null,
-	statement text not null,
-	relation text not null,
-	row_key text not null,
-	row_image jsonb not null,
-	primary key (conversion_id, version, statement, relation, row_key)
-);
-create table if not exists upgrade_inserted_rows (
-	conversion_id uuid not null,
-	version bigint not null,
-	relation text not null,
-	row_key text not null,
-	primary key (conversion_id, version, relation, row_key)
-);
-create table if not exists upgrade_captured_values (
-	conversion_id uuid not null,
-	version bigint not null,
-	name text not null,
-	value jsonb not null,
-	primary key (conversion_id, version, name)
-);
-create table if not exists upgrade_archived_rows (
-	conversion_id uuid not null,
-	relation text not null,
-	row_key text not null,
-	reason text not null check (reason in ('superseded', 'cancelled', 'not_delivered', 'spent', 'no_authority')),
-	row_image jsonb not null,
-	primary key (conversion_id, relation, row_key)
-);
-create table if not exists upgrade_join_wait_tasks (
-	conversion_id uuid not null,
-	issue text not null,
-	generation bigint not null,
-	task text not null,
-	archived_row bigint not null,
-	primary key (conversion_id, issue, generation, task)
-);`
-
 const preservationSeed = `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
 select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'issue ' || n, 'implementing', 1, 'in_progress', 'R' || n, 1,
@@ -849,8 +802,14 @@ values ('legion', 'LEGION-101', 'implementer', 'release', '2026-12-20T08:00:00Z'
 insert into pod_wake_backstops (project, issue, role, release_id, due_at, fired, claim)
 values ('legion', 'LEGION-101', 'implementer', 3, '2026-12-20T10:00:00Z', false, 'legion-legion-legion-101-implementer'),
   ('legion', 'LEGION-121', 'implementer', 4, '2026-12-20T07:00:00Z', true, 'legion-legion-legion-121-implementer');
-insert into listener_reports (project, ready_at) values ('legion', '2026-12-20T08:00:00Z');
-insert into pod_release_give_ups (project, issue, issue_release_id, at) values ('legion', 'LEGION-101', 999, '2026-12-20T08:00:00Z');
+insert into pod_release_give_ups (project, issue, issue_release_id, at)
+values ('legion', 'LEGION-101', 999, '2026-12-20T08:30:00Z'),
+  ('legion', 'LEGION-133', 998, '2026-12-20T08:30:00Z'),
+  ('legion', 'LEGION-134', 997, '2026-12-20T08:30:00Z'),
+  ('legion', 'LEGION-121', 996, '2026-12-20T08:30:00Z');
+insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
+select id, 'LEGION', 'legion-legion-legion-134-implementer', 'LEGION-134', 'implementer', '2026-12-20T06:00:00Z',
+  '2026-12-20T06:05:00Z', 'stopped', true from project_pauses;
 insert into project_pause_pod_holds (pause_id, project, issue, held_at, ended_at, ended_why)
 select id, 'LEGION', 'LEGION-101', '2026-12-20T06:00:00Z'::timestamptz, null::timestamptz, null from project_pauses
 union all
@@ -901,4 +860,6 @@ insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) val
   (3014, 'notice', 'LEGION-101', '{"kind":"branch-refused"}', 0, now(), ''),
   (3015, 'controller_notice', 'LEGION-101', '{"kind":"task-join-failed"}', 0, now(), ''),
   (3016, 'notice', 'LEGION-101', '{"kind":"phase-finished"}', 0, now(), '');
+insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, held_by_pause)
+select 1090, 'agent_message', 'LEGION-133', '{"role":"implementer","text":"Wait for the review."}', 0, now(), '', id from project_pauses;
 select setval(pg_get_serial_sequence('outbox', 'id'), (select max(id) from outbox));`
