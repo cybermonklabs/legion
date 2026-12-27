@@ -17,13 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -285,20 +285,18 @@ func newBackfillRigOn(t *testing.T, start time.Time, url string) *backfillRig {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	r.js = js
-	stream := bus.StreamConfig()
+	stream := publishertest.StreamConfig()
 	stream.Replicas, stream.Storage = 1, nats.MemoryStorage
 	info, err := js.AddStream(&stream)
 	if err != nil {
-		t.Fatalf("make %s: %v", bus.Stream, err)
+		t.Fatalf("make %s: %v", envoybus.Stream, err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatalf("provision CI streams and consumers: %v", err)
-	}
-	epoch := bus.StreamEpoch(info.Created)
+	publishertest.ProvisionCIEvidence(t, r.natsURL)
+	epoch := envoybus.StreamEpoch(info.Created)
 	r.exec(`update ci_lane_controls set stream_epoch = $1 where generation = 1`, epoch)
 	r.exec(`insert into ci_event_positions
 		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, 0, now(), now())`, bus.DispatchCINotificationsDurable, epoch)
+		values ($1, 0, $2, 0, now(), now())`, envoybus.DispatchCINotificationsDurable, epoch)
 	r.github = newBackfillGitHub(t, r.clock)
 	_, pemText := githubtest.Key(t)
 	r.env = map[string]string{
@@ -311,8 +309,7 @@ func newBackfillRigOn(t *testing.T, start time.Time, url string) *backfillRig {
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.natsURL}, bus.WithName(name)) }
-	stop, err := delivery.StartDedicatedCIIntake(ctx, connect, r.db.Pool, storetest.RawLeases(r.t, r.db.Pool), nil, delivery.CIWindow{})
+	stop, err := delivery.StartDedicatedCIIntake(ctx, intakeConnections(r.natsURL), r.db.Pool, storetest.RawLeases(r.t, r.db.Pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the CI intake: %v", err)
@@ -324,7 +321,7 @@ func (r *backfillRig) startIntake() {
 	testwait.Until(r.t, "the copy, receipt and repair intake checkpoints", func() (string, bool) {
 		var count int
 		err := r.db.Pool.QueryRow(ctx, `select count(*) from ci_event_positions where worker = 0 and durable = any($1)`,
-			[]string{bus.DispatchCICopiesPosition, cievidence.ReceiptsDurable, bus.DispatchCINotificationsDurable}).Scan(&count)
+			[]string{envoybus.DispatchCICopiesPosition, cievidence.ReceiptsDurable, envoybus.DispatchCINotificationsDurable}).Scan(&count)
 		return fmt.Sprintf("positions=%d, error=%v", count, err), err == nil && count == 3
 	})
 }
@@ -488,10 +485,10 @@ func (r *backfillRig) laneControl(op string, generation int64, id string) time.T
 	}
 	msg := &nats.Msg{Subject: envelope.Topic, Data: data, Header: nats.Header{nats.MsgIdHdr: []string{c.MessageID()}}}
 	ack, err := r.js.PublishMsg(msg)
-	if err != nil || ack.Stream != bus.Stream {
-		r.t.Fatalf("publish the lane's %s, generation %d on %s: ack=%+v, err=%v", op, generation, bus.Stream, ack, err)
+	if err != nil || ack.Stream != envoybus.Stream {
+		r.t.Fatalf("publish the lane's %s, generation %d on %s: ack=%+v, err=%v", op, generation, envoybus.Stream, ack, err)
 	}
-	r.awaitCIAck(bus.Stream, bus.DispatchCINotificationsDurable, ack.Sequence)
+	r.awaitCIAck(envoybus.Stream, envoybus.DispatchCINotificationsDurable, ack.Sequence)
 	return testwait.Until(r.t, fmt.Sprintf("the intake to apply the lane's %s, generation %d", op, generation), func() (time.Time, bool) {
 		r.failParked(c.MessageID())
 		var recorded time.Time
@@ -562,7 +559,7 @@ func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created t
 	if err != nil || ack.Stream != cievidence.CopiesStream {
 		r.t.Fatalf("publish the status %d on %s: ack=%+v, err=%v", id, cievidence.CopiesStream, ack, err)
 	}
-	r.awaitCIAck(cievidence.CopiesStream, bus.DispatchCIDurable, ack.Sequence)
+	r.awaitCIAck(cievidence.CopiesStream, envoybus.DispatchCIDurable, ack.Sequence)
 	testwait.Until(r.t, "the intake to apply "+delivery, func() (bool, bool) {
 		r.failParked(delivery)
 		var applied bool
@@ -588,7 +585,7 @@ func (r *backfillRig) recordLaneGap() time.Time {
 	var to time.Time
 	if err := r.db.Pool.QueryRow(context.Background(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where durable = $3 and worker = 0
-		returning gap_to`, now.Add(-time.Minute), now, bus.DispatchCICopiesPosition).Scan(&to); err != nil {
+		returning gap_to`, now.Add(-time.Minute), now, envoybus.DispatchCICopiesPosition).Scan(&to); err != nil {
 		r.t.Fatalf("record a lane gap after the intake's position: %v", err)
 	}
 	return to

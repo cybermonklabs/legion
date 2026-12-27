@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -208,7 +208,7 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 			if _, err := js.Publish(purgeCopySubject, []byte("before")); err != nil {
 				t.Fatal(err)
 			}
-			operator, err := bus.ConnectCIPurgeOperator([]string{url}, "unused on this server", natsgrant.OperatorInbox)
+			operator, err := envoybus.ConnectCIPurgeOperator([]string{url}, "unused on this server", natsgrant.OperatorInbox)
 			if err != nil {
 				t.Fatal(err)
 			}

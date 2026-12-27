@@ -31,14 +31,11 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -56,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -766,8 +764,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher := connectEventPublisher(t, natsURL)
+	publishertest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher := publishertest.ConnectEventPublisher(t, natsURL)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -809,19 +807,19 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	app := testGitHubApp(t, githubServer.URL)
 
-	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(ctx, intakeConnections(natsURL),
+		database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
 	t.Cleanup(stopIntakes)
-	consumer := func() *natsgo.ConsumerInfo {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	stream := publishertest.StreamOf(t, publisher)
+	consumer := func() *publishertest.ConsumerProgress {
+		info, err := stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return nil
 		}
-		return info
+		return &info
 	}
 	waitUntil(t, 30*time.Second, "the intake's durable to be bound", func() bool {
 		info := consumer()
@@ -867,7 +865,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	if err := reader.QueryRow(context.Background(), `select last_event_at from delivery_settings`).Scan(&recorded); err != nil {
 		t.Fatalf("read last_event_at: %v", err)
 	}
-	var info *natsgo.ConsumerInfo
+	var info *publishertest.ConsumerProgress
 	waitUntil(t, 10*time.Second, "the message to be acknowledged", func() bool {
 		info = consumer()
 		return info != nil && info.AckFloor.Consumer >= 1 && info.NumAckPending == 0
@@ -894,24 +892,18 @@ func testGitHubApp(t *testing.T, baseURL string) *githubapp.Client {
 	return app
 }
 
-func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
-	t.Helper()
-	publisher, err := bus.Connect([]string{natsURL},
-		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("connect the event publisher: %v", err)
+func intakeConnections(natsURL string) func(name string) (*envoybus.Publisher, error) {
+	return func(name string) (*envoybus.Publisher, error) {
+		return envoybus.ConnectCommand(name, []string{natsURL}, bootEnvironment(nil).lookup, "")
 	}
-	t.Cleanup(publisher.Close)
-	return publisher
 }
 
 func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
+	publishertest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := envoybus.ConnectCommand(t.Name(), []string{natsURL}, bootEnvironment(nil).lookup, "")
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -920,9 +912,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(ctx, intakeConnections(natsURL),
+		database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1597,14 +1588,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
 		if !options.SkipProvision {
-			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
-			_, js := streamCheckBus(t, options.NATSURL)
-			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			publishertest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+			publishertest.ProvisionPrivateProjects(t, options.NATSURL)
+			publishertest.ProvisionCIEvidence(t, options.NATSURL)
 		}
 	}
 	if options.SigningKey != "" {

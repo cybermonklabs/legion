@@ -21,6 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// StreamConfig returns the settings this build declares for the notification stream.
+func StreamConfig() natsgo.StreamConfig { return bus.StreamConfig() }
+
 // StreamCarriedSubjects returns the subjects this build declares on the notification stream.
 func StreamCarriedSubjects() []string { return bus.StreamCarriedSubjects() }
 
@@ -215,6 +218,7 @@ type ConsumerPosition struct{ Consumer, Stream uint64 }
 // ConsumerProgress is a consumer's binding and its deliveries at one read.
 type ConsumerProgress struct {
 	PushBound     bool
+	Delivered     ConsumerPosition
 	AckFloor      ConsumerPosition
 	NumPending    uint64
 	NumAckPending int
@@ -228,6 +232,7 @@ func (s *Stream) ReadConsumer(stream, durable string) (ConsumerProgress, error) 
 	}
 	return ConsumerProgress{
 		PushBound:     info.PushBound,
+		Delivered:     ConsumerPosition{Consumer: info.Delivered.Consumer, Stream: info.Delivered.Stream},
 		AckFloor:      ConsumerPosition{Consumer: info.AckFloor.Consumer, Stream: info.AckFloor.Stream},
 		NumPending:    info.NumPending,
 		NumAckPending: info.NumAckPending,
