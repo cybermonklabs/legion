@@ -33,7 +33,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("contractcheck", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	summarize := flags.Bool("summarize", false, "generate typed execution and independent coverage artifacts")
-	bindComparison := flags.Bool("bind-comparison", false, "bind verified historical artifacts to one comparison role")
 	comparisonRole := flags.String("comparison-role", "", "historical comparison role: base or previous-release")
 	bindingOut := flags.String("binding-out", "", "comparison revision, source and artifact binding JSON output")
 	root := flags.String("source-root", "", "original historical repository root or standalone module")
@@ -67,19 +66,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if flags.NArg() != 0 {
 		return fail("arguments", fmt.Errorf("unexpected positional arguments"))
 	}
-	if *bindComparison {
-		if *summarize || *root == "" || *revision == "" || *summaryOut == "" || *coverageOut == "" || *bindingOut == "" || !validComparisonRole(*comparisonRole) {
-			return fail("arguments", fmt.Errorf("--bind-comparison needs --source-root --revision --summary-out --coverage-out --binding-out and --comparison-role base or previous-release"))
-		}
-		artifact, err := contractsource.ReadArtifact(*summaryOut, *coverageOut, *revision, os.DirFS(*root))
-		if err != nil {
-			return fail("historical comparison artifacts", err)
-		}
-		if err := writeComparisonBinding(*bindingOut, *summaryOut, *coverageOut, *comparisonRole, artifact.Summary.Inputs); err != nil {
-			return fail("comparison input binding", err)
-		}
-		return 0
-	}
 	if *summarize {
 		if *root == "" || *revision == "" || *summaryOut == "" || *coverageOut == "" || *bindingOut == "" || !validComparisonRole(*comparisonRole) {
 			return fail("arguments", fmt.Errorf("--summarize needs --source-root --revision --summary-out --coverage-out --binding-out and --comparison-role base or previous-release"))
@@ -91,11 +77,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			patterns = programs
 		}
-		inputs, err := contractsource.ComputeInputs(*root, *revision, contractsource.BuildSelection{GOOS: *goos, GOARCH: *goarch, Tags: tags, Patterns: patterns})
-		if err != nil {
-			return fail("historical inputs", err)
-		}
-		program, err := contractsource.Load(context.Background(), *root, inputs, patterns...)
+		program, err := contractsource.Load(context.Background(), *root, *revision, contractsource.BuildSelection{GOOS: *goos, GOARCH: *goarch, Tags: tags, Patterns: patterns})
 		if err != nil {
 			return fail("historical source load", err)
 		}
@@ -122,10 +104,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return fail("write artifact", err)
 			}
 		}
-		if err := writeComparisonBinding(*bindingOut, *summaryOut, *coverageOut, *comparisonRole, inputs); err != nil {
+		if err := writeComparisonBinding(*bindingOut, *summaryOut, *coverageOut, *comparisonRole, program.Inputs); err != nil {
 			return fail("comparison input binding", err)
 		}
-		fmt.Fprintf(stdout, "contractcheck: summarized %s: %d accounting entries, %d SQL execution sites\n", inputs.Revision, len(summary.Accounting), len(summary.Sites))
+		fmt.Fprintf(stdout, "contractcheck: summarized %s: %d accounting entries, %d SQL execution sites\n", *revision, len(summary.Accounting), len(summary.Sites))
 		return 0
 	}
 	if *editedMigrations == "" || *postgres == "" || *migrationsBase == "" || *contractBase == "" || *pinnedSource == "" {
@@ -204,11 +186,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	refused, err := contractstore.CheckReport(report, pinned, base, previous)
-	if err != nil {
-		return fail("historical execution dependencies", err)
-	}
 	for _, line := range refused {
 		fmt.Fprintf(stderr, "contractcheck: REFUSED %s\n", line)
+	}
+	if err != nil {
+		return fail("historical execution dependencies", err)
 	}
 	if len(refused) > 0 {
 		return 1

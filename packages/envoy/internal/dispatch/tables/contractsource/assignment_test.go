@@ -31,11 +31,7 @@ func reassign(release func(error) error, acquire func() (func(error) error, erro
 }
 `,
 	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./...")
+	program, err := Load(context.Background(), root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}

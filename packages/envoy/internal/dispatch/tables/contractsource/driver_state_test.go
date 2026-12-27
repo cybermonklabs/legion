@@ -71,28 +71,13 @@ func driverStateLoad(t *testing.T, files map[string]string) actualBuilderAnalysi
 			t.Fatal(err)
 		}
 	}
-	inputs, err := contractsource.ComputeInputs(root, strings.Repeat("a", 40), contractsource.BuildSelection{
+	program, err := contractsource.Load(context.Background(), root, strings.Repeat("a", 40), contractsource.BuildSelection{
 		GOOS: "linux", GOARCH: "amd64", Patterns: []string{"./..."},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := contractsource.Load(context.Background(), root, inputs, "./...")
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary, err := contractsource.Analyze(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coverage, err := contractsource.ExpectedCoverage(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := contractsource.SealSummary(&summary, &coverage); err != nil {
-		t.Fatal(err)
-	}
-	return actualBuilderAnalysis{root: root, artifact: contractsource.Artifact{Summary: summary, Coverage: coverage}}
+	return analyzeProgram(t, program)
 }
 
 func driverStateDrop(t *testing.T, result actualBuilderAnalysis, column string, wantRefusal bool) {

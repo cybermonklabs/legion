@@ -1,6 +1,7 @@
 package contractstore
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -143,16 +144,18 @@ func ArtifactUses(artifact contractsource.Artifact, changes []Change) ([]Use, er
 		return nil, fmt.Errorf("unresolved execution coverage: %s", strings.Join(artifact.Summary.Unknown, "; "))
 	}
 	var uses []Use
+	var failures []error
 	texts := composedTexts{}
 	for _, site := range artifact.Summary.Sites {
 		source := fmt.Sprintf("%s:%d (%s)", site.Location.File, site.Location.Line, site.Location.Function)
 		if len(site.Unknown) != 0 {
-			return nil, fmt.Errorf("%s: unresolved SQL execution: %s", source, strings.Join(site.Unknown, "; "))
+			failures = append(failures, fmt.Errorf("%s: unresolved SQL execution: %s", source, strings.Join(site.Unknown, "; ")))
+			continue
 		}
 		for _, change := range changes {
 			found, err := texts.siteUses(site, change)
 			if err != nil {
-				return nil, fmt.Errorf("%s: cannot verify %s because an operational query is incomplete or unresolved: %w", source, change.Target(), err)
+				failures = append(failures, fmt.Errorf("%s: cannot verify %s because an operational query is incomplete or unresolved: %w", source, change.Target(), err))
 			}
 			for _, use := range found {
 				use.Source = source
@@ -161,7 +164,7 @@ func ArtifactUses(artifact contractsource.Artifact, changes []Change) ([]Use, er
 		}
 	}
 	sortUses(uses)
-	return slices.Compact(uses), nil
+	return slices.Compact(uses), errors.Join(failures...)
 }
 
 // SiteUses reports whether a resolved execution can use what the change takes away.

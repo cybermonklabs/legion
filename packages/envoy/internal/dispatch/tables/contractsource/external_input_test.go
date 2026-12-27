@@ -115,6 +115,11 @@ func loadExternalInput(t *testing.T, files map[string]string) actualBuilderAnaly
 
 func loadModule(t *testing.T, module string, files map[string]string, patterns ...string) actualBuilderAnalysis {
 	t.Helper()
+	return analyzeProgram(t, loadProgram(t, module, files, patterns...))
+}
+
+func loadProgram(t *testing.T, module string, files map[string]string, patterns ...string) *contractsource.Program {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, module), 0o755); err != nil {
 		t.Fatal(err)
@@ -137,28 +142,13 @@ func loadModule(t *testing.T, module string, files map[string]string, patterns .
 			t.Fatal(err)
 		}
 	}
-	inputs, err := contractsource.ComputeInputs(root, externalInputRevision, contractsource.BuildSelection{
+	program, err := contractsource.Load(context.Background(), root, externalInputRevision, contractsource.BuildSelection{
 		GOOS: "linux", GOARCH: "amd64", Patterns: patterns,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := contractsource.Load(context.Background(), root, inputs, patterns...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary, err := contractsource.Analyze(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coverage, err := contractsource.ExpectedCoverage(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := contractsource.SealSummary(&summary, &coverage); err != nil {
-		t.Fatal(err)
-	}
-	return actualBuilderAnalysis{root: root, artifact: contractsource.Artifact{Summary: summary, Coverage: coverage}}
+	return program
 }
 
 func externalInputSites(result actualBuilderAnalysis, variant string) []contractsource.Site {

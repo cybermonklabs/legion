@@ -3,30 +3,22 @@ package contractsource
 import (
 	"fmt"
 	"path"
-	"slices"
 )
 
-// SelectProgram narrows one verified load to the packages that inputs declares. It refuses inputs
-// whose closure is not the one the narrowed packages build from, as Load does.
-func SelectProgram(program *Program, inputs Inputs) (*Program, error) {
+// SelectProgram narrows one load to its package in the directory name, so that no other package of it
+// can cause or hide a verdict.
+func SelectProgram(program *Program, name string) (*Program, error) {
 	selected := *program
-	selected.Inputs, selected.Packages, selected.SourcePackages = inputs, nil, nil
+	selected.Inputs.Build.Patterns = []string{"./" + name}
+	selected.Packages, selected.SourcePackages = nil, nil
 	for i, pkg := range program.SourcePackages {
-		if slices.Contains(inputs.Build.Patterns, "./"+path.Base(pkg.PkgPath)) {
+		if path.Base(pkg.PkgPath) == name {
 			selected.Packages = append(selected.Packages, program.Packages[i])
 			selected.SourcePackages = append(selected.SourcePackages, pkg)
 		}
 	}
-	if len(selected.SourcePackages) != len(inputs.Build.Patterns) {
-		return nil, fmt.Errorf("the load holds %d of the packages %q", len(selected.SourcePackages), inputs.Build.Patterns)
+	if len(selected.SourcePackages) != 1 {
+		return nil, fmt.Errorf("the load holds %d packages named %q", len(selected.SourcePackages), name)
 	}
-	files, digest, err := closure(program.Root, program.ToolchainRoot, selected.SourcePackages)
-	if err != nil {
-		return nil, err
-	}
-	if digest != inputs.ClosureDigest {
-		return nil, fmt.Errorf("closure_digest of %q differs from its declared inputs", inputs.Build.Patterns)
-	}
-	selected.SourceFiles = files
 	return &selected, nil
 }

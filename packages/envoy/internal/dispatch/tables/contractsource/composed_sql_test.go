@@ -2073,10 +2073,18 @@ type uncalledRow struct {
 }
 
 func uncalled(t *testing.T, rows map[string]uncalledRow) {
+	files := map[string]string{}
+	for name, row := range rows {
+		files[name+"/read.go"] = strings.Replace(composedHeader, "%s", row.pkg, 1) + row.body
+	}
+	loaded := loadProgram(t, "", files, "./...")
 	for name, row := range rows {
 		t.Run(name, func(t *testing.T) {
-			result := loadExternalInput(t, map[string]string{name + "/read.go": strings.Replace(composedHeader, "%s", row.pkg, 1) + row.body})
-			artifact := result.artifact
+			program, err := contractsource.SelectProgram(loaded, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			artifact := analyzeProgram(t, program).artifact
 			refused := false
 			for _, site := range artifact.Summary.Sites {
 				used, err := contractstore.SiteUses(site, contractstore.Change{Table: "entries", Column: row.column, Kind: "dropped"})

@@ -115,11 +115,7 @@ func loadPartitionFixture(t *testing.T, selected ...string) partitionFixture {
 	if os.Getenv("LEGION_GO_PROXY") == "" {
 		t.Setenv("GOPROXY", "off")
 	}
-	inputs, err := contractsource.ComputeInputs(fixture.root, fixture.revision, contractsource.BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.program, err = contractsource.Load(context.Background(), fixture.root, inputs, inputs.Build.Patterns...)
+	fixture.program, err = contractsource.Load(context.Background(), fixture.root, fixture.revision, contractsource.BuildSelection{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,44 +128,11 @@ func (fixture partitionFixture) artifact(t *testing.T, variant string) (contract
 	if !declared {
 		t.Fatalf("partition variant %s is not declared", variant)
 	}
-	inputs, err := contractsource.ComputeInputs(fixture.root, fixture.revision, contractsource.BuildSelection{
-		GOOS: "linux", GOARCH: "amd64", Patterns: []string{"./" + variant},
-	})
+	program, err := contractsource.SelectProgram(fixture.program, variant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := contractsource.SelectProgram(fixture.program, inputs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary, err := contractsource.Analyze(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coverage, err := contractsource.ExpectedCoverage(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := contractsource.SealSummary(&summary, &coverage); err != nil {
-		t.Fatal(err)
-	}
-	output := t.TempDir()
-	for _, file := range []struct {
-		name  string
-		value any
-	}{{"summary.json", summary}, {"coverage.json", coverage}} {
-		data, err := json.Marshal(file.value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(output, file.name), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	artifact, err := contractsource.ReadArtifact(filepath.Join(output, "summary.json"), filepath.Join(output, "coverage.json"), fixture.revision, os.DirFS(fixture.root))
-	if err != nil {
-		t.Fatal(err)
-	}
+	artifact := readBack(t, analyzeProgram(t, program), fixture.revision)
 	if want := []string{"example.com/freshpartition/" + variant}; !slices.Equal(artifact.Summary.Packages, want) {
 		t.Fatalf("artifact covers operational packages %q; want %q alone", artifact.Summary.Packages, want)
 	}

@@ -57,7 +57,8 @@ type Source struct {
 	Files    fs.FS
 }
 
-// CheckReport judges each contraction against the pinned previous release and the change base.
+// CheckReport judges each contraction against the pinned previous release and the change base. The
+// error holds each place that it could not verify, beside the uses that it found.
 // A table or column absent from the base was created by this change and needs no older build.
 // A nil base means there was no change base, not that an applicable base artifact went missing.
 func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]string, error) {
@@ -112,32 +113,39 @@ func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]stri
 		}
 	}
 	reads.Wait()
+	var failures []error
 	for _, tree := range trees {
-		if tree.err != nil {
-			return nil, fmt.Errorf("read %s: %w", tree.label, tree.err)
-		}
 		refused = append(refused, tree.refused...)
+		failures = append(failures, tree.err)
 	}
-	return refused, nil
+	return refused, errors.Join(failures...)
 }
 
 func treeRefusals(label string, source Source, changes []Change) ([]string, error) {
-	uses, err := ArtifactUses(source.Artifact, changes)
-	if err != nil {
-		return nil, err
-	}
+	uses, unread := ArtifactUses(source.Artifact, changes)
 	if source.Files == nil {
-		return nil, errors.New("original historical source input is missing")
+		return nil, fmt.Errorf("in %s, the original source is missing", label)
 	}
-	written, err := SourceUses(source.Files, judged(source.Artifact), changes)
-	if err != nil {
-		return nil, err
-	}
+	written, open := SourceUses(source.Files, judged(source.Artifact), changes)
 	var refused []string
 	for _, use := range append(uses, written...) {
 		refused = append(refused, fmt.Sprintf("in %s, %s; ship a release without that use first", label, use))
 	}
-	return refused, nil
+	var failures []error
+	for _, failure := range append(eachError(unread), eachError(open)...) {
+		failures = append(failures, fmt.Errorf("in %s, %w", label, failure))
+	}
+	return refused, errors.Join(failures...)
+}
+
+func eachError(err error) []error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return joined.Unwrap()
+	}
+	if err == nil {
+		return nil
+	}
+	return []error{err}
 }
 
 // ExtractTarSources preserves protected sources and links, verifying closure before returning success.

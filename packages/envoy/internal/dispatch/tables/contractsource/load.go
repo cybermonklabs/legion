@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,116 +21,75 @@ var fullRevision = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 var moduleFiles = map[string]bool{"go.mod": true, "go.sum": true, "go.work": true, "go.work.sum": true}
 
-// ComputeInputs binds a source tree and its selected dependency closure to the toolchain that reads it.
-func ComputeInputs(root, revision string, build BuildSelection) (Inputs, error) {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return Inputs{}, err
-	}
-	build.Tags = slices.Clone(build.Tags)
-	build.Patterns = slices.Clone(build.Patterns)
-	if len(build.Patterns) == 0 {
-		build.Patterns = []string{"./..."}
-	}
+func computeInputs(ctx context.Context, root, revision string, build BuildSelection) (Inputs, []*packages.Package, error) {
 	inputs := Inputs{Revision: revision, Analyzer: AnalyzerVersion, Build: build}
 	if !fullRevision.MatchString(revision) {
-		return Inputs{}, fmt.Errorf("revision %q is not a full lower-case commit id", revision)
+		return Inputs{}, nil, fmt.Errorf("revision %q is not a full lower-case commit id", revision)
 	}
 	if build.GOOS == "" || build.GOARCH == "" {
-		return Inputs{}, errors.New("build selection names no GOOS or no GOARCH")
+		return Inputs{}, nil, errors.New("build selection names no GOOS or no GOARCH")
 	}
 	files, err := RepositoryFiles(os.DirFS(root))
 	if err != nil {
-		return Inputs{}, fmt.Errorf("read the tree of %s: %w", revision, err)
+		return Inputs{}, nil, fmt.Errorf("read the tree of %s: %w", revision, err)
 	}
 	inputs.SourceDigest, inputs.DependencyDigest = sourceDigests(files)
-	toolchainEnv, toolchainDigest, err := readToolchain(context.Background(), root, build)
+	inputs.ToolchainEnv, inputs.ToolchainDigest, err = readToolchain(ctx, root, build)
 	if err != nil {
-		return Inputs{}, err
+		return Inputs{}, nil, err
 	}
-	inputs.GoVersion = toolchainEnv["GOVERSION"]
-	inputs.ToolchainEnv = toolchainEnv
-	inputs.ToolchainDigest = toolchainDigest
-	selected, err := loadPackages(context.Background(), root, build, closureMode, nil)
+	inputs.GoVersion = inputs.ToolchainEnv["GOVERSION"]
+	selected, err := loadPackages(ctx, root, build, closureMode, nil)
 	if err != nil {
-		return Inputs{}, fmt.Errorf("read dependency inputs: %w", err)
+		return Inputs{}, nil, fmt.Errorf("read dependency inputs: %w", err)
 	}
-	_, inputs.ClosureDigest, err = closure(root, toolchainEnv["GOROOT"], selected)
+	_, inputs.ClosureDigest, err = closure(root, inputs.ToolchainEnv["GOROOT"], selected)
 	if err != nil {
-		return Inputs{}, fmt.Errorf("read dependency inputs: %w", err)
+		return Inputs{}, nil, fmt.Errorf("read dependency inputs: %w", err)
 	}
 	encoded, err := json.Marshal(struct {
 		Build BuildSelection
 		Go    string
 	}{build, inputs.GoVersion})
 	if err != nil {
-		return Inputs{}, err
+		return Inputs{}, nil, err
 	}
 	selection := sha256.Sum256(encoded)
-	inputs.SourceDigest, inputs.DependencyDigest = sourceDigests(files)
 	inputs.BuildDigest = hex.EncodeToString(selection[:])
-	return inputs, nil
+	return inputs, selected, nil
 }
 
-func (declared Inputs) verify(root string) error {
-	if declared.Analyzer != AnalyzerVersion {
-		return fmt.Errorf("analyzer %q made these inputs; this one is %q", declared.Analyzer, AnalyzerVersion)
-	}
-	actual, err := ComputeInputs(root, declared.Revision, declared.Build)
-	if err != nil {
-		return err
-	}
-	for _, field := range []struct{ name, declared, actual string }{
-		{"source_digest", declared.SourceDigest, actual.SourceDigest},
-		{"dependency_digest", declared.DependencyDigest, actual.DependencyDigest},
-		{"build_digest", declared.BuildDigest, actual.BuildDigest},
-		{"closure_digest", declared.ClosureDigest, actual.ClosureDigest},
-		{"toolchain_digest", declared.ToolchainDigest, actual.ToolchainDigest},
-		{"go_version", declared.GoVersion, actual.GoVersion},
-	} {
-		if field.declared != field.actual {
-			return fmt.Errorf("%s of %s is %s; the tree read has %s", field.name, declared.Revision, field.declared, field.actual)
-		}
-	}
-	if !maps.Equal(declared.ToolchainEnv, actual.ToolchainEnv) {
-		return fmt.Errorf("toolchain_env differs from the declared build")
-	}
-	return nil
-}
-
-// Load type-checks the packages that patterns name in the tree at root, with that tree's own module
-// files, and builds their SSA. It refuses a tree that is not the one inputs names, and a package
-// that does not type-check, whose sites a summary would leave out.
-func Load(ctx context.Context, root string, inputs Inputs, patterns ...string) (*Program, error) {
+// Load type-checks the packages that a build of one revision selects, with that tree's own module files,
+// and builds their SSA. It binds them to the tree, the dependencies and the toolchain that it read, and
+// refuses a package that does not type-check, whose sites a summary would leave out.
+func Load(ctx context.Context, root, revision string, build BuildSelection) (*Program, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	if err := inputs.verify(root); err != nil {
+	build.Tags, build.Patterns = slices.Clone(build.Tags), slices.Clone(build.Patterns)
+	if len(build.Patterns) == 0 {
+		build.Patterns = []string{"./..."}
+	}
+	inputs, selected, err := computeInputs(ctx, root, revision, build)
+	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(patterns, inputs.Build.Patterns) {
-		return nil, fmt.Errorf("package selection %q differs from declared selection %q", patterns, inputs.Build.Patterns)
-	}
-	selected, err := loadPackages(ctx, root, inputs.Build, closureMode, nil)
+	loaded, err := loadPackages(ctx, root, build, closureMode|packages.NeedTypes|packages.NeedTypesSizes|packages.NeedSyntax|packages.NeedTypesInfo, withoutBodies(selected))
 	if err != nil {
-		return nil, fmt.Errorf("list %s: %w", inputs.Revision, err)
-	}
-	loaded, err := loadPackages(ctx, root, inputs.Build, closureMode|packages.NeedTypes|packages.NeedTypesSizes|packages.NeedSyntax|packages.NeedTypesInfo, withoutBodies(selected))
-	if err != nil {
-		return nil, fmt.Errorf("load %s: %w", inputs.Revision, err)
+		return nil, fmt.Errorf("load %s: %w", revision, err)
 	}
 	sourceFiles, closureDigest, err := closure(root, inputs.ToolchainEnv["GOROOT"], loaded)
 	if err != nil {
 		return nil, err
 	}
 	if closureDigest != inputs.ClosureDigest {
-		return nil, fmt.Errorf("closure_digest changed while loading %s", inputs.Revision)
+		return nil, fmt.Errorf("closure_digest changed while loading %s", revision)
 	}
 	program, built := ssautil.AllPackages(loaded, ssa.InstantiateGenerics|ssa.GlobalDebug)
 	for i, pkg := range built {
 		if pkg == nil {
-			return nil, fmt.Errorf("load %s: no SSA for %s", inputs.Revision, loaded[i].PkgPath)
+			return nil, fmt.Errorf("load %s: no SSA for %s", revision, loaded[i].PkgPath)
 		}
 	}
 	program.Build()

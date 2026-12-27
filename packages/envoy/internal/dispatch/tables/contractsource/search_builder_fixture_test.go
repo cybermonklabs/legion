@@ -333,48 +333,18 @@ func searchFixtureArtifact(t *testing.T, variant string) contractsource.Artifact
 	}
 	start := time.Now()
 	selection := contractsource.BuildSelection{GOOS: "linux", GOARCH: "amd64", Patterns: []string{manifest.Pattern}}
-	inputs, err := contractsource.ComputeInputs(root, manifest.Revision, selection)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	program, err := contractsource.Load(ctx, root, inputs, manifest.Pattern)
+	program, err := contractsource.Load(ctx, root, manifest.Revision, selection)
 	if err != nil {
 		t.Fatal(err)
 	}
-	summary, err := contractsource.Analyze(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coverage, err := contractsource.ExpectedCoverage(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := contractsource.SealSummary(&summary, &coverage); err != nil {
-		t.Fatal(err)
-	}
+	analysis := analyzeProgram(t, program)
 	t.Logf("%s compiler analysis and independent coverage: %s", variant, time.Since(start))
 	if elapsed := time.Since(start); elapsed > 60*time.Second {
 		t.Errorf("bounded search fixture analysis took %s, limit 60s", elapsed)
 	}
-	artifactDir := t.TempDir()
-	for _, output := range []struct {
-		name string
-		data any
-	}{{"summary.json", summary}, {"coverage.json", coverage}} {
-		data, err := json.Marshal(output.data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(artifactDir, output.name), data, 0o444); err != nil {
-			t.Fatal(err)
-		}
-	}
-	artifact, err := contractsource.ReadArtifact(filepath.Join(artifactDir, "summary.json"), filepath.Join(artifactDir, "coverage.json"), manifest.Revision, os.DirFS(root))
-	if err != nil {
-		t.Fatal(err)
-	}
+	artifact := readBack(t, analysis, manifest.Revision)
 	var pinnedDriver bool
 	for source := range artifact.Summary.Files {
 		pinnedDriver = pinnedDriver || strings.HasPrefix(source, "module/github.com/jackc/pgx/v5@v5.13.0/")

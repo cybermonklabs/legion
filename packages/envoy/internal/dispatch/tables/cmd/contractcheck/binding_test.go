@@ -2,14 +2,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 )
 
 func TestHistoricalComparisonBinding(t *testing.T) {
@@ -23,59 +20,27 @@ func TestHistoricalComparisonBinding(t *testing.T) {
 		}
 	}
 	const revision = "0123456789abcdef0123456789abcdef01234567"
-	inputs, err := contractsource.ComputeInputs(root, revision, contractsource.BuildSelection{
-		GOOS: "linux", GOARCH: "amd64", Patterns: []string{"."},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := contractsource.Load(context.Background(), root, inputs, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary, err := contractsource.Analyze(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coverage, err := contractsource.ExpectedCoverage(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := contractsource.SealSummary(&summary, &coverage); err != nil {
-		t.Fatal(err)
-	}
 	out := t.TempDir()
-	summaryPath, coveragePath := filepath.Join(out, "summary.json"), filepath.Join(out, "coverage.json")
-	for name, value := range map[string]any{summaryPath: summary, coveragePath: coverage} {
-		data, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bindingPath := filepath.Join(out, "binding.json")
-	writeBinding := func(role string) {
+	summaryPath, coveragePath, bindingPath := filepath.Join(out, "summary.json"), filepath.Join(out, "coverage.json"), filepath.Join(out, "binding.json")
+	summarize := func(role string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		code := run([]string{
-			"--bind-comparison", "--comparison-role", role,
+			"--summarize", "--comparison-role", role, "--pattern", ".",
 			"--source-root", root, "--revision", revision,
-			"--summary-out", summaryPath, "--coverage-out", coveragePath,
-			"--binding-out", bindingPath,
+			"--summary-out", summaryPath, "--coverage-out", coveragePath, "--binding-out", bindingPath,
 		}, &stdout, &stderr)
 		if code != 0 {
-			t.Fatalf("bind comparison exited %d: %s%s", code, &stdout, &stderr)
+			t.Fatalf("summarize exited %d: %s%s", code, &stdout, &stderr)
 		}
 	}
-	writeBinding("previous-release")
+	summarize("previous-release")
 	var binding map[string]any
 	data, err := os.ReadFile(bindingPath)
 	if err != nil || json.Unmarshal(data, &binding) != nil {
 		t.Fatalf("read binding: %v", err)
 	}
-	if binding["role"] != "previous-release" || binding["revision"] != revision || binding["source_digest"] != inputs.SourceDigest {
+	if digest, _ := binding["source_digest"].(string); binding["role"] != "previous-release" || binding["revision"] != revision || len(digest) != 64 {
 		t.Fatalf("binding does not identify source and role: %v", binding)
 	}
 	for _, row := range []struct {
@@ -111,7 +76,7 @@ func TestHistoricalComparisonBinding(t *testing.T) {
 			}
 		})
 	}
-	writeBinding("base")
+	summarize("base")
 	if _, err := readSource(summaryPath, coveragePath, revision, os.DirFS(root), bindingPath, "base"); err != nil {
 		t.Fatalf("equal source bytes cannot establish both independently bound roles: %v", err)
 	}

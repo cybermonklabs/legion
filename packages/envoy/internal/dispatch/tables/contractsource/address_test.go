@@ -22,11 +22,7 @@ func local(f func()) *func() { return &f }
 func field(h *holder) *func() { return &(h.Run) }
 `,
 	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./...")
+	program, err := Load(context.Background(), root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}

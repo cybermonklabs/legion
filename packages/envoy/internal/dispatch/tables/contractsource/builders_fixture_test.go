@@ -101,16 +101,17 @@ func loadActualBuilderModule(t *testing.T, revision string, files map[string][]b
 			t.Fatal(err)
 		}
 	}
-	inputs, err := contractsource.ComputeInputs(root, revision, contractsource.BuildSelection{
+	program, err := contractsource.Load(context.Background(), root, revision, contractsource.BuildSelection{
 		GOOS: "linux", GOARCH: "amd64", Patterns: []string{"."},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := contractsource.Load(context.Background(), root, inputs, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	return analyzeProgram(t, program)
+}
+
+func analyzeProgram(t *testing.T, program *contractsource.Program) actualBuilderAnalysis {
+	t.Helper()
 	summary, err := contractsource.Analyze(program)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +123,26 @@ func loadActualBuilderModule(t *testing.T, revision string, files map[string][]b
 	if err := contractsource.SealSummary(&summary, &coverage); err != nil {
 		t.Fatal(err)
 	}
-	return actualBuilderAnalysis{root: root, artifact: contractsource.Artifact{Summary: summary, Coverage: coverage}}
+	return actualBuilderAnalysis{root: program.Root, artifact: contractsource.Artifact{Summary: summary, Coverage: coverage}}
+}
+
+func readBack(t *testing.T, analysis actualBuilderAnalysis, revision string) contractsource.Artifact {
+	t.Helper()
+	out := t.TempDir()
+	for name, value := range map[string]any{"summary.json": analysis.artifact.Summary, "coverage.json": analysis.artifact.Coverage} {
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, name), data, 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifact, err := contractsource.ReadArtifact(filepath.Join(out, "summary.json"), filepath.Join(out, "coverage.json"), revision, os.DirFS(analysis.root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return artifact
 }
 
 func readBuilderFixtureFile(t *testing.T, name string) []byte {

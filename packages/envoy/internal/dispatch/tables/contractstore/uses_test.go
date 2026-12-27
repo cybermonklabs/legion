@@ -61,7 +61,7 @@ func TestContractReportRefusesAnOpenNameInEitherHistoricalTree(t *testing.T) {
 				"scripts/plan.py": {Data: []byte("import json, sys\ntable, column = sys.argv[1:3]\nprint(json.dumps({'sql': 'select ' + column + ' from ' + table}))\n")},
 			}
 			base, pinned := executionSource(t, nil), executionSource(t, nil)
-			producer := executionSource(t, files, executionSite(goSource, "select id from entries"))
+			producer := executionSource(t, files, executionSite(goSource, "select id from entries"), executionSite(goSource, "select label from entries"))
 			if tree == "the change base" {
 				base = producer
 			} else {
@@ -70,6 +70,9 @@ func TestContractReportRefusesAnOpenNameInEitherHistoricalTree(t *testing.T) {
 			refused, err := CheckReport(report, shape, base, pinned)
 			if err == nil {
 				t.Fatalf("unresolved historical producer authorized contraction: refused=%v", refused)
+			}
+			if len(refused) != 1 || !strings.Contains(refused[0], tree) || !strings.Contains(refused[0], goSource) {
+				t.Errorf("uses beside an open name = %q; want the one of %s", refused, goSource)
 			}
 			for _, want := range []string{tree, "scripts/plan.py:3", "entries.label", "a name that"} {
 				if !strings.Contains(err.Error(), want) {

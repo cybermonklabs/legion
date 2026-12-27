@@ -124,11 +124,7 @@ func writeJSONFile(t *testing.T, path string, value any) {
 
 func semanticProgram(t *testing.T, root string) *Program {
 	t.Helper()
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./...")
+	program, err := Load(context.Background(), root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}

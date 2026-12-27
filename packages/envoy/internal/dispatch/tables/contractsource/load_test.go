@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"go/ast"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,26 +76,18 @@ func copyFixtureTree(from, to string) error {
 }
 
 func loadFixtureProgram(root string, patterns ...string) (*Program, error) {
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{
+	return Load(context.Background(), root, sampleRevision, BuildSelection{
 		GOOS: "linux", GOARCH: "amd64", Patterns: patterns,
 	})
-	if err != nil {
-		return nil, err
-	}
-	return Load(context.Background(), root, inputs, patterns...)
 }
 
-func TestLoadVerifiesDeclaredInputsAndBuildsSSA(t *testing.T) {
+func TestLoadBindsItsInputsAndBuildsSSA(t *testing.T) {
 	root := writeFixtureModule(t, map[string]string{
 		"go.mod":         "module example.com/older\n\ngo 1.27\n",
 		"read/read.go":   "package read\n\nfunc Query() string { return \"select id from entries\" }\n",
 		"read/query.sql": "select label from entries\n",
 	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./...")
+	program, err := Load(context.Background(), root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,51 +98,27 @@ func TestLoadVerifiesDeclaredInputsAndBuildsSSA(t *testing.T) {
 		t.Fatalf("Query SSA body missing: %v", fn)
 	}
 
-	for _, tc := range []struct {
-		name   string
-		mutate func(*Inputs)
-		want   string
+	for name, bad := range map[string]struct {
+		revision string
+		build    BuildSelection
 	}{
-		{"invalid revision", func(i *Inputs) { i.Revision = "short" }, "revision"},
-		{"wrong analyzer", func(i *Inputs) { i.Analyzer = "other" }, "analyzer"},
-		{"source digest mismatch", func(i *Inputs) { i.SourceDigest = strings.Repeat("0", 64) }, "source_digest"},
-		{"dependency digest mismatch", func(i *Inputs) { i.DependencyDigest = strings.Repeat("0", 64) }, "dependency_digest"},
-		{"build digest mismatch", func(i *Inputs) { i.BuildDigest = strings.Repeat("0", 64) }, "build_digest"},
-		{"closure digest mismatch", func(i *Inputs) { i.ClosureDigest = strings.Repeat("0", 64) }, "closure_digest"},
-		{"toolchain digest mismatch", func(i *Inputs) { i.ToolchainDigest = strings.Repeat("0", 64) }, "toolchain_digest"},
-		{"wrong Go version", func(i *Inputs) { i.GoVersion = "go1.27.4" }, "go_version"},
-		{"changed toolchain environment", func(i *Inputs) { i.ToolchainEnv["GOAMD64"] = "v4" }, "toolchain_env"},
+		"revision":        {"short", BuildSelection{GOOS: "linux", GOARCH: "amd64"}},
+		"build selection": {sampleRevision, BuildSelection{GOOS: "linux"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bad := inputs
-			bad.ToolchainEnv = maps.Clone(inputs.ToolchainEnv)
-			tc.mutate(&bad)
-			if _, err := Load(context.Background(), root, bad, "./..."); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Load(%s) err = %v; want error naming %q", tc.name, err, tc.want)
-			}
-		})
+		if _, err := Load(context.Background(), root, bad.revision, bad.build); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("Load with a bad %s: err = %v", name, err)
+		}
 	}
 
 	if err := os.WriteFile(filepath.Join(root, "read/query.sql"), []byte("select secret from entries\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(context.Background(), root, inputs, "./..."); err == nil || !strings.Contains(err.Error(), "source_digest") {
-		t.Fatalf("changed embedded input accepted: %v", err)
-	}
-}
-
-func TestLoadRejectsDifferentPackageSelection(t *testing.T) {
-	root := writeFixtureModule(t, map[string]string{
-		"go.mod":    "module example.com/older\n\ngo 1.27\n",
-		"a/read.go": "package a\nfunc Read() string { return \"select id from entries\" }\n",
-		"b/read.go": "package b\nfunc Read() string { return \"select secret from entries\" }\n",
-	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
+	changed, err := loadFixtureProgram(root, "./...")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(context.Background(), root, inputs, "./a"); err == nil || !strings.Contains(err.Error(), "package selection") {
-		t.Fatalf("subset analysis accepted as the declared whole-tree build: %v", err)
+	if changed.Inputs.SourceDigest == program.Inputs.SourceDigest || changed.Inputs.ClosureDigest != program.Inputs.ClosureDigest {
+		t.Fatalf("inputs of a changed SQL file = %+v; want another source digest and the same closure as %+v", changed.Inputs, program.Inputs)
 	}
 }
 
@@ -166,11 +133,7 @@ func Read() string { return dependency.Query() }
 func Query() string { return "select label from entries" }
 `,
 	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64", Patterns: []string{"./entry"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./entry")
+	program, err := Load(context.Background(), root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64", Patterns: []string{"./entry"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +163,8 @@ func Query() string { return "select id from entries" }
 `,
 	})
 	root := filepath.Join(outer, "app")
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
+	program, err := loadFixtureProgram(root, "./...")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(context.Background(), root, inputs, "./..."); err != nil {
 		t.Fatal(err)
 	}
 	for _, change := range []struct{ name, file, body string }{
@@ -224,8 +184,12 @@ func Query() string { return "select id from entries" }
 			if err := os.WriteFile(filepath.Join(outer, change.file), []byte(change.body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Load(context.Background(), root, inputs, "./..."); err == nil || !strings.Contains(err.Error(), "closure_digest") {
-				t.Fatalf("changed replacement %s accepted: %v", change.name, err)
+			changed, err := loadFixtureProgram(root, "./...")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed.Inputs.ClosureDigest == program.Inputs.ClosureDigest {
+				t.Fatalf("a changed %s of a replacement keeps the closure digest", change.name)
 			}
 		})
 	}
@@ -239,11 +203,7 @@ func target() {}
 func Keep() func() { return target }
 `,
 	})
-	inputs, err := ComputeInputs(root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := Load(context.Background(), root, inputs, "./...")
+	program, err := Load(context.Background(), root, sampleRevision, BuildSelection{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}
