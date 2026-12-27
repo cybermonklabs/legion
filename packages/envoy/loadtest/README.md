@@ -4670,8 +4670,23 @@ failed; the manifest ends the Job on 3 and 4 rather than running it again.
 The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
 `runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
 with `theorem.dev/cpu-qos: "guaranteed"`, a 150 GiB build-scratch claim at `/scratch`, and a
-6-hour deadline, past the 4 hours the Spot class gives a pod that cannot resume; its header
-gives each size's source. It holds seven placeholders, which these lines fill, for the base run
+6-hour deadline, past the 4 hours the Spot class gives a pod that cannot resume. Its comments
+give the basis of the CPU, memory and ephemeral storage sizes, which are estimates too.
+
+No run of this kind has been measured, so the deadline and the claim are estimates:
+
+- **The deadline.** A run should take about 3.3 hours, too close to the Spot class's 4.
+  `cmd/dispatch-seed --scale 1` takes about 80 minutes
+  ([A large test database](../../../docs/site/src/content/docs/dispatch/server/large-test-database.md)),
+  `loadgen seed` 14 to 27 minutes and `seed-refs` about 23 minutes on 2 vCPUs (The seed, above).
+  The rest is the list seed, seed-finish's vacuum, the builds, the reset's copy of the template, and
+  the step's 5-minute warm-up, 30-minute window, grace and tables.
+- **The claim.** A run should write about 45 GB, and the claim has a margin of three. The `dispatch-seed`
+  database is about 14 GB (the same page) and is held twice: the template `dispatch_seed`, and the
+  step's clone of it, which the reset writes through the WAL. The rest is the stack's own seed (about
+  520 MB: Requirements, above), two source snapshots, Go's build and module caches, and the logs.
+
+The manifest holds seven placeholders, which these lines fill, for the base run
 (the harness at the branch's pushed head, Dispatch at the base) and,
 with the head's commit in both, for a head run. The image and the bucket are the deployment's,
 named at render and never in the repository, which is public:

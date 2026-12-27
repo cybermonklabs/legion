@@ -383,8 +383,8 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close waits for the frame in flight; `docs/site/src/content/docs/dispatch/server/processes.md`
- * explains the wait and a slow peer's abnormal close.
+ * The close waits at most a second for the frame in flight, so a slow peer can read an abnormal
+ * close (1006) instead.
  * Hocuspocus reconnects on this code to have the page's admission judged again.
  * Use it for an earlier page after document deletion because that page destroys its editor on
  * DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing.
