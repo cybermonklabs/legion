@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -20,7 +21,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -192,18 +195,23 @@ func TestABackfillDecidesALaneSourceOnItsRawHeaderBlock(t *testing.T) {
 
 // A rebuild after a restore of ENVOY_MAILBOXES decides each lane source on the raw header block
 // ENVOY_NOTIFICATIONS' leader stores for it, through its arm's DecideLaneSource. Partition 1's routed
-// owner copies a writer's clean wake w1 and commits it; ENVOY_MAILBOXES is snapshotted; the owner
-// decides a direct get's answer planted on the same lane (laneBlockPlant), copied nowhere, and a
-// second clean wake w2. The stream is restored from the snapshot under a new identity while the
-// owner's connection is held, and the owner recovers in place. While the read of w2's block is
-// refused at the owner's proxy, the rebuild reads it again and ends only once it is answered; then
-// the mailbox holds w2's copy again, after the restore's gap marker and before rebuild_complete, and
-// no copy of the planted answer.
+// owner copies a writer's clean wake w1 and commits it, with a recovery point at w1; ENVOY_MAILBOXES
+// is snapshotted; the owner decides a direct get's answer planted on the same lane (laneBlockPlant),
+// copied nowhere, and a second clean wake w2. The stream is restored from the snapshot under a new
+// identity while the owner's connection is held, and the owner recovers in place from that point.
+// While the read of w2's block is refused at the owner's proxy, the rebuild reads it again and ends
+// only once it is answered; then the mailbox holds w2's copy again, after the restore's gap marker
+// and before rebuild_complete, and no copy of the planted answer.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock(t *testing.T) {
 	r := startRestoreRig(t)
 	w := r.world
-	o := confirmingOwnerIn(t, w, reconnecting()...)
+	clock := fixturePointClock(t)
+	var logs logtest.Recorder
+	o := confirmingOwnerOf(t, w, func(cfg scan.Config) scan.Config {
+		cfg.Clock, cfg.Logger = clock, slog.New(&logs)
+		return cfg
+	}, reconnecting()...)
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register())
 	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
@@ -217,16 +225,18 @@ func TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock(t *te
 	if err := o.owner.CommitStep(ctx); err != nil {
 		t.Fatalf("commit through w1: %v", err)
 	}
+	point := awaitFixturePoint(t, r, clock, w1, r.copyIn(t, mailbox, notifications, w1).Sequence)
 	snap := r.snapshot(t, native.MailboxStream)
 	planted := w.laneBlockPlant(t, brokerWake, "brokerwake", 0)
 	o.decide(t, planted.Seq)
 	w2 := w.laneBlockWake(t, brokerWake, 401)
 	o.decide(t, w2)
-	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	link := r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
 	w.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
 	if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
 		t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
 	}
+	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: w1}, link.RestoredThrough)
 
 	refused := o.proxy.RefuseRequests(notificationsGet, fmt.Sprintf(`{"seq":%d}`, w2))
 	rebuilt := make(chan error, 1)

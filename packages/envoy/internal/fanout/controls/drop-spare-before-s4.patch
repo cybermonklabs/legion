@@ -1,0 +1,22 @@
+Control drop-spare-before-s4: without the source the owner commits between s3 and s4, the
+restored stream's wakes and the sync record of the rebuild's boundary read (store.HeadLanding) reach
+s4's sequence, so the recreated durable delivers at or past s4 before the owner commits and an
+acknowledgement of a restored message could name s4.
+It must fail TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream at its check that
+the recreated durable delivered below s4, where the rebuild's boundary read stores its sync record;
+where it stores none, the restored stream ends below s4 and the test passes:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/restore_live_test.go
++++ b/packages/envoy/internal/fanout/store/restore_live_test.go
+@@ -1708,10 +1708,6 @@
+ 	s3 := r.publish(t, restoreTopic, bus.Stream)
+ 	copyThrough(s3)
+ 	commit()
+-	// Wakes and the restore boundary's sync record can follow n2 in the restored stream. One more
+-	// committed source keeps s4's sequence above every restored message the owner acknowledges.
+-	copyThrough(r.publish(t, restoreTopic, bus.Stream))
+-	commit()
+ 	s4 := r.publish(t, restoreTopic, bus.Stream)
+ 	copyThrough(s4)
+ 	r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-1")
