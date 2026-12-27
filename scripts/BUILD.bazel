@@ -298,6 +298,7 @@ test_suite(
 )
 
 DELIVERY_INTENTS_CASES = [
+    "answer-edited",
     "mention-session",
     "mention-session-killed",
     "mention-role",

@@ -76,7 +76,7 @@ if (
  *  within a second; one its successor relays waits for that successor to take the outbox hold the
  *  killed process still held, which it reports lost within six seconds of its last renewal
  *  (packages/envoy/internal/dispatch/outbox/lease.go), and then for its intent pass. */
-const copyWaitMs = 60_000;
+const copyWaitMs = 25_000;
 /** How long the run keeps listening once every copy it expects has arrived: the window a second
  *  copy of the same write would show in. */
 const repeatWaitMs = 4_000;
@@ -833,6 +833,41 @@ if (mode === "timing") {
 
 // A session a comment mentions is handed that comment once, through the intent the write
 // committed.
+await runCase("answer-edited", async () => {
+  const asked = markerFor("answer-asked");
+  const added = markerFor("answer-edited");
+  const later = markerFor("answer-later");
+  const asSession = (method: string, path: string, body: Json) =>
+    call(
+      method,
+      new URL(path, dispatchUrl),
+      { Authorization: `Bearer ${agentToken}` },
+      { ...body, actor: { kind: "session", id: sessionA } }
+    );
+  const question = (await comment(issueKey, `session:${sessionA}`, asked)) as Json;
+  await settledCopies(asked, { [sessionA]: 1, [sessionB]: 0 }, 0);
+  const answered = (await asSession("POST", `/api/v1/comments/${String(question.id)}/reply`, {
+    attempt: 1,
+    body: "The answer.",
+  })) as Json;
+  const answer = String(((answered.comment ?? answered) as Json).id);
+  note(`${sessionA} answered with comment ${answer}`);
+  await asSession("PATCH", `/api/v1/comments/${answer}`, {
+    body: `${added} - the answer, which now names [the other session](dispatch://agent/${sessionB}).`,
+  });
+  note(`${sessionA} edited its answer to mention ${sessionB}`);
+  await comment(issueKey, `session:${sessionB}`, later);
+  await settledCopies(later, { [sessionB]: 1 });
+  note(`the added mention: ${countsLine(added)}`);
+  note(`the later mention: ${countsLine(later)}`);
+  note(`the added mention's frame: ${(messagesOf(sessionB, added)[0]?.text ?? "none").slice(0, 700)}`);
+  note(
+    `intents: ${sql("select post_id, target, attempt, state, coalesce(last_error, '-') from delivery_intents order by created_at", "the run's intents")}`
+  );
+  const fault = orderFault(sessionB, [added, later]);
+  return fault === undefined ? undefined : `${sessionB}: ${fault}`;
+});
+
 await runCase("mention-session", async () => {
   const marker = markerFor("mention-session");
   const written = (await comment(issueKey, `session:${sessionA}`, marker)) as Json;
