@@ -1,18 +1,23 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const precheckProject = "PROOF"
@@ -51,114 +56,77 @@ func checkStatus(t *testing.T, precheck UpgradePrecheck, name string) UpgradeChe
 	return precheck.Checks[at]
 }
 
+var lossySuspensionMigrations = []string{"idle_release_removed", "suspension_removed", "backstop_wakes_removed",
+	"claim_suspension_removed"}
+
+func expectedSuspensionVersions(t *testing.T) []int64 {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var versions []int64
+	for _, lossy := range lossySuspensionMigrations {
+		at := slices.IndexFunc(all, func(migration migrations.Migration) bool {
+			_, name, _ := strings.Cut(strings.TrimSuffix(migration.Name, ".up.sql"), "_")
+			return name == lossy
+		})
+		if at < 0 {
+			t.Fatalf("no embedded migration is %s", lossy)
+		}
+		versions = append(versions, int64(all[at].Version))
+	}
+	for _, class := range coldPathSuspensionClasses(t) {
+		if class.stops {
+			versions = append(versions, class.named...)
+		}
+	}
+	slices.Sort(versions)
+	return slices.Compact(versions)
+}
+
+// The precheck of a clean store prints the contract's keys in order, with their types. The
+// suspension versions are the four lossy migrations the published release carries and each
+// migration the cold upgrade path names for a class that stops the upgrade. The reported classes
+// are the cold path's suspension classes, each at the migration its case shows rewriting its rows,
+// in order of migration and then of the cold path's report, a class that stops the upgrade with
+// its out-of-workflow note alone and every other class with both of its notes.
 func TestAPrecheckOfACleanStoreBeforeTheObsoleteHoldsMigrationPrintsTheContract(t *testing.T) {
 	t.Parallel()
 	st := storeBefore(t, obsoleteHoldsVersion-1)
 	recordBoot(t, st, precheckProject)
+	cases := upgradeClassCases()
+	classes := coldPathSuspensionClasses(t)
+	for _, class := range classes {
+		if _, covered := cases[class.name]; !covered {
+			t.Fatalf("the cold path's class %s has no case to show which migration rewrites its rows", class.name)
+		}
+	}
+	slices.SortFunc(classes, func(a, b coldPathClass) int {
+		return cmp.Or(cmp.Compare(cases[a.name].version, cases[b.name].version), cmp.Compare(a.order, b.order))
+	})
+	var versions, reported []string
+	for _, version := range expectedSuspensionVersions(t) {
+		versions = append(versions, fmt.Sprintf(`{"migration":%d,"applied":false,"history":"not_applied"}`, version))
+	}
+	for _, class := range classes {
+		note := func(out bool) string {
+			return fmt.Sprintf(`{"migration":%d,"condition":"%s","rows":0,"issues":[],"out_of_workflow":%t}`,
+				cases[class.name].version, class.name, out)
+		}
+		if !class.stops {
+			reported = append(reported, note(false))
+		}
+		reported = append(reported, note(true))
+	}
 
 	printed, err := json.Marshal(precheckRead(t, st, precheckProject))
 	if err != nil {
 		t.Fatalf("marshal the precheck: %v", err)
 	}
-	const want = `{"status":"clean","checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"already_applied"},{"name":"obsolete_holds","status":"clean"},{"name":"suspension_preservation","status":"clean"}],"findings":[],"error":null,` +
-		`"suspension_versions":[` +
-		`{"migration":20261223231252,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235258,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235259,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235300,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235301,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235303,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235304,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235305,"applied":false,"history":"not_applied"}],` +
-		`"reported":[` +
-		`{"migration":20261223231252,"condition":"hold.person","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261223231252,"condition":"hold.daemon","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261223231252,"condition":"hold.daemon","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261223231252,"condition":"notice.hold_notices","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261223231252,"condition":"notice.hold_notices","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261224031636,"condition":"task.git_writes","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261224031636,"condition":"task.git_writes","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261224031636,"condition":"task.join_wait","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261224031636,"condition":"task.join_wait","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261224031758,"condition":"task.branch_prep","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261224031758,"condition":"task.branch_prep","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"claim.suspended.released_idle","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"claim.suspended.released_idle","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"claim.suspended.released_by_open_pause","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"claim.suspended.released_by_open_pause","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"pause.held_wake","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"pause.held_wake","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"pause.pod_hold","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"pause.pod_hold","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"pause.replacement_hold","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"pause.replacement_hold","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"release.idle.uncommitted","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"release.idle.uncommitted","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"release.idle.uncommitted.start_added","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"release.idle.uncommitted.start_added","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"release.idle.uncommitted.rows_deleted","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"release.idle.uncommitted.rows_deleted","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"release.queued.role_stop","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"release.queued.role_stop","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"release.resume_mark","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"release.resume_mark","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"release.give_up","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"release.give_up","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"wake.open","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"wake.open","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"wake.backstop_armed","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"wake.backstop_armed","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235258,"condition":"wake.listener_report","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235258,"condition":"wake.listener_report","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235259,"condition":"claim.suspended.operator","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235259,"condition":"claim.suspended.controller","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235259,"condition":"release.unowned_operator_hold","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235259,"condition":"release.unowned_operator_hold","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235300,"condition":"wake.backstop_start","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235300,"condition":"wake.backstop_start","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.project_release","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.project_release","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.daemon","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.daemon","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.exit","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.exit","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.no_source","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.no_source","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.locator","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.locator","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.step_suspended","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"claim.suspended.step_suspended","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"wake.exit_start","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"wake.exit_start","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235301,"condition":"stop.queued_suspend","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235301,"condition":"stop.queued_suspend","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235302,"condition":"pause.open","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235302,"condition":"pause.open","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235302,"condition":"pause.owed_stop","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235302,"condition":"pause.owed_stop","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235303,"condition":"claim.retired.stop_marked","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235303,"condition":"claim.retired.start_outlived","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235304,"condition":"claim.retired.unmarked","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235304,"condition":"claim.retired.unmarked","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235304,"condition":"claim.launch_uncertain","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235304,"condition":"claim.launch_uncertain","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235305,"condition":"claim.suspended.kept_phase_task","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235355,"condition":"notice.controller_provider_errors","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235355,"condition":"notice.controller_provider_errors","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235356,"condition":"release.idle.committed","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235356,"condition":"release.idle.committed","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235356,"condition":"release.idle.recorded","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235356,"condition":"release.idle.recorded","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235356,"condition":"release.unowned","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235356,"condition":"release.unowned","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235356,"condition":"release.queued.teardown","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235356,"condition":"release.queued.teardown","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235356,"condition":"release.queued.workspace_check","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235356,"condition":"release.queued.workspace_check","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235356,"condition":"release.history","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235356,"condition":"release.history","rows":0,"issues":[],"out_of_workflow":true},` +
-		`{"migration":20261225235356,"condition":"release.session_snapshot","rows":0,"issues":[],"out_of_workflow":false},` +
-		`{"migration":20261225235356,"condition":"release.session_snapshot","rows":0,"issues":[],"out_of_workflow":true}]}`
+	want := `{"status":"clean","checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"already_applied"},{"name":"obsolete_holds","status":"clean"},{"name":"suspension_preservation","status":"clean"}],"findings":[],"error":null,` +
+		`"suspension_versions":[` + strings.Join(versions, ",") + `],` +
+		`"reported":[` + strings.Join(reported, ",") + `]}`
 	if string(printed) != want {
 		t.Fatalf("the precheck of a clean store prints\n%s\nwant\n%s", printed, want)
 	}
@@ -184,33 +152,20 @@ func TestAPrecheckOfAStoreWithNoMigrationsIsUninitialized(t *testing.T) {
 	}
 }
 
-func TestTheGuardedVersionsAreTheVersionsTheChecksGuard(t *testing.T) {
+func TestEveryGuardedVersionIsAnEmbeddedMigration(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	embedded := func(version int64) bool {
-		return slices.ContainsFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })
-	}
-
 	guarded := UpgradeGuardedVersions()
-	if !slices.IsSorted(guarded) || len(slices.Compact(slices.Clone(guarded))) != len(guarded) {
-		t.Fatalf("the guarded versions %v are not ascending and distinct", guarded)
+	if len(guarded) == 0 || !slices.IsSorted(guarded) || len(slices.Compact(slices.Clone(guarded))) != len(guarded) {
+		t.Fatalf("the guarded versions %v are not a list of ascending and distinct versions", guarded)
 	}
-	var union []int64
-	for _, check := range []string{CheckWriterCensus, CheckLegacyAgentWaits, CheckObsoleteHolds, CheckSuspensionPreservation} {
-		for _, version := range UpgradeCheckVersions(check) {
-			if !embedded(version) {
-				t.Fatalf("the check %s guards version %d, which no embedded migration has", check, version)
-			}
-			union = append(union, version)
+	for _, version := range guarded {
+		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version }) {
+			t.Fatalf("the precheck guards version %d, which no embedded migration has", version)
 		}
-	}
-	slices.Sort(union)
-	union = slices.Compact(union)
-	if !slices.Equal(union, guarded) {
-		t.Fatalf("the checks guard %v; the guarded versions are %v", union, guarded)
 	}
 	if versions := UpgradeCheckVersions(CheckWriterCensus); versions != nil {
 		t.Fatalf("the writer census guards %v; want no version", versions)
@@ -220,47 +175,111 @@ func TestTheGuardedVersionsAreTheVersionsTheChecksGuard(t *testing.T) {
 	}
 }
 
+func failedStatement(t *testing.T, ctx context.Context, conn *pgx.Conn, statements ...string) error {
+	t.Helper()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a transaction to fail in: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	t.Fatalf("the server ran %q with no error, so this case reads nothing", statements)
+	return nil
+}
+
+// Each failure the precheck can meet reads as its class alone: a real server's error, a real dial
+// and a real deadline each map to the code the contract gives that class, and anything of no named
+// class to the caller's fallback.
 func TestThePrecheckErrorCodeNamesOnlyTheClassOfAFailure(t *testing.T) {
 	t.Parallel()
-	refused, err := pgx.ParseConfig("postgres://legion@127.0.0.1:1/legion?sslmode=disable")
+	ctx := testwait.Context(t)
+	st := emptyStore(t)
+	config := st.Pool().Config().ConnConfig
+	execAll(t, st, `create table precheck_read (id int)`)
+	role := fmt.Sprintf("precheck_reader_%d", rand.Uint64())
+	execAll(t, st, "create role "+role+" login password 'fixture-password'")
+	t.Cleanup(func() {
+		done, cancel := testwait.TeardownContext(t)
+		defer cancel()
+		if _, err := st.Pool().Exec(done, "drop role "+role); err != nil {
+			t.Errorf("drop the role %s: %v", role, err)
+		}
+	})
+	as := func(user, password, database string) (*pgx.Conn, error) {
+		connecting := config.Copy()
+		connecting.User, connecting.Password, connecting.Database = user, password, database
+		return pgx.ConnectConfig(ctx, connecting)
+	}
+	reader, err := as(role, "fixture-password", config.Database)
+	if err != nil {
+		t.Fatalf("control: the role %s with its own password does not log in: %v", role, err)
+	}
+	unreadable := failedStatement(t, ctx, reader, `select * from precheck_read`)
+	_ = reader.Close(ctx)
+	execAll(t, st, "alter role "+role+" nologin")
+	_, refusedLogin := as(role, "fixture-password", config.Database)
+	_, noDatabase := as(config.User, config.Password, "precheck_no_such_database")
+	statements := sessionOn(t, config, "a session whose statements fail")
+	holder, err := sessionOn(t, config, "a holder of precheck_read").Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lock holder's transaction: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `lock table precheck_read in access exclusive mode`); err != nil {
+		t.Fatalf("lock precheck_read: %v", err)
+	}
+	lockWait := failedStatement(t, ctx, statements, `set local lock_timeout = '50ms'`, `lock table precheck_read in share mode`)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let precheck_read go: %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	_, pastDeadline := sessionOn(t, config, "a session past its deadline").Exec(short, `select pg_sleep(5)`)
+	cancel()
+	dialed, err := pgx.ParseConfig("postgres://legion@127.0.0.1:1/legion?sslmode=disable")
 	if err != nil {
 		t.Fatalf("parse the address of a closed port: %v", err)
 	}
-	_, connect := pgconn.ConnectConfig(t.Context(), &refused.Config)
-	var connectError *pgconn.ConnectError
-	if !errors.As(connect, &connectError) {
-		t.Fatalf("a connection to a closed port gave %v; want a *pgconn.ConnectError, which this test needs", connect)
-	}
-	var inside *pgconn.PgError
-	if errors.As(connect, &inside) {
-		t.Fatalf("a connection to a closed port gave the server error %v; want one with no server error inside", inside)
+	_, connect := pgconn.ConnectConfig(ctx, &dialed.Config)
+	_, dial := net.Dial("tcp", "127.0.0.1:1")
+	for _, read := range []error{unreadable, refusedLogin, noDatabase, lockWait, pastDeadline, connect, dial} {
+		if read == nil {
+			t.Fatalf("a failure this test needs did not happen: %v", []error{unreadable, refusedLogin, noDatabase, lockWait, pastDeadline, connect, dial})
+		}
 	}
 
-	for name, tc := range map[string]struct {
+	for _, tc := range []struct {
+		name     string
 		err      error
 		fallback string
 		want     string
 	}{
-		"a read past its deadline":            {err: fmt.Errorf("read the holds: %w", context.DeadlineExceeded), fallback: PrecheckErrorQuery, want: PrecheckErrorTimeout},
-		"a statement the server cancelled":    {err: &pgconn.PgError{Code: "57014"}, fallback: PrecheckErrorQuery, want: PrecheckErrorTimeout},
-		"a lock the server would not wait on": {err: &pgconn.PgError{Code: "55P03"}, fallback: PrecheckErrorQuery, want: PrecheckErrorTimeout},
-		"a table the role may not read":       {err: &pgconn.PgError{Code: "42501"}, fallback: PrecheckErrorQuery, want: PrecheckErrorPermission},
-		"a login the server refused":          {err: &pgconn.PgError{Code: "28000"}, fallback: PrecheckErrorConnect, want: PrecheckErrorPermission},
-		"a password the server refused":       {err: &pgconn.PgError{Code: "28P01"}, fallback: PrecheckErrorConnect, want: PrecheckErrorPermission},
-		"a relation that is not there":        {err: fmt.Errorf("count the holds: %w", &pgconn.PgError{Code: "42P01"}), fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
-		"a column that is not there":          {err: &pgconn.PgError{Code: "42703"}, fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
-		"a schema that is not there":          {err: &pgconn.PgError{Code: "3F000"}, fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
-		"a function that is not there":        {err: &pgconn.PgError{Code: "42883"}, fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
-		"a database that is not there":        {err: &pgconn.PgError{Code: "3D000"}, fallback: PrecheckErrorQuery, want: PrecheckErrorConnect},
-		"a connection the server ended":       {err: &pgconn.PgError{Code: "08006"}, fallback: PrecheckErrorQuery, want: PrecheckErrorConnect},
-		"a connection nothing answered":       {err: fmt.Errorf("open a session: %w", connect), fallback: PrecheckErrorQuery, want: PrecheckErrorConnect},
-		"a dial that went nowhere":            {err: &net.OpError{Op: "dial", Err: errors.New("no route")}, fallback: PrecheckErrorQuery, want: PrecheckErrorConnect},
-		"a server error of no named class":    {err: &pgconn.PgError{Code: "53300"}, fallback: PrecheckErrorQuery, want: PrecheckErrorQuery},
-		"an error of no class at all":         {err: errors.New("the rows did not scan"), fallback: PrecheckErrorQuery, want: PrecheckErrorQuery},
-		"no error at all":                     {fallback: PrecheckErrorQuery, want: PrecheckErrorQuery},
+		{name: "a read past its deadline", err: pastDeadline, fallback: PrecheckErrorQuery, want: PrecheckErrorTimeout},
+		{name: "a statement past the server's statement bound", err: failedStatement(t, ctx, statements,
+			`set local statement_timeout = '50ms'`, `select pg_sleep(5)`), fallback: PrecheckErrorQuery, want: PrecheckErrorTimeout},
+		{name: "a lock past the server's lock bound", err: lockWait, fallback: PrecheckErrorQuery, want: PrecheckErrorTimeout},
+		{name: "a table the role may not read", err: unreadable, fallback: PrecheckErrorQuery, want: PrecheckErrorPermission},
+		{name: "a login the server refused", err: refusedLogin, fallback: PrecheckErrorConnect, want: PrecheckErrorPermission},
+		{name: "a relation that is not there", err: fmt.Errorf("count the holds: %w",
+			failedStatement(t, ctx, statements, `select * from precheck_no_such_relation`)), fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
+		{name: "a column that is not there", err: failedStatement(t, ctx, statements, `select no_such_column from precheck_read`),
+			fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
+		{name: "a schema that is not there", err: failedStatement(t, ctx, statements, `create table precheck_no_such_schema.t (id int)`),
+			fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
+		{name: "a function that is not there", err: failedStatement(t, ctx, statements, `select precheck_no_such_function()`),
+			fallback: PrecheckErrorQuery, want: PrecheckErrorSchema},
+		{name: "a database that is not there", err: noDatabase, fallback: PrecheckErrorQuery, want: PrecheckErrorConnect},
+		{name: "a connection nothing answered", err: fmt.Errorf("open a session: %w", connect), fallback: PrecheckErrorQuery, want: PrecheckErrorConnect},
+		{name: "a dial that went nowhere", err: dial, fallback: PrecheckErrorQuery, want: PrecheckErrorConnect},
+		{name: "a server error of no named class", err: failedStatement(t, ctx, statements, `select 1 / (select count(*) from precheck_read)`),
+			fallback: PrecheckErrorQuery, want: PrecheckErrorQuery},
+		{name: "an error of no class at all", err: errors.New("the rows did not scan"), fallback: PrecheckErrorQuery, want: PrecheckErrorQuery},
+		{name: "no error at all", fallback: PrecheckErrorQuery, want: PrecheckErrorQuery},
 	} {
 		if got := UpgradePrecheckErrorCode(tc.err, tc.fallback); got != tc.want {
-			t.Errorf("%s reads as %q; want %q", name, got, tc.want)
+			t.Errorf("%s (%v) reads as %q; want %q", tc.name, tc.err, got, tc.want)
 		}
 	}
 }

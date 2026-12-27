@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -233,5 +234,87 @@ func TestARecheckWaitsForAWriterOfTheRelationsItReads(t *testing.T) {
 		t.Fatalf("the recheck after the writer committed failed: %v", err)
 	case <-testwait.Context(t).Done():
 		t.Fatal("the recheck gave no answer once the writer committed")
+	}
+}
+
+type boundedRecheck struct {
+	precheck UpgradePrecheck
+	after    string
+	took     time.Duration
+}
+
+// The recheck waits for a writer of what it reads no longer than its bound, and then answers
+// unknown with the timeout code, so a boot behind a writer that does not end stops with a reason
+// rather than at the migration's own bound. It hands the migration's own SQL back the lock bound
+// the transaction had. The control is the same recheck with no writer, which answers clean.
+func TestARecheckWaitsForAWriterNoLongerThanItsBound(t *testing.T) {
+	t.Parallel()
+	const own = "7s"
+	for _, row := range []struct {
+		name   string
+		writer bool
+	}{
+		{name: "a writer holds claims", writer: true},
+		{name: "no writer"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			st := lossyStore(t)
+			if row.writer {
+				tx, err := sessionOn(t, st.Pool().Config().ConnConfig, "a writer that does not end").Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the writer's transaction: %v", err)
+				}
+				for _, statement := range []string{`set local idle_in_transaction_session_timeout = 0`,
+					claimSeed("legion-proof-proof-1-implementer", suspensionIssue, "suspended", ", suspended_by", ", 'operator'")} {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						t.Fatalf("hold the suspended claim uncommitted: %v", err)
+					}
+				}
+			}
+			answered := make(chan boundedRecheck, 1)
+			go func() {
+				var got boundedRecheck
+				session, err := st.PG().Session(ctx)
+				if err != nil {
+					answered <- got
+					return
+				}
+				defer session.Release(context.WithoutCancel(ctx))
+				_ = session.Migrate(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+					if !row.writer {
+						if _, err := tx.Exec(ctx, "set local lock_timeout = '"+own+"'"); err != nil {
+							return err
+						}
+					}
+					began := time.Now()
+					got.precheck = RecheckUpgradeVersion(ctx, tx, precheckProject, versionSuspensionRemoved)
+					got.took = time.Since(began)
+					if !row.writer {
+						return tx.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&got.after)
+					}
+					return nil
+				})
+				answered <- got
+			}()
+
+			got := testwait.ReceiveWithin(t, recheckLockTimeout+30*time.Second, "the recheck to answer",
+				"the recheck waited past its bound for the writer", answered)
+			if !row.writer {
+				if got.precheck.Stops() || got.after != own {
+					t.Fatalf("the recheck with no writer is %q and leaves the lock bound %q; want it clean and the bound %q back",
+						got.precheck.Status, got.after, own)
+				}
+				return
+			}
+			if got.precheck.Status != UpgradeUnknown || got.precheck.Error == nil || *got.precheck.Error != PrecheckErrorTimeout {
+				t.Fatalf("the recheck behind a writer that does not end is %q with error %v; want %q with %q",
+					got.precheck.Status, got.precheck.Error, UpgradeUnknown, PrecheckErrorTimeout)
+			}
+			if got.took < recheckLockTimeout {
+				t.Fatalf("the recheck gave up on the writer after %s, before its bound of %s", got.took, recheckLockTimeout)
+			}
+		})
 	}
 }

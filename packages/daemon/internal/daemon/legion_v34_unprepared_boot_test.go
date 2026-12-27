@@ -117,6 +117,21 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}
 	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	recordOutboxWrites(t, pool)
+	for _, migration := range slices.Backward(all[cut+1:]) {
+		if !planColumnMigrations[migration.Version] {
+			continue
+		}
+		block, err := migrations.WayBack(migration.Version)
+		if err != nil {
+			t.Fatalf("read the way back of %s: %v", migration.Name, err)
+		}
+		if _, err := pool.Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("take %s back to the schema of legion-v34.1.0 after the seed that reads it: %v", migration.Name, err)
+		}
+	}
+	if got := textRows(t, pool, `select version::text from schema_version where version > $1 order by version`, bootFixtureLastMigration); len(got) != 0 {
+		t.Fatalf("before its first boot the store records %q above legion-v34.1.0; want none, so the boot applies every newer migration", got)
+	}
 
 	stepsOf := func(tasks ...string) []string {
 		t.Helper()

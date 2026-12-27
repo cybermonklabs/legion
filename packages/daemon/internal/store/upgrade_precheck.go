@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -131,7 +132,7 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return legacyWaitsCheck(ctx, q, applied, columns) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return obsoleteHoldsCheck(ctx, q, applied) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), true)
+			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), 0)
 		}),
 	}, versions)
 }
@@ -155,12 +156,18 @@ func checkInSavepoint(ctx context.Context, q UpgradePrecheckReader, read func() 
 }
 
 // RecheckUpgradeVersion runs inside the migration transaction that is about to apply version (a
-// *pg.MigrationTx, READ COMMITTED). For a lossy suspension version it takes each relation the
-// classes of that version read in share mode, in a fixed order, and then reruns the writer census
-// and that version's refusing classes; for every other version it reads nothing and answers
-// clean. The caller applies the migration only when the answer is clean.
+// *pg.MigrationTx, READ COMMITTED). For a version no check guards it reads nothing and answers
+// clean. For a guarded version it reruns the writer census first, which takes no table lock, so a
+// live daemon of another project refuses at once. Then it takes each relation that the refusing
+// classes of every version still pending read, in share mode, in a fixed order and within
+// recheckLockTimeout, and reruns those classes: each class is read again in every transaction
+// before the one that applies its migration, so a write that lands while an earlier version runs is
+// read before a migration erases what the class reads. A class of a later version whose columns a
+// pending migration still builds waits for a later transaction. A lock that does not come within
+// the bound answers unknown with the timeout code. The caller applies the migration only when the
+// answer is clean.
 func RecheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project string, version int64) UpgradePrecheck {
-	if !slices.Contains(suspensionVersions(), version) {
+	if !slices.Contains(UpgradeGuardedVersions(), version) {
 		return UpgradePrecheck{
 			Status:             UpgradeClean,
 			Checks:             []UpgradeCheck{},
@@ -178,30 +185,47 @@ func RecheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project str
 	}
 	versions := suspensionVersionReport(applied)
 	columns, err := readColumns(ctx, tx, precheckRelations)
-	if err == nil {
-		err = lockRecheckRelations(ctx, tx, version, columns)
-	}
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
+	census := checkInSavepoint(ctx, tx, func() upgradeCheckOutcome { return censusCheck(ctx, tx, project, columns) })
+	if stopped := precheckOf([]upgradeCheckOutcome{census}, versions); stopped.Stops() {
+		return stopped
+	}
+	pending := slices.DeleteFunc(suspensionCheckVersions(), func(guarded int64) bool { return applied[guarded] })
+	if err := lockRecheckRelations(ctx, tx, pending, columns); err != nil {
+		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
+	}
 	return precheckOf([]upgradeCheckOutcome{
-		checkInSavepoint(ctx, tx, func() upgradeCheckOutcome { return censusCheck(ctx, tx, project, columns) }),
+		census,
 		checkInSavepoint(ctx, tx, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, tx, applied, columns, []int64{version}, false)
+			return suspensionCheck(ctx, tx, applied, columns, pending, version)
 		}),
 	}, versions)
 }
 
-var censusRelations = []string{"daemon_boot", "leader"}
+const recheckLockTimeout = 30 * time.Second
 
-func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, version int64, columns relationColumns) error {
-	locked := append(slices.Clone(censusRelations), "issues")
+func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, pending []int64, columns relationColumns) error {
+	var locked []string
 	for _, class := range upgradeClasses {
-		if class.version == version {
+		if class.refuses && slices.Contains(pending, class.version) {
 			locked = append(locked, class.reads...)
 		}
 	}
+	if len(locked) == 0 {
+		return nil
+	}
+	locked = append(locked, "issues")
 	slices.Sort(locked)
+	var bound string
+	if err := tx.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&bound); err != nil {
+		return fmt.Errorf("read the transaction's lock bound: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "select set_config('lock_timeout', $1, true)",
+		fmt.Sprintf("%dms", recheckLockTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("bound the recheck's lock waits: %w", err)
+	}
 	for _, relation := range slices.Compact(locked) {
 		if !columns.has(relation) {
 			continue
@@ -209,6 +233,9 @@ func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, version int6
 		if _, err := tx.Exec(ctx, "lock table "+pgx.Identifier{relation}.Sanitize()+" in share mode"); err != nil {
 			return fmt.Errorf("lock %s against a writer: %w", relation, err)
 		}
+	}
+	if _, err := tx.Exec(ctx, "select set_config('lock_timeout', $1, true)", bound); err != nil {
+		return fmt.Errorf("restore the transaction's lock bound: %w", err)
 	}
 	return nil
 }
@@ -661,360 +688,11 @@ func obsoleteHoldsShape(read []obsoleteHoldsRow) bool {
 	return true
 }
 
-type upgradeClass struct {
-	version int64
-	order   int
-	name    string
-	refuses bool
-	reads   []string
-	needs   []string
-	guarded []string
-	rows    string
-}
-
-const upgradeClassCount = `with counted(issue) as (
-%s
-), split as (
-	select c.issue, coalesce(i.status in ('triage', 'icebox', 'backlog', 'done'), false) as left_workflow
-	from counted c left join issues i on i.key = c.issue)
-select count(*) filter (where not left_workflow)::bigint,
-	coalesce(array_agg(distinct issue order by issue) filter (where not left_workflow and issue <> ''), '{}'::text[]),
-	count(*) filter (where left_workflow)::bigint,
-	coalesce(array_agg(distinct issue order by issue) filter (where left_workflow and issue <> ''), '{}'::text[])
-from split`
-
-const heldIssue = `i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'`
-
-var upgradeClasses = []upgradeClass{{
-	version: versionObsoleteHolds, order: 70, name: "hold.person", refuses: true,
-	reads: []string{"issues", "plan_tasks"},
-	needs: []string{"issues.key", "issues.issue_state", "issues.phase", "issues.status", "issues.hold_reason",
-		"issues.generation", "plan_tasks.issue", "plan_tasks.generation", "plan_tasks.state", "plan_tasks.hold_reason"},
-	rows: `select i.key as issue from issues i
-		where ` + heldIssue + ` and i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated')
-	union all
-	select t.issue from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
-		where ` + heldIssue + ` and t.state = 'held' and t.hold_reason in ('', 'escalated')`,
-}, {
-	version: versionObsoleteHolds, order: 71, name: "hold.daemon",
-	reads: []string{"issues", "plan_tasks"},
-	needs: []string{"issues.key", "issues.issue_state", "issues.phase", "issues.status", "issues.hold_reason",
-		"issues.generation", "plan_tasks.issue", "plan_tasks.generation", "plan_tasks.state", "plan_tasks.hold_reason"},
-	rows: `select i.key as issue from issues i
-		where ` + heldIssue + ` and i.phase = 'held' and coalesce(i.hold_reason, '') in ('children', 'plan-sinks')
-	union all
-	select t.issue from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
-		where ` + heldIssue + ` and t.state = 'held' and t.hold_reason = 'children'`,
-}, {
-	version: versionObsoleteHolds, order: 72, name: "notice.hold_notices",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows: `select o.issue from outbox o
-		where o.kind = 'notice' and o.payload->>'kind' in ('resting-root', 'retro-held')`,
-}, {
-	version: versionTaskWritesRemoved, order: 81, name: "task.git_writes",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows: `select o.issue from outbox o
-		where o.kind in ('issue_branch', 'task_pull_requests_close', 'task_copy_remove')
-			or (o.kind in ('notice', 'controller_notice')
-				and o.payload->>'kind' in ('branch-refused', 'task-join-failed', 'base-merged'))`,
-}, {
-	version: versionTaskWritesRemoved, order: 82, name: "task.join_wait",
-	reads: []string{"plan_tasks", "issues"},
-	needs: []string{"plan_tasks.issue", "plan_tasks.generation", "plan_tasks.state", "plan_tasks.step_wait",
-		"issues.key", "issues.generation"},
-	rows: `select t.issue from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
-		where t.state = 'running' and t.step_wait = 'join'`,
-}, {
-	version: versionTaskPreparationRemoved, order: 80, name: "task.branch_prep",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows: `select o.issue from outbox o
-		where o.kind = 'task_branch' and coalesce(o.payload->>'readAttestations', '') <> 'true'`,
-}, {
-	version: versionIdleReleaseRemoved, order: 12, name: "claim.suspended.released_idle",
-	reads: []string{"claims", "project_pause_stops", "project_pauses"},
-	needs: []string{"claims.state", "claims.suspended_by", "claims.issue", "claims.token",
-		"project_pause_stops.claim", "project_pause_stops.pause_id", "project_pauses.id", "project_pauses.ended_at"},
-	rows: `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'released'
-		and c.token not in (select s.claim from project_pause_stops s
-			join project_pauses p on p.id = s.pause_id where p.ended_at is null)`,
-}, {
-	version: versionIdleReleaseRemoved, order: 13, name: "claim.suspended.released_by_open_pause",
-	reads: []string{"claims", "project_pause_stops", "project_pauses"},
-	needs: []string{"claims.state", "claims.suspended_by", "claims.issue", "claims.token",
-		"project_pause_stops.claim", "project_pause_stops.pause_id", "project_pauses.id", "project_pauses.ended_at"},
-	rows: `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'released'
-		and c.token in (select s.claim from project_pause_stops s
-			join project_pauses p on p.id = s.pause_id where p.ended_at is null)`,
-}, {
-	version: versionIdleReleaseRemoved, order: 32, name: "pause.held_wake",
-	reads:   []string{"pod_resumes"},
-	guarded: []string{"pod_resumes.pause_id", "pod_resumes.closed_at", "pod_resumes.issue"},
-	rows:    `select r.issue from pod_resumes r where r.pause_id is not null and r.closed_at is null`,
-}, {
-	version: versionIdleReleaseRemoved, order: 33, name: "pause.pod_hold",
-	reads:   []string{"project_pause_pod_holds"},
-	guarded: []string{"project_pause_pod_holds.ended_at", "project_pause_pod_holds.issue"},
-	rows:    `select h.issue from project_pause_pod_holds h where h.ended_at is null`,
-}, {
-	version: versionIdleReleaseRemoved, order: 34, name: "pause.replacement_hold",
-	reads:   []string{"pod_replacements"},
-	needs:   []string{"pod_replacements.issue"},
-	guarded: []string{"pod_replacements.pause_hold_id"},
-	rows:    `select r.issue from pod_replacements r where r.pause_hold_id is not null`,
-}, {
-	version: versionIdleReleaseRemoved, order: 40, name: "release.idle.uncommitted",
-	reads: []string{"issue_releases", "pod_releases"},
-	needs: []string{"issue_releases.issue", "issue_releases.kind", "issue_releases.committed", "issue_releases.id",
-		"pod_releases.issue_release_id"},
-	rows: `select m.issue from issue_releases m where m.kind <> 'unowned' and not m.committed
-		and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`,
-}, {
-	version: versionIdleReleaseRemoved, order: 41, name: "release.idle.uncommitted.start_added",
-	reads: []string{"issue_releases", "pod_releases", "claims", "issues", "outbox"},
-	needs: []string{"issue_releases.issue", "issue_releases.kind", "issue_releases.committed", "issue_releases.id",
-		"pod_releases.issue_release_id", "claims.issue", "claims.token", "claims.state", "claims.suspended_by",
-		"claims.role", "claims.project", "issues.key", "outbox.kind", "outbox.payload", "outbox.issue"},
-	guarded: []string{"issue_releases.suspended"},
-	rows: `select c.issue from issue_releases m
-		join claims c on c.issue = m.issue and c.token = any(m.suspended)
-		join issues i on i.key = c.issue
-		where m.kind <> 'unowned' and not m.committed
-			and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)
-			and c.state = 'suspended' and c.suspended_by = 'released'
-			and not exists (select 1 from outbox o where o.issue = c.issue and o.kind = 'supervise'
-				and o.payload->>'op' = 'start' and o.payload->>'role' = c.role
-				and coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token)`,
-}, {
-	version: versionIdleReleaseRemoved, order: 42, name: "release.idle.uncommitted.rows_deleted",
-	reads: []string{"outbox", "issue_releases", "pod_releases"},
-	needs: []string{"outbox.issue", "outbox.id", "outbox.kind", "outbox.payload", "issue_releases.issue",
-		"issue_releases.first_row", "issue_releases.last_row", "issue_releases.kind", "issue_releases.committed",
-		"issue_releases.id", "pod_releases.issue_release_id"},
-	rows: `select o.issue from outbox o
-		join issue_releases m on o.issue = m.issue and o.id between m.first_row and m.last_row
-		where (o.kind in ('issue_bundle', 'issue_release') or (o.kind = 'supervise' and o.payload->>'op' = 'release'))
-			and m.kind <> 'unowned' and not m.committed
-			and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`,
-}, {
-	version: versionIdleReleaseRemoved, order: 47, name: "release.queued.role_stop",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows:  `select o.issue from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'release'`,
-}, {
-	version: versionIdleReleaseRemoved, order: 49, name: "release.resume_mark",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows:  `select o.issue from outbox o where o.kind = 'supervise' and o.payload ? 'releaseResume'`,
-}, {
-	version: versionIdleReleaseRemoved, order: 52, name: "release.give_up",
-	reads:   []string{"pod_release_give_ups"},
-	guarded: []string{"pod_release_give_ups.issue"},
-	rows:    `select g.issue from pod_release_give_ups g`,
-}, {
-	version: versionIdleReleaseRemoved, order: 60, name: "wake.open",
-	reads:   []string{"pod_resumes"},
-	guarded: []string{"pod_resumes.pause_id", "pod_resumes.closed_at", "pod_resumes.issue"},
-	rows:    `select r.issue from pod_resumes r where r.pause_id is null and r.closed_at is null`,
-}, {
-	version: versionIdleReleaseRemoved, order: 61, name: "wake.backstop_armed",
-	reads:   []string{"pod_wake_backstops"},
-	guarded: []string{"pod_wake_backstops.fired", "pod_wake_backstops.issue"},
-	rows:    `select b.issue from pod_wake_backstops b where not b.fired`,
-}, {
-	version: versionIdleReleaseRemoved, order: 65, name: "wake.listener_report",
-	reads:   []string{"listener_reports"},
-	guarded: []string{"listener_reports.project"},
-	rows:    `select '' as issue from listener_reports`,
-}, {
-	version: versionSuspensionRemoved, order: 10, name: "claim.suspended.operator", refuses: true,
-	reads: []string{"claims"},
-	needs: []string{"claims.state", "claims.suspended_by", "claims.issue"},
-	rows:  `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'operator'`,
-}, {
-	version: versionSuspensionRemoved, order: 11, name: "claim.suspended.controller", refuses: true,
-	reads: []string{"claims"},
-	needs: []string{"claims.state", "claims.suspended_by", "claims.issue"},
-	rows:  `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'controller'`,
-}, {
-	version: versionSuspensionRemoved, order: 53, name: "release.unowned_operator_hold",
-	reads: []string{"pod_holds"},
-	needs: []string{"pod_holds.reason", "pod_holds.issue"},
-	rows:  `select h.issue from pod_holds h where h.reason = 'unowned_operator_suspended'`,
-}, {
-	version: versionBackstopWakesRemoved, order: 62, name: "wake.backstop_start",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows:  `select o.issue from outbox o where o.kind = 'supervise' and o.payload->>'wakeKind' = 'backstop'`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 14, name: "claim.suspended.project_release",
-	reads:   []string{"claims"},
-	needs:   []string{"claims.state", "claims.issue"},
-	guarded: []string{"claims.suspended_by"},
-	rows:    `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'project_release'`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 15, name: "claim.suspended.daemon",
-	reads:   []string{"claims"},
-	needs:   []string{"claims.state", "claims.issue"},
-	guarded: []string{"claims.suspended_by"},
-	rows:    `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'daemon'`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 16, name: "claim.suspended.exit",
-	reads:   []string{"claims"},
-	needs:   []string{"claims.state", "claims.issue"},
-	guarded: []string{"claims.suspended_by"},
-	rows:    `select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'exit'`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 17, name: "claim.suspended.no_source",
-	reads:   []string{"claims"},
-	needs:   []string{"claims.state", "claims.issue"},
-	guarded: []string{"claims.suspended_by"},
-	rows: `select c.issue from claims c where c.state = 'suspended'
-		and c.suspended_by not in ('operator', 'controller', 'released', 'project_release', 'daemon', 'exit')`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 19, name: "claim.suspended.locator",
-	reads: []string{"claims"},
-	needs: []string{"claims.state", "claims.issue", "claims.locator"},
-	rows:  `select c.issue from claims c where c.state = 'suspended' and c.locator is not null`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 20, name: "claim.suspended.step_suspended",
-	reads:   []string{"claims"},
-	needs:   []string{"claims.issue"},
-	guarded: []string{"claims.step_suspended"},
-	rows:    `select c.issue from claims c where c.step_suspended`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 63, name: "wake.exit_start",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows:  `select o.issue from outbox o where o.kind = 'supervise' and o.payload ? 'exitWake'`,
-}, {
-	version: versionClaimSuspensionRemoved, order: 64, name: "stop.queued_suspend",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows:  `select o.issue from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'suspend'`,
-}, {
-	version: versionPauseStopsOfTheController, order: 30, name: "pause.open",
-	reads: []string{"project_pauses"},
-	needs: []string{"project_pauses.ended_at"},
-	rows:  `select '' as issue from project_pauses where ended_at is null`,
-}, {
-	version: versionPauseStopsOfTheController, order: 31, name: "pause.owed_stop",
-	reads: []string{"project_pause_stops", "project_pauses"},
-	needs: []string{"project_pause_stops.issue", "project_pause_stops.pause_id", "project_pause_stops.ended_at",
-		"project_pause_stops.launch_owed", "project_pauses.id", "project_pauses.ended_at"},
-	rows: `select s.issue from project_pause_stops s join project_pauses p on p.id = s.pause_id
-		where p.ended_at is null and (s.ended_at is null or s.launch_owed)`,
-}, {
-	version: versionStopRuleMarksRemoved, order: 21, name: "claim.retired.stop_marked", refuses: true,
-	reads:   []string{"claims"},
-	needs:   []string{"claims.state", "claims.issue"},
-	guarded: []string{"claims.retired_at_write_mark"},
-	rows:    `select c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark > 0`,
-}, {
-	version: versionStopRuleMarksRemoved, order: 22, name: "claim.retired.start_outlived", refuses: true,
-	reads: []string{"outbox", "claims"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue", "claims.issue", "claims.role", "claims.token",
-		"claims.project", "claims.state"},
-	guarded: []string{"claims.retired_at_write_mark", "outbox.write_mark"},
-	rows: `select o.issue from outbox o
-		join claims c on c.issue = o.issue and c.role = o.payload->>'role'
-			and coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token
-		where o.kind = 'supervise' and o.payload->>'op' = 'start'
-			and c.state = 'retired' and c.retired_at_write_mark > 0 and o.write_mark <= c.retired_at_write_mark`,
-}, {
-	version: versionClaimsOver, order: 23, name: "claim.retired.unmarked",
-	reads:   []string{"claims"},
-	needs:   []string{"claims.state", "claims.issue"},
-	guarded: []string{"claims.retired_at_write_mark"},
-	rows:    `select c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark = 0`,
-}, {
-	version: versionClaimsOver, order: 24, name: "claim.launch_uncertain",
-	reads: []string{"claims"},
-	needs: []string{"claims.state", "claims.issue"},
-	rows:  `select c.issue from claims c where c.state = 'launch_uncertain'`,
-}, {
-	version: versionClaimsEndKeptTask, order: 18, name: "claim.suspended.kept_phase_task", refuses: true,
-	reads: []string{"claims", "pending_task_deliveries"},
-	needs: []string{"claims.state", "claims.issue", "claims.token", "pending_task_deliveries.claim_token",
-		"pending_task_deliveries.phase"},
-	guarded: []string{"claims.suspended_by"},
-	rows: `select c.issue from claims c join pending_task_deliveries d on d.claim_token = c.token
-		where c.state = 'suspended' and d.phase <> ''
-			and c.suspended_by in ('operator', 'controller', 'released', 'project_release')`,
-}, {
-	version: versionControllerNoticesDropped, order: 90, name: "notice.controller_provider_errors",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows: `select o.issue from outbox o
-		where o.kind = 'controller_notice' and o.payload->>'kind' = 'provider-errors'`,
-}, {
-	version: versionUnownedReleaseRemoved, order: 43, name: "release.idle.committed",
-	reads: []string{"issue_releases", "pod_releases"},
-	guarded: []string{"issue_releases.issue", "issue_releases.kind", "issue_releases.committed", "issue_releases.id",
-		"pod_releases.issue_release_id"},
-	rows: `select m.issue from issue_releases m where m.kind <> 'unowned' and m.committed
-		and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`,
-}, {
-	version: versionUnownedReleaseRemoved, order: 44, name: "release.idle.recorded",
-	reads:   []string{"issue_releases", "pod_releases"},
-	guarded: []string{"issue_releases.issue", "issue_releases.kind", "issue_releases.id", "pod_releases.issue_release_id"},
-	rows: `select m.issue from issue_releases m where m.kind <> 'unowned'
-		and exists (select 1 from pod_releases p where p.issue_release_id = m.id)`,
-}, {
-	version: versionUnownedReleaseRemoved, order: 45, name: "release.unowned",
-	reads:   []string{"issue_releases"},
-	guarded: []string{"issue_releases.issue", "issue_releases.kind"},
-	rows:    `select m.issue from issue_releases m where m.kind = 'unowned'`,
-}, {
-	version: versionUnownedReleaseRemoved, order: 46, name: "release.queued.teardown",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.issue"},
-	rows:  `select o.issue from outbox o where o.kind = 'issue_release'`,
-}, {
-	version: versionUnownedReleaseRemoved, order: 48, name: "release.queued.workspace_check",
-	reads: []string{"outbox"},
-	needs: []string{"outbox.kind", "outbox.payload", "outbox.issue"},
-	rows: `select o.issue from outbox o where o.kind = 'issue_bundle'
-		and not coalesce((o.payload->>'close')::boolean, false)
-		and coalesce(jsonb_array_length(o.payload->'closeRoles'), 0) = 0`,
-}, {
-	version: versionUnownedReleaseRemoved, order: 50, name: "release.history",
-	reads:   []string{"pod_releases"},
-	guarded: []string{"pod_releases.issue"},
-	rows:    `select p.issue from pod_releases p`,
-}, {
-	version: versionUnownedReleaseRemoved, order: 51, name: "release.session_snapshot",
-	reads:   []string{"issue_release_worker_sessions", "issue_releases"},
-	guarded: []string{"issue_release_worker_sessions.issue_release_id", "issue_releases.id", "issue_releases.issue"},
-	rows: `select m.issue from issue_release_worker_sessions w
-		join issue_releases m on m.id = w.issue_release_id`,
-}}
-
-type upgradeClassRows struct {
-	inWorkflow, outOfWorkflow int64
-	issues, leftWorkflow      []string
-}
-
-func countUpgradeClass(ctx context.Context, q UpgradePrecheckReader, class upgradeClass) (upgradeClassRows, error) {
-	var counted upgradeClassRows
-	if err := q.QueryRow(ctx, fmt.Sprintf(upgradeClassCount, class.rows)).
-		Scan(&counted.inWorkflow, &counted.issues, &counted.outOfWorkflow, &counted.leftWorkflow); err != nil {
-		return upgradeClassRows{}, err
-	}
-	if counted.issues == nil {
-		counted.issues = []string{}
-	}
-	if counted.leftWorkflow == nil {
-		counted.leftWorkflow = []string{}
-	}
-	return counted, nil
-}
-
 func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[int64]bool, columns relationColumns,
-	versions []int64, report bool) upgradeCheckOutcome {
-	if !columns.holds("issues.key", "issues.status") {
+	versions []int64, reading int64) upgradeCheckOutcome {
+	report := reading == 0
+	workflow := columns.holds("issues.key", "issues.status")
+	if report && !workflow {
 		return uninitializedCheck(CheckSuspensionPreservation)
 	}
 	var findings []UpgradeFinding
@@ -1030,8 +708,8 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 			switch {
 			case class.version != version, !report && !class.refuses:
 				continue
-			case !columns.holds(class.needs...):
-				if code == "" {
+			case !workflow || !columns.holds(class.needs...):
+				if code == "" && (report || class.version <= reading) {
 					code = PrecheckErrorSchema
 				}
 				continue

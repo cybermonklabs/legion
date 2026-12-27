@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -72,7 +71,7 @@ func takeWriterGate(t *testing.T, st *Store, project string) {
 		defer cancel()
 		_ = tx.Rollback(done)
 	})
-	if _, err := tx.Exec(ctx, fmt.Sprintf("select pg_advisory_xact_lock_shared(%d, hashtext($1))", pg.NamespaceLeader), project); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyLeader, project); err != nil {
 		t.Fatalf("take the writer gate of %s: %v", project, err)
 	}
 }

@@ -1,12 +1,14 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -51,21 +53,53 @@ const joinWaitReadback = `select coalesce((select state || ' ' || step_wait from
 	classIssue + `'), '-') || ' + ' ||
 	(select count(*)::text from outbox where issue = '` + classIssue + `' and kind = 'issue_branch')`
 
-const openPauseReadback = `select (select count(*)::text from project_pauses where ended_at is null) || ' ' ||
-	(select (position('role = ''controller''' in pg_get_constraintdef(oid)) > 0)::text
-		from pg_constraint where conname = 'project_pause_stops_issue_check')`
+func pauseStopAdmitted(t *testing.T, st *Store, role string) string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin a try of a pause stop of no issue: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at)
+		select min(id), $1, $2, '', $3, now() from project_pauses`, precheckProject, "legion-proof-"+role+"-of-no-issue", role)
+	var refused *pgconn.PgError
+	switch {
+	case err == nil:
+		return role + " admitted"
+	case errors.As(err, &refused) && refused.Code == "23514" && refused.ConstraintName == "project_pause_stops_issue_check":
+		return role + " refused"
+	}
+	t.Fatalf("write a pause stop of no issue for the %s: %v", role, err)
+	return ""
+}
+
+func pauseReadback(kept string) func(t *testing.T, st *Store) []string {
+	return func(t *testing.T, st *Store) []string {
+		t.Helper()
+		return append(rowsAsText(t, st, kept), pauseStopAdmitted(t, st, "controller"), pauseStopAdmitted(t, st, "implementer"))
+	}
+}
 
 type upgradeClassCase struct {
 	version       int64
-	refuses       bool
 	rows          int64
 	outRows       int64
 	noIssue       bool
 	seed          func(issue, status string, n int) []string
 	quiet         []string
 	before, after string
+	read          func(t *testing.T, st *Store) []string
 	wantBefore    []string
 	wantAfter     []string
+}
+
+func (tc upgradeClassCase) readback(t *testing.T, st *Store, query string) []string {
+	t.Helper()
+	if tc.read != nil {
+		return tc.read(t, st)
+	}
+	return rowsAsText(t, st, query)
 }
 
 func notesOfClass(precheck UpgradePrecheck, version int64, name string) []UpgradeNote {
@@ -88,18 +122,18 @@ func findingsOfClass(precheck UpgradePrecheck, version int64, name string) []Upg
 	return found
 }
 
-func classMigrations(t *testing.T, st *Store, version int64, before, after string, wantBefore, wantAfter []string) {
+func classMigrations(t *testing.T, st *Store, tc upgradeClassCase) {
 	t.Helper()
-	if _, err := st.migrate(t.Context(), migrationsThrough(t, int(version)-1)); err != nil {
-		t.Fatalf("migrate to the schema before %d: %v", version, err)
+	if _, err := st.migrate(t.Context(), migrationsThrough(t, int(tc.version)-1)); err != nil {
+		t.Fatalf("migrate to the schema before %d: %v", tc.version, err)
 	}
-	if got := rowsAsText(t, st, before); !slices.Equal(got, wantBefore) {
+	if got := tc.readback(t, st, tc.before); !slices.Equal(got, tc.wantBefore) {
 		t.Fatalf("before migration %d the store reads %v; want %v: the row this class counts is gone before its own migration",
-			version, got, wantBefore)
+			tc.version, got, tc.wantBefore)
 	}
-	applyVersion(t, st, int(version))
-	if got := rowsAsText(t, st, after); !slices.Equal(got, wantAfter) {
-		t.Fatalf("after migration %d the store reads %v; want %v", version, got, wantAfter)
+	applyVersion(t, st, int(tc.version))
+	if got := tc.readback(t, st, tc.after); !slices.Equal(got, tc.wantAfter) {
+		t.Fatalf("after migration %d the store reads %v; want %v", tc.version, got, tc.wantAfter)
 	}
 }
 
@@ -109,6 +143,7 @@ func classMigrations(t *testing.T, st *Store, version int64, before, after strin
 // rows of a refusing class, go to reported.
 func TestEachClassCountsTheRowsItsMigrationRewrites(t *testing.T) {
 	t.Parallel()
+	stops := coldPathStops(t)
 	for name, tc := range upgradeClassCases() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -131,7 +166,7 @@ func TestEachClassCountsTheRowsItsMigrationRewrites(t *testing.T) {
 			notes := notesOfClass(precheck, tc.version, name)
 			findings := findingsOfClass(precheck, tc.version, name)
 			switch {
-			case tc.refuses:
+			case stops[name]:
 				if precheck.Status != UpgradeRefused {
 					t.Fatalf("the precheck over a row of %s is %q; want %q", name, precheck.Status, UpgradeRefused)
 				}
@@ -156,7 +191,7 @@ func TestEachClassCountsTheRowsItsMigrationRewrites(t *testing.T) {
 				}
 			}
 
-			classMigrations(t, st, tc.version, tc.before, tc.after, tc.wantBefore, tc.wantAfter)
+			classMigrations(t, st, tc)
 		})
 	}
 }
@@ -165,9 +200,10 @@ func TestEachClassCountsTheRowsItsMigrationRewrites(t *testing.T) {
 // its own count. The control is one issue in each status of record.OutOfWorkflowStatuses.
 func TestARefusingClassOnlyReportsAnIssueOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
+	stops := coldPathStops(t)
 	ran := 0
 	for name, tc := range upgradeClassCases() {
-		if !tc.refuses {
+		if !stops[name] {
 			continue
 		}
 		ran++
@@ -242,19 +278,28 @@ func classCoverage(cases map[string]upgradeClassCase, classes []upgradeClass) (m
 }
 
 // Every class the precheck reads has a case of its own here, every case names a class it reads,
-// and each case agrees with its class about the migration and about refusing. The control is the
-// same comparison over a map with one case dropped and one case invented.
+// and each case agrees with its class about the migration. The classes are those of the cold
+// upgrade path's read-only check, v36_loss_precheck.sql, which was written before the precheck:
+// coldPathClasses holds its class table verbatim, with each class's report order, the migrations
+// it names by their last digits, what the upgrade does and whether a row in the workflow stops the
+// upgrade, and coldPathNewVersions its list of the versions the upgrade brings. The precheck reads
+// exactly that table's suspension classes, and refuses on exactly the classes it marks as stopping.
+// The control is the same comparison over a map with one case dropped and one case invented.
 func TestEveryClassThePrecheckReadsHasItsOwnCase(t *testing.T) {
 	t.Parallel()
 	cases := upgradeClassCases()
 	if missing, extra := classCoverage(cases, upgradeClasses); len(missing)+len(extra) != 0 {
 		t.Fatalf("the classes %v have no case, and the cases %v name no class the precheck reads", missing, extra)
 	}
+	stops := coldPathStops(t)
+	if len(stops) != len(upgradeClasses) {
+		t.Fatalf("the cold path names %d suspension classes; the precheck reads %d", len(stops), len(upgradeClasses))
+	}
 	for _, class := range upgradeClasses {
-		tc := cases[class.name]
-		if tc.version != class.version || tc.refuses != class.refuses {
-			t.Fatalf("the case of %s names migration %d and refuses %t; its class names %d and %t",
-				class.name, tc.version, tc.refuses, class.version, class.refuses)
+		stop, named := stops[class.name]
+		if !named || stop != class.refuses || cases[class.name].version != class.version {
+			t.Fatalf("the cold path names %s %t and stops on it %t, its case names migration %d; the precheck reads it at %d and refuses %t",
+				class.name, named, stop, cases[class.name].version, class.version, class.refuses)
 		}
 	}
 
@@ -457,7 +502,7 @@ func upgradeClassCases() map[string]upgradeClassCase {
 	}
 	return map[string]upgradeClassCase{
 		"hold.person": {
-			version: versionObsoleteHolds, refuses: true, outRows: 3,
+			version: versionObsoleteHolds, outRows: 3,
 			seed: func(issue, status string, _ int) []string {
 				return []string{issueRow(issue, status, "held", ", hold_reason", ", ''")}
 			},
@@ -691,7 +736,7 @@ func upgradeClassCases() map[string]upgradeClassCase {
 			wantBefore: []string{"false"}, wantAfter: []string{"true"},
 		},
 		"claim.suspended.operator": {
-			version: versionSuspensionRemoved, refuses: true,
+			version:    versionSuspensionRemoved,
 			seed:       plain(claim("suspended", ", suspended_by", ", 'operator'")),
 			quiet:      []string{claimSeed(claimOf(classQuiet), classQuiet, "queued", ", suspended_by", ", 'operator'")},
 			before:     `select suspended_by from claims where issue = '` + classIssue + `'`,
@@ -699,7 +744,7 @@ func upgradeClassCases() map[string]upgradeClassCase {
 			wantBefore: []string{"operator"}, wantAfter: []string{"daemon"},
 		},
 		"claim.suspended.controller": {
-			version: versionSuspensionRemoved, refuses: true,
+			version:    versionSuspensionRemoved,
 			seed:       plain(claim("suspended", ", suspended_by", ", 'controller'")),
 			quiet:      []string{claimSeed(claimOf(classQuiet), classQuiet, "queued", ", suspended_by", ", 'controller'")},
 			before:     `select suspended_by from claims where issue = '` + classIssue + `'`,
@@ -800,25 +845,23 @@ func upgradeClassCases() map[string]upgradeClassCase {
 					fmt.Sprintf(`insert into project_pauses (id, project, began_at, by_kind, reason)
 						values (%d, '%s', now(), 'operator', 'a fixture pause')`, n+1, precheckProject)}
 			},
-			before:     openPauseReadback,
-			after:      openPauseReadback,
-			wantBefore: []string{"1 false"}, wantAfter: []string{"1 true"},
+			read:       pauseReadback(`select count(*)::text from project_pauses where ended_at is null`),
+			wantBefore: []string{"1", "controller refused", "implementer refused"},
+			wantAfter:  []string{"1", "controller admitted", "implementer refused"},
 		},
 		"pause.owed_stop": {
 			version: versionPauseStopsOfTheController,
 			seed: func(issue, status string, n int) []string {
 				return append([]string{issueRow(issue, status, "implementing", "", "")}, pauseSeed(n+1, issue)...)
 			},
-			before: `select position('role = ''controller''' in pg_get_constraintdef(oid))::text
-				from pg_constraint where conname = 'project_pause_stops_issue_check'`,
-			after: `select (position('role = ''controller''' in pg_get_constraintdef(oid)) > 0)::text
-				from pg_constraint where conname = 'project_pause_stops_issue_check'`,
-			wantBefore: []string{"0"}, wantAfter: []string{"true"},
+			read:       pauseReadback(`select count(*)::text from project_pause_stops where issue = '` + classIssue + `'`),
+			wantBefore: []string{"1", "controller refused", "implementer refused"},
+			wantAfter:  []string{"1", "controller admitted", "implementer refused"},
 		},
 		"claim.retired.stop_marked": {
-			version: versionStopRuleMarksRemoved, refuses: true,
-			seed:  plain(claim("retired", ", retired_at_write_mark", ", 1000000000")),
-			quiet: []string{claimSeed(claimOf(classQuiet), classQuiet, "retired", ", retired_at_write_mark", ", 0")},
+			version: versionStopRuleMarksRemoved,
+			seed:    plain(claim("retired", ", retired_at_write_mark", ", 1000000000")),
+			quiet:   []string{claimSeed(claimOf(classQuiet), classQuiet, "retired", ", retired_at_write_mark", ", 0")},
 			before: `select count(*)::text from information_schema.columns
 				where table_name = 'claims' and column_name = 'retired_at_write_mark'`,
 			after: `select count(*)::text from information_schema.columns
@@ -826,7 +869,7 @@ func upgradeClassCases() map[string]upgradeClassCase {
 			wantBefore: []string{"1"}, wantAfter: []string{"0"},
 		},
 		"claim.retired.start_outlived": {
-			version: versionStopRuleMarksRemoved, refuses: true,
+			version: versionStopRuleMarksRemoved,
 			seed: func(issue, status string, _ int) []string {
 				return []string{
 					issueRow(issue, status, "implementing", "", ""),
@@ -859,7 +902,7 @@ func upgradeClassCases() map[string]upgradeClassCase {
 			wantBefore: []string{"launch_uncertain"}, wantAfter: []string{"launching"},
 		},
 		"claim.suspended.kept_phase_task": {
-			version: versionClaimsEndKeptTask, refuses: true,
+			version: versionClaimsEndKeptTask,
 			seed: func(issue, status string, _ int) []string {
 				return []string{
 					issueRow(issue, status, "implementing", "", ""),
