@@ -56,6 +56,21 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an empty cursor", Change: refusalQueryReplaced("before", ""), Code: apicode.InvalidQuery},
 		{Name: "a cursor the session did not answer", Change: refusalQueryReplaced("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
 	},
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
+		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
+		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.As = tourPerson("alice")
+			return request
+		}, Code: apicode.SessionScope},
+		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
+	},
+	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
+		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
+		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.As = tourPerson("alice")
+			return request
+		}, Code: apicode.SessionScope},
+	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
 		{Name: "the blocks of a version outside the schema", Change: refusalStoredVersion(tourMarkdownRefused), Code: apicode.DocSchema},

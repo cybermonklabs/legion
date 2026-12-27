@@ -23,14 +23,15 @@ import (
 )
 
 type subscriber struct {
-	SessionID string   `json:"session_id"`
-	Title     string   `json:"title"`
-	Live      bool     `json:"live"`
-	State     string   `json:"state,omitempty"`
-	LastSeen  int64    `json:"last_seen"`
-	Topics    []string `json:"topics"`
-	Removable bool     `json:"removable"`
-	Via       string   `json:"via,omitempty"`
+	SessionID            string   `json:"session_id"`
+	Title                string   `json:"title"`
+	Live                 bool     `json:"live"`
+	State                string   `json:"state,omitempty"`
+	LastSeen             int64    `json:"last_seen"`
+	Topics               []string `json:"topics"`
+	Removable            bool     `json:"removable"`
+	Via                  string   `json:"via,omitempty"`
+	UnsubscribeRequested bool     `json:"unsubscribe_requested,omitempty"`
 }
 
 func issueSubscriberBase(key string) string {
@@ -85,7 +86,11 @@ func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, issueOwner(key), issueSubscriberBases(project, key)...)
+	if !ok {
+		return
+	}
+	WriteJSON(w, http.StatusOK, subscribers)
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +98,11 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.writeSubscribers(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))
+	subscribers, ok := s.ownerSubscribers(w, r, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	if !ok {
+		return
+	}
+	WriteJSON(w, http.StatusOK, subscribers)
 }
 
 func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
@@ -159,12 +168,16 @@ func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 	return false
 }
 
-func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases ...string) {
+func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own owner, bases ...string) ([]subscriber, bool) {
 	subscribers, ok := s.subscribersOf(w, r, bases...)
-	if !ok {
-		return
+	if !ok || len(subscribers) == 0 {
+		return subscribers, ok
 	}
-	WriteJSON(w, http.StatusOK, subscribers)
+	if err := s.markUnsubscribeRequested(r.Context(), own, subscribers); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return subscribers, true
 }
 
 func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
@@ -334,6 +347,7 @@ type subscriptionRemovedPayload struct {
 	Topics         []string    `json:"topics"`
 	Pending        bool        `json:"pending"`
 	RequestEventID int64       `json:"request_event_id,omitempty"`
+	Reported       bool        `json:"reported,omitempty"`
 }
 
 func subscriptionOwnerColumn(own owner) (column string, value any, err error) {

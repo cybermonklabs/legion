@@ -469,6 +469,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests":     "a session's bearer credential, which the probe's person is not",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",

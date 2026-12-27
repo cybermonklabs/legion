@@ -622,8 +622,8 @@ var (
 	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
 	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
-	// SessionScope refuses a caller whose credential proved one session a write addressed to
-	// another session's own rows.
+	// SessionScope refuses a caller whose credential proved one session an operation addressed to
+	// another session's own rows, or a cookie or other session calling a session-only route.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
 	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
 	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
@@ -1058,6 +1058,9 @@ var (
 	// repeat under the key of the effect that raised it runs the write again rather than being
 	// answered this refusal from the key for as long as the key is kept.
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
+	// UnsubscribeRequestNotFound is a report of an unsubscribe request whose event_id is
+	// malformed, unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

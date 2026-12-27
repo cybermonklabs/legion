@@ -69,6 +69,10 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// UnsubscribeRequestMissing is an {event_id} of PUT
+	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
+	// unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestMissing = Condition{"unsubscribe request missing"}
 )
 
 var (
@@ -379,6 +383,9 @@ var (
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
+	// from a person's cookie or from another session.
+	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT
