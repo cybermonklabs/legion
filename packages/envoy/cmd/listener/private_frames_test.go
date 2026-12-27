@@ -573,3 +573,26 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 		})
 	}
 }
+
+func TestARoleMessageOnAWildcardSubjectLeavesNoKeptCopyForARoleNobodyHolds(t *testing.T) {
+	t.Parallel()
+	const role = "lead-reviewer-unheld"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	deliver := func(subject string) string {
+		t.Helper()
+		item := listenerCopy(role, "ses_priv_role_sender", "for a role nobody holds")
+		coreNATSDeliveryHandler(rig.harness.config)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
+		return item.EventID
+	}
+	deliver("PRIV.*")
+	deliver("PRIV.>")
+	want := []string{deliver("PRIV." + role), deliver(role)}
+	var kept []string
+	for _, stored := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
+		kept = append(kept, stored.item.EventID)
+	}
+	if !slices.Equal(kept, want) {
+		t.Errorf("the role's kept lane holds %v, want only the two messages on subjects with no wildcard, %v", kept, want)
+	}
+}

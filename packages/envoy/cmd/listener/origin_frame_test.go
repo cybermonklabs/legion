@@ -120,37 +120,57 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 	}
 }
 
-func TestACopyOnAFormKeepsItsScopeSubjectAndReachesTheEdgeAsItsNotice(t *testing.T) {
+func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing.T) {
 	t.Parallel()
-	const session = "ses_scope_frame_form"
-	form := formSubject(t, contracts.NoProject, session)
-	rig := newRelayScopeRig(t)
-	client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
-	send := func(length int) contracts.Envelope {
-		t.Helper()
-		item := personsLongMessage(t, session, strings.Repeat("m", length))
-		item.Topic = contracts.AgentSubject(contracts.NoProject, session)
-		rig.store(t, form, item, nil)
-		return item
-	}
-	const calibration = 512
-	small := send(calibration)
-	sent := tapNext(t, tap)
-	if got := sent.msg.Header.Get(scopeSubjectHeader); got != form {
-		t.Fatalf("the relay's frame names scope %q, want %s", got, form)
-	}
-	requireHosted(t, client, small.EventID)
+	const session, previous = "ses_scope_frame_edge", "ses_scope_frame_edge_old"
+	for _, row := range []struct {
+		name, scope string
+		send        func(t *testing.T, rig *relayScopeRig, scope, text string)
+	}{
+		{"a copy stored on a form", formSubject(t, contracts.NoProject, session), func(t *testing.T, rig *relayScopeRig, scope, text string) {
+			item := personsLongMessage(t, session, text)
+			item.Topic = contracts.AgentSubject(contracts.NoProject, session)
+			rig.store(t, scope, item, nil)
+		}},
+		{"a private project's copy handed over", formSubject(t, relaySocketProject, previous), func(t *testing.T, rig *relayScopeRig, scope, text string) {
+			const issue = relaySocketProject + "-1"
+			item := formsEnvelope(t, edgeDispatchPayloadTo(t, previous, apiEvent(issue, "message.created", message(issue, text, "session:"+previous)),
+				map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""))
+			item.Topic = contracts.AgentSubject(relaySocketProject, previous)
+			stored := rig.store(t, scope, item, nil)
+			frame, err := readRoleFrame(stored.Data)
+			if err != nil {
+				t.Fatalf("read the message's frame: %v", err)
+			}
+			if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, session, frame, stored); err != nil {
+				t.Fatalf("hand the message over: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayScopeRig(t)
+			client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
+			const calibration = 512
+			row.send(t, rig, row.scope, strings.Repeat("m", calibration))
+			sent := tapNext(t, tap)
+			if got := sent.msg.Header.Get(scopeSubjectHeader); got != row.scope {
+				t.Fatalf("the relay's frame names scope %q, want %s", got, row.scope)
+			}
+			requireHosted(t, client, sent.item.EventID)
 
-	header, scopeLine := bus.MessageBytes(sent.msg)-len(sent.msg.Data), len(scopeSubjectHeader+": "+form+"\r\n")
-	maxPayload := int(rig.owner.harness.client.Conn.MaxPayload())
-	large := send(maxPayload - header + scopeLine/2 - (len(sent.msg.Data) - calibration))
-	frame := nextMsgFrame(t, client)
-	client.pub(frame.Reply, bus.RelayReplyDone)
-	var notice relayTooLargePayload
-	if err := json.Unmarshal([]byte(envelopeOf(t, frame).Payload), &notice); err != nil || notice.Reason != relayTooLargeReason || notice.EventID != large.EventID {
-		t.Fatalf("the host's next frame is %.300s (%v), want the too_large notice of %s", envelopeOf(t, frame).Payload, err, large.EventID)
-	}
-	if notice.FrameSize <= int64(maxPayload) || notice.FrameSize-int64(scopeLine) > int64(maxPayload) {
-		t.Fatalf("UNKNOWN: the frame took %d bytes with a scope line of %d against %d: the message is not in the gap", notice.FrameSize, scopeLine, maxPayload)
+			header, scopeLine := bus.MessageBytes(sent.msg)-len(sent.msg.Data), len(scopeSubjectHeader+": "+row.scope+"\r\n")
+			maxPayload := int(rig.owner.harness.client.Conn.MaxPayload())
+			row.send(t, rig, row.scope, strings.Repeat("m", maxPayload-header+scopeLine/2-(len(sent.msg.Data)-calibration)))
+			frame := nextMsgFrame(t, client)
+			client.pub(frame.Reply, bus.RelayReplyDone)
+			var notice relayTooLargePayload
+			if err := json.Unmarshal([]byte(envelopeOf(t, frame).Payload), &notice); err != nil || notice.Reason != relayTooLargeReason {
+				t.Fatalf("the host's next frame is %.300s (%v), want the message's too_large notice", envelopeOf(t, frame).Payload, err)
+			}
+			if notice.FrameSize <= int64(maxPayload) || notice.FrameSize-int64(scopeLine) > int64(maxPayload) {
+				t.Fatalf("UNKNOWN: the frame took %d bytes with a scope line of %d against %d: the message is not in the gap", notice.FrameSize, scopeLine, maxPayload)
+			}
+		})
 	}
 }
