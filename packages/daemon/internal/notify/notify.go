@@ -80,17 +80,18 @@ type Publisher interface {
 }
 
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL       string
+	token         string
+	sourceSession string
+	client        *http.Client
 }
 
 func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
-func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+func NewWithTransport(baseURL string, transport http.RoundTripper, sourceSession string) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), sourceSession: sourceSession, client: &http.Client{
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -117,8 +118,12 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
+	var sourceSession string
+	if strings.HasPrefix(topic, RoleTopicPrefix) {
+		sourceSession = p.sourceSession
+	}
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{SourceSession: sourceSession, Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
@@ -382,6 +387,9 @@ type Message struct {
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
+	if m.SourceSession == "" {
+		m.SourceSession = p.sourceSession
+	}
 	send := listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
