@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 import os
+import socket
+import struct
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
@@ -441,6 +443,39 @@ class LoadedLedgerTest(unittest.TestCase):
                         with self.assertRaises(ledger.SourceError) as refused:
                             ledger.load_passages(root / 'passages.jsonl', endpoint, token_file)
                         self.assertEqual(str(refused.exception), message)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_a_reset_answer_is_not_a_confirmation(self):
+        ledger = module(self)
+
+        class Writer(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200)
+                self.send_header('Content-Length', '100')
+                self.end_headers()
+                self.wfile.write(b'partial')
+                self.wfile.flush()
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                self.connection.close()
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                root = Path(tmp)
+                ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-job-token\n')
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                with self.assertRaises(ledger.SourceError) as refused:
+                    ledger.load_passages(root / 'passages.jsonl', endpoint, token_file)
+                self.assertEqual(str(refused.exception), 'Passage writer did not confirm the insert')
             finally:
                 server.shutdown()
                 worker.join()
