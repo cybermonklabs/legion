@@ -35,7 +35,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 		t.Fatalf("create the owner's scan durable: %v", err)
 	}
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	owner, err := scan.Activate(testnats.Context(t), conn, scan.Config{
+	owner, err := activatePartition(testnats.Context(t), conn, scan.Config{
 		Partitions: partitions, Holder: holderA,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits,
 		Pinned: w.rig.KeepPinned(t, proxy.URL()),

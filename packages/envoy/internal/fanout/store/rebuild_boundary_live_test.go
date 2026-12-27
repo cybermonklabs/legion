@@ -53,14 +53,14 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 		activate func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), uint64, error)
 	}{
 		{"the scan arm", func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), uint64, error) {
-			p, err := scan.ActivateRouted(ctx, conn, cfg, 1)
+			p, err := activateRouted(ctx, conn, cfg, 1)
 			if err != nil {
 				return nil, 0, err
 			}
 			return p.Close, p.Seen(), nil
 		}},
 		{"the read-once arm", func(ctx context.Context, conn *nats.Conn, cfg scan.Config) (func(), uint64, error) {
-			o, err := router.ActivateOwner(ctx, conn, router.Config{Config: cfg}, 1)
+			o, err := activateOwner(ctx, conn, router.Config{Config: cfg}, 1)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -291,7 +291,7 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 	})
 
 	conn, proxy := r.rig.ConnectFanout(t, 0)
-	p, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), 1)
+	p, err := activateRouted(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("activate partition 1 after the restore: %v", err)
 	}
@@ -400,7 +400,7 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 			}
 
 			conn, proxy := r.rig.ConnectFanout(t, row.member)
-			next, err := scan.ActivateRouted(ctx, conn, routedConfig(row.holder, r.rig.KeepPinned(t, proxy.URL())), 1)
+			next, err := activateRouted(ctx, conn, routedConfig(row.holder, r.rig.KeepPinned(t, proxy.URL())), 1)
 			if err != nil {
 				t.Fatalf("activate partition 1 as %s after A stopped: %v", row.holder, err)
 			}
@@ -729,12 +729,6 @@ func TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover(t *testin
 	}
 }
 
-func activateStepwise(t *testing.T, r *restoreRig, holder string, member int) (*scan.Partition, func()) {
-	t.Helper()
-	conn, proxy := r.rig.ConnectFanout(t, member)
-	return activateWith(t, conn, routedConfig(holder, r.rig.KeepPinned(t, proxy.URL())), holder)
-}
-
 func activateRefusingSync(t *testing.T, r *restoreRig, fake *clocktest.Fake, holder string, member int, logger *slog.Logger) (*scan.Partition, *metrics.Registry, *testnats.Withheld, func()) {
 	t.Helper()
 	conn, proxy := r.rig.ConnectFanout(t, member)
@@ -755,25 +749,42 @@ func activateRefusingSync(t *testing.T, r *restoreRig, fake *clocktest.Fake, hol
 func activateWith(t *testing.T, conn *nats.Conn, cfg scan.Config, holder string) (*scan.Partition, func()) {
 	t.Helper()
 	ctx := testnats.Context(t)
-	a, err := scan.ContendRouted(ctx, conn, cfg, 1)
-	if err != nil {
-		t.Fatalf("contend for partition 1 as %s: %v", holder, err)
-	}
-	stop := sync.OnceFunc(a.Close)
-	t.Cleanup(stop)
-	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
-		if err := step(ctx); err != nil {
+	for {
+		a, err := scan.ContendRouted(ctx, conn, cfg, 1)
+		if fanouttest.ContendsAgain(ctx, err) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("contend for partition 1 as %s: %v", holder, err)
+		}
+		stop := sync.OnceFunc(a.Close)
+		t.Cleanup(stop)
+		for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
+			if err = step(ctx); err != nil {
+				break
+			}
+		}
+		if fanouttest.ContendsAgain(ctx, err) {
+			stop()
+			continue
+		}
+		if err != nil {
 			t.Fatalf("an acquisition step of partition 1 as %s: %v", holder, err)
 		}
+		p, err := a.Activate(ctx)
+		if err != nil {
+			t.Fatalf("activate partition 1 as %s: %v", holder, err)
+		}
+		err = p.Start(ctx)
+		if fanouttest.ContendsAgain(ctx, err) {
+			stop()
+			continue
+		}
+		if err != nil {
+			t.Fatalf("start partition 1's owner as %s: %v", holder, err)
+		}
+		return p, stop
 	}
-	p, err := a.Activate(ctx)
-	if err != nil {
-		t.Fatalf("activate partition 1 as %s: %v", holder, err)
-	}
-	if err := p.Start(ctx); err != nil {
-		t.Fatalf("start partition 1's owner as %s: %v", holder, err)
-	}
-	return p, stop
 }
 
 func stepWithin(t *testing.T, p *scan.Partition) (bool, error) {
@@ -1311,7 +1322,7 @@ func TestAnOwnerWithoutARebuildRefusesABoundaryWait(t *testing.T) {
 	r := startRestoreRig(t)
 	fanouttest.ContextHeads(t, r.ops)
 	conn, proxy := r.rig.ConnectFanout(t, 0)
-	owner, err := router.ActivateOwner(ctx, conn, router.Config{Config: routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL()))}, 1)
+	owner, err := activateOwner(ctx, conn, router.Config{Config: routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL()))}, 1)
 	if err != nil {
 		t.Fatalf("activate the routed owner: %v", err)
 	}

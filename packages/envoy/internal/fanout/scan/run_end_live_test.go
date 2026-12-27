@@ -27,7 +27,7 @@ func TestAReadAfterAHoldWithNoAnswerIsReadAgainAndTheRunGoesOn(t *testing.T) {
 	sid := w.sessionIn(t, "ses_unanswered", 1)
 	w.register(t, sid, ctxN(1), alpha)
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")), 1)
+	p, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")), 1)
 	if err != nil {
 		t.Fatalf("activate partition 1: %v", err)
 	}

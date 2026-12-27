@@ -3,18 +3,64 @@
 package fanouttest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
+
+// The activations a test makes as an arm's acquisition makes them. The arm contends again after
+// every failed attempt; a test makes the attempt again only after an unanswered open or fence
+// write, and any other failure returns to the test at once, so a retry cannot hide it.
+
+// Activate makes another acquisition attempt after an unanswered open or fence write, as an arm
+// contends again after those failures. Other errors return at once so a retry cannot hide them.
+// Each failed attempt must close its acquisition before returning, as the production activators do.
+func Activate[T any](ctx context.Context, attempt func(context.Context) (T, error)) (T, error) {
+	for {
+		value, err := attempt(ctx)
+		if !ContendsAgain(ctx, err) {
+			return value, err
+		}
+	}
+}
+
+// ContendsAgain keeps stepwise acquisitions under the same retry rule as Activate. Open failures
+// have no sentinel, so their wrapping messages distinguish them from unrelated request deadlines.
+// Reader opens may join two failures: both must qualify, so one timeout cannot hide another error.
+func ContendsAgain(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() == nil && unansweredAcquisition(err)
+}
+
+func unansweredAcquisition(err error) bool {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	text := err.Error()
+	fence := strings.TrimPrefix(text, store.ErrCopyFenceStored.Error()+": ")
+	if strings.HasPrefix(fence, "store: install partition ") &&
+		errors.Is(err, store.ErrFenceWriteFailed) && errors.Is(err, bus.ErrUnacknowledged) {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := joined.Unwrap()
+		return len(errs) > 0 && !slices.ContainsFunc(errs, func(err error) bool { return !unansweredAcquisition(err) })
+	}
+	return strings.HasPrefix(text, "store: open ") || strings.HasPrefix(text, "store: reset ") ||
+		strings.HasPrefix(text, "store: read ") && strings.Contains(text, "'s identity and last sequence: ") ||
+		strings.HasPrefix(text, "scan: open partition ") ||
+		strings.HasPrefix(text, "router: open its durable ")
+}
 
 // The takeover's reads of a key that a test answers as not found once, or as long as it chooses,
 // while the key's stream lists it (store.ErrKeyUnavailable): the liveness bucket's direct gets,

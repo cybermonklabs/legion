@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -688,7 +689,9 @@ func (a *routerArm) activateRouter() error {
 	a.rconn = connection{conn: conn, proxy: proxy}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
-	r, err := router.ActivateRouter(ctx, conn, routerConfig(a.w, 0, nil))
+	r, err := fanouttest.Activate(ctx, func(ctx context.Context) (*router.Router, error) {
+		return router.ActivateRouter(ctx, conn, routerConfig(a.w, 0, nil))
+	})
 	if err != nil {
 		return err
 	}

@@ -69,7 +69,7 @@ func confirmingOwnerOf(t *testing.T, w *world, configure func(scan.Config) scan.
 	r := &confirmingOwner{w: w, heads: fanouttest.ContextHeads(t, w.ops)}
 	r.conn, r.proxy = w.rig.ConnectFanout(t, 0, opts...)
 	r.pinned = w.rig.KeepPinned(t, r.proxy.URL())
-	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, configure(routedConfig(holderA, r.pinned)), partition)
+	owner, err := activateRouted(testnats.Context(t), r.conn, configure(routedConfig(holderA, r.pinned)), partition)
 	if err != nil {
 		t.Fatalf("activate the owner of partition %d: %v", partition, err)
 	}

@@ -53,7 +53,7 @@ func TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead(t *testing.T) {
 	}
 	failInfo.Store(true)
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
+	p, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval(t *testing.T)
 	src := w.topic(t, alpha)
 	storedAt := fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, alpha).Time
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
+	p, err := activatePartition(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0: %v", err)
 	}

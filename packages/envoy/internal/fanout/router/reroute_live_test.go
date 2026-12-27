@@ -40,7 +40,7 @@ func startSteppedRouter(t *testing.T) *steppedRouter {
 	cfg.LivenessEvery, cfg.FenceRefreshEvery = time.Hour, time.Hour
 	owners, ownerA := w.startOwners(t, 0, cfg, 1)
 	conn, _ := w.rig.ConnectFanout(t, 2)
-	r, err := router.ActivateRouter(testnats.Context(t), conn, w.config("router"))
+	r, err := activateRouter(testnats.Context(t), conn, w.config("router"))
 	if err != nil {
 		t.Fatalf("acquire the router: %v", err)
 	}

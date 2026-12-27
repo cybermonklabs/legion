@@ -98,23 +98,7 @@ func TestAKeptPartialDrainDoesNotHoldAnotherMailboxesRebuildComplete(t *testing.
 		}
 		return nil
 	}
-	acquisition, err := scan.ContendRouted(ctx, conn, cfg, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(acquisition.Close)
-	for _, step := range []func(context.Context) error{acquisition.TakeOwnerKey, acquisition.InstallCopyFence, acquisition.InstallMailboxFence, acquisition.InstallControlFence} {
-		if err := step(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	b, err := acquisition.Activate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := b.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	b, _ := activateWith(t, conn, cfg, holderB)
 	if err := b.FinishRebuild(ctx); err != nil {
 		t.Fatal(err)
 	}

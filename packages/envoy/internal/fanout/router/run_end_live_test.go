@@ -29,7 +29,7 @@ func TestARouterReadAfterAReconnectWithNoAnswerIsReadAgainAndTheRunGoesOn(t *tes
 	w := startWorld(t, 1, fanouttest.Options{})
 	w.startOwners(t, 1, w.config("owners"))
 	conn, proxy := w.rig.ConnectFanout(t, 0, func(o *natsgo.Options) error { o.AllowReconnect = true; return nil }, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
-	r, err := router.ActivateRouter(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("router")))
+	r, err := activateRouter(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("router")))
 	if err != nil {
 		t.Fatalf("acquire the router: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestARouterWhoseRunEndsWithAnErrorStopsAndAnotherReplicaTakesTheRouter(t *t
 	w := startWorld(t, 1, fanouttest.Options{})
 	w.startOwners(t, 1, w.config("owners"))
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	a, err := router.ActivateRouter(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")))
+	a, err := activateRouter(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")))
 	if err != nil {
 		t.Fatalf("acquire the router as replica-a: %v", err)
 	}

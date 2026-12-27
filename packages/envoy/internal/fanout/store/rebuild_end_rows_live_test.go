@@ -3,7 +3,6 @@
 package store_test
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"slices"
@@ -498,25 +497,7 @@ func TestALaterRestoreReplacesAnAlreadyQueuedHeldEndPhase(t *testing.T) {
 	conn, proxy := r.rig.ConnectFanout(t, 2, reconnecting()...)
 	cfg := routedConfig(holderC, r.rig.KeepPinned(t, proxy.URL()))
 	cfg.Logger = slog.New(&logs)
-	acquisition, err := scan.ContendRouted(ctx, conn, cfg, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(acquisition.Close)
-	for _, step := range []func(context.Context) error{
-		acquisition.TakeOwnerKey, acquisition.InstallCopyFence, acquisition.InstallMailboxFence, acquisition.InstallControlFence,
-	} {
-		if err := step(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	owner, err := acquisition.Activate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	owner, _ := activateWith(t, conn, cfg, holderC)
 	finishEndRebuild(t, owner)
 	between := r.publish(t, restoreTopic, bus.Stream)
 	offerFrom(t, r, owner, between)
@@ -581,29 +562,10 @@ func TestALaterRestoreReplacesAnAlreadyQueuedHeldEndPhase(t *testing.T) {
 
 func activateEndRows(t *testing.T, r *restoreRig, holder string, member int, logger *slog.Logger) *scan.Partition {
 	t.Helper()
-	ctx := testnats.Context(t)
 	conn, proxy := r.rig.ConnectFanout(t, member)
 	cfg := routedConfig(holder, r.rig.KeepPinned(t, proxy.URL()))
 	cfg.Logger = logger
-	acquisition, err := scan.ContendRouted(ctx, conn, cfg, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(acquisition.Close)
-	for _, step := range []func(context.Context) error{
-		acquisition.TakeOwnerKey, acquisition.InstallCopyFence, acquisition.InstallMailboxFence, acquisition.InstallControlFence,
-	} {
-		if err := step(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	owner, err := acquisition.Activate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	owner, _ := activateWith(t, conn, cfg, holder)
 	return owner
 }
 

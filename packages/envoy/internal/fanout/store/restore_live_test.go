@@ -1069,7 +1069,7 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 			if row.restart {
 				o.owner.Close()
 				conn, proxy := r.rig.ConnectFanout(t, 1)
-				b, err := scan.ActivateRouted(ctx, conn, routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL())), 1)
+				b, err := activateRouted(ctx, conn, routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL())), 1)
 				if err != nil {
 					t.Fatalf("activate partition 1 as %s after the owner stopped mid-rebuild: %v", holderB, err)
 				}
@@ -1683,7 +1683,7 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 	// and its source exist before it.
 	heads := fanouttest.ContextHeads(t, r.ops)
 	conn, proxy := r.rig.ConnectFanout(t, 0, reconnecting()...)
-	owner, err := scan.Activate(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), partition)
+	owner, err := activatePartition(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), partition)
 	if err != nil {
 		t.Fatalf("activate the owner of partition %d: %v", partition, err)
 	}
@@ -1848,7 +1848,7 @@ func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.
 	}
 	o.owner.Close()
 	conn, proxy := r.rig.ConnectFanout(t, 2)
-	restarted, err := scan.ActivateRouted(ctx, conn, routedConfig(holderC, r.rig.KeepPinned(t, proxy.URL())), 1)
+	restarted, err := activateRouted(ctx, conn, routedConfig(holderC, r.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("restart after the restored former fence: %v", err)
 	}

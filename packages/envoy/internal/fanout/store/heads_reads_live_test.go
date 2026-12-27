@@ -817,7 +817,7 @@ func TestAHeadOfAnEpochTheRuleDoesNotGiveHoldsItsSessionAlone(t *testing.T) {
 	ctx := testnats.Context(t)
 	heads := fanouttest.ContextHeads(t, w.ops)
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	owner, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+	owner, err := activateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("activate the owner of partition 1: %v", err)
 	}
@@ -918,7 +918,7 @@ func TestAHeldUnreadValueLeavesNoHoldOnceItsHeadResolves(t *testing.T) {
 			activate := func(opts ...natsgo.Option) *scan.Partition {
 				t.Helper()
 				conn, proxy := w.rig.ConnectFanout(t, 0, opts...)
-				owner, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
+				owner, err := activateRouted(ctx, conn, routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL())), 1)
 				if err != nil {
 					t.Fatalf("activate the owner of partition 1: %v", err)
 				}

@@ -138,7 +138,7 @@ func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testi
 
 	o.owner.Close()
 	conn, proxy := r.rig.ConnectFanout(t, 1)
-	b, err := scan.ActivateRouted(ctx, conn, routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL())), 1)
+	b, err := activateRouted(ctx, conn, routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL())), 1)
 	if err != nil {
 		t.Fatalf("activate partition 1 as %s after the owner stopped mid-rebuild: %v", holderB, err)
 	}

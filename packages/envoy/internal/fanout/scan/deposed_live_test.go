@@ -277,7 +277,7 @@ func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(logs)
 	cfg.Clock = clk
-	p, err := scan.Activate(testnats.Context(t), r.bConn, r.pinnedThrough(t, r.bProxy, cfg), r.partition)
+	p, err := activatePartition(testnats.Context(t), r.bConn, r.pinnedThrough(t, r.bProxy, cfg), r.partition)
 	if err != nil {
 		t.Fatalf("B's activation of the partition: %v", err)
 	}

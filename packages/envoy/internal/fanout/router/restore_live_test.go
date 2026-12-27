@@ -56,13 +56,13 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	defer cancel()
 	cfg := w.config("replica-a")
 	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 0, reconnecting()...)
-	o, err := router.ActivateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 1)
+	o, err := activateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(o.Close)
 	routerConn, routerProxy := w.rig.ConnectFanout(t, 1, reconnecting()...)
-	r, err := router.ActivateRouter(ctx, routerConn, cfg)
+	r, err := activateRouter(ctx, routerConn, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 	defer cancel()
 	cfg := w.config("replica-a")
 	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 0)
-	o, err := router.ActivateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
+	o, err := activateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 	}
 
 	routerConn, routerProxy := w.rig.ConnectFanout(t, 0, reconnecting()...)
-	r, err := router.ActivateRouter(ctx, routerConn, cfg)
+	r, err := activateRouter(ctx, routerConn, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ const routerHoldFor = 3 * time.Second
 func TestARouterKeepsItsTermThroughAWriterHoldReleasedWithinTheLivenessAge(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	conn, proxy := w.rig.ConnectFanout(t, 0, append(reconnecting(), natsgo.ReconnectBufSize(-1))...)
-	r, err := router.ActivateRouter(testnats.Context(t), conn, w.config("replica-a"))
+	r, err := activateRouter(testnats.Context(t), conn, w.config("replica-a"))
 	if err != nil {
 		t.Fatalf("acquire the router: %v", err)
 	}
