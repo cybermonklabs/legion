@@ -333,11 +333,16 @@ func TestDiskAndPacksStayBounded(t *testing.T) {
 			if perPass <= 0 || packsPerPass <= 0 {
 				t.Fatalf("the comparisons derived %d bytes and the clone held %d packs after one pass, and %d bytes and %d packs after two, so this test cannot see them grow", firstDerived, firstPacks, secondDerived, secondPacks)
 			}
+			conflicts.WaitMaintenance(unchanged)
 			if tc.packs {
 				conflicts.SetPackLimits(t, 2*packsPerPass, secondPacks)
 			} else {
 				conflicts.SetStoreBudget(t, 2*perPass)
 			}
+			t.Cleanup(func() {
+				conflicts.WaitMaintenance(h)
+				conflicts.WaitMaintenance(unchanged)
+			})
 			derivedBound, packsBound := secondDerived+3*perPass, secondPacks+3*packsPerPass
 			const passes = 12
 			mostDerived, mostPacks := secondDerived, secondPacks
