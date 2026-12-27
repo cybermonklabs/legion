@@ -19,9 +19,6 @@ import (
 type safeDeleteSwitchesInput safedeletehooks.Settings
 
 func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if s.deps.SafeDeleteHooks == nil {
 		writeError(w, r, apicode.TestHooksOff, "this server holds no switches of the safe delete")
 		return
@@ -85,9 +82,8 @@ const clearMarkHookStatement = `
 	from cleared where state.artifact_id = cleared.artifact_id`
 
 func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input deleteMarkInput
@@ -176,9 +172,8 @@ const (
 )
 
 func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input testEventInput

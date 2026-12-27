@@ -76,8 +76,8 @@ export function documentTexts(nodes: Locator): Promise<string[]> {
   );
 }
 
-export function authorship(block: Locator): Promise<[string, string | null][]> {
-  return block.evaluate((root) => {
+function authorshipIn(target: Element | Element[]): [string, string | null][][] {
+  return (Array.isArray(target) ? target : [target]).map((root) => {
     const runs: [string, string | null][] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -91,6 +91,15 @@ export function authorship(block: Locator): Promise<[string, string | null][]> {
     }
     return runs;
   });
+}
+
+export async function authorship(block: Locator): Promise<[string, string | null][]> {
+  const [runs] = await block.evaluate(authorshipIn);
+  return runs;
+}
+
+export function authorships(blocks: Locator): Promise<[string, string | null][][]> {
+  return blocks.evaluateAll(authorshipIn);
 }
 
 export function connectedDot(scope: Page | Locator): Locator {
