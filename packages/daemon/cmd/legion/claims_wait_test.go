@@ -53,6 +53,7 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 	for name, args := range map[string][]string{
 		"stop":    {"stop", "--claim", string(architectClaim)},
 		"close":   {"close", "--claim", string(architectClaim)},
+		"resume":  {"resume", "--claim", string(architectClaim)},
 		"retry":   {"retry", "--claim", string(architectClaim)},
 		"deliver": {"deliver", "--claim", string(architectClaim), "--task", "carry on"},
 		"list":    {"list"},

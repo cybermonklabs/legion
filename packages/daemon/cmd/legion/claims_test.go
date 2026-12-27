@@ -642,6 +642,24 @@ func TestClaimsClosePostsToTheClaimsCloseRoute(t *testing.T) {
 	}
 }
 
+func TestClaimsResumePostsToTheClaimsResumeRoute(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+
+	code, out, errb := d.claims(append(append([]string{"resume"}, d.reach()...), "--claim", string(architectClaim))...)
+
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/resume")
+	if len(seen.Body) != 0 {
+		t.Fatalf("resume sent a body %q, want none", seen.Body)
+	}
+	if want := "no hold of the upgrade repair stands on " + string(architectClaim); code != 1 || out != "" || !strings.Contains(errb, want) {
+		t.Fatalf("resume of a claim no hold stands on exited %d, stdout %q, stderr %q; want 1, nothing on stdout, and %q",
+			code, out, errb, want)
+	}
+}
+
 func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -1090,6 +1108,7 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 		{"stop", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"retry", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"close", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
+		{"resume", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"list", [][2]string{{"operator-token-file", token}}},
 	} {
 		for _, missing := range sub.flags {
@@ -1155,6 +1174,7 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 		{"stop", "--claim", string(architectClaim)},
 		{"retry", "--claim", string(architectClaim)},
 		{"close", "--claim", string(architectClaim)},
+		{"resume", "--claim", string(architectClaim)},
 		{"list"},
 	} {
 		for name, file := range files {

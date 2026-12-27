@@ -862,7 +862,8 @@ test("an entry row that adds one enumerated value twice is refused, naming the e
 });
 
 test("the build's table serves no answer on a route an entry removed", () => {
-  const removed = ["POST /legion/v1/agents/resume", "POST /legion/v1/agents/suspend"];
+  const removed = ["POST /legion/v1/agents/suspend"];
+  const restored = "POST /legion/v1/agents/resume";
   const build = daemonApiRecords(fixtureDir);
   const served = build.answers.find((row) => row.id === "agent-action")?.routes;
   expect(served).toEqual(["POST /legion/v1/agents/stop", "POST /legion/v1/agents/retry"]);
@@ -873,6 +874,11 @@ test("the build's table serves no answer on a route an entry removed", () => {
         .map((request) => request.route)
     ).not.toContain(route);
   }
+  expect(
+    build.requests
+      .filter((request) => request.contract === build.contract)
+      .map((request) => request.route)
+  ).toContain(restored);
   const base: ContractRecords = {
     contract: build.last,
     records: build.records.filter((record) => record.contract === build.last),

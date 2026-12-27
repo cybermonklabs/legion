@@ -119,6 +119,8 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
+        "hold_resume_test.go",
+        "hold_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
         "judged_death_test.go",
