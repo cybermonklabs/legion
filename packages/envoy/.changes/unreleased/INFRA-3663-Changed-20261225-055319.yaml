@@ -32,7 +32,7 @@ body: |-
   an id at or above the receipt's: where the loss repair's GraphQL answer, which names no id, holds
   a status of the receipt's second, the repair reads the first page of the commit's REST status
   list and publishes that answer instead, and an id-less read of a stored status's second replaces
-  nothing. A read that settles nothing gives its claim back, three reads in all for a status
+  nothing and clears a body-omitted marker only where it repeats the stored status. A read that settles nothing gives its claim back, three reads in all for a status
   version, and a claim covers only the receipts of the status version it reads. A delivery's row takes the status
   version from whichever of its receipts names one, so a retry by this release fills what a
   listener of the release before could not. An answer applied before the row named a version proved
