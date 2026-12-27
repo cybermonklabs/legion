@@ -1112,7 +1112,9 @@ func TestARefusedHistoryAfterAnAnsweredPullRequestRefusesNoWrite(t *testing.T) {
 		}))
 		rig.github.answer(history, discoveryAnswer{status: http.StatusForbidden, body: `{"message":"Forbidden"}`})
 		before := rig.github.snapshot()
+		from := time.Now()
 		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		wrote := time.Now()
 		asked := rig.github.since(before)
 		wantAsked(t, asked, pull, 1)
 		if asked[history] == 0 {
@@ -1129,12 +1131,11 @@ func TestARefusedHistoryAfterAnAnsweredPullRequestRefusesNoWrite(t *testing.T) {
 		if by == nil || *by == "" {
 			t.Fatalf("#62 holds no writer's stamp after the refused history read, so no read can name it")
 		}
-		wrote := rig.clock.now()
 		rig.clock.advance(time.Minute)
 		read, id, lines := readLoggedWithoutGitHub(t, rig, caller, "the read after the refused history")
 		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
 		wantEarlier(t, lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(62)}, errRefused.Error()},
-			earlierWant{id: *by, from: at, to: wrote, errorPart: "status 403"})
+			earlierWant{id: *by, from: from, to: wrote, errorPart: "status 403"})
 	})
 }
 
