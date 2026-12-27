@@ -153,7 +153,22 @@ func (w *s3World) applyImported(ctx context.Context, key string, holder *rolelea
 	return w.applyOptional(ctx, batch)
 }
 
-var s3Starter = rolelease.VerifiedCaller{Kind: rolelease.CallerListener, Identity: "listener-conn-1", Process: "proc-conn-1", Projects: []string{recProject}}
+func (w *s3World) controls() *ctlWorld {
+	return &ctlWorld{impl: realCtl(), journal: w.journal, leases: w.leases, nctl: 3, acts: map[string]int{}, ended: map[string]bool{}}
+}
+
+func (w *s3World) startControl(ctx context.Context, n int, read rolelease.Entry) error {
+	in, err := w.controls().startInput(ctx, rolelease.ControlOperation{ID: s3ID(n), Kind: rolelease.ControlOperationCaller, Executor: "conn-1"},
+		&rolelease.ControlClaim{Key: ctlKey(n), Read: read, At: time.Now().UTC()})
+	if err != nil {
+		return err
+	}
+	batch, err := w.impl.startControl(in)
+	if err != nil {
+		return err
+	}
+	return w.apply(ctx, batch)
+}
 
 func (w *s3World) openControl(ctx context.Context, n int, started bool) error {
 	_, batch, err := rolelease.AdmitControl(ctlKey(n), ctlRequest(n))
@@ -171,10 +186,7 @@ func (w *s3World) openControl(ctx context.Context, n int, started bool) error {
 		return err
 	}
 	_, read, _ = w.admission(ctlKey(n))
-	if _, batch, err = w.impl.claimStart(ctlKey(n), read, s3Starter, s3Starter.Process, time.Now().UTC()); err != nil {
-		return err
-	}
-	return w.apply(ctx, batch)
+	return w.startControl(ctx, n, read)
 }
 
 func (w *s3World) moveControl(ctx context.Context, n int, in rolelease.MoveInput) error {
@@ -209,15 +221,11 @@ func (w *s3World) controlRetry(ctx context.Context, n int) (rolelease.ControlRep
 }
 
 func (w *s3World) lateResult(ctx context.Context, n int, result string) error {
-	_, read, err := w.admission(ctlKey(n))
+	in, err := w.controls().resultInput(s3Gen, n, ctlOpKey(s3ID(n)), ctlWinner(n, "conn-1"), result)
 	if err != nil {
 		return err
 	}
-	d, err := w.impl.controlResult(rolelease.ControlResultInput{
-		Generation: s3Gen, Role: recRole, Claim: &rolelease.ControlClaim{Key: ctlKey(n), Read: read, At: time.Now().UTC()},
-		Executor: "conn-1", Caller: s3Starter, Instance: s3Starter.Process, Result: result,
-		Attempt: rolelease.ControlAttempt{ID: ctlRequest(n).AttemptID, Executor: rolelease.ExecutorIdentity{Kind: s3Starter.Kind, Identity: s3Starter.Identity, Process: s3Starter.Process}},
-	})
+	d, err := w.impl.controlResult(in)
 	if err != nil {
 		return err
 	}
@@ -1090,11 +1098,7 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 func TestCloseAndStartClaimHaveOneWinner(t *testing.T) {
 	real := realS3()
 	start := func(w *s3World, ctx context.Context, read rolelease.Entry) error {
-		_, batch, err := w.impl.claimStart(ctlKey(1), read, s3Starter, s3Starter.Process, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		if err := w.apply(ctx, batch); err != nil {
+		if err := w.startControl(ctx, 1, read); err != nil {
 			return err
 		}
 		w.exec.calls = append(w.exec.calls, rolelease.ExecutorAction{MsgID: "act"})
@@ -1183,13 +1187,13 @@ func TestCloseAndStartClaimHaveOneWinner(t *testing.T) {
 			}
 		})},
 		{"start-ignores-the-closed-state", "closed-state", s3With(real, func(i *s3Impl) {
-			i.claimStart = func(key string, read rolelease.Entry, caller rolelease.VerifiedCaller, instance string, at time.Time) (rolelease.ControlRecord, rolelease.Batch, error) {
-				r, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+			i.startControl = func(s rolelease.ControlStart) (rolelease.Batch, error) {
+				r, err := rolelease.DecodeAdmissionRecord(s.Claim.Key, s.Claim.Read.Value)
 				if err == nil && r.Control.ClosedBy != "" {
 					r.Control.State, r.Control.ClosedBy = rolelease.ControlDispatched, ""
-					read.Value, _ = rolelease.EncodeAdmissionRecord(key, r)
+					s.Claim.Read.Value, _ = rolelease.EncodeAdmissionRecord(s.Claim.Key, r)
 				}
-				return rolelease.ClaimControlStart(key, read, caller, instance, at)
+				return rolelease.DecideControlStart(s)
 			}
 		})},
 	}

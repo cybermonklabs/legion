@@ -102,11 +102,12 @@ type SuccessionRead struct {
 // on, and its logical end at the read. The end starts at the recorded end and counts the eligible
 // stored times of every same-principal predecessor that a walk from the link's predecessor
 // reaches, the link's successor counted as visited. In exact mode a time counts only before the
-// end of each link that reaches its mailbox, and the end is the fixed point of extending by each
-// time before it to that time plus SessionCopyTTL, whatever the order of the times. In
-// retained-only mode the end is the later of the recorded end and the latest time plus
-// SessionCopyTTL. A registration, a sighting, a link rewrite and a marker, such as the gap of a
-// copy dropped at the project cut, never extend it.
+// end of each link that reaches its mailbox, and the ends of all links are one fixed point: from the
+// recorded ends, each time before an end extends it to that time plus SessionCopyTTL until no end
+// changes, whatever the order of the times or of the walk, and where two paths reach one mailbox the
+// path that stays in force longer decides. In retained-only mode the end is the later of the
+// recorded end and the latest time plus SessionCopyTTL. A registration, a sighting, a link rewrite
+// and a marker, such as the gap of a copy dropped at the project cut, never extend it.
 type LinkEnd struct {
 	Key      string
 	Link     SuccessionLink
@@ -146,38 +147,25 @@ func ReadSuccessionChain(successor string, read SuccessionRead) (SuccessionChain
 	if err != nil {
 		return chain, err
 	}
-	principal, ok, err := g.principal(successor)
-	if err != nil || !ok {
+	if _, ok, err := g.principal(successor); err != nil || !ok {
+		return chain, err
+	}
+	if err := g.settle(successor); err != nil {
 		return chain, err
 	}
 	visited := map[string]bool{successor: true}
 	for queue := []string{successor}; len(queue) > 0; queue = queue[1:] {
-		if err := g.broken[queue[0]]; err != nil {
-			return SuccessionChain{Successor: successor}, err
-		}
-		for _, link := range g.links[queue[0]] {
+		for _, link := range g.joined[queue[0]] {
 			predecessor := link.Link.Predecessor
 			if visited[predecessor] {
 				continue
 			}
-			same, err := g.hasPrincipal(predecessor, principal)
-			if err != nil {
-				return SuccessionChain{Successor: successor}, err
-			}
-			if !same {
-				continue
-			}
-			end, err := g.end(link)
-			if err != nil {
-				return SuccessionChain{Successor: successor}, err
-			}
-			chain.Recoveries = g.recovery(chain.Recoveries, link, end)
-			if !end.After(read.Now) {
+			chain.Recoveries = g.recovery(chain.Recoveries, *link)
+			if !link.End.After(read.Now) {
 				continue
 			}
 			visited[predecessor] = true
-			link.End = end
-			chain.Links = append(chain.Links, link)
+			chain.Links = append(chain.Links, *link)
 			queue = append(queue, predecessor)
 		}
 	}
@@ -206,27 +194,26 @@ func SweepSuccession(read SuccessionRead) (SuccessionSweep, error) {
 	if len(g.broken) > 0 {
 		return SuccessionSweep{}, g.broken[slices.Sorted(maps.Keys(g.broken))[0]]
 	}
+	successors := slices.Sorted(maps.Keys(g.links))
+	if err := g.settle(successors...); err != nil {
+		return SuccessionSweep{}, err
+	}
 	var sweep SuccessionSweep
-	for _, successor := range slices.Sorted(maps.Keys(g.links)) {
+	for _, successor := range successors {
 		for _, link := range g.links[successor] {
-			end, err := g.end(link)
-			if err != nil {
-				return SuccessionSweep{}, err
-			}
-			sweep.Recoveries = g.recovery(sweep.Recoveries, link, end)
+			sweep.Recoveries = g.recovery(sweep.Recoveries, link)
 			switch {
-			case !end.After(read.Now):
+			case !link.End.After(read.Now):
 				sweep.Deletes = append(sweep.Deletes, NewBatch(SuccessionBucket, []WriteKind{WriteSuccessionDelete}, DeleteOp(link.Key, link.Revision)))
-			case end.After(link.Link.End):
+			case link.End.After(link.Link.End):
 				extended := link.Link
-				extended.End = end
+				extended.End = link.End
 				value, err := EncodeSuccessionLink(link.Key, extended)
 				if err != nil {
 					return SuccessionSweep{}, err
 				}
 				sweep.WriteBacks = append(sweep.WriteBacks, NewBatch(SuccessionBucket, []WriteKind{WriteSuccessionEnd}, UpdateOp(link.Key, value, link.Revision)))
 			}
-			link.End = end
 			sweep.Ends = append(sweep.Ends, link)
 		}
 	}
@@ -347,13 +334,19 @@ func successionMail(session string, c MailboxCopy) bool {
 type successionGraph struct {
 	read       SuccessionRead
 	links      map[string][]LinkEnd
+	joined     map[string][]*LinkEnd
+	joining    map[string][]*LinkEnd
 	broken     map[string]error
 	principals map[string]string
-	times      map[string][]time.Time
+}
+
+type sessionTime struct {
+	session string
+	at      time.Time
 }
 
 func newSuccessionGraph(read SuccessionRead) (*successionGraph, error) {
-	g := &successionGraph{read: read, links: map[string][]LinkEnd{}, broken: map[string]error{}, principals: map[string]string{}, times: map[string][]time.Time{}}
+	g := &successionGraph{read: read, links: map[string][]LinkEnd{}, joined: map[string][]*LinkEnd{}, joining: map[string][]*LinkEnd{}, broken: map[string]error{}, principals: map[string]string{}}
 	for _, e := range read.Links {
 		info, err := ParseKey(e.Key)
 		if err != nil {
@@ -389,109 +382,126 @@ func (g *successionGraph) principal(session string) (string, bool, error) {
 	return principal, ok, nil
 }
 
-func (g *successionGraph) hasPrincipal(session, principal string) (bool, error) {
-	recorded, ok, err := g.principal(session)
-	return ok && recorded == principal, err
-}
-
-func (g *successionGraph) eligibleTimes(session string) ([]time.Time, error) {
-	if times, ok := g.times[session]; ok {
-		return times, nil
-	}
+func (g *successionGraph) eligibleTimes(session string) ([]sessionTime, error) {
 	copies, err := g.read.Mail(session)
 	if err != nil {
 		return nil, err
 	}
-	times := []time.Time{}
+	var times []sessionTime
 	for _, c := range copies {
 		if successionMail(session, c) {
-			times = append(times, c.StoredAt)
+			times = append(times, sessionTime{session: session, at: c.StoredAt})
 		}
 	}
-	slices.SortFunc(times, time.Time.Compare)
-	g.times[session] = times
+	if g.read.Coverage.Mode != SuccessionExact && len(times) > 0 {
+		times = []sessionTime{slices.MaxFunc(times, sessionTime.compare)}
+	}
 	return times, nil
 }
 
-func (g *successionGraph) end(link LinkEnd) (time.Time, error) {
-	principal, ok, err := g.principal(link.Link.Successor)
-	if err != nil || !ok {
-		return link.Link.End, err
-	}
-	if same, err := g.hasPrincipal(link.Link.Predecessor, principal); err != nil || !same {
-		return link.Link.End, err
-	}
-	type node struct {
-		session string
-		parent  int
-		via     LinkEnd
-	}
-	nodes := []node{{session: link.Link.Predecessor, parent: -1}}
-	visited := map[string]bool{link.Link.Successor: true, link.Link.Predecessor: true}
-	for i := 0; i < len(nodes); i++ {
-		if err := g.broken[nodes[i].session]; err != nil {
-			return time.Time{}, err
+func (t sessionTime) compare(other sessionTime) int { return t.at.Compare(other.at) }
+
+func (g *successionGraph) settle(roots ...string) error {
+	var times []sessionTime
+	seen := map[string]bool{}
+	for queue := slices.Clone(roots); len(queue) > 0; queue = queue[1:] {
+		session := queue[0]
+		if seen[session] {
+			continue
 		}
-		for _, next := range g.links[nodes[i].session] {
-			predecessor := next.Link.Predecessor
-			if visited[predecessor] {
+		seen[session] = true
+		if err := g.broken[session]; err != nil {
+			return err
+		}
+		principal, ok, err := g.principal(session)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		for i := range g.links[session] {
+			link := &g.links[session][i]
+			predecessor := link.Link.Predecessor
+			recorded, ok, err := g.principal(predecessor)
+			if err != nil {
+				return err
+			}
+			if !ok || recorded != principal {
 				continue
 			}
-			same, err := g.hasPrincipal(predecessor, principal)
-			if err != nil {
-				return time.Time{}, err
+			if len(g.joining[predecessor]) == 0 {
+				stored, err := g.eligibleTimes(predecessor)
+				if err != nil {
+					return err
+				}
+				times = append(times, stored...)
 			}
-			if same {
-				visited[predecessor] = true
-				nodes = append(nodes, node{session: predecessor, parent: i, via: next})
-			}
+			g.joined[session] = append(g.joined[session], link)
+			g.joining[predecessor] = append(g.joining[predecessor], link)
+			queue = append(queue, predecessor)
 		}
 	}
-	reached := make([][]time.Time, len(nodes))
-	for i := len(nodes) - 1; i >= 0; i-- {
-		own, err := g.eligibleTimes(nodes[i].session)
-		if err != nil {
-			return time.Time{}, err
-		}
-		reached[i] = append(reached[i], own...)
-		slices.SortFunc(reached[i], time.Time.Compare)
-		if i == 0 {
-			break
-		}
-		times := reached[i]
-		if g.read.Coverage.Mode == SuccessionExact {
-			cut, _ := slices.BinarySearchFunc(times, g.extend(nodes[i].via.Link.End, times), time.Time.Compare)
-			times = times[:cut]
-		}
-		reached[nodes[i].parent] = append(reached[nodes[i].parent], times...)
-	}
-	return g.extend(link.Link.End, reached[0]), nil
-}
-
-func (g *successionGraph) extend(end time.Time, times []time.Time) time.Time {
-	if g.read.Coverage.Mode != SuccessionExact {
-		if n := len(times); n > 0 && times[n-1].Add(SessionCopyTTL).After(end) {
-			return times[n-1].Add(SessionCopyTTL)
-		}
-		return end
-	}
+	slices.SortFunc(times, sessionTime.compare)
 	for _, t := range times {
-		if !t.Before(end) {
-			break
-		}
-		if next := t.Add(SessionCopyTTL); next.After(end) {
-			end = next
-		}
+		g.extend(t)
 	}
-	return end
+	return nil
 }
 
-func (g *successionGraph) recovery(recoveries []SuccessionRecovery, link LinkEnd, end time.Time) []SuccessionRecovery {
+func (g *successionGraph) extend(t sessionTime) {
+	end := t.at.Add(SessionCopyTTL)
+	next := map[string]string{t.session: ""}
+	for queue := []string{t.session}; len(queue) > 0; queue = queue[1:] {
+		for _, link := range g.joining[queue[0]] {
+			if !g.counts(link, t.at) {
+				continue
+			}
+			successor := link.Link.Successor
+			if _, reached := next[successor]; !reached {
+				next[successor] = queue[0]
+				queue = append(queue, successor)
+			} else if !g.reachesAround(queue[0], successor, t, next) {
+				continue
+			}
+			if end.After(link.End) {
+				link.End = end
+			}
+		}
+	}
+}
+
+func (g *successionGraph) counts(link *LinkEnd, at time.Time) bool {
+	return g.read.Coverage.Mode != SuccessionExact || at.Before(link.End)
+}
+
+func (g *successionGraph) reachesAround(from, around string, t sessionTime, next map[string]string) bool {
+	for session := from; session != around; session = next[session] {
+		if session == t.session {
+			return true
+		}
+	}
+	seen := map[string]bool{from: true, around: true}
+	for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
+		if queue[0] == t.session {
+			return true
+		}
+		for _, link := range g.joined[queue[0]] {
+			if predecessor := link.Link.Predecessor; !seen[predecessor] && g.counts(link, t.at) {
+				seen[predecessor] = true
+				queue = append(queue, predecessor)
+			}
+		}
+	}
+	return false
+}
+
+func (g *successionGraph) recovery(recoveries []SuccessionRecovery, link LinkEnd) []SuccessionRecovery {
 	if g.read.Coverage.Mode == SuccessionExact {
 		return recoveries
 	}
 	return append(recoveries, SuccessionRecovery{
-		Successor: link.Link.Successor, Predecessor: link.Link.Predecessor, RecordedEnd: link.Link.End, End: end,
+		Successor: link.Link.Successor, Predecessor: link.Link.Predecessor, RecordedEnd: link.Link.End, End: link.End,
 		UnsweptFrom: g.read.Coverage.CoveredThrough, UnsweptThrough: g.read.Now,
 	})
 }

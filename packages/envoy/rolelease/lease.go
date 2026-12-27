@@ -29,14 +29,19 @@ func (t RecordTime) MarshalText() ([]byte, error) {
 	return []byte(time.Time(t).UTC().Format(recordTimeLayout)), nil
 }
 
-// UnmarshalText decodes exactly the text that MarshalText encodes.
+// UnmarshalText decodes exactly the text that MarshalText encodes, and refuses every other text of
+// the same time.
 func (t *RecordTime) UnmarshalText(text []byte) error {
 	parsed, err := time.Parse(recordTimeLayout, string(text))
 	if err != nil {
 		return err
 	}
-	if !RecordTime(parsed).valid() {
-		return fmt.Errorf("%s is not a time from 1970 to 9999", parsed)
+	canonical, err := RecordTime(parsed).MarshalText()
+	if err != nil {
+		return err
+	}
+	if string(canonical) != string(text) {
+		return fmt.Errorf("%q is not the canonical text %q of its time", text, canonical)
 	}
 	*t = RecordTime(parsed)
 	return nil
@@ -299,7 +304,8 @@ type PendingRefusal struct {
 }
 
 // RetentionDescriptor covers the exact interval (From, Through] of one stream identity, named by
-// its range identity, the shared range GapDigest.
+// its range identity, the shared native.GapRangeDigest of the project's role mailbox subject, the
+// stream identity and the interval. The codec refuses any other range identity.
 type RetentionDescriptor struct {
 	From     uint64 `json:"from"`
 	Through  uint64 `json:"through"`
@@ -595,8 +601,13 @@ func (c leaseCheck) project(a *Active, project string, s ProjectState) error {
 		if !isStreamID(d.StreamID) {
 			return c.refuse("project %s's retention descriptor names stream identity %q", project, d.StreamID)
 		}
-		if !isLowerHex(d.RangeID, 64) {
-			return c.refuse("project %s's retention descriptor names range identity %q, not 64 lowercase hex characters", project, d.RangeID)
+		subject, err := roleMailbox(c.lease.Role, project)
+		if err != nil {
+			return c.refuse("project %s's retention descriptor names no role mailbox: %w", project, err)
+		}
+		rangeID, err := native.GapRangeDigest(subject, d.StreamID, d.From, d.Through)
+		if err != nil || d.RangeID != rangeID {
+			return c.refuse("project %s's retention descriptor names range identity %q, not that of (%d, %d] of its mailbox and stream", project, d.RangeID, d.From, d.Through)
 		}
 	}
 	return nil

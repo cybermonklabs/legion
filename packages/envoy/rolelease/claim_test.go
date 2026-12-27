@@ -37,7 +37,7 @@ func clProjects() map[string]rolelease.ProjectState {
 				PublicationID: "pub-41", Digest: recDigest, IDHash: recDigest, Sequence: 41, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown,
 				Nonce: leaseNonce, EvidenceStreamID: leaseStream,
 			}},
-			Retention: &rolelease.RetentionDescriptor{From: 10, Through: 30, StreamID: leaseStream, RangeID: keyHash64},
+			Retention: &rolelease.RetentionDescriptor{From: 10, Through: 30, StreamID: leaseStream, RangeID: leaseRange(clProject, "reviewer", 10, 30)},
 		},
 		clOther: {
 			Handled: 7, Floor: 9, StreamID: leaseStream, ExposedThrough: 12, UncertainThrough: 3,

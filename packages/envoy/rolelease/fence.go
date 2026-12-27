@@ -1,11 +1,14 @@
 package rolelease
 
 import (
+	"math"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+const longestTurnMS = uint64(math.MaxInt64 / time.Millisecond)
 
 // TurnKind is the kind of a message on a role's fence subject F(R).
 type TurnKind string
@@ -70,7 +73,8 @@ func EncodeRoleTurn(turn RoleTurn) ([]byte, error) {
 	return data, nil
 }
 
-// DecodeRoleTurn strictly decodes a message of F(R).
+// DecodeRoleTurn strictly decodes a message of F(R). It refuses a turn whose duration is longer than
+// a time.Duration holds.
 func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 	var wire roleTurnWire
 	if err := decodeStrict(KindRoleTurn, "", data, &wire); err != nil {
@@ -81,7 +85,11 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 	switch turn.Kind {
 	case TurnTake:
 		turn.Writer = c.text("writer", wire.Writer)
-		turn.Duration = time.Duration(c.counter("duration_ms", wire.DurationMS, 1)) * time.Millisecond
+		ms := c.counter("duration_ms", wire.DurationMS, 1)
+		if ms > longestTurnMS {
+			c.fail("member \"duration_ms\" is %d, above the longest duration of %d", ms, longestTurnMS)
+		}
+		turn.Duration = time.Duration(ms) * time.Millisecond
 		if wire.Releases != nil || wire.ActivationID != nil {
 			c.fail("a turn names no released turn and no activation")
 		}
@@ -155,8 +163,6 @@ const FenceBindingMaxBytes = len(`{"digest":"`) + 64 + len(`","kind":"refused","
 	len(`","process":"`) + 2*native.PresenceClientInstanceIDMaxBytes + len(`","holder_state":"`) +
 	len(HolderUnresponsive) + len(`"}}}`)
 
-// bindingRefusals are the reasons of a refusal that an act binds, which a move that finds the
-// binding takes over as its decision.
 var bindingRefusals = []RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonTooLarge}
 
 type fenceBindingWire struct {

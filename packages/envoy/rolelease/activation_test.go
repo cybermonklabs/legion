@@ -76,6 +76,16 @@ func movedRead(t testing.TB) rolelease.KeyRead {
 	return rolelease.KeyRead{Entry: rolelease.Entry{Key: rolelease.AccountsMovedKey, Value: value, Revision: 2}, Found: true}
 }
 
+func rebuiltRead(t testing.TB, generation uint64) rolelease.KeyRead {
+	t.Helper()
+	key := rolelease.RebuiltKey(generation)
+	value, err := rolelease.EncodeRebuiltRecord(key, rolelease.RebuiltRecord{CheckedAt: recAt(-time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rolelease.KeyRead{Entry: rolelease.Entry{Key: key, Value: value, Revision: 3}, Found: true}
+}
+
 type actWorld struct {
 	t    testing.TB
 	b    *leasetest.Bucket
@@ -156,7 +166,24 @@ func (w *actWorld) quiesce(d actDecisions, id string, evidence rolelease.Quiesce
 }
 
 func (w *actWorld) commitRequest(d actDecisions, id string, mover rolelease.Mover) rolelease.CommitRequest {
-	return rolelease.CommitRequest{Lease: w.record(d), ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: actHolder()}
+	record, holder := w.record(d), actHolder()
+	if a := record.Lease.Activating; a != nil && a.Quiesced != nil && a.Quiesced.LegacyBase.Absent {
+		holder = nil
+	}
+	return rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: holder}
+}
+
+func (w *actWorld) prepareWith(d actDecisions, change func(*rolelease.PrepareRequest)) error {
+	request := rolelease.PrepareRequest{
+		Generation: w.gen, RecoveryID: "recovery-2", Role: w.role, ActivationID: recActivation, Mover: rolelease.MoverOperator, At: time.Now(),
+		AccountsMoved: movedRead(w.t), Rebuilt: rebuiltRead(w.t, w.gen), Lease: w.record(d), Head: w.head(),
+	}
+	change(&request)
+	decided, err := d.prepare(w.b, request)
+	if err != nil {
+		return err
+	}
+	return w.apply(decided.Batch)
 }
 
 func (w *actWorld) commit(d actDecisions, id string, mover rolelease.Mover) error {
@@ -327,6 +354,29 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 		}
 	})
 
+	existenceGates := realActivation.with(func(d *actDecisions) {
+		d.prepare = func(_ *leasetest.Bucket, r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+			r.AccountsMoved = movedRead(t)
+			return rolelease.DecidePrepare(r)
+		}
+	})
+	anyKeysGate := realActivation.with(func(d *actDecisions) {
+		d.prepare = func(_ *leasetest.Bucket, r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+			r.AccountsMoved.Entry.Key, r.Rebuilt.Entry.Key = rolelease.AccountsMovedKey, rolelease.RebuiltKey(r.Generation)
+			return rolelease.DecidePrepare(r)
+		}
+	})
+	anyHolder := realActivation.with(func(d *actDecisions) {
+		d.commit = func(_ *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
+			if a := r.Lease.Lease.Activating; a != nil && a.Quiesced != nil {
+				evidence := *a.Quiesced
+				evidence.LegacyBase.Absent = false
+				a.Quiesced = &evidence
+			}
+			return rolelease.DecideCommit(r)
+		}
+	})
+
 	rows := []recRow[actDecisions]{
 		{"one-winner", func(d actDecisions) error {
 			for round := range 40 {
@@ -470,17 +520,45 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 					synctest.Sleep(rolelease.ActivationWindow)
 					return w.commit(d, recActivation, rolelease.MoverOperator)
 				}},
+				{"rebuilt-value-of-another-generation", rolelease.ErrGateClosed, func(w *actWorld) error {
+					return w.prepareWith(d, func(r *rolelease.PrepareRequest) { r.Rebuilt = rebuiltRead(w.t, w.gen-1) })
+				}},
+				{"account-move-value-of-another-key", rolelease.ErrGateClosed, func(w *actWorld) error {
+					return w.prepareWith(d, func(r *rolelease.PrepareRequest) { r.AccountsMoved.Entry.Key = "accounts.moving" })
+				}},
+				{"account-move-at-a-liberal-time", rolelease.ErrGateClosed, func(w *actWorld) error {
+					return w.prepareWith(d, func(r *rolelease.PrepareRequest) {
+						r.AccountsMoved.Entry.Value = []byte(`{"leases_account":"RoleLeases","succession_account":"RoleSuccession","moved_at":"2026-12-24T9:00:01,123456789Z"}`)
+					})
+				}},
+				{"holder-over-an-absent-claim", rolelease.ErrInvalidRequest, func(w *actWorld) error {
+					if err := w.move(d, recActivation, rolelease.MoverOperator, noWriterEvidence()); err != nil {
+						return err
+					}
+					request := w.commitRequest(d, recActivation, rolelease.MoverOperator)
+					request.Holder = actHolder()
+					committed, err := d.commit(w.b, request)
+					if err != nil {
+						return err
+					}
+					return w.apply(&committed.Batch)
+				}},
 			}
+			var errs []error
 			for _, r := range refusals {
 				w := newActWorld(t, nil, recRole)
 				if err := r.run(w); !errors.Is(err, r.want) {
-					return fmt.Errorf("%s: answers %v, want %v", r.name, err, r.want)
+					errs = append(errs, fmt.Errorf("%s: answers %v, want %v", r.name, err, r.want))
 				}
 				if record := w.record(realActivation); record.State == rolelease.RecordActive || record.Authority() != nil {
-					return fmt.Errorf("%s: the role reads Active", r.name)
+					errs = append(errs, fmt.Errorf("%s: the role reads Active", r.name))
 				}
 			}
-			return nil
+			w := newActWorld(t, nil, recRole)
+			if err := w.prepareWith(d, func(*rolelease.PrepareRequest) {}); err != nil {
+				errs = append(errs, fmt.Errorf("a prepare over both gates' own values: %w", err))
+			}
+			return errors.Join(errs...)
 		}},
 		{"deadline-is-no-ttl", func(d actDecisions) error {
 			w := newActWorld(t, nil, recRole)
@@ -541,6 +619,9 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 	faults := []recFault[actDecisions]{
 		{"commit-and-abort-both-win", "one-winner", bothWin},
 		{"abort-a-commit-whose-answer-was-lost", "crash-after-each-write", bothWin},
+		{"gate-on-the-account-move-keys-existence", "refusals-create-no-authority", existenceGates},
+		{"take-a-gates-value-from-another-key", "refusals-create-no-authority", anyKeysGate},
+		{"commit-a-holder-over-an-absent-claim", "refusals-create-no-authority", anyHolder},
 	}
 	recRunRows(t, realActivation, rows, faults)
 }
@@ -613,7 +694,7 @@ func TestFirstUseActivationUsesTheOperatorsConditions(t *testing.T) {
 		d.commit = func(b *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
 			if r.Lease.Lease.Activating != nil && r.Lease.Lease.Activating.Quiesced != nil {
 				evidence := noWriterEvidence()
-				r.Lease.Lease.Activating.Quiesced = &evidence
+				r.Lease.Lease.Activating.Quiesced, r.Holder = &evidence, nil
 			}
 			return rolelease.DecideCommit(r)
 		}

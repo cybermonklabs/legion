@@ -108,9 +108,10 @@ type Read struct {
 	Sessions []ReadSession
 }
 
-// FilteredRead is a read after its filter: the copies and sessions that the token sees, and the
-// copies that it withholds. A withheld copy stays stored and unread: the read neither settles nor
-// passes it, so a later reader whose token sees its project receives it.
+// FilteredRead is a read after its filter: the copies that the token sees, the sessions that work in
+// a project it sees, each with those projects alone, and the copies that it withholds. A withheld
+// copy stays stored and unread: the read neither settles nor passes it, so a later reader whose
+// token sees its project receives it.
 type FilteredRead struct {
 	Copies   []MailboxCopy
 	Sessions []ReadSession
@@ -118,8 +119,9 @@ type FilteredRead struct {
 }
 
 // FilterRead filters a read of path by scope, the projects that the read's token currently sees.
-// It shows each copy whose project the scope sees and withholds every other, and it names only
-// the sessions that work in a project the scope sees. It refuses a path outside ReadPaths.
+// It shows each copy whose project the scope sees and withholds every other, and it names only the
+// sessions that work in a project the scope sees, with no other project of theirs. It refuses a path
+// outside ReadPaths.
 func FilterRead(path ReadPath, scope ReadScope, read Read) (FilteredRead, error) {
 	if !slices.Contains(readPaths, path) {
 		return FilteredRead{}, fmt.Errorf("%w: %q is no registered read path", ErrReadRefused, path)
@@ -133,8 +135,14 @@ func FilterRead(path ReadPath, scope ReadScope, read Read) (FilteredRead, error)
 		}
 	}
 	for _, s := range read.Sessions {
-		if slices.ContainsFunc(s.Projects, scope.Sees) {
-			filtered.Sessions = append(filtered.Sessions, s)
+		var seen []string
+		for _, project := range s.Projects {
+			if scope.Sees(project) {
+				seen = append(seen, project)
+			}
+		}
+		if len(seen) > 0 {
+			filtered.Sessions = append(filtered.Sessions, ReadSession{Session: s.Session, Projects: seen})
 		}
 	}
 	return filtered, nil

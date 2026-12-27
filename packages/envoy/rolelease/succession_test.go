@@ -1413,6 +1413,17 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			}
 			return nil
 		}},
+		{"converging-paths", func(impl succImpl) error {
+			var errs []error
+			for _, deepest := range []string{"ses_a", "ses_z"} {
+				for _, cyclic := range []bool{false, true} {
+					if err := succConverging(impl, deepest, cyclic); err != nil {
+						errs = append(errs, fmt.Errorf("the deepest session %s, a cycle %t: %w", deepest, cyclic, err))
+					}
+				}
+			}
+			return errors.Join(errs...)
+		}},
 		{"three-hop-fixed-point", func(impl succImpl) error {
 			w := newSuccWorld()
 			w.principal(succPrincipal, "ses_a", "ses_b", "ses_c")
@@ -1623,6 +1634,7 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			}
 			return read, nil
 		})},
+		{"first-path-only", "converging-paths", succReal.withChain(succFirstPath)},
 		{"immediate-mail-only", "three-hop-fixed-point", succReal.with(func(i *succImpl) {
 			i.chain = func(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionChain, error) {
 				full, err := rolelease.ReadSuccessionChain(successor, read)
@@ -1658,4 +1670,72 @@ func succWantRecoveries(got []rolelease.SuccessionRecovery, want rolelease.Succe
 		return fmt.Errorf("the retained-only evaluation data is %+v, want one evaluation %+v", got, want)
 	}
 	return nil
+}
+
+func succConverging(impl succImpl, a string, cyclic bool) error {
+	const b, c, d = "ses_b", "ses_c", "ses_d"
+	w := newSuccWorld()
+	w.principal(succPrincipal, a, b, c, d)
+	created := map[[2]string]float64{{b, a}: 0, {c, a}: 10, {b, c}: 10, {d, b}: 10}
+	ended := []string{rolelease.SuccessionLinkKey(b, a)}
+	if cyclic {
+		created[[2]string{a, d}] = 10
+		ended = append(ended, rolelease.SuccessionLinkKey(a, d))
+	}
+	for link, hour := range created {
+		if err := w.link(link[0], link[1], w.at(hour)); err != nil {
+			return err
+		}
+	}
+	if err := w.covered(impl, w.at(100)); err != nil {
+		return err
+	}
+	var stored []rolelease.MailboxCopy
+	for _, hour := range []float64{75, 140} {
+		copied, err := w.mail(a, "", w.at(hour))
+		if err != nil {
+			return err
+		}
+		stored = append(stored, copied)
+	}
+	chain, err := w.chain(impl, d, w.at(145))
+	if err != nil {
+		return err
+	}
+	errs := []error{
+		w.wantEnd(chain, d, b, w.at(212)), w.wantEnd(chain, b, c, w.at(212)), w.wantEnd(chain, c, a, w.at(212)),
+		s2Expect(len(chain.Links) == 3, "the chain of %s holds %d links, want the 3 in force and not the ended %s to %s", d, len(chain.Links), b, a),
+		w.wantMail(impl, chain, stored...),
+	}
+	sweep, err := w.evaluate(impl, w.at(145))
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	var deleted []string
+	for _, batch := range sweep.Deletes {
+		deleted = append(deleted, batch.Ops[0].Key)
+	}
+	slices.Sort(ended)
+	slices.Sort(deleted)
+	return errors.Join(append(errs, s2Expect(slices.Equal(deleted, ended) && len(sweep.WriteBacks) == 3, "the sweep deletes %q and writes back %d ends, want %q and the 3 extended ends", deleted, len(sweep.WriteBacks), ended))...)
+}
+
+func succFirstPath(_ *succWorld, successor string, read rolelease.SuccessionRead) (rolelease.SuccessionRead, error) {
+	links := slices.SortedFunc(slices.Values(read.Links), func(x, y rolelease.Entry) int { return strings.Compare(x.Key, y.Key) })
+	read.Links = nil
+	visited := map[string]bool{successor: true}
+	for queue := []string{successor}; len(queue) > 0; queue = queue[1:] {
+		for _, e := range links {
+			info, err := rolelease.ParseKey(e.Key)
+			if err != nil {
+				return read, err
+			}
+			if info.Successor == queue[0] && !visited[info.Predecessor] {
+				visited[info.Predecessor] = true
+				read.Links = append(read.Links, e)
+				queue = append(queue, info.Predecessor)
+			}
+		}
+	}
+	return read, nil
 }

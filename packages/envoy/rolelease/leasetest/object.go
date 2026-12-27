@@ -2,20 +2,25 @@ package leasetest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/rolelease"
 )
 
+const maxBodyBytes = 64 << 10
+
 // GenerationObject is the in-memory fake of rolelease.Object with the semantics of
 // rolegeneration's object: Replace is a compare-and-set on the token of the copy read, refuses a
-// lower generation and refuses a body that the object cannot hold, a generation above 2^53-1
-// among them. Each write takes a new token, and no token is given twice. It records each call of
-// Read and Replace, and can lose a Replace's answer. It also serves the states that the protocol
-// does not write: a missing object, an unreadable one, a rollback by a writer outside the protocol
-// and a creation after a delete.
+// lower generation and refuses a body that the object cannot hold, a generation above 2^53-1, a text
+// that is not UTF-8 and an encoding over 64 KiB among them. Each write takes a new token, and no
+// token is given twice. It records each call of Read and Replace, and can lose a Replace's answer. It
+// also serves the states that the protocol does not write: a missing object, an unreadable one, a
+// rollback by a writer outside the protocol, unreadable where the object cannot hold its body, and a
+// creation after a delete.
 type GenerationObject struct {
 	mu         sync.Mutex
 	exists     bool
@@ -121,7 +126,7 @@ func (o *GenerationObject) Read(ctx context.Context) (rolelease.GenerationCopy, 
 	switch {
 	case !o.exists:
 		return rolelease.GenerationCopy{}, rolelease.ErrNoObject
-	case o.unreadable:
+	case o.unreadable || checkBody(o.body) != nil:
 		return rolelease.GenerationCopy{}, rolelease.ErrObjectUnreadable
 	}
 	call.Token = o.token
@@ -152,6 +157,14 @@ func (o *GenerationObject) Replace(ctx context.Context, read rolelease.Generatio
 	return written, nil
 }
 
+type bodyWire struct {
+	Generation uint64                    `json:"generation"`
+	RecoveryID string                    `json:"recovery_id"`
+	State      rolelease.GenerationState `json:"state"`
+	From       *uint64                   `json:"from"`
+	Stamp      *string                   `json:"stamp"`
+}
+
 func checkBody(b rolelease.GenerationBody) error {
 	switch {
 	case b.Generation < 1 || b.Generation > rolelease.MaxCounter:
@@ -162,6 +175,15 @@ func checkBody(b rolelease.GenerationBody) error {
 		return fmt.Errorf("%w: the state %q is neither moving nor serving", rolelease.ErrObjectRefused, b.State)
 	case b.From != nil && *b.From > rolelease.MaxCounter:
 		return fmt.Errorf("%w: from %d is above 2^53-1", rolelease.ErrObjectRefused, *b.From)
+	case !utf8.ValidString(b.RecoveryID) || b.Stamp != nil && !utf8.ValidString(*b.Stamp):
+		return fmt.Errorf("%w: the recovery id or the stamp is not UTF-8", rolelease.ErrObjectRefused)
+	}
+	raw, err := json.Marshal(bodyWire(b))
+	if err != nil {
+		return fmt.Errorf("%w: %w", rolelease.ErrObjectRefused, err)
+	}
+	if len(raw) > maxBodyBytes {
+		return fmt.Errorf("%w: its encoding is %d bytes, over %d", rolelease.ErrObjectRefused, len(raw), maxBodyBytes)
 	}
 	return nil
 }
