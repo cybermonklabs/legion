@@ -74,7 +74,7 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
 		}
 		return data, nil
 	})
-	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
