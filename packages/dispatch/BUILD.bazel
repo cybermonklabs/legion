@@ -232,6 +232,15 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "event_feed_flush_test",
+    size = "small",
+    srcs = ["e2e/event-feed-flush.test.ts"],
+    bun_args = ["e2e/event-feed-flush.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",

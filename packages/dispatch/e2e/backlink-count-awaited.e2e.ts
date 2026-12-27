@@ -177,8 +177,8 @@ test.describe("awaited saves", () => {
           let requestWindow: RequestWindowRecord | undefined;
           const watch = await watchDrawn(page, name, prepared.drawnWhen);
           const started = performance.now();
-          let clicked = started;
-          let clickPageNow = watch.installedAt;
+          let clicked: number;
+          let clickPageNow: number;
           try {
             await prepared.save();
             stamps = await watch.read();
@@ -201,7 +201,7 @@ test.describe("awaited saves", () => {
             if (writes.length === 0) {
               const sentNow = sent.map((entry) => {
                 const took = entry.request.timing().responseEnd;
-                return `${windowRequestLine(entry, started)} ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
+                return `${windowRequestLine(entry, clicked)} ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
               });
               throw new Error(
                 `${name}: the timed window sent no write, though every awaited act saves; it sent ${sentNow.length === 0 ? "no API request" : sentNow.join(", ")}`
