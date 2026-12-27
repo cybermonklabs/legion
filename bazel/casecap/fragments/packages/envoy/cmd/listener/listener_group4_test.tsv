@@ -3,8 +3,6 @@
 ["TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt"]	270
 ["TestAConfirmKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead"]	270
 ["TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver"]	270
-["TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole"]	270
-["TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers"]	270
 ["TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce"]	270
 ["TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt"]	270
 ["TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker"]	270

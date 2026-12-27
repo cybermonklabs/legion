@@ -103,7 +103,7 @@ func startUnboundDurableMonitor(t *testing.T, rig *receiverRig, logger *logging.
 			ctx,
 			clock.Real(),
 			logger,
-			func() error { return checkSelfHealth(caches, nil, probe) },
+			func() error { return checkSelfHealth(caches, nil, probe, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, caches) },
 			rig.client.Connected,
 			func() error {

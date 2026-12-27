@@ -361,7 +361,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	proxy := startListenerRelay(t, uri)
 	const instanceD = "relay-log-d"
 	startedFrom := serverNow(t, publisher)
-	d := startMoveListener(t, proxy.relayed, machineA, true, relayLogOn, "ENVOY_INSTANCE_ID="+instanceD)
+	d := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), proxy.relayed, machineA, true, relayLogOn, "ENVOY_INSTANCE_ID="+instanceD)
 	startedTo := serverNow(t, publisher)
 	registerMoveSession(t, d, fourth)
 	registerMoveSession(t, d, fifth)

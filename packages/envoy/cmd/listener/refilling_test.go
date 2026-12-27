@@ -633,7 +633,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		testwait.Receive(t, "the reconnect hook to run its Rewatch", failed)
 		var probeErr error
 		testwait.Until(t, "the self-health probe to report a copy that needs a read", func() (string, bool) {
-			probeErr = checkSelfHealth(rig.caches, nil, nil)
+			probeErr = checkSelfHealth(rig.caches, nil, nil, nil)
 			return fmt.Sprint(probeErr), errors.Is(probeErr, errCacheNeedsRead)
 		})
 		for _, c := range rig.caches {
@@ -647,7 +647,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		rig.assertBothListsRefilling(t)
 
 		monitorUntilRecovered(t, "the copies the reconnect left unread",
-			func() error { return checkSelfHealth(rig.caches, nil, nil) },
+			func() error { return checkSelfHealth(rig.caches, nil, nil, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
 			func() error {

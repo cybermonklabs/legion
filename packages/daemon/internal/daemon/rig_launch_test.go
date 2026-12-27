@@ -367,6 +367,7 @@ type rigLaunchAnswer struct {
 	SystemPromptFile string             `json:"systemPromptFile"`
 	Env              map[string]string  `json:"env"`
 	Published        []rigLaunchPublish `json:"published"`
+	Start            string             `json:"start,omitempty"`
 }
 
 type rigLaunchPublish struct {
@@ -526,6 +527,9 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	for _, variable := range variables {
 		name, value, _ := strings.Cut(variable, "=")
 		answer.Env[name] = value
+	}
+	if role == claim.RoleController {
+		answer.Start = ControllerStartMessage
 	}
 
 	if len(req.Notices) > 0 && role != claim.RoleArchitect && role != claim.RoleController {
