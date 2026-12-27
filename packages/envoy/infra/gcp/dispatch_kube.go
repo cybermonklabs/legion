@@ -22,6 +22,7 @@ import (
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -337,6 +338,19 @@ type dispatchAccountUIDs struct{ app, listener pulumi.StringOutput }
 
 func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (dispatchAccountUIDs, error) {
 	dispatch := dispatchType + " " + name
+	var clusterIssuer string
+	if s.oidcIssuer != "" {
+		issuer, err := internals.UnsafeAwaitOutput(ctx.Context(), cloud.issuer)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		clusterIssuer, _ = issuer.Value.(string)
+	}
+	ownListener := dispatchOwnListenerAccount(s, clusterIssuer)
+	listenerAccounts, err := dispatchListenerAccounts(s, ownListener)
+	if err != nil {
+		return dispatchAccountUIDs{}, fmt.Errorf("%s: %w", dispatch, err)
+	}
 	provider, err := kubernetes.NewProvider(ctx, s.hostname+"-kubernetes", &kubernetes.ProviderArgs{
 		Kubeconfig:             cloud.kubeconfig,
 		ClusterIdentifier:      cloud.clusterIdentifier,
@@ -468,6 +482,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		return url, nil
 	}).(pulumi.StringOutput)
+	var reportEnv corev1.EnvVarArray
+	var reportMounts corev1.VolumeMountArray
+	var reportVolumes corev1.VolumeArray
+	if ownListener != "" {
+		env, mount, volume := listenerReportCredential(s.clusterURL(), s.oidcAudience)
+		reportEnv, reportMounts, reportVolumes = env, corev1.VolumeMountArray{mount}, corev1.VolumeArray{volume}
+	}
 	listenerEnv := pulumi.All(natsURL, cloud.issuer).ApplyT(func(values []any) (corev1.EnvVarArray, error) {
 		parts, err := outputStrings(dispatch, values, "the NATS URL", "the cluster's issuer")
 		if err != nil {
@@ -477,7 +498,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", dispatch, err)
 		}
-		return append(env, dispatchListenerIdentityEnv(s, parts[1], listenerURL)...), nil
+		env = append(env, dispatchListenerIdentityEnv(s, parts[1], listenerURL)...)
+		return append(env, reportEnv...), nil
 	}).(corev1.EnvVarArrayOutput)
 
 	var priorityClassName pulumi.StringPtrInput
@@ -612,13 +634,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 
 	natsMount := natsCredentialMount(nats.volume)
 	listenerContainer := corev1.ContainerArgs{
-		Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsMount},
+		Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: append(corev1.VolumeMountArray{natsMount}, reportMounts...),
 		Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
 	}
 	listenerPod := corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
 		Containers: corev1.ContainerArray{listenerContainer},
-		Volumes:    corev1.VolumeArray{nats.volume},
+		Volumes:    append(corev1.VolumeArray{nats.volume}, reportVolumes...),
 	}
 	if nats.seeded {
 		listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
@@ -714,7 +736,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile), secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
 	appMounts := corev1.VolumeMountArray{natsMount}
-	tokenMount, tokenVolume := dispatchAccountTokenVolume(listenerURL)
+	tokenMount, tokenVolume := accountTokenVolume("envoy-listener-account-token", dispatchAccountTokenDir, listenerURL)
 	appMounts = append(appMounts, tokenMount)
 	appVolumes := corev1.VolumeArray{nats.volume}
 	appVolumes = append(appVolumes, tokenVolume)
@@ -737,6 +759,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_OIDC_ISSUER"), Value: issuer},
 			valueEnv("DISPATCH_OIDC_AUDIENCE", s.oidcAudience))
+	}
+	if listenerAccounts != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_LISTENER_ACCOUNTS", listenerAccounts))
 	}
 	if s.sessionMoveConsumers != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_MOVE_CONSUMERS", s.sessionMoveConsumers))
@@ -920,6 +945,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.frontDoor {
 		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{podPeer(tailnetName)}))
+	}
+	if ownListener != "" {
+		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{podPeer(listenerName)}))
 	}
 	if err := policy(s.hostname, appIngress); err != nil {
 		return dispatchAccountUIDs{}, err

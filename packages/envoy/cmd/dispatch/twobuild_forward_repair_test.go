@@ -110,25 +110,40 @@ func forwardRepairBrokerBinary(t *testing.T) string {
 }
 
 type forwardRepairCallout struct {
-	server *testnats.Server
-	hub    string
-	broker *cmdtest.Process
-	issuer *oidctest.Issuer
-	signer *oidctest.Key
+	server      *testnats.Server
+	hub         string
+	keys        testnats.CalloutKeys
+	databaseURL string
+	broker      *cmdtest.Process
+	issuer      *oidctest.Issuer
+	signer      *oidctest.Key
 }
 
 func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRepairCallout {
 	t.Helper()
-	databaseURL := storetest.Empty(t)
+	rig := startForwardRepairHub(t)
+	rig.startBroker(t, binary, services)
+	return rig
+}
+
+func startForwardRepairHub(t *testing.T, static ...testnats.StaticUser) *forwardRepairCallout {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	provisionerSeed, provisionerKey := testnats.User(t)
 	provisioner := natsgrant.Listener("forward-repair-provisioner")
-	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
+	server, hub := testnats.StartWithCalloutServer(t, keys, append(static, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
-	})
+	})...)
 	bustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
 	issuer := oidctest.New(t)
-	signer := issuer.PublishKey(t, "signing-key")
+	return &forwardRepairCallout{
+		server: server, hub: hub, keys: keys, databaseURL: storetest.Empty(t),
+		issuer: issuer, signer: issuer.PublishKey(t, "signing-key"),
+	}
+}
+
+func (c *forwardRepairCallout) startBroker(t *testing.T, binary, services string) {
+	t.Helper()
 	home := t.TempDir()
 	file := func(name, content string) string {
 		t.Helper()
@@ -142,7 +157,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home,
-		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_DATABASE_URL=" + c.databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
@@ -154,18 +169,17 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 		"BROKER_SIGNIN_CLIENT_ID=example-broker",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + file("signin-client-secret", "example-client-secret"),
 		"BROKER_SIGNIN_DOMAIN=example.com",
-		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
+		"BROKER_K8S_OIDC_ISSUER=" + c.issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
-		"BROKER_NATS_URLS=" + hub,
+		"BROKER_NATS_URLS=" + c.hub,
 		"BROKER_NATS_SERVICES=" + services,
 		"BROKER_NATS_K8S_AUDIENCE=envoy-nats",
-		"BROKER_NATS_SEED_FILE=" + file("service.seed", keys.ServiceSeed),
-		"BROKER_NATS_ISSUER_SEED_FILE=" + file("issuer.seed", keys.IssuerSeed),
-		"BROKER_NATS_XKEY_SEED_FILE=" + file("xkey.seed", keys.XKeySeed),
+		"BROKER_NATS_SEED_FILE=" + file("service.seed", c.keys.ServiceSeed),
+		"BROKER_NATS_ISSUER_SEED_FILE=" + file("issuer.seed", c.keys.IssuerSeed),
+		"BROKER_NATS_XKEY_SEED_FILE=" + file("xkey.seed", c.keys.XKeySeed),
 	}
-	broker := cmdtest.Start(t, "forward-repair broker", cmd)
-	broker.WaitForOutput(t, "broker: the NATS auth service is answering")
-	return &forwardRepairCallout{server: server, hub: hub, broker: broker, issuer: issuer, signer: signer}
+	c.broker = cmdtest.Start(t, "forward-repair broker", cmd)
+	c.broker.WaitForOutput(t, "broker: the NATS auth service is answering")
 }
 
 func (c *forwardRepairCallout) token(t *testing.T, account string) string {

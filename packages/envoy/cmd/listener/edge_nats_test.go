@@ -38,6 +38,8 @@ func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, br
 		EnvBrokerURL + "=" + brokerURL,
 		EnvBrokerAccountTokenFile + "=" + account,
 		EnvPublicURL + "=http://127.0.0.1:" + strconv.Itoa(held.Port),
+		EnvDispatchURL + "=" + brokerURL,
+		EnvDispatchAccountTokenFile + "=" + account,
 	}, env...)
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	return &listenerProcess{Process: cmdtest.Start(t, "the edge listener "+machineID, cmd), port: held.Port}

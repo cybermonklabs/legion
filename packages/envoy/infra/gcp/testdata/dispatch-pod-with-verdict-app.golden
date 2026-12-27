@@ -153,6 +153,10 @@
             "value": "example-dispatch-audience"
           },
           {
+            "name": "DISPATCH_LISTENER_ACCOUNTS",
+            "value": "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener"
+          },
+          {
             "name": "DISPATCH_APP_CLIENT_ID",
             "value": "example-app-client-id"
           },

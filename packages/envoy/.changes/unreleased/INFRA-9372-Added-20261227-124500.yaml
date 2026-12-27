@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The listener keeps a comment's sends in each mode as separate messages, and stores a marked send under the event id that Dispatch gave it. A session registers `host_rules`, and one without `comment-once` is handed a marked send under its event's own id and key, with a first `btw` as an ordinary card. The listener reports to Dispatch each delivery attempt that it withholds and each such card, before it acknowledges the frame. This needs `ENVOY_DISPATCH_URL` with `ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE` or `ENVOY_DISPATCH_GOOGLE_AUDIENCE`: an edge listener refuses to start without them, and any other listener starts with a warning, counts each withheld attempt under the withhold's own reason and logs `report_not_configured`. `/healthz` shows `delivery_reports`. The private-project rule passes a direct post to the session it is for, as the edge rule does. A role claim that names a `previous_session_id` is written only once that session is listed on the claimant's known-session record, and is answered 503 otherwise. The claim's answer and `GET /v1/sessions/{session_id}/successors` list the sessions that a session replaced in `replaced`.
+time: 2026-12-27T12:45:00Z
+custom:
+  Issue: INFRA-9372

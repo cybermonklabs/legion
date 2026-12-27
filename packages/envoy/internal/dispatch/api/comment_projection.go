@@ -110,11 +110,11 @@ type commentWriteResponse struct {
 	People       []string `json:"people,omitempty"`
 }
 
-func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
-	if err := hydrateCommentReplyBlocks(withHeldViewer(ctx, *model.ServerViewer), tx, everyReader, comment); err != nil {
+func (s *server) commentEventPayload(ctx context.Context, q queryer, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
+	if err := hydrateCommentReplyBlocks(withHeldViewer(ctx, *model.ServerViewer), q, everyReader, comment); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load the block comment %s answers: %w", comment.ID, err)
 	}
-	projects, err := replyBlockSourceProjects(ctx, tx, comment.ReplyBlock)
+	projects, err := replyBlockSourceProjects(ctx, q, comment.ReplyBlock)
 	if err != nil {
 		return model.CommentEventPayload{}, err
 	}
@@ -140,13 +140,13 @@ func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *mo
 	if comment.ArtifactID == nil {
 		return payload, nil
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(project_key, ''), slug from artifacts where id = $1`, *comment.ArtifactID).Scan(&payload.ProjectKey, &payload.ArtifactSlug); err != nil {
+	if err := q.QueryRow(ctx, `select coalesce(project_key, ''), slug from artifacts where id = $1`, *comment.ArtifactID).Scan(&payload.ProjectKey, &payload.ArtifactSlug); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load artifact comment event owner: %w", err)
 	}
 	return payload, nil
 }
 
-func replyBlockSourceProjects(ctx context.Context, tx pgx.Tx, block *model.ReplyBlock) (*[]string, error) {
+func replyBlockSourceProjects(ctx context.Context, q queryer, block *model.ReplyBlock) (*[]string, error) {
 	if block == nil {
 		return nil, nil
 	}
@@ -155,7 +155,7 @@ func replyBlockSourceProjects(ctx context.Context, tx pgx.Tx, block *model.Reply
 		return nil, nil
 	}
 	var generatedBody *string
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select case when author->>'kind' = 'system' and author->>'id' = $2 then body end
 		from comments where id = $1
 	`, id, contracts.DispatchStatusCommentActor).Scan(&generatedBody)
@@ -189,12 +189,12 @@ func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, commen
 	return payload, events.ThreadLoginsOf(commentThread(*comment)), nil
 }
 
-func (s *server) commentArtifactName(ctx context.Context, tx pgx.Tx, comment model.Comment) (string, error) {
+func (s *server) commentArtifactName(ctx context.Context, q queryer, comment model.Comment) (string, error) {
 	if comment.Anchor == nil {
 		return "", nil
 	}
 	var name string
-	if err := tx.QueryRow(ctx, `select name from artifacts where id = $1`, comment.Anchor.ArtifactID).Scan(&name); err != nil {
+	if err := q.QueryRow(ctx, `select name from artifacts where id = $1`, comment.Anchor.ArtifactID).Scan(&name); err != nil {
 		return "", err
 	}
 	return name, nil

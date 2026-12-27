@@ -25,11 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const withheldPrivateProject = "private_project_not_named"
+const withheldPrivateProject = listenerwire.ReportPrivateProjectNotNamed
 
-const withheldFrameUnread = "frame_unread"
+const withheldFrameUnread = listenerwire.ReportFrameUnread
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
@@ -169,6 +170,9 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		return nil, withheldDispatchProjectUnread, issue
 	}
 	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+	if err == nil && !direct {
+		direct, err = dispatchDirectPost(event, delivery, sessionID)
+	}
 	switch {
 	case err != nil:
 		return nil, frameKeyWithheld(err).reason, issue

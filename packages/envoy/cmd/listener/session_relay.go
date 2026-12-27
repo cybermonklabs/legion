@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -222,6 +223,7 @@ type sessionRelays struct {
 	repositories      *edgeRepositories
 	private           *privateProjects
 	privateWithheld   *metrics.Counter
+	reports           deliveryReporter
 	repositoryGapsMu  sync.Mutex
 	repositoryGaps    map[string]string
 	givenBack         map[string]int
@@ -721,10 +723,13 @@ type relayFrame struct {
 	probed         bool
 	probeReply     string
 	probeReceipt   bool
+	probeReport    string
 	nakUntil       time.Time
 	noticeReply    string
 	receipt        bus.KeptReceipt
 	item           contracts.Envelope
+	attempt        *listenerwire.DeliveryReport
+	card           bool
 	streamSeq      uint64
 	streamID       string
 	relay          *relayRecord
@@ -1987,11 +1992,7 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
 	if incarnation == probeMatches {
-		if frame.probeReceipt {
-			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
-		} else {
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
-		}
+		nakUntil = m.settleDone(bus.WithLockHeld(callCtx), frame, frame.probeReceipt, frame.probeReport)
 	}
 	cancel()
 	unlock()
@@ -2281,11 +2282,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				gapReason = bus.RelayGapRepositoryWithheld
 			}
 			gap, owed = true, mark
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.withhold(ctx, run, streamID, msg, verdict.reason)
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.withhold(ctx, run, streamID, msg, verdict.reason)
 			continue
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
@@ -2521,6 +2522,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if receipt := bus.KeepOf(msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
 		frame.receipt = receipt
 	}
+	if attempt, named := deliveryAttemptOf(run.sessionID, msg.Data); named {
+		frame.attempt = &attempt
+	}
 	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
 	}
@@ -2552,6 +2556,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
 		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
 	}
+	msg.Data = m.handOnFrame(run.sessionID, msg, frame)
 	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   frame.reply,
@@ -2803,6 +2808,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		evicted      relayEvictedLine
 		notedAt      time.Time
 		owesReceipt  bool
+		report       string
 	)
 	switch reply {
 	case bus.RelayReplyNak:
@@ -2816,7 +2822,8 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
-		if owesReceipt && !frame.probed {
+		report = frame.owedReport(notice, withheld, reason)
+		if (owesReceipt || report != "") && !frame.probed {
 			m.lines.Add()
 		}
 	}
@@ -2829,7 +2836,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	probed, reMark := frame.probed, false
 	if probed {
 		frame.probeReply = reply
-		frame.probeReceipt = owesReceipt
+		frame.probeReceipt, frame.probeReport = owesReceipt, report
 		if reply == bus.RelayReplyNak {
 			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
 		}
@@ -2849,10 +2856,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	case reply == bus.RelayReplyProgress:
 		err = frame.acker.InProgress()
 	case reply == bus.RelayReplyDone:
-		if owesReceipt {
+		if owesReceipt || report != "" {
 			go func() {
 				defer m.lines.Done()
-				m.settleOwedReceipt(context.Background(), frame)
+				m.settleDone(context.Background(), frame, owesReceipt, report)
 			}()
 		} else {
 			err = frame.acker.Ack()
