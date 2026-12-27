@@ -395,11 +395,13 @@ func issueQArmV2(q, viewer string, walk bool) string {
 		  ))`
 }
 
+const issueBoardOpenAsksArmV2 = `(not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))`
+
 var issueBoardFilterArmsV2 = `
 		  and ` + issueQArmV2("$20", "$19", false) + `
-		  and (not $21::boolean or (i.closed_at is null and exists (
-		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
-		  )))
+		  and ` + issueBoardOpenAsksArmV2 + `
 		  and ($22::text is null or i.last_seq > coalesce((
 		    select mark.last_read_seq from user_issue_state mark
 		    where mark.issue_key = i.key and mark.login = $22
@@ -429,29 +431,29 @@ var issuePlainFilterArmsV2 = issueListStatusFilter + `
 		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
 func issuePlainStoredFilterArmsV2(drops bool) string {
-	return issuePlainStoredFilterArmsOver(drops, issueListWindowsOnRow)
+	return issuePlainStoredFilterArmsOver(drops, issueListArmsOnRow)
 }
 
-func issuePlainStoredFilterArmsOver(drops bool, windows issueListWindows) string {
+func issuePlainStoredFilterArmsOver(drops bool, arms issueListArms) string {
 	test := `i.key in (select key from priority_keys)`
 	if drops {
 		test = `i.key not in (select key from priority_drop)`
 	}
 	return issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
-		  and ` + windows.updatedFrom + `
+		  and ` + arms.updatedFrom + `
 		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or ` + test + `)
-		  and ` + windows.closed + `
+		  and ` + arms.closed + `
 		  and ` + issueListAdvancesFilterV2Stored + `
-		  and ` + windows.updatedTo + `
-		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
+		  and ` + arms.updatedTo + `
+		  and ` + issueListAccessFilterV2 + arms.board + issueMovedTypeGuard
 }
 
-type issueListWindows struct{ updatedFrom, updatedTo, closed string }
+type issueListArms struct{ updatedFrom, updatedTo, closed, board string }
 
-var issueListWindowsOnRow = issueListWindows{issueListUpdatedFromFilter, issueListUpdatedToFilter, issueListClosedFilter}
+var issueListArmsOnRow = issueListArms{issueListUpdatedFromFilter, issueListUpdatedToFilter, issueListClosedFilter, issueBoardFilterArmsV2}
 
 const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
 
@@ -591,20 +593,24 @@ func issueBoardRootsArmV2(roots, viewer string) string {
 	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + issueKeySeenV2(`i.parent_key`, viewer) + `)`
 }
 
-var issueBoardIndexArmsV2 = `
-	  and ` + issueBoardRootsArmV2("$4", "$3") + `
-	  and ($5::text[] is null or i.key not in (
+var issueBoardIndexArmsV2 = issueBoardWalkArmsV2("$3", "$4", "$5", "$6", "$7", "$8")
+
+func issueBoardWalkArmsV2(viewer, roots, holders, unclaimed, login, q string) string {
+	return `
+	  and ` + issueBoardRootsArmV2(roots, viewer) + `
+	  and (` + holders + `::text[] is null or i.key not in (
 	    select claimed.key from issues claimed
 	    where claimed.claimed_by is not null
-	      and (claimed.claimed_by->>'kind' = 'session' and not (claimed.claimed_by->>'id' = any($5::text[]))) is not true
+	      and (claimed.claimed_by->>'kind' = 'session' and not (claimed.claimed_by->>'id' = any(` + holders + `::text[]))) is not true
 	  ))
-	  and (not $6::boolean or i.key not in (select claimed.key from issues claimed where claimed.claimed_by is not null))
-	  and ($7::text is null or i.key not in (
+	  and (not ` + unclaimed + `::boolean or i.key not in (select claimed.key from issues claimed where claimed.claimed_by is not null))
+	  and (` + login + `::text is null or i.key not in (
 	    select read_mark.issue_key from user_issue_state read_mark
-	    where read_mark.login = $7
+	    where read_mark.login = ` + login + `
 	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
 	  ) and i.key not in (select never.key from issues_never_appended never))
-	  and ` + issueQArmV2("$8", "$3", true)
+	  and ` + issueQArmV2(q, viewer, true)
+}
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
@@ -890,10 +896,10 @@ const (
 )
 
 func issueFilteredRowFilter(routes bool) string {
-	return issueFilteredRowFilterOver(false, routes, issueListWindowsOnRow)
+	return issueFilteredRowFilterOver(false, routes, issueListArmsOnRow)
 }
 
-func issueFilteredRowFilterOver(oneProject, routes bool, windows issueListWindows) string {
+func issueFilteredRowFilterOver(oneProject, routes bool, arms issueListArms) string {
 	movedTypeGuard := ""
 	if routes {
 		movedTypeGuard = issueMovedTypeGuard
@@ -902,11 +908,11 @@ func issueFilteredRowFilterOver(oneProject, routes bool, windows issueListWindow
 		  and ` + issueListAccessFilterV2 + `
 		  and ` + issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
-		  and ` + windows.updatedFrom + `
-		  and ` + windows.updatedTo + `
+		  and ` + arms.updatedFrom + `
+		  and ` + arms.updatedTo + `
 		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
-		  and ` + windows.closed + issueBoardFilterArmsV2 + movedTypeGuard
+		  and ` + arms.closed + arms.board + movedTypeGuard
 }
 
 func issueKeyedSummaryTerms(chain string) string {

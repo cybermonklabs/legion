@@ -73,6 +73,14 @@ create table issue_continuation_keys (
   -- chunk stays integer: it is a place in the list divided by 250, below total.
   -- squawk-ignore prefer-bigint-over-int
   chunk integer not null check (chunk >= 0),
-  keys text[] compression lz4 not null check (cardinality(keys) between 1 and 250),
+  keys text[] not null check (cardinality(keys) between 1 and 250),
   primary key (continuation_id, chunk)
 );
+
+do $$
+begin
+  if exists (select from pg_settings where name = 'default_toast_compression' and 'lz4' = any (enumvals)) then
+    alter table issue_continuation_keys alter column keys set compression lz4;
+  end if;
+end;
+$$;

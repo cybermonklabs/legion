@@ -24,7 +24,10 @@ type continuationCostSummary struct {
 	IssuesAutovacuum      *issuesAutovacuum           `json:"issues_autovacuum,omitempty"`
 	Lists                 []continuationListSummary   `json:"lists"`
 	Largest               *continuationSize           `json:"largest_continuation,omitempty"`
+	KeysCompression       string                      `json:"issue_continuation_keys_compression,omitempty"`
 	Filters               []continuationFilter        `json:"filters,omitempty"`
+	Counted               []continuationCounted       `json:"counted_before_timing,omitempty"`
+	Short                 []string                    `json:"groups_too_small,omitempty"`
 	Limited               *continuationLimitedCaller  `json:"limited_caller,omitempty"`
 	FilteredGroups        []continuationFilteredGroup `json:"filtered_groups,omitempty"`
 	SizePeak              *continuationSizes          `json:"tables_size_at_peak,omitempty"`
@@ -187,20 +190,36 @@ func (r *continuationCost) writeReport(w io.Writer) error {
 	if len(s.Filters) > 0 {
 		b.WriteString("\nThe filtered groups' filters, their values chosen from the seeded database:\n\n")
 		for _, f := range s.Filters {
-			fmt.Fprintf(&b, "- `%s`: `%s`\n", f.Name, f.Query)
+			query := f.Query
+			if f.Name == "key" {
+				query = "key= of " + f.Value
+			}
+			fmt.Fprintf(&b, "- `%s`: `%s`\n", f.Name, query)
 		}
+	}
+	if s.KeysCompression != "" {
+		fmt.Fprintf(&b, "\n`%s.keys` is compressed by %s.\n", keysTable, s.KeysCompression)
+	}
+	if len(s.Counted) > 0 {
+		b.WriteString("\nThe keys counted before any timing:\n\n| filtered group | keys | limit |\n| --- | ---: | ---: |\n")
+		for _, c := range s.Counted {
+			fmt.Fprintf(&b, "| `%s` | %d | %d |\n", c.Form, c.Keys, c.Limit)
+		}
+	}
+	if len(s.Short) > 0 {
+		fmt.Fprintf(&b, "\nGroups of this database's data that do not time what they are for, which only the seed's run measures: %s.\n", strings.Join(s.Short, "; "))
 	}
 	if s.Limited != nil {
 		fmt.Fprintf(&b, "\nThe limited caller %s may read %d issues and may not read %d.\n", s.Limited.Caller, s.Limited.Readable, s.Limited.Unreadable)
 	}
 	if len(s.FilteredGroups) > 0 {
-		b.WriteString("\n| filtered group | caller | keys | keys without continuation=true | first pages | unanswered | made a continuation | relpages | relallvisible |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+		b.WriteString("\n| filtered group | caller | limit | keys | keys without continuation=true | first pages | unanswered | made a continuation | relpages | relallvisible |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 		for _, g := range s.FilteredGroups {
 			plain := g.PlainUnread
 			if g.PlainTotal != nil {
 				plain = strconv.Itoa(*g.PlainTotal)
 			}
-			fmt.Fprintf(&b, "| `%s` | %s | %d | %s | %d | %d | %d | %d | %d |\n", g.Form, g.Caller, g.Keys, plain, g.Sent, g.Unanswered, g.Continuations, g.Pages.Pages, g.Pages.AllVisible)
+			fmt.Fprintf(&b, "| `%s` | %s | %d | %d | %s | %d | %d | %d | %d | %d |\n", g.Form, g.Caller, g.Limit, g.Keys, plain, g.Sent, g.Unanswered, g.Continuations, g.Pages.Pages, g.Pages.AllVisible)
 		}
 	}
 	if s.Largest != nil {

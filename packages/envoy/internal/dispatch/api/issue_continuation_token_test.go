@@ -155,6 +155,11 @@ var digestFilterValues = map[string][2]string{
 	"project":       {"P", "Q"},
 	"ref":           {"P-1", "owner/repo#5"},
 	"sort":          {"status", "rank"},
+	"q":             {"cursor", "stream"},
+	"open_asks":     {"true", "false"},
+	"unread":        {"true", "false"},
+	"claim":         {"takeable", "unclaimed"},
+	"roots":         {"true", "false"},
 }
 
 func queryFieldsOf(route apiRoute) map[string]queryField {

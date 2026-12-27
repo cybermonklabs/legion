@@ -97,7 +97,10 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	cost := issuesCost(t, db.fakeWindowDB, fake)
 	cost.db = db
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		db.requests++
+		if form := strings.TrimPrefix(r.Header.Get("User-Agent"), continuationAgent); !strings.HasPrefix(form, "preflight-") &&
+			!strings.HasPrefix(form, "choose-") && !strings.HasPrefix(form, "count-") && form != "limited-count" {
+			db.requests++
+		}
 		if r.Header.Get("Authorization") == "Bearer limited-fixture" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 500})
 			return
@@ -116,7 +119,7 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	if err := cost.run(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
-	want := db.requests - 2
+	want := db.requests
 	if cost.requests != want || len(db.sampled) == 0 || db.sampled[len(db.sampled)-1] != want/continuationSizeEvery*continuationSizeEvery {
 		t.Fatalf("sampled %v with count %d after %d HTTP requests, want shared count %d", db.sampled, cost.requests, db.requests, want)
 	}

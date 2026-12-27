@@ -174,6 +174,9 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 					t.Errorf("%s reads %s as %s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", login, read.target, read.name,
 						len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
 				}
+				if paged, continued := v2ItemKeys(items), continuedKeys(t, database, send, read.target+"&continuation=true&limit=50"); !slices.Equal(paged, continued) {
+					t.Errorf("%s reads %s as %s with continuation=true: %d keys, want the %d of the same list paged by offset, in its order", login, read.target, read.name, len(continued), len(paged))
+				}
 				if read.name == "every project" {
 					counts[login][f.name] = len(want)
 					if f.name == "roots" {

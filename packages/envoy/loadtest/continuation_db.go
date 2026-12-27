@@ -89,6 +89,7 @@ type costDatabase interface {
 	restore(ctx context.Context, statement string) error
 	autovacuum(ctx context.Context) (autovacuumReading, error)
 	filterValues(ctx context.Context) (continuationFilterValues, error)
+	keysCompression(ctx context.Context) (string, error)
 	issueListTimes(ctx context.Context, at string) (issueListTimesReading, error)
 }
 
@@ -135,20 +136,47 @@ const continuationFilterValuesStatement = `
 	               offset (select greatest(issues / 2 - 1, 0) from n) limit 1),
 	             (select closed_at from issues where closed_at is not null order by closed_at desc
 	               offset (select greatest(issues / 10 - 1, 0) from n) limit 1)],
-	       array(select id from priority_nodes where kind = 'priority' order by id)`
+	       array(select id from priority_nodes where kind = 'priority' order by id),
+	       (select percentile_disc(0.5) within group (order by closed_at) from issues),
+	       array(select key from issues order by md5(key), key limit $1)`
+
+const continuationSubtreeStatement = `
+	with recursive tree as (
+		select key as root, key from issues where parent_key is null
+		union all
+		select t.root, c.key from tree t join issues c on c.parent_key = t.key
+	)
+	select t.root, i.project_key, count(*) - 1
+	  from tree t join issues i on i.key = t.root
+	 group by t.root, i.project_key order by 3 desc, 1 limit 1`
+
+const continuationKeysCompressionStatement = `
+	select case attcompression when 'l' then 'lz4' when 'p' then 'pglz'
+	            else 'the server''s default, ' || current_setting('default_toast_compression') end
+	  from pg_attribute where attrelid = 'public.issue_continuation_keys'::regclass and attname = 'keys'`
+
+type continuationSubtree struct {
+	Root    string
+	Project string
+	Below   int
+}
 
 type continuationFilterValues struct {
-	Label      string
-	Updated    []time.Time
-	Closed     []time.Time
-	Priorities []string
+	Label        string
+	Updated      []time.Time
+	Closed       []time.Time
+	ClosedMedian time.Time
+	Priorities   []string
+	Keys         []string
+	Subtree      continuationSubtree
 }
 
 func (d continuationDB) filterValues(ctx context.Context) (continuationFilterValues, error) {
 	var held *string
 	var closed []*time.Time
+	var closedMedian *time.Time
 	var v continuationFilterValues
-	if err := d.conn.QueryRow(ctx, continuationFilterValuesStatement).Scan(&held, &v.Updated, &closed, &v.Priorities); err != nil {
+	if err := d.conn.QueryRow(ctx, continuationFilterValuesStatement, continuationNamedKeys).Scan(&held, &v.Updated, &closed, &v.Priorities, &closedMedian, &v.Keys); err != nil {
 		return v, fmt.Errorf("read the filtered groups' values: %w", err)
 	}
 	for _, at := range closed {
@@ -160,8 +188,19 @@ func (d continuationDB) filterValues(ctx context.Context) (continuationFilterVal
 		return v, fmt.Errorf("read the filtered groups' values: the database holds no label (%v), %d priorities, %d updated_at windows and %d of the 3 closed_at windows",
 			held != nil, len(v.Priorities), len(v.Updated), len(v.Closed))
 	}
-	v.Label = *held
+	v.Label, v.ClosedMedian = *held, *closedMedian
+	if err := d.conn.QueryRow(ctx, continuationSubtreeStatement).Scan(&v.Subtree.Root, &v.Subtree.Project, &v.Subtree.Below); err != nil {
+		return v, fmt.Errorf("find the largest subtree of the issues: %w", err)
+	}
 	return v, nil
+}
+
+func (d continuationDB) keysCompression(ctx context.Context) (string, error) {
+	var compression string
+	if err := d.conn.QueryRow(ctx, continuationKeysCompressionStatement).Scan(&compression); err != nil {
+		return "", fmt.Errorf("read the compression of %s.keys: %w", keysTable, err)
+	}
+	return compression, nil
 }
 
 func (d continuationDB) exec(ctx context.Context, statement string) (int64, error) {

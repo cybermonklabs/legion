@@ -99,7 +99,7 @@ type continuationRig struct {
 func newContinuationRig(t *testing.T, database *store.Store, listenerURL string) *continuationRig {
 	t.Helper()
 	sent := &storetest.SentStatements{}
-	trace := &continuationTrace{speedTrace: &speedTrace{}}
+	trace := &continuationTrace{speedTrace: &speedTrace{settings: true}}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: storetest.SentStore(t, database, sent), tracer: trace, envoyURL: listenerURL, clock: clocktest.Held(),
 	})
@@ -311,6 +311,19 @@ func readContinuedList(t *testing.T, database *store.Store, send func(target str
 		t.Fatalf("the pages of %s answer %v, not the keys its continuation kept, %v", first, got, kept)
 	}
 	return items, *page.Total
+}
+
+func continuedKeys(t *testing.T, database *store.Store, send func(target string) *httptest.ResponseRecorder, first string) []string {
+	t.Helper()
+	resp := send(first)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", first, resp.Code, resp.Body.String())
+	}
+	if !hasNextLink(resp) {
+		return pageKeys(decodeV2IssueListPage(t, resp))
+	}
+	_, token := nextLinkOf(t, resp)
+	return readStoredContinuation(t, database, token.ID).keptKeys()
 }
 
 func requireNoContinuationRows(t testing.TB, label string, database *store.Store) {
@@ -1921,420 +1934,6 @@ func expireContinuation(t *testing.T, database *store.Store, id uuid.UUID) {
 	}
 }
 
-// TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt walks continued lists to
-// their end (dispatch://INFRA-7641 plan section 5) over issuelistseed.Scale(120), one project PS of
-// 120 issues, of which 20 open issues (ten backlog, ten todo) are routed to a role the fake listener
-// lists, 20 are pinned by the reader and 40 hang under one anchor, every fifth carries a named
-// label and every fourth priority 1 of its own, and sixteen leaves state a priority no other issue
-// states, under each of which another leaf hangs that only inherits it, so the whole list of either
-// route fits one request of 250. Each walk, on GET /api/v2/issues?project=PS and on
-// GET /api/v2/projects/PS/issues, records the whole list of its filters without continuation in one
-// request with limit=250 just before its first page, asserts it holds more than three pages, reads
-// a first page with continuation=true and follows each Link target unchanged. Between its pages a
-// writer changes an unread issue's status and moves another unread issue's rank, each into a page
-// already read (the list as it stands shows it there right after its write), creates an issue of
-// the list through the API, and closes an unread issue, each at the first boundary whose unread
-// issues allow it, and all of them before the last page. The joined pages hold each key of the
-// recorded list once, in its order, and no other key; the closed issue shows done at its place; the
-// created issue is on no page; the last page carries no rel="next".
-// The rows: route_status=live at limit=4, where the writer also lets an unread issue's route lapse,
-// which then answers at its place with its reach of now, no_holder; pinned=true at limit=4, where
-// it also unpins an unread issue, which still answers; ancestor= of the anchor at limit=4, the
-// created issue under the anchor; key= of 99 of PS's keys and of PS-<n>, n being
-// projects.next_number read just before the walk's first page, at limit=4, the create answering
-// PS-<n>; the plain list and moved=true at limit=25; the plain list at limit=25 under a read-only
-// broker token; and at limit=4 priority=1, advances= of the stated priority, the same with
-// own=true, whose two lists it first holds apart, and label= of the named label, each create
-// matching the walk's filter. Its negative control pages the plain list by offset with the same
-// writer, which repeats or skips a key.
-//
-// Base verdict: fails at the base commit (a request with page_token is answered as an offset page
-// from offset 0, so the walk's second page answers offset 0 again).
-func TestAContinuedListAnswersEachIssueOnceInItsOrderThoughWritersChangeIt(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	roster := &fakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
-	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listenerURL, clock: clocktest.Held()})
-	rig.served.rosters.ttl, rig.served.rosters.silenceTTL = 0, 0
-	database := rig.database
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Scale(120))
-	if err != nil {
-		t.Fatalf("seed Scale(120): %v", err)
-	}
-	roster.set("ses_continuation_live", continuationLiveRole)
-	project := corpus.LargestProject
-	reader, writer := issuelistseed.Login(1), issuelistseed.Login(0)
-
-	stored := loadStoredIssues(t, database)
-	all := slices.Sorted(maps.Keys(stored))
-	children := map[string]int{}
-	var open, closed, leaves []string
-	for _, key := range all {
-		if parent := stored[key].Parent; parent != nil {
-			children[*parent]++
-		}
-	}
-	for _, key := range all {
-		if stored[key].ClosedAt == nil {
-			open = append(open, key)
-		} else {
-			closed = append(closed, key)
-		}
-		if children[key] == 0 {
-			leaves = append(leaves, key)
-		}
-	}
-	if len(open) < 30 || len(closed) < 10 || len(leaves) < 73 || len(all) < 99 {
-		t.Fatalf("Scale(120) holds %d open issues, %d closed, %d leaves and %d issues, want at least 30, 10, 73 and 99",
-			len(open), len(closed), len(leaves), len(all))
-	}
-	advances := ""
-	for _, priority := range corpus.Priorities {
-		if priority.Issues == 0 {
-			advances = priority.ID
-		}
-	}
-	if advances == "" {
-		t.Fatalf("Scale(120) names no priority that no issue advances: %+v", corpus.Priorities)
-	}
-	routed, pins := open[:20], slices.Concat(open[20:30], closed[:10])
-	anchor := leaves[0]
-	seedExec(t, database, "route twenty open issues to the live role", `update issues set route = $2 where key = any($1::text[])`, routed, "role:"+continuationLiveRole)
-	seedExec(t, database, "give the routed issues two statuses", `
-		update issues set status = case when key = any($1::text[]) then 'backlog' else 'todo' end
-		where key = any($2::text[])`, routed[:10], routed)
-	seedExec(t, database, "pin twenty issues for the reader", `
-		insert into user_issue_state (login, issue_key, pinned)
-		select $2, k, true from unnest($1::text[]) as k
-		on conflict (login, issue_key) do update set pinned = true`, pins, reader)
-	seedExec(t, database, "hang forty leaves under the anchor", `update issues set parent_key = $2 where key = any($1::text[])`, leaves[1:41], anchor)
-	const walkLabel, walkPriority = "walk-label", "1"
-	var labelled, prioritised []string
-	for index, key := range all {
-		if index%5 == 0 {
-			labelled = append(labelled, key)
-		}
-		if index%4 == 0 {
-			prioritised = append(prioritised, key)
-		}
-	}
-	stating, inheriting := leaves[41:57], leaves[57:73]
-	seedExec(t, database, "label every fifth issue", `update issues set labels = array[$2::text] where key = any($1::text[])`, labelled, walkLabel)
-	seedExec(t, database, "give every fourth issue priority 1", `update issues set priority = $2::smallint where key = any($1::text[])`, prioritised, walkPriority)
-	seedExec(t, database, "state the priority on sixteen leaves", `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select $2, k, $3, $4, $5, now(), jsonb_build_object('kind', 'user', 'id', $6::text), $7, true
-		from unnest($1::text[]) as k`,
-		stating, prioritystore.KindIssue, prioritystore.RelationAdvances, prioritystore.KindPriority, advances, writer, prioritystore.NoEvent)
-	seedExec(t, database, "reopen the stating leaves", `update issues set status = 'todo', closed_at = null where key = any($1::text[])`, stating)
-	seedExec(t, database, "hang a leaf under each stating leaf", `
-		update issues i set parent_key = p.parent
-		from unnest($1::text[], $2::text[]) as p(key, parent)
-		where i.key = p.key`, inheriting, stating)
-
-	caller := newBrokerCaller(t)
-	const readOnly = "a-read-only-token-walking-a-continued-list"
-	rig.broker.Says(readOnly, readOnlyToken(caller.jkt))
-	asReader := signedInAs(rig.handler, reader)
-
-	type betweenPages struct {
-		filters                                        url.Values
-		send                                           pageSender
-		listTarget, wantCreated                        string
-		kept                                           []string
-		statusMoved, rankMoved, created, closed, aside string
-	}
-	asides := func(w *betweenPages) bool { return w.filters.Has("route_status") || w.filters.Has("pinned") }
-	done := func(w *betweenPages) bool {
-		return w.statusMoved != "" && w.rankMoved != "" && w.created != "" && w.closed != "" && (w.aside != "" || !asides(w))
-	}
-	creates := 0
-	write := func(t *testing.T, w *betweenPages, readCount int) {
-		t.Helper()
-		unread := w.kept[min(readCount, len(w.kept)):]
-		taken := func(key string) bool {
-			return key == w.statusMoved || key == w.rankMoved || key == w.closed || key == w.aside
-		}
-		standing := func() []string {
-			today := w.send(t, targetWith(t, w.listTarget, "limit", "250"))
-			if today.Code != http.StatusOK {
-				t.Fatalf("the list as it stands: status=%d body=%s", today.Code, today.Body.String())
-			}
-			return pageKeys(decodeV2IssueListPage(t, today))
-		}
-		moved := func(change func(*storedIssueMeta) bool) string {
-			issues, today := loadStoredIssues(t, database), standing()
-			for i := len(unread) - 1; i >= 0; i-- {
-				key := unread[i]
-				if taken(key) || !slices.Contains(today, key) {
-					continue
-				}
-				metas := make([]storedIssueMeta, 0, len(today))
-				changed := false
-				for _, k := range today {
-					meta := issues[k]
-					if k == key {
-						changed = change(&meta)
-					}
-					metas = append(metas, meta)
-				}
-				slices.SortFunc(metas, oracleCompareIssues)
-				if changed && slices.IndexFunc(metas, func(meta storedIssueMeta) bool { return meta.Key == key }) < readCount {
-					return key
-				}
-			}
-			return ""
-		}
-		standsRead := func(key string) {
-			if place := slices.Index(standing(), key); place < 0 || place >= readCount {
-				t.Errorf("%s stands at place %d of the list as it stands, want one of the %d places already read", key, place, readCount)
-			}
-		}
-		if w.statusMoved == "" {
-			first := loadStoredIssues(t, database)[w.kept[0]].Status
-			if key := moved(func(m *storedIssueMeta) bool {
-				changed := m.Status != first
-				m.Status = first
-				return changed
-			}); key != "" {
-				seedExec(t, database, "change an unread issue's status", `
-					update issues set status = $2, closed_at = case when $2 = 'done' then coalesce(closed_at, now()) end
-					where key = $1`, key, first)
-				w.statusMoved = key
-				standsRead(key)
-			}
-		}
-		if w.rankMoved == "" {
-			if key := moved(func(m *storedIssueMeta) bool {
-				changed := m.Rank != "!"
-				m.Rank = "!"
-				return changed
-			}); key != "" {
-				seedExec(t, database, "move an unread issue's rank first", `update issues set rank = '!' where key = $1`, key)
-				w.rankMoved = key
-				standsRead(key)
-			}
-		}
-		if w.created == "" {
-			creates++
-			create := map[string]any{"project": project, "force": true,
-				"title": fmt.Sprintf("Created by writer number %d while a reader pages", creates)}
-			if w.filters.Has("ancestor") {
-				create["parent"] = anchor
-			}
-			if w.filters.Has("label") {
-				create["labels"] = []string{walkLabel}
-			}
-			if w.filters.Has("priority") {
-				create["priority"] = json.RawMessage(walkPriority)
-			}
-			if w.filters.Has("advances") {
-				create["advances"] = []string{advances}
-			}
-			created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", create, writer)
-			if created.Code != http.StatusCreated {
-				t.Fatalf("the writer's create: status=%d body=%s", created.Code, created.Body.String())
-			}
-			w.created = decodeBody[struct {
-				Key string `json:"key"`
-			}](t, created).Key
-			if w.wantCreated != "" && w.created != w.wantCreated {
-				t.Fatalf("the writer's create answered %s, want %s, which the walk's key= names", w.created, w.wantCreated)
-			}
-			switch {
-			case w.filters.Has("route_status"):
-				seedExec(t, database, "route the created issue to the live role", `update issues set route = $2 where key = $1`, w.created, "role:"+continuationLiveRole)
-			case w.filters.Has("pinned"):
-				seedExec(t, database, "pin the created issue", `
-					insert into user_issue_state (login, issue_key, pinned) values ($2, $1, true)
-					on conflict (login, issue_key) do update set pinned = true`, w.created, reader)
-			}
-		}
-		if w.closed == "" {
-			issues := loadStoredIssues(t, database)
-			for i := len(unread) - 1; i >= 0 && w.closed == ""; i-- {
-				if key := unread[i]; !taken(key) && issues[key].ClosedAt == nil {
-					seedExec(t, database, "close an unread issue", `update issues set status = 'done', closed_at = now() where key = $1`, key)
-					w.closed = key
-				}
-			}
-		}
-		for i := len(unread) - 1; asides(w) && i >= 0 && w.aside == ""; i-- {
-			key := unread[i]
-			if taken(key) {
-				continue
-			}
-			if w.filters.Has("route_status") {
-				seedExec(t, database, "let an unread issue's route lapse", `update issues set route = $2 where key = $1`, key, "role:"+continuationDeadRole)
-			} else {
-				seedExec(t, database, "unpin an unread issue", `update user_issue_state set pinned = false where login = $2 and issue_key = $1`, key, reader)
-			}
-			w.aside = key
-		}
-	}
-
-	routes := []struct {
-		path  string
-		query url.Values
-	}{
-		{"/api/v2/issues", url.Values{"project": {project}}},
-		{"/api/v2/projects/" + project + "/issues", url.Values{}},
-	}
-	rows := []struct {
-		name    string
-		filters url.Values
-		limit   int
-		send    pageSender
-	}{
-		{"route_status=live", url.Values{"route_status": {model.RouteLive}}, 4, asReader},
-		{"pinned=true", url.Values{"pinned": {"true"}}, 4, asReader},
-		{"ancestor=", url.Values{"ancestor": {anchor}}, 4, asReader},
-		{"key=", url.Values{"key": all[:99]}, 4, asReader},
-		{"the plain list", url.Values{}, 25, asReader},
-		{"moved=true", url.Values{"moved": {"true"}}, 25, asReader},
-		{"a read-only broker token", url.Values{}, 25, presentingBrokerToken(rig, caller, readOnly)},
-		{"priority=", url.Values{"priority": {walkPriority}}, 4, asReader},
-		{"advances=", url.Values{"advances": {advances}}, 4, asReader},
-		{"advances= with own=true", url.Values{"advances": {advances}, "own": {"true"}}, 4, asReader},
-		{"label=", url.Values{"label": {walkLabel}}, 4, asReader},
-	}
-	t.Run("advances= and advances= with own=true read different lists", func(t *testing.T) {
-		lists := map[bool][]string{}
-		for _, own := range []bool{false, true} {
-			target := fmt.Sprintf("/api/v2/projects/%s/issues?limit=250&advances=%s&own=%t", project, url.QueryEscape(advances), own)
-			resp := asReader(t, target)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("%s: status=%d body=%s", target, resp.Code, resp.Body.String())
-			}
-			if lists[own] = pageKeys(decodeV2IssueListPage(t, resp)); len(lists[own]) <= 12 {
-				t.Fatalf("%s answers %d issues, too few for more than three pages of 4", target, len(lists[own]))
-			}
-		}
-		if slices.Equal(lists[false], lists[true]) {
-			t.Fatalf("advances= and advances= with own=true answer the same %d issues, so the two walks would read one list", len(lists[false]))
-		}
-		t.Logf("advances= keeps %d issues and with own=true %d", len(lists[false]), len(lists[true]))
-	})
-
-	for _, row := range rows {
-		for _, on := range routes {
-			t.Run(row.name+" on "+on.path, func(t *testing.T) {
-				query := url.Values{}
-				for _, values := range []url.Values{on.query, row.filters} {
-					for key, value := range values {
-						query[key] = slices.Clone(value)
-					}
-				}
-				wantCreated := ""
-				if query.Has("key") {
-					var next int
-					if err := database.Pool.QueryRow(ctx, `select next_number from projects where key = $1`, project).Scan(&next); err != nil {
-						t.Fatalf("read %s's next_number: %v", project, err)
-					}
-					wantCreated = fmt.Sprintf("%s-%d", project, next)
-					query["key"] = append(query["key"], wantCreated)
-				}
-				listTarget := on.path + "?" + query.Encode()
-				whole := row.send(t, targetWith(t, listTarget, "limit", "250"))
-				if whole.Code != http.StatusOK {
-					t.Fatalf("the whole list: status=%d body=%s", whole.Code, whole.Body.String())
-				}
-				wholePage := decodeV2IssueListPage(t, whole)
-				kept := pageKeys(wholePage)
-				if wholePage.Total == nil || *wholePage.Total != len(kept) {
-					t.Fatalf("the whole list answers %d issues of total %v: it does not fit one request of 250", len(kept), wholePage.Total)
-				}
-				if len(kept) <= 3*row.limit {
-					t.Fatalf("the list holds %d issues, no more than three pages of %d", len(kept), row.limit)
-				}
-				first := targetWith(t, targetWith(t, listTarget, "limit", strconv.Itoa(row.limit)), "continuation", "true")
-				wrote := &betweenPages{filters: query, send: row.send, listTarget: listTarget, wantCreated: wantCreated, kept: kept}
-				walk := walkContinuedList(t, row.send, first, func(read []string) {
-					if !done(wrote) {
-						write(t, wrote, len(read))
-					}
-				})
-				if !done(wrote) {
-					t.Fatalf("by the last of the walk's %d pages the writer had moved %q's status and %q's rank, created %q, closed %q and set %q aside, and no unread issue allowed the rest",
-						len(walk.responses), wrote.statusMoved, wrote.rankMoved, wrote.created, wrote.closed, wrote.aside)
-				}
-				got := walk.keys()
-				if !slices.Equal(got, kept) {
-					t.Errorf("the walk's %d pages answer\n%v\nwant each key of the list recorded before its first page once, in its order\n%v", len(walk.responses), got, kept)
-				}
-				if len(walk.responses) <= 3 {
-					t.Errorf("the walk read %d pages, want more than three", len(walk.responses))
-				}
-				if slices.Contains(got, wrote.created) {
-					t.Errorf("the walk answers %s, which the writer created after its first page", wrote.created)
-				}
-				if place := slices.Index(got, wrote.closed); place < 0 || walk.items[place].Status != "done" {
-					t.Errorf("the closed issue %s stands at place %d of the walk, want it at its place showing done", wrote.closed, place)
-				}
-				if query.Has("route_status") {
-					place := slices.Index(got, wrote.aside)
-					if place < 0 || walk.items[place].RouteStatus == nil || *walk.items[place].RouteStatus != model.RouteNoHolder {
-						t.Errorf("the issue whose route lapsed, %s, stands at place %d of the walk, want it at its place with route_status %s", wrote.aside, place, model.RouteNoHolder)
-					}
-				}
-				if query.Has("pinned") && !slices.Contains(got, wrote.aside) {
-					t.Errorf("the walk does not answer %s, which was unpinned after its first page", wrote.aside)
-				}
-				requireNoNextLink(t, "the last page", walk.responses[len(walk.responses)-1])
-				t.Logf("%d keys in %d pages, each once in its order; the writer moved %s and %s into the pages read, created %s and closed %s",
-					len(got), len(walk.responses), wrote.statusMoved, wrote.rankMoved, wrote.created, wrote.closed)
-			})
-		}
-	}
-
-	t.Run("negative control: the same paging by offset", func(t *testing.T) {
-		const limit = 25
-		listTarget := "/api/v2/issues?project=" + project
-		kept := pageKeys(decodeV2IssueListPage(t, asReader(t, targetWith(t, listTarget, "limit", "250"))))
-		var got []string
-		wrote := &betweenPages{filters: url.Values{"project": {project}}, send: asReader, listTarget: listTarget, kept: kept}
-		for offset := 0; ; offset += limit {
-			resp := asReader(t, fmt.Sprintf("%s&limit=%d&offset=%d", listTarget, limit, offset))
-			if resp.Code != http.StatusOK {
-				t.Fatalf("offset %d: status=%d body=%s", offset, resp.Code, resp.Body.String())
-			}
-			page := pageKeys(decodeV2IssueListPage(t, resp))
-			got = append(got, page...)
-			if len(page) < limit {
-				break
-			}
-			if !done(wrote) {
-				write(t, wrote, len(got))
-			}
-		}
-		if !done(wrote) {
-			t.Fatalf("by the last offset page the writer had moved %q's status and %q's rank, created %q and closed %q, and no unread issue allowed the rest",
-				wrote.statusMoved, wrote.rankMoved, wrote.created, wrote.closed)
-		}
-		seen := map[string]int{}
-		for _, key := range got {
-			seen[key]++
-		}
-		var repeated, skipped []string
-		for key, count := range seen {
-			if count > 1 {
-				repeated = append(repeated, key)
-			}
-		}
-		for _, key := range kept {
-			if seen[key] == 0 {
-				skipped = append(skipped, key)
-			}
-		}
-		if len(repeated) == 0 && len(skipped) == 0 {
-			t.Errorf("paging by offset with the same writer answered each of the %d recorded keys once: the walk's check would not tell a continuation from an offset", len(kept))
-		} else {
-			t.Logf("paging by offset with the same writer repeats %v and skips %v of the %d keys recorded before its first page, as it must", repeated, skipped, len(kept))
-		}
-	})
-}
-
 type keyRowsRead struct {
 	rows, blocks float64
 }
@@ -2640,6 +2239,9 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		page := decodeV2IssueListPage(t, resp)
 		target, token := nextTargetOf(t, resp)
 		return continued{target: target, token: token, total: *page.Total}
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update people set last_request_at = now()`); err != nil {
+		t.Fatalf("stamp each reader's request, which a stale stamp's next request writes: %v", err)
 	}
 	refused := func(t *testing.T, row int, label, login, target string, status int, code apicode.Code) {
 		t.Helper()
@@ -3043,7 +2645,7 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 // requireOneRead to fail naming that write.
 func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.T) {
 	t.Parallel()
-	trace := &continuationTrace{speedTrace: &speedTrace{}}
+	trace := &continuationTrace{speedTrace: &speedTrace{settings: true}}
 	rig := newBrokerTokenRigOn(t, testServerOptions{clock: clocktest.Held(), tracer: trace})
 	corpus, err := issuelistseed.Seed(t.Context(), rig.database.Pool, issuelistseed.Scale(120))
 	if err != nil {

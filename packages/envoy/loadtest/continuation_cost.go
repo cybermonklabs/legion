@@ -153,6 +153,7 @@ type continuationCost struct {
 	checkpoints *checkpointPoll
 	project     string
 	summary     continuationCostSummary
+	plans       []filteredPlan
 	sizes       []continuationSizes
 	wal         []walReading
 	reads       []counterReading
@@ -554,6 +555,23 @@ func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuum
 	return r.writeSummary("autovacuum-issues")
 }
 
+func (r *continuationCost) planGroups(ctx context.Context) error {
+	if err := r.requireLZ4Keys(ctx); err != nil {
+		return fmt.Errorf("preflight: %w", err)
+	}
+	if err := r.planFilteredGroups(ctx); err != nil {
+		return fmt.Errorf("preflight: %w", err)
+	}
+	counted := r.countFilteredGroups(ctx)
+	if err := r.writeSummary("counted"); err != nil {
+		return errors.Join(counted, err)
+	}
+	if counted != nil {
+		return fmt.Errorf("preflight: %w", counted)
+	}
+	return nil
+}
+
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	var stopPoll func() (checkpointsPolled, error)
 	if r.checkpoints != nil {
@@ -565,6 +583,9 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		return err
 	}
 	if err := r.writeSummary("preflight"); err != nil {
+		return err
+	}
+	if err := r.planGroups(ctx); err != nil {
 		return err
 	}
 	r.client.afterEach = r.readSizes

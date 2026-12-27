@@ -32,7 +32,7 @@ same step before and after its change, and compares the two rows.
 | `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the time it is judged and over that time's last 5 minutes (the whole window, or for a mix of groups the groups' judged minutes for each route and throughout form and its group's for a form of a group, each group's forms in a table of its own), with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
 | `continuation.go` | The continuation cost run of [INFRA-7641](dispatch://INFRA-7641), `loadgen continuation-cost` (the continued `/api/v2` issue lists timed as one caller, one request at a time, and what the server's own executions read of the continuation tables) and `loadgen continuation-judge` (a run's or production's access lines held to the read limits, and the growth verdict): their constants, the bounds of the settle and the quiet waits, and the lease and pass key of the maintenance sweep the run reads (The continuation cost run in a Job, below) |
-| `continuation_client.go`, `continuation_counters.go`, `continuation_db.go`, `continuation_quiet.go`, `continuation_cost.go`, `continuation_filtered.go`, `continuation_checkpoints.go`, `continuation_summary.go`, `continuation_judge.go` | The parts of that run: its HTTP client of the continued lists, the counters of the continuation tables, its session on the database, the gate that waits for a quiet database, `continuation-cost`'s phases, groups and windows in their order, its filtered groups and the judge of them (a group with a first page answered another status than 200 fails, and so does one whose access lines do not account for the first pages it sent), the checkpoints of the stack's PostgreSQL log that the judge names on each group they fell in, its `summary.json` and `report.md`, and `continuation-judge` |
+| `continuation_client.go`, `continuation_counters.go`, `continuation_db.go`, `continuation_quiet.go`, `continuation_cost.go`, `continuation_filters.go`, `continuation_filtered.go`, `continuation_checkpoints.go`, `continuation_summary.go`, `continuation_judge.go` | The parts of that run: its HTTP client of the continued lists, the counters of the continuation tables, its session on the database, the gate that waits for a quiet database, `continuation-cost`'s phases, groups and windows in their order, the plan of its filtered groups with the count of their keys before any timing, those groups and the judge of them (a group with a first page answered another status than 200 fails, and so does one whose access lines do not account for the first pages it sent), the checkpoints of the stack's PostgreSQL log that the judge names on each group they fell in, its `summary.json` and `report.md`, and `continuation-judge` |
 | `continuation_writes.go` | `loadgen continuation-writes`: the cost run's write phases, each kind's 1,000 writes on issues of `-project` without the triggers of `issue_list_times`, with them and without them again, each after a CHECKPOINT and a quiet window, their latencies and their WAL by relation in `summary.json` and `report.md`, judged by nothing (The continuation cost run in a Job, below) |
 | `kinds.go` | The kinds protocol of `continuation-writes`: the pick of the issues the writes go to, the bodies of a create and of a rank change, the quiet gate on the WAL before a measurement, the settle of the statistics after a kind's last write, each relation's WAL of a range from `pg_walinspect`, and a created issue's title word |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
@@ -1310,7 +1310,8 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    `issuelistseed.ProductionAt(n)`, production's 25 projects `P01` to `P25` with each project's
    issues, open issues, trees and priority lists scaled from 17,502 to n, the projects' sizes
    summing to n (at n = 178,440, `P01` holds 77,057), as `--corpus issue-lists` writes
-   `Production`.
+   `Production`. From `Tenfold`'s 163,710 issues on, its two large subtrees are `Tenfold`'s, 8,690
+   and 5,250 issues below their roots, and it writes `Tenfold`'s open asks and read marks.
 3. `loadgen seed-tokens`, the people's tokens.
 4. `loadgen seed-finish`.
 5. Dispatch stops, `seed.meta.json` records `corpus: "issue-list-scale"`, and the database becomes
@@ -5374,7 +5375,18 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    first page's `total` equals its SQL count, and, with `-expect-total`, unless the largest list's
    equals it (the seed's 178,440 with `-project P01`). It then reads `issue_list_times` beside
    `issues`: its rows, the count of issues and its size with its index and TOAST
-   (`summary.json`'s `issue_list_times`), which the run reads again after the measurements.
+   (`summary.json`'s `issue_list_times`), which the run reads again after the measurements. It
+   reads the compression of `issue_continuation_keys.keys`
+   (`issue_continuation_keys_compression`) and stops unless it is `lz4`, since another one would
+   time another write. It plans the filtered groups of step 5, choosing their values from the
+   database, and, with a limited caller, counts the issues that caller may and may not read (the
+   largest list's `total` as each caller reads it; `limited_caller`), stopping unless it may read
+   fewer than it may not. It then counts the keys of each group of the Board's filters,
+   `updated_to`, `closed_to`, `own=true`, `key=` and `ancestor=`, and of `route_status=no_holder`
+   on the largest list and beside another filter (`counted_before_timing`). With `-expect-total`,
+   the seed's run, it stops where one holds no more keys than its limit, whose first pages would
+   make no continuation; on a copy of production's data it names those groups (`groups_too_small`)
+   and goes on. It stops on either where `unread=true` or `claim=unclaimed` keeps the whole list.
 2. The quiet gate, before the first timed request: the run waits until the database Dispatch serves
    is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but the
    run's own `active` in `pg_stat_activity`; a read that sees one starts the count again. After the
@@ -5461,33 +5473,41 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    reaches 10 minutes is recorded (`timed_out`), not a failure. The judge's verdict covers both
    groups.
 5. Then the filtered groups, still before any window that vacuums: 50 first pages with
-   `continuation=true` each, one request at a time at `limit=250`, every group after the gate (5
-   quiet reads in a row) and a reading of `relpages` and `relallvisible` of `issues`
-   (`summary.json`'s `filtered_groups[].issues_pages_at_start`). For each list and each of
-   `sort=status` and `sort=rank` (`filtered-<list>-<sort>-<filter>`), each filter: `open=true`;
-   `label=` of the label most issues hold; `priority=` of the level most issues resolve to (the
-   route's own totals of 0 to 3); `priority=none`; every level and `none` together, which keeps
-   every issue; every level without `none`; `advances=` of the priority whose list holds the most
-   issues (the route's totals of each priority in `priority_nodes`); `advances=none&advances=any`,
-   which keeps every issue; `advances=any`; `updated_from` of the times that keep nine in ten, one
-   in two and one in ten issues (`percentile_disc` 0.1, 0.5 and 0.9 of `updated_at`;
-   `updated`, `updated50`, `updated10`), each alone and with that `label=` (`-label`); `closed_from`
-   of the first close, which keeps every closed issue, and of the times that keep one in two and
-   one in ten of all issues (`closed`, `closed50`, `closed10`), each alone and with that `label=`;
-   and `route_status=no_holder` (`continuationFilterValuesStatement` and `chooseFilters` in
-   `continuation_filtered.go`; `summary.json`'s `filters`). With
-   `-limited-token-file` and `-limited-caller`, the run first counts the issues that caller may and
-   may not read (the largest list's `total` as each caller reads it; `limited_caller`), stops unless
-   it may read fewer than it may not, and last sends `priority=` of that level and `priority=none`
-   on the largest list as that caller (`filtered-limited-<filter>`). A first page that does not
-   answer within the client's 2 minutes counts against its group, which stops at its second, so a
-   form that never answers costs the run 4 minutes. Each group names its caller, the keys its list
-   holds (the largest `total` its first pages answered) and each `total` they answered (`totals`),
-   its first pages sent, unanswered, that made a continuation, and that answered more keys than a
-   page and made none (`unlinked`).
-   Right after each group of an `updated_from` or a `closed_from`, alone or with the label, the run
+   `continuation=true` each, one request at a time, every group after the gate (5 quiet reads in a
+   row) and a reading of `relpages` and `relallvisible` of `issues` (`summary.json`'s
+   `filtered_groups[].issues_pages_at_start`). Step 1 plans them (`planFilteredGroups` in
+   `continuation_filters.go`; `summary.json`'s `filters`), and each keeps its own limit, 250 but
+   where the text names 50.
+   For each list and each of `sort=status` and `sort=rank` (`filtered-<list>-<sort>-<filter>`),
+   each filter: `open=true`; `label=` of the label most issues hold; `priority=` of the level most
+   issues resolve to (the route's own totals of 0 to 3); `priority=none`; every level and `none`
+   together, which keeps every issue; every level without `none`; `advances=` of the priority whose
+   list holds the most issues (the route's totals of each priority in `priority_nodes`), alone and
+   with `own=true`; `advances=none&advances=any`, which keeps every issue; `advances=any`;
+   `updated_from` of the times that keep nine in ten, one in two and one in ten issues
+   (`percentile_disc` 0.1, 0.5 and 0.9 of `updated_at`; `updated`, `updated50`, `updated10`), each
+   alone and with that `label=` (`-label`); `closed_from` of the first close, which keeps every
+   closed issue, and of the times that keep one in two and one in ten of all issues (`closed`,
+   `closed50`, `closed10`), each alone and with that `label=`; `updated_to` of the time that keeps
+   one in two issues and `closed_to` of the time that keeps one in two closed ones;
+   `route_status=no_holder`; and the Board's filters, `q=Cursor`, `open_asks=true`, `unread=true`,
+   `claim=takeable`, `claim=unclaimed` and `roots=true`.
+   Then both lists with no filter in `sort=-status` and `sort=-rank`; `ancestor=` of the root of
+   the largest subtree on the largest list and on its root's project's list
+   (`filtered-root-project-<sort>-ancestor`), in `sort=status` and `sort=rank`; `key=` of 250
+   issues at `limit=50`; and, on the largest list, the filters that read priorities or advances by
+   walking the parent chain, `route_status=no_holder` with that `priority=` and with that
+   `advances=` at `limit=50`, and that `ancestor=` with each at `limit=250`. With
+   `-limited-token-file` and `-limited-caller`, the last groups send `priority=` of that level and
+   `priority=none` on the largest list as that caller (`filtered-limited-<filter>`).
+   A first page that does not answer within the client's 2 minutes counts against its group, which
+   stops at its second, so a form that never answers costs the run 4 minutes. Each group names its
+   caller, its limit, the keys its list holds (the largest `total` its first pages answered) and
+   each `total` they answered (`totals`), its first pages sent, unanswered, that made a
+   continuation, and that answered more keys than its limit and made none (`unlinked`).
+   Right after each group of a time window, and of a filter that walks the parent chain, the run
    sends its request once without `continuation=true` (`total-<form>`) and keeps that `total`
-   (`total_without_continuation`), which the plain list reads from `issues` and the continued one
+   (`total_without_continuation`), which the plain list reads from `issues` and a continued window
    from `issue_list_times` (`readPlainTotal`).
    Then, for each `updated_from` and `closed_from`, alone or with the label, whose `sort=status`
    group on the largest list holds at least half of its issues, one more filtered group of that window,
@@ -5588,12 +5608,12 @@ lines do not account for the first pages it sent (`summary.json`'s `filtered_gro
 `unanswered`), naming both counts: each answered first page has exactly one line, and a first page
 the client gave up on at its two minutes has one or none, since the server writes a line when its
 handler ends. It fails a filtered group whose first pages answered more than one `total`, naming
-each, and for each first page that answered more keys than a page and made no continuation. It
-holds each filtered group where a first page answered more keys than a page, or did not answer, to
-the same p95 and p99, and fails it for each first page that did not answer; a filtered group whose
-first pages all answered one page or fewer is shown and judged by nothing but its total
-(`addFilteredGroups`). It fails a group of a
-time window whose request without `continuation=true` answered another `total`, or none, and the
+each, and for each first page that answered more keys than the group's limit and made no
+continuation. It holds each filtered group where a first page answered more keys than its limit, or
+did not answer, to the same p95 and p99, and fails it for each first page that did not answer; a
+filtered group whose first pages all answered one page or fewer is shown and judged by nothing but
+its total (`addFilteredGroups`). It fails a group whose request without `continuation=true`, where
+the run sent one, answered another `total`, or none, and the
 whole verdict where a reading of `issue_list_times` holds other than one row for each issue
 (`requireIssueListTimes`). `continuation-judge` alone reads no
 `summary.json`. `--by

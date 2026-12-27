@@ -39,6 +39,7 @@ type fakeContinuationLists struct {
 	totals   map[string]int
 	unlinked map[string]int
 	shrinks  map[string]int
+	keeps    func(query url.Values, total int) int
 
 	mu          sync.Mutex
 	inFlight    atomic.Int32
@@ -52,7 +53,14 @@ type fakeContinuationLists struct {
 }
 
 func newFakeContinuationLists(totals map[string]int) *fakeContinuationLists {
-	return &fakeContinuationLists{totals: totals, bearers: map[string]int{}, forms: map[string]int{}, ids: map[string][]int{}, issued: map[string]bool{}}
+	return &fakeContinuationLists{totals: totals, keeps: keepsFewerUnreadAndUnclaimed, bearers: map[string]int{}, forms: map[string]int{}, ids: map[string][]int{}, issued: map[string]bool{}}
+}
+
+func keepsFewerUnreadAndUnclaimed(query url.Values, total int) int {
+	if query.Has("unread") || query.Get("claim") == "unclaimed" {
+		return total - 100
+	}
+	return total
 }
 
 func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,11 +74,13 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 	f.forms[form]++
 	total, ok := f.totals[r.URL.Path]
 	query := r.URL.Query()
-	if !ok || query.Get("limit") != "250" {
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if !ok || err != nil || limit != continuationLimit && limit != continuationSmallLimit {
 		f.strangers = append(f.strangers, r.RequestURI)
 		http.NotFound(w, r)
 		return
 	}
+	total = f.keeps(query, total)
 	id, place, linked := 0, 0, true
 	switch token := query.Get("page_token"); {
 	case token == "" && query.Get("continuation") == "true":
@@ -99,19 +109,19 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	f.ids[form] = append(f.ids[form], id)
-	end := min(place+250, total)
+	end := min(place+limit, total)
 	items := make([]map[string]string, 0, end-place)
 	for n := place; n < end; n++ {
 		items = append(items, map[string]string{"key": fmt.Sprintf("K-%d", n+1)})
 	}
 	w.Header().Add("Link", `</api/v2>; rel="describedby"`)
 	if linked && end < total {
-		target := r.URL.EscapedPath() + "?limit=250&page_token=" + url.QueryEscape(fmt.Sprintf("c%d/%d==", id, end))
+		target := r.URL.EscapedPath() + "?limit=" + strconv.Itoa(limit) + "&page_token=" + url.QueryEscape(fmt.Sprintf("c%d/%d==", id, end))
 		f.issued[target] = true
 		w.Header().Add("Link", "<"+target+`>; rel="next"`)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": total, "limit": 250, "offset": place})
+	_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": total, "limit": limit, "offset": place})
 }
 
 // TestTheContinuationClientSendsOneRequestAtATimeAsOneCaller holds the cost run's timed phases
@@ -571,27 +581,30 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 		answered("filtered-issues-status-priority-none", fast, refused...) + answered("filtered-project-status-label", fast, twoNotFound...) +
 		lines("filtered-issues-status-priority", 49, fast) + lines("filtered-issues-rank-open", 1, fast) +
 		lines("filtered-project-rank-open", 51, fast) + lines("filtered-issues-rank-priority-none", 7, fast) +
-		lines("filtered-project-rank-label", 50, fast)
+		lines("filtered-project-rank-label", 50, fast) +
+		lines("filtered-issues-status-key", 50, slow) + lines("filtered-issues-status-route-no-holder-advances", 50, slow)
 	total := func(n int) *int { return &n }
 	groups := []continuationFilteredGroup{
-		{Form: "filtered-issues-status-open", Keys: 51_099, Sent: 50, Continuations: 50},
-		{Form: "filtered-issues-status-label", Keys: 7_661, Sent: 50, Continuations: 50},
-		{Form: "filtered-issues-status-advances", Keys: 39_405, Sent: 50, Continuations: 49, Unlinked: 1},
-		{Form: "filtered-limited-priority-none", Sent: 2, Unanswered: 2},
-		{Form: "filtered-project-status-route-no-holder", Keys: 233, Sent: 50},
-		{Form: "filtered-issues-status-updated", Keys: 160_597, Sent: 50, Continuations: 50, PlainTotal: total(160_597)},
-		{Form: "filtered-issues-rank-updated", Keys: 160_597, Sent: 50, Continuations: 50, PlainTotal: total(160_596)},
-		{Form: "filtered-project-status-closed10-label", Keys: 120, Sent: 50, PlainTotal: total(121)},
-		{Form: "filtered-project-rank-closed10-label", Keys: 120, Sent: 50, PlainUnread: "no answer within 2m0s"},
-		{Form: "filtered-issues-status-priority-none", Sent: 50},
-		{Form: "filtered-project-status-label", Keys: 120, Sent: 50},
-		{Form: "filtered-issues-status-priority", Keys: 51_000, Sent: 50, Continuations: 50},
-		{Form: "filtered-issues-rank-open", Keys: 51_099, Sent: 50, Continuations: 50},
-		{Form: "filtered-project-status-open", Keys: 120, Sent: 50},
-		{Form: "filtered-project-rank-open", Keys: 6_000, Sent: 50, Continuations: 50},
-		{Form: "filtered-limited-priority", Sent: 2, Unanswered: 2},
-		{Form: "filtered-issues-rank-priority-none", Sent: 10, Unanswered: 2, Continuations: 8, Keys: 40_000},
-		{Form: "filtered-project-rank-label", Keys: 251, Totals: []int{250, 251}, Sent: 50, Continuations: 25},
+		{Form: "filtered-issues-status-open", Keys: 51_099, Limit: 250, Sent: 50, Continuations: 50},
+		{Form: "filtered-issues-status-label", Keys: 7_661, Limit: 250, Sent: 50, Continuations: 50},
+		{Form: "filtered-issues-status-advances", Keys: 39_405, Limit: 250, Sent: 50, Continuations: 49, Unlinked: 1},
+		{Form: "filtered-limited-priority-none", Limit: 250, Sent: 2, Unanswered: 2},
+		{Form: "filtered-project-status-route-no-holder", Keys: 233, Limit: 250, Sent: 50},
+		{Form: "filtered-issues-status-updated", Keys: 160_597, Limit: 250, Sent: 50, Continuations: 50, PlainTotal: total(160_597)},
+		{Form: "filtered-issues-rank-updated", Keys: 160_597, Limit: 250, Sent: 50, Continuations: 50, PlainTotal: total(160_596)},
+		{Form: "filtered-project-status-closed10-label", Keys: 120, Limit: 250, Sent: 50, PlainTotal: total(121)},
+		{Form: "filtered-project-rank-closed10-label", Keys: 120, Limit: 250, Sent: 50, PlainUnread: "no answer within 2m0s"},
+		{Form: "filtered-issues-status-priority-none", Limit: 250, Sent: 50},
+		{Form: "filtered-project-status-label", Keys: 120, Limit: 250, Sent: 50},
+		{Form: "filtered-issues-status-priority", Keys: 51_000, Limit: 250, Sent: 50, Continuations: 50},
+		{Form: "filtered-issues-rank-open", Keys: 51_099, Limit: 250, Sent: 50, Continuations: 50},
+		{Form: "filtered-project-status-open", Keys: 120, Limit: 250, Sent: 50},
+		{Form: "filtered-project-rank-open", Keys: 6_000, Limit: 250, Sent: 50, Continuations: 50},
+		{Form: "filtered-limited-priority", Limit: 250, Sent: 2, Unanswered: 2},
+		{Form: "filtered-issues-rank-priority-none", Limit: 250, Sent: 10, Unanswered: 2, Continuations: 8, Keys: 40_000},
+		{Form: "filtered-project-rank-label", Keys: 251, Totals: []int{250, 251}, Limit: 250, Sent: 50, Continuations: 25},
+		{Form: "filtered-issues-status-key", Keys: 250, Limit: 50, Sent: 50, Continuations: 50},
+		{Form: "filtered-issues-status-route-no-holder-advances", Keys: 50, Limit: 50, Sent: 50},
 	}
 	verdict, err := judgeContinuationLines(judgedLines(t, log), continuationByForm)
 	if err != nil {
@@ -603,6 +616,7 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 	verdict.addFilteredGroups(judgedLines(t, log), groups)
 	for form, want := range map[string]string{
 		"filtered-issues-status-label":           "p95 320 ms",
+		"filtered-issues-status-key":             "p95 320 ms",
 		"filtered-issues-status-advances":        "1 of its first pages answered more keys than a page and made no continuation",
 		"filtered-project-rank-label":            "its first pages answer 2 totals: 250, 251",
 		"filtered-limited-priority-none":         "2 of its first pages did not answer within 2m0s",
@@ -621,7 +635,7 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 			t.Errorf("the group %s fails with %v, want a failure naming %q", form, group.Failures, want)
 		}
 	}
-	for _, form := range []string{"filtered-issues-status-open", "filtered-project-status-route-no-holder", "filtered-issues-status-updated"} {
+	for _, form := range []string{"filtered-issues-status-open", "filtered-project-status-route-no-holder", "filtered-issues-status-route-no-holder-advances", "filtered-issues-status-updated"} {
 		if group := continuationGroupOf(t, verdict, form); len(group.Failures) > 0 {
 			t.Errorf("the group %s fails with %v, want a pass", form, group.Failures)
 		}
@@ -652,7 +666,8 @@ func TestTheContinuationFilteredGroupKeepsEachTotalItsFirstPagesAnswered(t *test
 	fake.shrinks = map[string]int{form: 48}
 	var calls []string
 	cost := issuesCost(t, &fakeWindowDB{calls: &calls, pages: []relationVisibility{{Pages: 10_000, AllVisible: 9_950}}}, fake)
-	plan := filteredPlan{form, filteredTarget(continuationIssues, "status", continuationFilter{Name: "label", Query: "label=api"}), "person-0", cost.client, false}
+	label := continuationFilter{Name: "label", Query: "label=api"}
+	plan := filteredPlan{form: form, target: filteredTarget(continuationIssues, "status", label, continuationLimit), caller: "person-0", client: cost.client, limit: continuationLimit, filter: label}
 	if err := cost.sendFilteredGroup(context.Background(), plan); err != nil {
 		t.Fatalf("the filtered group failed: %v", err)
 	}
@@ -900,6 +915,14 @@ type fakeWindowDB struct {
 	autovacuums     []autovacuumReading
 	autovacuumReads int
 	walBytes        int64
+	pglz            bool
+}
+
+func (f *fakeWindowDB) keysCompression(context.Context) (string, error) {
+	if f.pglz {
+		return "pglz", nil
+	}
+	return continuationKeysLZ4, nil
 }
 
 func (f *fakeWindowDB) record(call string) {
@@ -994,10 +1017,13 @@ func (f *fakeWindowDB) filterValues(context.Context) (continuationFilterValues, 
 	f.record("filter values")
 	at := func(day int) time.Time { return time.Date(2026, 6, day, 6, 49, 58, 0, time.UTC) }
 	return continuationFilterValues{
-		Label:      "api",
-		Updated:    []time.Time{at(9), at(10), at(11)},
-		Closed:     []time.Time{at(1), at(2), at(3)},
-		Priorities: []string{"priority-01", "priority-02"},
+		Label:        "api",
+		Updated:      []time.Time{at(9), at(10), at(11)},
+		Closed:       []time.Time{at(1), at(2), at(3)},
+		ClosedMedian: at(4),
+		Priorities:   []string{"priority-01", "priority-02"},
+		Keys:         []string{"P01-1", "P01-2"},
+		Subtree:      continuationSubtree{Root: "P01-7", Project: "P01", Below: 300},
 	}, nil
 }
 
@@ -1381,15 +1407,16 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 	ctx := context.Background()
 	filters := []continuationFilter{
 		{Name: "label", Query: "label=api"},
-		{Name: "updated", Query: "updated_from=2026-06-09T06%3A49%3A58Z", windowed: true},
-		{Name: "updated-label", Query: "updated_from=2026-06-09T06%3A49%3A58Z&label=api", windowed: true},
-		{Name: "updated10", Query: "updated_from=2026-06-11T06%3A49%3A58Z", windowed: true},
-		{Name: "closed", Query: "closed_from=2026-06-01T06%3A49%3A58Z", windowed: true},
-		{Name: "closed-label", Query: "closed_from=2026-06-01T06%3A49%3A58Z&label=api", windowed: true},
-		{Name: "updated10-label", Query: "updated_from=2026-06-11T06%3A49%3A58Z&label=api", windowed: true},
+		{Name: "updated", Query: "updated_from=2026-06-09T06%3A49%3A58Z", compared: true, dirtied: true},
+		{Name: "updated-label", Query: "updated_from=2026-06-09T06%3A49%3A58Z&label=api", compared: true, dirtied: true},
+		{Name: "updated10", Query: "updated_from=2026-06-11T06%3A49%3A58Z", compared: true, dirtied: true},
+		{Name: "closed", Query: "closed_from=2026-06-01T06%3A49%3A58Z", compared: true, dirtied: true},
+		{Name: "closed-label", Query: "closed_from=2026-06-01T06%3A49%3A58Z&label=api", compared: true, dirtied: true},
+		{Name: "updated10-label", Query: "updated_from=2026-06-11T06%3A49%3A58Z&label=api", compared: true, dirtied: true},
+		{Name: "updated-to", Query: "updated_to=2026-06-10T06%3A49%3A58Z", compared: true},
 	}
 	keys := map[string]int{"status-label": 600, "status-updated": 540, "status-updated-label": 500, "status-updated10": 299,
-		"status-closed": 300, "status-closed-label": 300, "status-updated10-label": 299, "rank-updated10": 540}
+		"status-closed": 300, "status-closed-label": 300, "status-updated10-label": 299, "status-updated-to": 540, "rank-updated10": 540}
 	scenario := func(db *fakeWindowDB, total int) (*continuationCost, *[]string) {
 		cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": total})
 		cost.summary.Lists = []continuationListSummary{{continuationList: continuationIssues, FirstTotal: total}}
@@ -1398,7 +1425,7 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 			for _, f := range filters {
 				if n, ok := keys[sort+"-"+f.Name]; ok {
 					cost.summary.FilteredGroups = append(cost.summary.FilteredGroups, continuationFilteredGroup{
-						Form: continuationFilteredPrefix + "issues-" + sort + "-" + f.Name, Target: filteredTarget(continuationIssues, sort, f), Keys: n,
+						Form: continuationFilteredPrefix + "issues-" + sort + "-" + f.Name, Target: filteredTarget(continuationIssues, sort, f, continuationLimit), Keys: n, Limit: continuationLimit,
 					})
 				}
 			}
@@ -1428,7 +1455,7 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 		t.Fatalf("summary.json adds %d dirty window groups, want 4: %+v", len(added), added)
 	}
 	for i, filter := range []int{1, 2, 4, 5} {
-		if g := added[i]; g.Form != wantForms[i] || g.Target != filteredTarget(continuationIssues, "status", filters[filter]) ||
+		if g := added[i]; g.Form != wantForms[i] || g.Target != filteredTarget(continuationIssues, "status", filters[filter], continuationLimit) ||
 			g.Continuations != 50 || g.Keys != 600 || g.PlainTotal == nil || *g.PlainTotal != 600 {
 			t.Errorf("summary.json adds group %+v, want %s at its original target with 50 continuations and both totals 600", g, wantForms[i])
 		}
@@ -2104,6 +2131,83 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 	}
 }
 
+// TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming holds the count of the
+// groups' keys (countFilteredGroups) and the compression of the kept keys (requireLZ4Keys): a run
+// whose key= group holds no more keys than its own limit of 50, whose open_asks= group holds one
+// page, whose unread= group keeps the whole list, or whose kept keys are not lz4, ends before its
+// first timed request with a harness failure that names each such group with its keys, and
+// summary.json keeps the counts. A run that expects no total, on a copy of production's data, names
+// the groups that are too small and goes on, and refuses the others alike.
+func TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		pglz        bool
+		copyRefuses bool
+		keeps       func(query url.Values, total int) int
+		want        []string
+	}{
+		{"key= at its own limit", false, false, func(query url.Values, total int) int {
+			if query.Has("key") {
+				return 50
+			}
+			return keepsFewerUnreadAndUnclaimed(query, total)
+		}, []string{"filtered-issues-status-key holds 50 keys, no more than its limit of 50"}},
+		{"open_asks= of one page", false, false, func(query url.Values, total int) int {
+			if query.Has("open_asks") {
+				return 250
+			}
+			return keepsFewerUnreadAndUnclaimed(query, total)
+		}, []string{"filtered-issues-status-open-asks holds 250 keys, no more than its limit of 250", "filtered-project-rank-open-asks holds 250 keys"}},
+		{"unread= of the whole list", false, true, func(_ url.Values, total int) int { return total },
+			[]string{"filtered-project-status-unread holds 500 keys, no fewer than the 500 of its list with no filter", "filtered-issues-rank-claim-unclaimed holds 600 keys"}},
+		{"keys not lz4", true, true, keepsFewerUnreadAndUnclaimed, []string{"issue_continuation_keys.keys is compressed by pglz, not lz4"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var calls []string
+			db := &fakeWindowDB{calls: &calls, pglz: c.pglz, counts: []continuationProjectCount{{Key: "P01", Issues: 500}, {Key: "P02", Issues: 100}}}
+			fake := newFakeContinuationLists(map[string]int{"/api/v2/issues": 600, "/api/v2/projects/P01/issues": 500})
+			fake.keeps = c.keeps
+			cost := issuesCost(t, db, fake)
+			cost.project, cost.summary.ExpectTotal = "P01", 600
+			err := cost.run(context.Background(), 600)
+			if err == nil || errors.Is(err, errContinuationVerdict) {
+				t.Fatalf("the run ended with %v, want a harness failure", err)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the run ended with %v, want it to name %q", err, want)
+				}
+			}
+			if slices.Contains(calls, "request:first-issues") {
+				t.Error("the refused run sent a timed first page")
+			}
+			var summary continuationCostSummary
+			if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+				t.Fatal(err)
+			}
+			if !c.pglz && len(summary.Counted) == 0 {
+				t.Error("summary.json keeps no counted group")
+			}
+			cost.summary.ExpectTotal, cost.summary.Counted, cost.plans = 0, nil, nil
+			err = cost.planGroups(context.Background())
+			if c.copyRefuses {
+				if err == nil || !strings.Contains(err.Error(), c.want[0]) {
+					t.Errorf("a run on a copy of production's data ended with %v, want it to name %q", err, c.want[0])
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("a run on a copy of production's data, which expects no total, refused its small groups: %v", err)
+			}
+			for _, want := range c.want {
+				if !slices.ContainsFunc(cost.summary.Short, func(short string) bool { return strings.HasPrefix(short, want) }) {
+					t.Errorf("a run on a copy names the small groups %v, want %q among them", cost.summary.Short, want)
+				}
+			}
+		})
+	}
+}
+
 // TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurementWindow holds the
 // order of the whole cost run (continuationCost.run) over the fake database and the fake Dispatch
 // of the two lists: the preflight, the filters' values and the count of the keys of each group that
@@ -2159,6 +2263,8 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 			step = "the filtered groups"
 		case request && strings.HasPrefix(step, "choose-"):
 			step = "the filters' values"
+		case request && strings.HasPrefix(step, "count-"):
+			step = "the groups' counts"
 		case request, call == callVacuum, call == "largest":
 		case call == callLogReset:
 			step = waited
@@ -2170,10 +2276,10 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 		}
 	}
 	want := []string{
-		"preflight-issues", "preflight-project",
+		"preflight-issues", "preflight-project", "the filters' values", "the groups' counts",
 		"first-issues", "second-issues", "walk-issues", "last-issues", "first-issues-rank", "first-issues-dirty10", "largest",
 		"first-project", "second-project", "walk-project", "last-project", "first-project-dirty10", waited,
-		"the filters' values", "the filtered groups",
+		"the filtered groups",
 		"measure-walk-issues", callVacuum, "measure-second-issues", callVacuum, "measure-last-issues",
 		"measure-walk-project", callVacuum, "measure-second-project", callVacuum, "measure-last-project",
 	}
