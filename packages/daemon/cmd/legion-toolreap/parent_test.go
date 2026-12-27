@@ -52,7 +52,7 @@ func TestTheToolsParentIsTheReaperBinaryAndNotTheCaller(t *testing.T) {
 		}
 	})
 	child, err := client.Launch(id, []string{"/bin/sh", "-c", `echo ready; read done`}, dir,
-		[3]*os.File{stdinR, stdoutW, stderrW})
+		[3]*os.File{stdinR, stdoutW, stderrW}, false)
 	for _, f := range []*os.File{stdinR, stdoutW, stderrW} {
 		_ = f.Close()
 	}

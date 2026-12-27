@@ -795,7 +795,10 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	}
 	// The helper's three streams are handed to the reaper as descriptors, and the namespace mode
 	// is named rather than supplied as process attributes.
-	child, err := e.launchToolwrap(gen, attempt, argv, spec.Dir, [3]*os.File{inR, outW, stderr}, e.namespaced)
+	// The helper is launched with no working directory of its own: it enters the workspace
+	// itself, after reading its spec, so a workspace it cannot enter is reported as that rather
+	// than as the reaper failing to exec its own binary.
+	child, err := e.launchToolwrap(gen, attempt, argv, "", [3]*os.File{inR, outW, stderr}, e.namespaced)
 	_ = outW.Close()
 	if err != nil {
 		_ = inW.Close()
