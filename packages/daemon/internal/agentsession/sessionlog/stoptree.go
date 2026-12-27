@@ -27,10 +27,32 @@ func (h *lockedHead) requestStop(seq int64, b event.StopRequested) {
 	}
 }
 
+// localCut is the earliest sequence this session's own block admits work below: its stop cut, or
+// the first hold it still carries. It is 0 when only an ancestor blocks the session, which admits
+// no start at all.
+func (h *lockedHead) localCut(ctx context.Context, tx pg.Tx) (int64, error) {
+	cut := h.stopCut
+	if len(h.heldBy) == 0 {
+		return cut, nil
+	}
+	var held *int64
+	if err := tx.QueryRow(ctx, pg.Read(`select min(seq) from events
+		where session_id = $1 and kind = 'hold_set'`, h.sid)).Scan(&held); err != nil {
+		return 0, err
+	}
+	if held != nil && (cut == 0 || *held < cut) {
+		cut = *held
+	}
+	return cut, nil
+}
+
 // stopTree asks each session of the stopping session's active tree, depth first, each child
 // locked after its parent. A child whose pending request its parent already made is reused, so a
 // second stop of the same parent asks it no twice.
 func stopTree(ctx context.Context, tx pg.Tx, h *lockedHead, requestSeq int64, b event.StopRequested) error {
+	if err := revokeLaunchTickets(ctx, tx, h.sid); err != nil {
+		return err
+	}
 	asked, err := askChildren(ctx, tx, h.sid, requestSeq, b, append([]uuid.UUID{h.sid}, h.heldBy...))
 	if err != nil {
 		return err

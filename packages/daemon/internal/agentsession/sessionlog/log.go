@@ -283,6 +283,14 @@ var (
 	ErrStaleCompaction = errors.New("sessionlog: the automatic compaction reservation is not the live one")
 	// ErrRecapture refuses an automatic reservation whose captured head is no longer the session's.
 	ErrRecapture = errors.New("sessionlog: the automatic compaction window must be captured again")
+	// ErrLaunchConflict is a second reservation of one attempt id with other fields.
+	ErrLaunchConflict = errors.New("sessionlog: the attempt is reserved with other fields")
+	// ErrNoTicket names a launch ticket the session does not hold for this launcher.
+	ErrNoTicket = errors.New("sessionlog: no such launch ticket")
+	// ErrNoDrain is a drain of an instance no pending stop sealed.
+	ErrNoDrain = errors.New("sessionlog: no pending stop names this drain")
+	// ErrNotDrained refuses a challenge while an outside right of the instance can still fork.
+	ErrNotDrained = errors.New("sessionlog: an outside launch ticket can still fork")
 	// ErrAttemptConflict means an attempt already has a different durable outcome or batch.
 	ErrAttemptConflict = errors.New("sessionlog: model attempt has a different durable outcome")
 	// ErrNoAttempt means no durable outcome exists for the requested model attempt.
