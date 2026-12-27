@@ -602,7 +602,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			return err
 		}
 		told = func() {
-			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
+			r.log.Warn("outbox hook prompt finished undelivered; the issue's comment names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
 		}
 	case record.ControllerNotice:

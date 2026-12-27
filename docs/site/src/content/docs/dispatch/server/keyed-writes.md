@@ -212,7 +212,7 @@ The layer reads a keyed body before its handler runs, spooling at most the route
   Within it an outer policy refusal stands rather than becoming a drain's `413`.
   It grants no permission by itself: only that daemon author's own unanchored root issue comment in its project uses that 1,419,928-byte limit as sent, with no block count or unit count and with decision-block checks intact.
   Every other edit keeps the ordinary bound refusal.
-  A body that is itself beyond the physical ceiling answers `413 REQUEST_TOO_LARGE`; on v1, bytes after the JSON value past that ceiling answer `400 INVALID_JSON`.
+  A body that is itself beyond the physical ceiling answers `413 REQUEST_TOO_LARGE`.
 
 - 1 MiB for every other keyed route.
 

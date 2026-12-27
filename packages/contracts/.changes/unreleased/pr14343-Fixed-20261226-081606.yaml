@@ -1,6 +1,6 @@
 kind: Fixed
 body: |
-  Dispatch's API schema describes the authenticated queued-notice route and the bounded daemon-author allowance on existing comment edits. Daemon API entry 20261226081036 records canonical raw-request validation for new reasons without changing their request fields or refusal codes.
+  Dispatch's API schema describes the authenticated queued-notice route and the daemon author's request limit of 1,419,928 bytes on the existing comment edits. Daemon API entry 20261226081036 records canonical raw-request validation for new reasons without changing their request fields or refusal codes.
 time: 2026-12-26T08:16:06Z
 custom:
   Issue: pr14343
