@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -319,7 +320,7 @@ type linkRow struct {
 	movedTo  *string
 }
 
-func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins, seesStatusProject func(string) bool) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
@@ -362,8 +363,8 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
 	return References{
 		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Links:      related(out, nodes, origins, seesStatusProject),
+		LinkedFrom: related(in, nodes, origins, seesStatusProject),
 	}, nil
 }
 
@@ -383,7 +384,7 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 	})
 }
 
-func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
+func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins, seesStatusProject func(string) bool) []model.ReferenceLink {
 	list := make([]model.ReferenceLink, 0, len(rows))
 	listed := make(map[[2]string]int, len(rows))
 	for _, row := range rows {
@@ -403,6 +404,11 @@ func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Orig
 			continue
 		}
 		listed[key] = len(list)
+		// The excerpt can cut off the part that identifies a private status change.
+		if seesStatusProject != nil && node.Kind == "comment" && len(node.MadeBy) == 1 &&
+			contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID) {
+			node.text, _ = contracts.RedactDispatchStatusComment(node.text, seesStatusProject)
+		}
 		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via})
 	}
 	slices.SortFunc(list, func(left, right model.ReferenceLink) int {

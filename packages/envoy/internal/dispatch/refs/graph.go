@@ -44,6 +44,8 @@ type Query struct {
 	ID             string
 	Kinds          []string
 	DependencyKind string
+	// StatementTimeout caps the edge query when it shares a budget with other reads.
+	StatementTimeout time.Duration
 	// ExcludeKinds drops edge kinds the caller never means by "referenced by": an ask's
 	// inbound `replies_to` edges are its own clarification thread, which its card renders.
 	ExcludeKinds []string
@@ -730,7 +732,11 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
 	edges := []edgeRow{}
 	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	timeout := edgesStatementTimeout
+	if query.StatementTimeout != 0 {
+		timeout = min(timeout, query.StatementTimeout)
+	}
+	restore := store.QueueStatementTimeout(batch, timeout)
 	batch.Queue(sql.String(), args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var row edgeRow

@@ -363,6 +363,35 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	})
 }
 
+func TestScopedIssueReferencesBudgetStartsWithTheLinks(t *testing.T) {
+	for _, phase := range []string{"begin", "links"} {
+		t.Run(phase, func(t *testing.T) {
+			trace := &closureReadTrace{}
+			fake := clocktest.New(time.Now())
+			handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
+			createReferenceAPIProject(t, handler, "CORE")
+			issue := createReferenceAPIIssue(t, handler, "CORE")
+			hold := trace.holdRead
+			want := http.StatusServiceUnavailable
+			if phase == "begin" {
+				hold, want = trace.holdBegin, http.StatusOK
+			}
+			held, release := hold(t)
+			answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references?graph=true")
+			awaitReadHeld(t, held, answered, phase)
+			fake.Advance(referencesClosureBound)
+			release()
+			response := testwait.Receive(t, "the scoped references answer after "+phase, answered)
+			if response.Code != want {
+				t.Fatalf("delayed %s: status=%d, want %d: %s", phase, response.Code, want, response.Body)
+			}
+			if phase == "links" && (decodeBody[apiErrorBody](t, response).Code != "REFERENCES_TIMEOUT" || response.Header().Get("ETag") != "") {
+				t.Errorf("expected a timeout with no partial answer: %s", response.Body)
+			}
+		})
+	}
+}
+
 const readBoundLeft = 200 * time.Millisecond
 
 func awaitReadHeld(t *testing.T, held <-chan struct{}, answered <-chan *httptest.ResponseRecorder, what string) {

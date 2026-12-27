@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -85,10 +84,6 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) scopedIssueReferences(ctx context.Context, who model.Actor, key string, latestOnly, trees bool) (issueReferencesRead, error) {
-	bound := s.referencesClosureAllowance()
-	started := s.clock().Now()
-	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
-	defer cancel()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueReferencesRead{}, err
@@ -105,33 +100,37 @@ func (s *server) scopedIssueReferences(ctx context.Context, who model.Actor, key
 	if _, err := tx.Exec(ctx, refs.ClosureTag+"set local jit = off"); err != nil {
 		return issueReferencesRead{}, err
 	}
-	q := closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}
-	issue, err := s.loadIssue(ctx, q, key)
+	issue, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
 		return issueReferencesRead{}, err
 	}
 	if !viewerReads(viewer, issue.Project) {
 		return issueReferencesRead{}, errorf(apicode.NotFound, "issue not found")
 	}
-	read, err := refs.Closure(ctx, q, who, issue.Key, s.deps.Origins)
+	bound := s.referencesClosureAllowance()
+	q := closureBudget{Tx: tx, clock: s.clock(), started: s.clock().Now(), bound: bound}
+	readCtx, cancel := s.clock().WithTimeout(ctx, bound)
+	defer cancel()
+	read, err := refs.Closure(readCtx, q, who, issue.Key, s.deps.Origins, projectSeen(ctx))
 	if err != nil {
 		return issueReferencesRead{}, err
 	}
-	read, err = seenReferences(ctx, q, read)
+	read, err = seenReferences(readCtx, q, read)
 	if err != nil {
 		return issueReferencesRead{}, err
 	}
-	if err := q.spend(ctx); err != nil {
+	graph, err := s.issueReferenceGraph(readCtx, q, who, issue.Key)
+	if err != nil {
+		return issueReferencesRead{}, err
+	}
+	if q.remaining() <= 0 {
+		return issueReferencesRead{}, errClosureBudgetSpent
+	}
+	// Document loads use the transaction's normal statement timeout, outside the link budget.
+	if _, err := tx.Exec(ctx, "set local statement_timeout = default"); err != nil {
 		return issueReferencesRead{}, err
 	}
 	members, err := s.issueReferenceArtifacts(ctx, tx, read.Members, latestOnly)
-	if err != nil {
-		return issueReferencesRead{}, err
-	}
-	if err := q.spend(ctx); err != nil {
-		return issueReferencesRead{}, err
-	}
-	graph, err := s.issueReferenceGraph(ctx, tx, who, issue.Key)
 	if err != nil {
 		return issueReferencesRead{}, err
 	}
@@ -148,7 +147,7 @@ func (s *server) scopedIssueReferences(ctx context.Context, who model.Actor, key
 	return result, tx.Commit(ctx)
 }
 
-func (s *server) issueReferenceGraph(ctx context.Context, q queryer, who model.Actor, key string) (*issueReferenceGraphRead, error) {
+func (s *server) issueReferenceGraph(ctx context.Context, q closureBudget, who model.Actor, key string) (*issueReferenceGraphRead, error) {
 	node, found, err := refs.Node(ctx, q, who, "issue", key, false)
 	if err != nil {
 		return nil, err
@@ -156,14 +155,24 @@ func (s *server) issueReferenceGraph(ctx context.Context, q queryer, who model.A
 	if !found {
 		return nil, errorf(apicode.NotFound, "issue not found")
 	}
+	left := q.remaining()
+	if left <= 0 {
+		return nil, errClosureBudgetSpent
+	}
 	incoming, err := refs.Edges(ctx, q, who, refs.Query{
 		Kind: "issue", ID: key, Direction: "in", Kinds: []string{"child_of", "blocked_by"},
+		Origins: s.deps.Origins, StatementTimeout: left,
 	})
 	if err != nil {
 		return nil, err
 	}
+	left = q.remaining()
+	if left <= 0 {
+		return nil, errClosureBudgetSpent
+	}
 	outgoing, err := refs.Edges(ctx, q, who, refs.Query{
 		Kind: "issue", ID: key, Direction: "out", Origins: s.deps.Origins,
+		StatementTimeout: left,
 	})
 	if err != nil {
 		return nil, err

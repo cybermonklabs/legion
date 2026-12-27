@@ -30,7 +30,8 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 	var references refs.References
 	err := s.inJITOffRead(ctx, refs.ClosureTag, func(tx pgx.Tx) error {
 		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
+		q := closureBudget{Tx: tx, clock: s.clock(), started: started, bound: bound}
+		references, err = refs.Closure(ctx, q, who, issueKey, s.deps.Origins, projectSeen(ctx))
 		return err
 	})
 	return references, err
@@ -53,7 +54,7 @@ func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.
 }
 
 type closureBudget struct {
-	tx      pgx.Tx
+	pgx.Tx
 	clock   clock.Clock
 	started time.Time
 	bound   time.Duration
@@ -63,18 +64,22 @@ func (b closureBudget) Query(ctx context.Context, sql string, args ...any) (pgx.
 	if err := b.spend(ctx); err != nil {
 		return nil, err
 	}
-	return b.tx.Query(ctx, sql, args...)
+	return b.Tx.Query(ctx, sql, args...)
 }
 
 func (b closureBudget) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := b.spend(ctx); err != nil {
 		return refusedRow{err: err}
 	}
-	return b.tx.QueryRow(ctx, sql, args...)
+	return b.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (b closureBudget) remaining() time.Duration {
+	return b.bound - b.clock.Now().Sub(b.started)
 }
 
 func (b closureBudget) spend(ctx context.Context) error {
-	return setStatementBudget(ctx, b.tx, b.bound-b.clock.Now().Sub(b.started))
+	return setStatementBudget(ctx, b.Tx, b.remaining())
 }
 
 type refusedRow struct{ err error }
