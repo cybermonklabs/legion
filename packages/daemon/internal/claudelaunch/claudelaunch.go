@@ -124,7 +124,7 @@ func Environment(configDir string) []string {
 
 // HoldModelRoute returns env with Claude Code told that its host manages its model route, where env holds the
 // role's key: Claude Code then takes the address, a proxy and the key from env and from no settings file.
-// It would also ignore an apiKeyHelper, so a role whose own settings print its key keeps env as it is.
+// It runs no apiKeyHelper then, so an env without a key stays as it is: the role may have only the helper.
 func HoldModelRoute(env []string) []string {
 	if shimwire.EnvValue(env, "ANTHROPIC_API_KEY") == "" {
 		return env

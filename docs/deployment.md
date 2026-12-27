@@ -1453,9 +1453,12 @@ carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, whi
 credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
 Where `ANTHROPIC_API_KEY` is in the role's environment, `legion claude-bridge` sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
 Claude Code then takes its model address, its proxy and its key from that environment and from no settings file, so the repository's `.claude/settings.json` and `.claude/settings.local.json` cannot send a role's model calls to another address.
-The role's own `settings.json` cannot name the address either: `ANTHROPIC_BASE_URL` goes in the environment beside the key.
-This does not keep the key from the repository's code: a command, a test or a hook of the repository runs as the role and can read what the role can.
-It does not apply to a role whose key comes from an `apiKeyHelper`, which Claude Code ignores under that variable: the bridge leaves it out there, and the repository's settings can still name another address.
+It also ignores the variables of a settings file that it counts to a model route, to certificates or to git, `AWS_REGION` and `GOOGLE_CLOUD_PROJECT` among them: put one that a role needs in the role's environment.
+The same holds for the role's own `settings.json`; the hooks of both still load.
+Claude Code leaves its model credentials out of the environment of the commands, hooks and MCP servers it runs, so a test that expects `ANTHROPIC_API_KEY` there does not find it, and a `claude` that the role starts itself is not signed in.
+This does not keep the key from the repository's code, which runs as the role and can read what the role can.
+A role that has only an `apiKeyHelper` or only `ANTHROPIC_AUTH_TOKEN` is not covered.
+A role that has a key in its environment and an `apiKeyHelper` uses the key, and the helper does not run.
 
 ### How a harness plugs in
 

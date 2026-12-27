@@ -364,7 +364,7 @@ A fact passes through one pipeline:
 
 - Where a Claude Code role's environment holds its key, that environment alone decides where its model calls go, and no settings file does, the repository's included (`HoldModelRoute` in `internal/claudelaunch`).
   This is no guard of the key: the repository's code runs as the role and can read what the role can.
-  A role whose key comes from an `apiKeyHelper` is outside it, because Claude Code then ignores that command.
+  A role that has only an `apiKeyHelper` is outside it, because Claude Code would then ignore that command and have no key.
 
 ## Build and deploy
 
