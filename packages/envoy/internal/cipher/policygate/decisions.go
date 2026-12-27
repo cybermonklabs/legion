@@ -249,7 +249,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 				return err
 			}
 			c := Case{Principal: principalLabel(r), Credential: name, Profile: name, Operation: string(policy.ActionUse)}
-			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed && in.Served(name), r, lifetimes, in.Set.Withholds(r, name), report); err != nil {
+			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, in.Set.Withholds(r, name), report); err != nil {
 				return err
 			}
 		}

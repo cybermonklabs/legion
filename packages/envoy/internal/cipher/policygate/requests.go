@@ -111,7 +111,7 @@ func (a routeAnswer) String() string {
 // not agree with a refusal, in either direction, and nothing agrees with an undecided answer. A
 // converted side that was never asked contradicts nothing: only a credential the conversion
 // classified as unserved, whose converted row is absent, produces it, and report.go files that
-// credential itself, as Unknown under P20 or as an expected unserved refusal.
+// credential itself, as Unknown or as an expected unserved refusal.
 //
 // Only an after can carry stageNotAsked: compareAppOperations sets it on the converted answer
 // alone, and the legacy side is built by routeRefusal, signingAnswer and validateOperation,

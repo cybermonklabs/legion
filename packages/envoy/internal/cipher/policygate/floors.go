@@ -19,10 +19,12 @@ const laterApp = "policy-gate.later-app"
 
 func laterProfile(app string) string { return app + ".policy-gate-later" }
 
-// floorRequesters is one of each kind of principal that may use a credential, neither of them known.
+// floorRequesters is each form a principal that uses a credential takes, none of them known: a
+// workload, a person, and a workload that acts for a person.
 var floorRequesters = []policy.Requester{
 	{Holder: "policy-gate-floor"},
 	{Person: true, Operator: "policy-gate-floor@example.com"},
+	{Holder: "policy-gate-floor-for-a-person", Operator: "policy-gate-floor@example.com"},
 }
 
 // compareFloors compares what the converted forbids leave open with what the conversion means to
@@ -31,9 +33,9 @@ var floorRequesters = []policy.Requester{
 //
 // To a copy of the converted rows it adds a permit for everybody, one more profile of each App and
 // one more App, and asks for each App and profile which decisions still allow a use: withheld and
-// not, for a second and for a session, as a workload and as a person nobody knows. It names no
-// project, issue or target, so it does not see a floor that spares a request for one of those, a
-// requester it names, or a grant longer than a second that is no session's.
+// not, for a second and for a session, as each of floorRequesters. It names no project, issue or
+// target, so it does not see a floor that spares a request for one of those, a requester it names,
+// or a grant longer than a second that is no session's.
 func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, _ []policy.Requester, report *Report) error {
 	rows := snapshot.Rows()
 	apps, profiles := rows.Credentials, rows.Profiles

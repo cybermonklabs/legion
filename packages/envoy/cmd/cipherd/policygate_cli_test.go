@@ -12,7 +12,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policygate"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
+
+// productionRefusal is the guard's own words (refuseAirlockTestSettingsInProduction). A production row
+// below must fail with them: a store no broker registers is refused before the guard is asked.
+const productionRefusal = "is for the broker's local stack alone and is set on a production start"
 
 func TestPolicyGateUsage(t *testing.T) {
 	t.Parallel()
@@ -29,16 +34,20 @@ func TestPolicyGateUsage(t *testing.T) {
 
 func TestPolicyGateRejectsNonlocalGitHubTestBases(t *testing.T) {
 	t.Parallel()
+	const local = "http://127.0.0.1:8888"
 	for _, tc := range []struct {
-		store, url string
+		store, url, want string
 	}{
-		{"aws", "http://127.0.0.1:8888"},
-		{"memory", "https://github.example.com"},
-		{"memory", "http://user@localhost"},
+		{secretstore.DefaultName, local, productionRefusal},
+		{"memory", "https://github.example.com", "must name a loopback HTTP(S) URL"},
+		{"memory", "http://user@localhost", "must name a loopback HTTP(S) URL"},
 	} {
-		if _, err := gateTestGitHubBase(tc.store, func(string) string { return tc.url }); err == nil {
-			t.Errorf("gate test override %s accepted for %s", tc.url, tc.store)
+		if _, err := gateTestGitHubBase(tc.store, func(string) string { return tc.url }); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("gate test override %s for %s: %v, want a refusal that says %q", tc.url, tc.store, err, tc.want)
 		}
+	}
+	if base, err := gateTestGitHubBase("memory", func(string) string { return local }); err != nil || base != local {
+		t.Errorf("gate test override %s for a development store = %q, %v; want it accepted", local, base, err)
 	}
 }
 
@@ -57,7 +66,7 @@ func TestPolicyGateRejectsTheGitHubTestHostOutsideADevelopmentStore(t *testing.T
 		store, host string
 		accepted    bool
 	}{
-		{"aws", "api.github.test", false},
+		{secretstore.DefaultName, "api.github.test", false},
 		{"memory", "API.GitHub.Test", false},
 		{"memory", "*.github.test", false},
 		{"memory", "api.github.test:443", false},
@@ -69,6 +78,8 @@ func TestPolicyGateRejectsTheGitHubTestHostOutsideADevelopmentStore(t *testing.T
 			t.Errorf("gate test host %s for %s = %q, %v; want it accepted", tc.host, tc.store, host, err)
 		case !tc.accepted && err == nil:
 			t.Errorf("gate test host %s accepted for %s", tc.host, tc.store)
+		case tc.store == secretstore.DefaultName && !strings.Contains(err.Error(), productionRefusal):
+			t.Errorf("gate test host %s for %s: %v, want the production refusal", tc.host, tc.store, err)
 		}
 	}
 }

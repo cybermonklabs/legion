@@ -3426,7 +3426,7 @@ It compares each field of a converted App with the App's own tags, and its owner
 It also checks what a permit that someone adds later could allow: for each App and profile, whether a use could be automatic, approved by the model judge or approved by a person.
 It checks the same for a profile that someone adds later to each App, and for an App that someone adds later.
 A converted limit that leaves more or less open than the conversion intends is a difference.
-This check asks as an unknown workload and as an unknown person, for one second and for a session.
+This check asks as an unknown workload, as an unknown person and as a workload that acts for that person, for one second and for a session.
 It names no project, issue or target.
 So it does not see a limit that exempts a requester by name, a request for its project, issue or target, or only a longer grant.
 The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason: the broker does not serve its App today, or its secret is not a GitHub App.

@@ -103,6 +103,14 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 			names: []string{app, later, read, refused}, variants: []string{asked, withheld}, principal: "policy-gate-floor",
 		},
 		{
+			name: "a floor that spares a workload acting for a person", owner: decisionOwner, tier: policy.TierHuman,
+			change: func(t *testing.T, rows *policyrev.Rows) {
+				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `context.decision == "person"`,
+					`context.decision == "person" || principal is Workload && principal in Person::"policy-gate-floor@example.com"`)
+			},
+			names: []string{app, later, read, refused}, variants: []string{asked, withheld}, principal: "policy-gate-floor-for-a-person",
+		},
+		{
 			name: "a withholding floor that binds workloads alone", owner: decisionOwner, tier: policy.TierAgent,
 			change: func(t *testing.T, rows *policyrev.Rows) {
 				changePolicy(t, rows, "converted/withheld-floor", `forbid (principal,`, `forbid (principal is Workload,`)

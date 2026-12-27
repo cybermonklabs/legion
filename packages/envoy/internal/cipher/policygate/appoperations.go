@@ -154,8 +154,6 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 		return nil
 	}
 	omitted := expectedOmissions(in, snap)
-	const unknownOperation = "policyGateUnknownOperation"
-	operations := append(slices.Clone(appops.All), unknownOperation)
 	known := map[string]bool{}
 	for _, names := range in.APIAccounts {
 		for _, account := range names {
@@ -181,42 +179,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 			principals = append(principals, operationPrincipal{account: account, requester: policy.Requester{Holder: account}})
 		}
 		principals = append(principals, outsiders...)
-		var cases []operationCase
-		for _, p := range principals {
-			account := p.account
-			patterns := in.Legacy.Repositories[account]
-			for _, operation := range operations {
-				variants := []repositoryCase{{}}
-				if operation == wire.AppOperationGetRepositoryInstallation {
-					variants = operationRepositories(patterns)
-					for _, peer := range bound {
-						if peer == account || len(in.Legacy.Repositories[peer]) == 0 {
-							continue
-						}
-						for _, probe := range operationRepositories(in.Legacy.Repositories[peer]) {
-							if probe.kind == "" && !slices.ContainsFunc(variants, func(c repositoryCase) bool { return c.repository == probe.repository }) {
-								variants = append(variants, repositoryCase{probe.repository, "peer-account-repository"})
-							}
-						}
-					}
-				}
-				for _, variant := range variants {
-					owner, repo, _ := githubname.SplitEntry(variant.repository)
-					c := Case{Principal: account, Credential: binding.Source, Profile: profile, Operation: operation, Repository: variant.repository, Variant: variant.kind}
-					isBound := slices.Contains(bound, account)
-					switch {
-					case p.kind != "":
-						c.Variant = outsiderVariant(p.kind)
-					case !isBound:
-						c.Variant = "outside-account"
-					}
-					if operation == unknownOperation {
-						c.Variant = "outside-operation"
-					}
-					cases = append(cases, operationCase{c, isBound, patterns, operationBody(operation, owner, repo), p})
-				}
-			}
-		}
+		cases := operationCases(in, binding.Source, profile, bound, principals)
 		report.expect(appOperationsRoute, profile, len(cases))
 		allowed := api.AppOperationsOf(caller)
 		for _, candidate := range cases {
@@ -247,11 +210,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 				kindCases[candidate.principal.kind]++
 				out := ghrequest.DecideAppOperation(snap, candidate.principal.requester, in.Groups, row.Name, call.Operation, call.Repository)
 				if out.Allowed {
-					var actualID string
-					if in.Served(row.Credential) {
-						actualID = appIDs[row.Credential]
-					}
-					after = signingAnswer(row.Credential, row.BindingAppID, actualID)
+					after = convertedSigning(in, row, appIDs)
 				} else if refusal := cedarRefusal("APP_REPOSITORY_NOT_PERMITTED", out); refusal.stage == stageUndecided {
 					after = refusal
 				}
@@ -277,11 +236,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 					askedPolicy = true
 					out := ghrequest.DecideAppOperation(snap, candidate.principal.requester, in.Groups, row.Name, call.Operation, call.Repository)
 					if out.Allowed {
-						var actualID string
-						if in.Served(row.Credential) {
-							actualID = appIDs[row.Credential]
-						}
-						after = signingAnswer(row.Credential, row.BindingAppID, actualID)
+						after = convertedSigning(in, row, appIDs)
 					} else {
 						after = cedarRefusal("APP_REPOSITORY_NOT_PERMITTED", out)
 					}
@@ -334,6 +289,50 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 	return nil
 }
 
+// operationCases is every case of one App-operation binding: each principal asking each operation, and
+// one the broker does not know, of each repository its own patterns or a bound peer's reach or miss.
+func operationCases(in Inputs, credential, profile string, bound []string, principals []operationPrincipal) []operationCase {
+	const unknownOperation = "policyGateUnknownOperation"
+	operations := append(slices.Clone(appops.All), unknownOperation)
+	var cases []operationCase
+	for _, p := range principals {
+		account := p.account
+		patterns := in.Legacy.Repositories[account]
+		for _, operation := range operations {
+			variants := []repositoryCase{{}}
+			if operation == wire.AppOperationGetRepositoryInstallation {
+				variants = operationRepositories(patterns)
+				for _, peer := range bound {
+					if peer == account || len(in.Legacy.Repositories[peer]) == 0 {
+						continue
+					}
+					for _, probe := range operationRepositories(in.Legacy.Repositories[peer]) {
+						if probe.kind == "" && !slices.ContainsFunc(variants, func(c repositoryCase) bool { return c.repository == probe.repository }) {
+							variants = append(variants, repositoryCase{probe.repository, "peer-account-repository"})
+						}
+					}
+				}
+			}
+			for _, variant := range variants {
+				owner, repo, _ := githubname.SplitEntry(variant.repository)
+				c := Case{Principal: account, Credential: credential, Profile: profile, Operation: operation, Repository: variant.repository, Variant: variant.kind}
+				isBound := slices.Contains(bound, account)
+				switch {
+				case p.kind != "":
+					c.Variant = outsiderVariant(p.kind)
+				case !isBound:
+					c.Variant = "outside-account"
+				}
+				if operation == unknownOperation {
+					c.Variant = "outside-operation"
+				}
+				cases = append(cases, operationCase{c, isBound, patterns, operationBody(operation, owner, repo), p})
+			}
+		}
+	}
+	return cases
+}
+
 // configuredBinding compares one App-operation mapping as data: the credential, the App ID the
 // mapping declares, and the App ID that credential is. The third is a conversion input whose
 // preservation is the point — a dropped one already fails the conversion, a changed one failed
@@ -344,7 +343,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 //
 // One row is conditioned, and only one: a credential that expectedOmissions names converts to a
 // credential row with no App ID and no profile, so "configured but not converted" is the expected
-// consequence there, and report.go files the credential itself, as Unknown under P20 or as an
+// consequence there, and report.go files the credential itself, as Unknown or as an
 // expected unserved refusal. Every other row still blocks for such a credential —
 // an invented profile, a changed credential name, a changed declared ID — because each is data
 // about what will sign the moment its value lands, which is why the mapping is compared even
@@ -426,6 +425,16 @@ func unconfiguredBindings(in Inputs, profiles map[string]policyrev.ProfileRow, a
 		report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
 			Case: Case{Credential: credential, Profile: name, Operation: "binding"}, Before: "no configured mapping", After: after})
 	}
+}
+
+// convertedSigning is who signs an operation that the converted policy admits: the App that row names,
+// where the broker serves it.
+func convertedSigning(in Inputs, row policyrev.ProfileRow, appIDs map[string]string) routeAnswer {
+	var actualID string
+	if in.Served(row.Credential) {
+		actualID = appIDs[row.Credential]
+	}
+	return signingAnswer(row.Credential, row.BindingAppID, actualID)
 }
 
 // signingAnswer is the answer of a route the policy admitted: it signs with the bound App, or

@@ -264,6 +264,57 @@ func TestGateReadsTheOrderAndTheBodyOfAllowRows(t *testing.T) {
 
 // TestGateComparesTheRowOfARefusedEntry: today's broker refuses this entry for an account its App
 // does not list. Its row still carries the limits it would be served under once that is mended.
+// TestGateCatchesEachChangedFieldOfAProfilesRow fails when a row gains a field that no case here changes,
+// since the gate may then compare it with nothing.
+func TestGateCatchesEachChangedFieldOfAProfilesRow(t *testing.T) {
+	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(proxiedProfile))
+	in.Served = func(string) bool { return true }
+	owner := []policy.Requester{{Holder: "owner-session", Operator: decisionOwner}}
+	differences := func(t *testing.T, change func(*policyrev.ProfileRow)) Report {
+		t.Helper()
+		rows := decisionRows(t, in)
+		other := rows.Credentials[0]
+		other.Name = "OTHER_APP"
+		rows.Credentials = append(rows.Credentials, other)
+		changeProfile(t, &rows, rows.Profiles[0].Name, change)
+		var report Report
+		if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), owner, &report); err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	if report := differences(t, func(*policyrev.ProfileRow) {}); len(report.Differences) != 0 {
+		t.Fatalf("the row as converted differs: %+v", report.Differences)
+	}
+	covered := map[string]bool{"name": true} // the row's key: TestRunMakesTheChecksNoDecisionShows adds one
+	for field, tc := range map[string]struct {
+		change func(*policyrev.ProfileRow)
+		want   string // the variant of the difference
+	}{
+		"credential":     {func(row *policyrev.ProfileRow) { row.Credential = "OTHER_APP" }, ""},
+		"github":         {func(row *policyrev.ProfileRow) { row.GitHub = json.RawMessage("null") }, "github scope"},
+		"allow":          {func(row *policyrev.ProfileRow) { row.Allow = json.RawMessage("[]") }, "proxy allow"},
+		"proxy_kind":     {func(row *policyrev.ProfileRow) { row.ProxyKind = "github" }, "proxy kind"},
+		"private_kind":   {func(row *policyrev.ProfileRow) { row.PrivateKind = nil }, "proxy kind"},
+		"tier":           {func(row *policyrev.ProfileRow) { row.Tier = policy.TierHuman }, "tier"},
+		"binding_app_id": {func(row *policyrev.ProfileRow) { row.BindingAppID = "999" }, "binding"},
+	} {
+		covered[field] = true
+		t.Run(field, func(t *testing.T) {
+			report := differences(t, tc.change)
+			if got := variantsOf(report, "decisions"); report.ExitCode() != 1 || !slices.Contains(got, tc.want) {
+				t.Fatalf("exit %d, differences %q; a changed field of a profile's row is no difference, want %q", report.ExitCode(), got, tc.want)
+			}
+		})
+	}
+	row := reflect.TypeFor[policyrev.ProfileRow]()
+	for i := range row.NumField() {
+		if field, _, _ := strings.Cut(row.Field(i).Tag.Get("json"), ","); !covered[field] {
+			t.Errorf("no case changes a profile row's %s", field)
+		}
+	}
+}
+
 func TestGateComparesTheRowOfARefusedEntry(t *testing.T) {
 	const refused = `{"name":"EXAMPLE_REFUSED","source":"EXAMPLE_APP","tier":"human","github":{"accounts":["elsewhere"],"permissions":{"metadata":"read"}},"proxy":{"hosts":["api.github.com"],"headers":["Authorization"]}}`
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(decisionProfile, refused))

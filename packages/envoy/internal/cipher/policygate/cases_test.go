@@ -59,7 +59,7 @@ func TestANonemptyDatabaseBlocksOnAnUnreadNamedGroup(t *testing.T) {
 	}
 }
 
-// P20: the empty-database bootstrap still passes while the report carries the unread group. The
+// The empty-database bootstrap still passes while the report carries the unread group. The
 // allowance survives because an unread group is unavailable evidence, not a missing population.
 func TestTheEmptyDatabaseBootstrapKeepsItsAllowanceAndReportsTheGroup(t *testing.T) {
 	in := groupsOnlyFixture(t)

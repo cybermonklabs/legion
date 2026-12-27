@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -126,6 +127,34 @@ func TestPrivateKindName(t *testing.T) {
 	for name, want := range map[string]string{"DEEL_API_KEY": "deelxapixkey", "TOKEN_2": "tokenxqc", "github.a-b": "githubqkaqlb"} {
 		if got := PrivateKindName(name); got != want {
 			t.Errorf("PrivateKindName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestNoTwoProfilesShareAPrivateKindName: the gate takes the name from PrivateKindName on both sides, so
+// it cannot see a collision. An uppercase name holds no dot and a dotted name holds one.
+func TestNoTwoProfilesShareAPrivateKindName(t *testing.T) {
+	seen := map[string]string{}
+	for _, alphabet := range []string{"AJKLQX_09", "ajklqx.-09"} {
+		names := []string{""}
+		for range 4 {
+			longer := make([]string, 0, len(names)*len(alphabet))
+			for _, name := range names {
+				for _, c := range alphabet {
+					longer = append(longer, name+string(c))
+				}
+			}
+			names = longer
+			for _, name := range names {
+				if strings.Contains(alphabet, ".") && !strings.Contains(name, ".") {
+					continue
+				}
+				kind := PrivateKindName(name)
+				if other, taken := seen[kind]; taken {
+					t.Fatalf("the profiles %s and %s share the kind %s", other, name, kind)
+				}
+				seen[kind] = name
+			}
 		}
 	}
 }
