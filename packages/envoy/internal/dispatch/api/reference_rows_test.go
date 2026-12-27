@@ -290,10 +290,10 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // of, says that a row follows it on every page but the last, and answers the whole read's node;
 // the pages of 40 at /api/v1 read the same; and the count is the rows the pages hold. A reply to
 // the reserved comment is a row of every reader's pages, which names the reserved comment as its
-// parent to alice alone: every other reader's row of it is the whole read's with no parent. A
-// session whose list names PRIV reads the rows alice, who owns PRIV, reads but her own reserved
-// comment, and a session whose list names no private project the rows bob, who may not read PRIV,
-// reads.
+// parent to alice and the reply's own issue, with no parent version, to every other reader, as the
+// whole read does. A session whose list names PRIV reads the rows alice, who owns PRIV, reads but
+// her own reserved comment, and a session whose list names no private project the rows bob, who
+// may not read PRIV, reads.
 // An issue of PRIV is 404 NOT_FOUND to a reader who may not read PRIV, as an issue that does not
 // exist is to every reader, and the page answers it so having sent none of its statements over
 // the links into the issue (pageStatement); each route answers it 200 to a reader of PRIV. A target
@@ -305,9 +305,10 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // calls a footnote, a comment of an issue of PRIV among the ten, an issue of PRIV that is a child
 // of it, three children of ACME, an issue it blocks, the issue's own two comments, ask and
 // message, which the new page leaves out, two messages and an ask of the other issue, a comment
-// reserved for its author, alice, whose block the whole read answers every reader, and a reply of
+// reserved for its author, alice, whose block the whole read answers alice alone, and a reply of
 // alice's to it, its blocks left unindexed so that the reply itself is listed, which the whole read
-// answers every reader with the reserved comment as its parent; the issue's spec is attached to it.
+// answers alice with the reserved comment as its parent and every other reader with the reply's own
+// issue; the issue's spec is attached to it.
 // PRIV is made private, owned by alice, once its issue and comment are written.
 func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	t.Parallel()
@@ -379,19 +380,16 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		return ok && id == reserved.ID
 	}
 	ofReply := func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == reply.ID }
-	withoutParent := func(t *testing.T, edge referenceRowsEdge) referenceRowsEdge {
-		t.Helper()
-		parent, err := json.Marshal(edge.Node.Parent)
-		if err != nil {
-			t.Fatalf("encode the parent of %s: %v", edge.name(), err)
+	if reply.IssueKey == nil {
+		t.Fatalf("the reply %s holds no issue key", reply.ID)
+	}
+	replyIssue := *reply.IssueKey
+	namesItsParent := func(reader referenceRowsReader, edge referenceRowsEdge) bool {
+		parent := edge.Node.Parent
+		if reader.name == "alice" {
+			return parent != nil && parent.Kind == "comment" && parent.ID == reserved.ID
 		}
-		named := append([]byte(`"parent":`), parent...)
-		if held := bytes.Count(edge.raw, named); held != 1 {
-			t.Fatalf("the row of %s holds %s %d times, want once: %s", edge.name(), named, held, edge.raw)
-		}
-		edge.raw = bytes.Replace(edge.raw, named, []byte(`"parent":null`), 1)
-		edge.Node.Parent = nil
-		return edge
+		return parent != nil && parent.Kind == "issue" && parent.ID == replyIssue && edge.Node.ParentVersion == nil
 	}
 	alice, bob := referenceRowsPerson(handler, "alice", true), referenceRowsPerson(handler, "bob", false)
 	listsPrivate := referenceRowsSession(t, rig, "a session whose list names PRIV", "PRIV")
@@ -409,8 +407,9 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		}
 		if at := slices.IndexFunc(whole, ofReply); at < 0 {
 			t.Fatalf("the whole read as %s lists no row of the reply to the comment reserved for alice", reader.name)
-		} else if parent := whole[at].Node.Parent; (parent != nil && parent.ID == reserved.ID) != (reader.name == "alice") {
-			t.Fatalf("the whole read as %s names the parent %+v for the reply; want the comment reserved for alice, %s, to alice alone", reader.name, parent, reserved.ID)
+		} else if !namesItsParent(reader, whole[at]) {
+			t.Fatalf("the whole read as %s gives the reply the row %s; want its parent the comment reserved for alice, %s, to alice and its own issue, %s, with no version to every other reader",
+				reader.name, whole[at].raw, reserved.ID, replyIssue)
 		}
 		if at := slices.IndexFunc(whole, func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == statusComment }); at < 0 ||
 			bytes.Contains(whole[at].raw, []byte(privateIssue)) != reader.readsPrivate {
@@ -422,13 +421,6 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		for _, surface := range []string{"header", "details"} {
 			t.Run(reader.name+"/"+surface, func(t *testing.T) {
 				want := referenceRowsOracle(whole, issue, surface, withheld)
-				if reader.name != "alice" {
-					for index, edge := range want.edges {
-						if ofReply(edge) {
-							want.edges[index] = withoutParent(t, edge)
-						}
-					}
-				}
 				if len(want.edges) <= 40 {
 					t.Fatalf("the seed lists %d rows on %s, want more than 40, so a page at 40 holds some", len(want.edges), surface)
 				}
@@ -447,10 +439,9 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 				}
 				if at := slices.IndexFunc(rows, ofReply); at < 0 {
 					t.Errorf("the %s pages as %s hold no row of the reply to the comment reserved for alice", surface, reader.name)
-				} else if parent := rows[at].Node.Parent; reader.name == "alice" && (parent == nil || parent.Kind != "comment" || parent.ID != reserved.ID) ||
-					reader.name != "alice" && parent != nil {
-					t.Errorf("the %s row of the reply as %s names the parent %+v; want the comment reserved for alice, %s, to alice alone and no parent to any other reader",
-						surface, reader.name, parent, reserved.ID)
+				} else if !namesItsParent(reader, rows[at]) {
+					t.Errorf("the %s row of the reply as %s is %s; want its parent the comment reserved for alice, %s, to alice and its own issue, %s, with no version to every other reader",
+						surface, reader.name, rows[at].raw, reserved.ID, replyIssue)
 				}
 				joined[reader.name+"/"+surface] = requireReferenceRowsPages(t, pages, node, want, 20)
 
