@@ -94,6 +94,12 @@ func TestReplacementRefusesToReapAVolumeWithALegacySession(t *testing.T) {
 	if s := g.sandbox(SandboxName(workerToken)); s == nil || s.UID != "uid-sandbox-superseded" {
 		t.Fatalf("Sandbox after refused replacement = %+v, want the legacy Sandbox kept", s)
 	}
+	if evicted := evictionsOf(g); len(evicted) > 0 {
+		t.Fatalf("the refused replacement asked to evict %v, want nothing: a replacement the volume's guard refuses ends no pod", evicted)
+	}
+	if pod := g.pod(SandboxName(workerToken)); pod == nil || pod.DeletionTimestamp != nil {
+		t.Fatalf("the refused replacement left the pod %+v, want the legacy Sandbox's pod standing", pod)
+	}
 }
 
 func TestReplacementReapsAfterALegacySessionIsForgotten(t *testing.T) {

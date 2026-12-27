@@ -1546,7 +1546,8 @@ var podsGVR = corev1.SchemeGroupVersion.WithResource("pods")
 func (g *rig) createPod(s *sandbox) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: s.Name, Namespace: testNamespace, Labels: s.Spec.PodTemplate.Metadata.Labels,
+			Name: s.Name, Namespace: testNamespace, Labels: maps.Clone(s.Spec.PodTemplate.Metadata.Labels),
+			Annotations:       maps.Clone(s.Spec.PodTemplate.Metadata.Annotations),
 			UID:               types.UID(fmt.Sprintf("uid-pod-%d", g.uids.Add(1))),
 			CreationTimestamp: metav1.NewTime(*g.now.Load()),
 			OwnerReferences:   []metav1.OwnerReference{{APIVersion: "agents.x-k8s.io/v1beta1", Kind: "Sandbox", Name: s.Name, UID: s.UID, Controller: new(true)}},
