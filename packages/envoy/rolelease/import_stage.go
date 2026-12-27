@@ -3,17 +3,30 @@ package rolelease
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"time"
 )
 
 // ImportStageRead is a complete leader read of one role's staged keys and canonical mailbox.
-// Proved distinguishes canonical orphan wrappers from uncommitted import leftovers.
+// Proved distinguishes canonical orphan wrappers from uncommitted import leftovers. Listing is whole
+// and holds every key of the role (RoleFilters); an import that joined a record of an older
+// generation needs that record in it too, since only it shows the end of the joined copy. A recovery's
+// listing also holds the role's import groups of older generations (RecoveryFilters), since they can be
+// all that names an attempt which has left the old lanes. Mailbox is the mailbox stream's identity and
+// its last sequence, as its leader gave both before Copies were read, and the caller reads the mailbox
+// after the listing: an index key is written once its copy is stored, so one above Mailbox shows a
+// mailbox read from before that copy (ErrReadBehind). One mailbox read serves a whole pass of imports:
+// the caller adds to Copies each copy that it stored and read back, and moves Mailbox to it. A disposal
+// and a commit take a mailbox read of their own, since a copy that another helper stored under a claim
+// meanwhile would read as gone. Both also need Lanes, the candidates of the scan that they go by: only
+// they show that the old path ended a stage's original meanwhile.
 type ImportStageRead struct {
 	Read      bool
 	Proved    bool
 	Lanes     []ImportCandidate
 	Fence     FenceLog
 	Listing   Listing
+	Mailbox   StreamPosition
 	Copies    []MailboxCopy
 	Sequences []SequenceRead
 }
@@ -54,14 +67,21 @@ type ImportCompletion struct {
 }
 
 // StageLossInput supplies complete canonical and exact old-end reads for a provisional debt.
-// Keys is a complete listing of the role's import groups made at or after the record's revision: a
-// group keeps every original occurrence, so an ended earlier attempt cannot discharge a live one.
+// Keys is a whole listing of the role's keys (RoleFilters) and of the admission records of every
+// generation (adm.>), made at or after the record's revision.
+// Lanes are the candidates of a complete scan of the role's old lanes, and Ended every occurrence
+// that has its exact end notice, one that left the lanes included: OldEndRead certifies both. The
+// import group and the scan name the message's attempts, and an ended attempt cannot discharge a live
+// one. Mailbox is the mailbox stream's identity and last sequence, as in ImportStageRead: a marker
+// of another stream history tells nothing about this one.
 type StageLossInput struct {
 	Key           string
 	Read          Entry
 	CanonicalRead bool
+	Mailbox       StreamPosition
 	Copies        []MailboxCopy
 	OldEndRead    bool
+	Lanes         []ImportCandidate
 	Ended         []ImportOccurrence
 	Keys          Listing
 	Notices       []SentNotice
@@ -85,13 +105,37 @@ type importCoverageEntry struct {
 
 type importSnapshot struct {
 	groups     []importGroupEntry
+	named      []ImportGroup
 	sends      []importSendEntry
+	ended      []SendRecord
 	coverage   []importCoverageEntry
 	decisions  []moveDecisionEntry
 	open       []Entry
+	disposed   map[uint64]bool
 	entries    map[string]Entry
 	generation uint64
 	role       string
+}
+
+func (p StreamPosition) reached(sequence uint64) error {
+	if !isStreamID(p.StreamID) {
+		return fmt.Errorf("%w: the mailbox read names no stream", ErrIncompleteEvidence)
+	}
+	if sequence > p.Sequence {
+		return fmt.Errorf("%w: the mailbox read reached %d, before the copy at %d", ErrReadBehind, p.Sequence, sequence)
+	}
+	return nil
+}
+
+func olderEnd(entry Entry, role string) (*SendRecord, error) {
+	r, err := DecodeAdmissionRecord(entry.Key, entry.Value)
+	if err != nil || r.Send == nil || r.Send.Role != role || r.Send.StagedBy != "" || r.Send.StageDebt {
+		return nil, err
+	}
+	if r.Send.Decision == nil && r.Send.State != SendSettled && r.Send.State != SendEnded {
+		return nil, nil
+	}
+	return r.Send, nil
 }
 
 func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, error) {
@@ -102,14 +146,35 @@ func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, e
 	if err != nil {
 		return importSnapshot{}, err
 	}
+	if err := read.Listing.whole(RoleFilters(info.Generation, info.Role)...); err != nil {
+		return importSnapshot{}, err
+	}
 	if read.Listing.LastSequence < lease.Revision {
 		return importSnapshot{}, fmt.Errorf("%w: the listing ends at %d, before the lease's revision %d", ErrIncompleteEvidence, read.Listing.LastSequence, lease.Revision)
 	}
-	out := importSnapshot{generation: info.Generation, role: info.Role, entries: make(map[string]Entry)}
+	out := importSnapshot{generation: info.Generation, role: info.Role, entries: map[string]Entry{}, disposed: map[uint64]bool{}}
 	for _, entry := range read.Listing.Entries {
 		key, err := ParseKey(entry.Key)
 		if err != nil {
 			return importSnapshot{}, err
+		}
+		if key.Generation < info.Generation && !entry.Deleted {
+			switch {
+			case key.Kind == KindAdmission:
+				end, err := olderEnd(entry, info.Role)
+				if err != nil {
+					return importSnapshot{}, err
+				}
+				if end != nil {
+					out.ended = append(out.ended, *end)
+				}
+			case key.Kind == KindImportGroup && key.Role == info.Role:
+				g, err := DecodeImportGroup(entry.Key, entry.Value)
+				if err != nil {
+					return importSnapshot{}, err
+				}
+				out.named = append(out.named, g)
+			}
 		}
 		if key.Generation != info.Generation {
 			continue
@@ -130,7 +195,7 @@ func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, e
 			if err != nil {
 				return importSnapshot{}, err
 			}
-			out.groups = append(out.groups, importGroupEntry{entry: entry, group: g})
+			out.groups, out.named = append(out.groups, importGroupEntry{entry: entry, group: g}), append(out.named, g)
 		case KindImportCoverage:
 			if key.Role != info.Role {
 				continue
@@ -150,6 +215,20 @@ func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, e
 			}
 			if (r.Send != nil && r.Send.Role == info.Role || r.Control != nil && r.Control.Role == info.Role) && openLegacyAction(r) {
 				out.open = append(out.open, entry)
+			}
+		case KindIndex:
+			if key.Role != info.Role {
+				continue
+			}
+			index, err := DecodeIndexEntry(entry.Key, entry.Value)
+			if err != nil {
+				return importSnapshot{}, err
+			}
+			if err := read.Mailbox.reached(key.Sequence); err != nil {
+				return importSnapshot{}, err
+			}
+			if index.Disposed {
+				out.disposed[key.Sequence] = true
 			}
 		case KindMoveDecision:
 			if key.Role != info.Role {
@@ -191,6 +270,15 @@ func sameStageValue(snapshot importSnapshot, key string, value []byte) bool {
 	return ok && !entry.Deleted && bytes.Equal(entry.Value, value)
 }
 
+func (s importSnapshot) recorded(lease RoleRecord, target StoredCopy) bool {
+	names := func(send SendRecord) bool {
+		original := send.OriginalCopy()
+		return original != nil && original.same(target)
+	}
+	return slices.ContainsFunc(s.ended, names) ||
+		slices.ContainsFunc(s.sends, func(held importSendEntry) bool { return names(held.send) && ImportRecordEffective(lease, held.send) })
+}
+
 func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 	guard, err := importLeaseGuard(in.Lease, in.ActivationID)
 	if err != nil {
@@ -226,6 +314,9 @@ func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 		}
 		return Batch{}, ErrRecordState
 	}
+	if !in.Join && importPassed(in.Lease, in.Record.Project, d.Group.Target.Sequence) {
+		return Batch{}, fmt.Errorf("%w: the role's positions passed the copy at %d, so nobody would receive it", ErrCopyUnverified, d.Group.Target.Sequence)
+	}
 	group := d.Group
 	group.StagedBy = in.ActivationID
 	if entry, ok := snapshot.entries[d.GroupKey]; ok && !entry.Deleted {
@@ -234,16 +325,28 @@ func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 			return Batch{}, err
 		}
 		if old.StagedBy == "" || old.StagedBy != in.ActivationID && in.Lease.Commits(old.StagedBy) {
-			if !in.Join || !old.Target.same(group.Target) || old.Role != group.Role || old.EventID != group.EventID || old.Source != group.Source || old.SourceEventID != group.SourceEventID || old.IssuedAt != group.IssuedAt || old.Payload != group.Payload || old.Summary != group.Summary {
+			if !in.Join && snapshot.recorded(in.Lease, old.Target) ||
+				in.Join && (!old.Target.same(group.Target) || old.Role != group.Role || old.EventID != group.EventID || old.Source != group.Source || old.SourceEventID != group.SourceEventID || old.IssuedAt != group.IssuedAt || old.Payload != group.Payload || old.Summary != group.Summary) {
 				return Batch{}, ErrAdmissionReuse
 			}
-			group.Outcome, group.StagedBy = old.Outcome, old.StagedBy
-			group.Deadline = minTime(group.Deadline, old.Deadline)
-			for _, occurrence := range old.Occurrences {
-				if !hasImportOccurrence(group.Occurrences, occurrence) {
-					group.Occurrences = append(group.Occurrences, occurrence)
+			if in.Join {
+				group.Outcome, group.StagedBy = old.Outcome, old.StagedBy
+				group.Deadline = minTime(group.Deadline, old.Deadline)
+				for _, occurrence := range old.Occurrences {
+					if !hasImportOccurrence(group.Occurrences, occurrence) {
+						group.Occurrences = append(group.Occurrences, occurrence)
+					}
 				}
 			}
+		}
+	}
+	if in.Join && group.Outcome.Final == "" {
+		joined, err := keyOf(KindAdmission, in.Key)
+		if err != nil {
+			return Batch{}, err
+		}
+		if joined.Generation != snapshot.generation && in.Record.finished() {
+			group.Outcome = in.Record.finalOutcome()
 		}
 	}
 	groupValue, err := EncodeImportGroup(d.GroupKey, group)
@@ -274,6 +377,7 @@ func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 		}
 	}
 	record.StagedBy = in.ActivationID
+	var staged *SendRecord
 	if entry, ok := snapshot.entries[in.Key]; ok && !entry.Deleted {
 		old, err := DecodeAdmissionRecord(in.Key, entry.Value)
 		if err != nil {
@@ -285,7 +389,10 @@ func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 		if old.Send.PublicationID != record.PublicationID || old.Send.Role != record.Role || old.Send.StatedSender != record.StatedSender {
 			return Batch{}, ErrAdmissionReuse
 		}
-		record.StageDebt = old.Send.StageDebt
+		staged, record.StageDebt = old.Send, old.Send.StageDebt
+	}
+	if !importTakes(in.ActivationID, *importCopyAt(in.Reads.Copies, d.Group.Target), staged) {
+		return Batch{}, fmt.Errorf("%w: another activation stored the copy at %d, and no stage of this generation names it", ErrCopyUnverified, d.Group.Target.Sequence)
 	}
 	index, err := IndexWrite(in.Key, record, *record.Copy)
 	if err != nil {
@@ -318,6 +425,15 @@ func importCopyAt(copies []MailboxCopy, target StoredCopy) *MailboxCopy {
 		}
 	}
 	return nil
+}
+
+func importPassed(lease RoleRecord, project string, sequence uint64) bool {
+	a := lease.Authority()
+	if a == nil {
+		return false
+	}
+	state := a.Projects[project]
+	return CopyDecided(state, sequence) && !state.Pending.names(sequence)
 }
 
 func hasImportOccurrence(occurrences []ImportOccurrence, target ImportOccurrence) bool {

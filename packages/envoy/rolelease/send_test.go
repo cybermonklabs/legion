@@ -114,7 +114,11 @@ func (e *laneExecutor) Execute(ctx context.Context, action rolelease.ExecutorAct
 	if err != nil {
 		return rolelease.ExecutionResult{}, err
 	}
-	return rolelease.ExecutionResult{Outcome: rolelease.ExecutionStored, Copy: &stored, DigestOK: bytes.Equal(stored.Body, action.Envelope)}, nil
+	result := rolelease.ExecutionResult{Outcome: rolelease.ExecutionStored, Copy: &stored, DigestOK: bytes.Equal(stored.Body, action.Envelope)}
+	if published.Duplicate {
+		result.DuplicateAt = new(time.Now().UTC())
+	}
+	return result, nil
 }
 
 func (e *laneExecutor) Calls() []rolelease.ExecutorAction {
@@ -195,7 +199,7 @@ func realS3() s3Impl {
 		settleEvidence:   rolelease.SettleOwnCopy,
 		settleOwnCopy:    s3SettleOwn,
 		endAction:        rolelease.EndAction,
-		discharge:        rolelease.DischargeNotice,
+		discharge:        nlDischarge,
 		owedNonce:        rolelease.ReplaceOwedNonce,
 		settleDone:       rolelease.SettleAction,
 		decideMoveSend:   rolelease.DecideMoveSend,
@@ -353,7 +357,7 @@ func (w *s3World) copies(ctx context.Context) []rolelease.MailboxCopy {
 }
 
 func (w *s3World) send(ctx context.Context, key string, send rolelease.CanonicalSend, stop string) (rolelease.SendCondition, error) {
-	return w.sendSelected(ctx, s3NewAt(key, send), send, s3Selected(), stop)
+	return w.sendSelected(ctx, s3NewIn(w.leases, key, send), send, s3Selected(), stop)
 }
 
 func (w *s3World) sendSelected(ctx context.Context, found rolelease.SendLookup, send rolelease.CanonicalSend, answer rolelease.SelectedAnswer, stop string) (rolelease.SendCondition, error) {
@@ -1020,6 +1024,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 		{"old-record-read-before-it-finished", s2StaleLossInstallsNothing},
 		{"slot-beside-an-open-record", s2SlotWaitsForAnOpenRecord},
 		{"later-loss-under-a-lost-slot", s2LaterLossUnderALostSlot},
+		{"later-send-under-a-lost-slot", s2LaterSendUnderALostSlot},
 		{"replaced-nonce-of-a-loss", s2ReplacedNonceStaysTheLosss},
 		{"old-records-of-two-callers-with-one-id", s2TwoCallersLoseOneID},
 	}, s2ICVRows()...), append([]recFault[s2Impl]{
@@ -1031,6 +1036,8 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 		})},
 		{"send the lost notice while its record is open", "slot-beside-an-open-record", s2NoticeWhileOpen},
 		{"take a later send's loss for the slot's", "later-loss-under-a-lost-slot", s2NameByIDAlone()},
+		{"take a later send of the id for the slot's, whoever it states", "later-send-under-a-lost-slot", s2StartOn(func(_ *string, record *rolelease.SendRecord) { record.StatedSender = recSender })},
+		{"take a later send of the id for the slot's, whatever its project", "later-send-under-a-lost-slot", s2StartOn(func(project *string, record *rolelease.SendRecord) { *project = record.Project })},
 		{"replace the nonce of a loss in its slot alone", "replaced-nonce-of-a-loss", s2Real().with(func(i *s2Impl) {
 			i.nonce = func(read rolelease.LeaseRead, project, nonce string, decided rolelease.DecidedRecord) (*rolelease.Batch, *rolelease.PendingSlot, error) {
 				batch, slot, err := rolelease.ReplacePendingNonce(read, project, nonce, decided)
@@ -1220,7 +1227,7 @@ func s3NL6(impl s3Impl) error {
 			}
 			record, read, _ := w.record(key)
 			stopped := &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: rolelease.HolderStopped}
-			act, err := w.impl.decideAct(record, rolelease.ExecutionEvidence{Holder: stopped})
+			act, err := w.impl.decideAct(record, s3PastTurn(rolelease.ExecutionEvidence{Holder: stopped}))
 			if err != nil {
 				return err
 			}

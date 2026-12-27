@@ -25,22 +25,25 @@ type RetentionDecision struct {
 // DecideRetention decides one compaction step of project on a read of the role's lease, held or
 // vacant, at now, with copies, the leader-stored copies and markers of the project's role mailbox
 // subject, in sequence order, and records, one whole listing of the lease's generation's admission
-// keys, read after the lease. Above the descriptor's Through, or the handled position where the
-// project has none, it takes only the oldest contiguous eligible prefix, and stops at the first
-// ineligible record even where a later copy has an older stored time. A data copy is eligible
+// keys, asked for after the lease read. Above the descriptor's Through, or the handled position
+// where the project has none, it takes only the oldest contiguous eligible prefix, and stops at the
+// first ineligible record even where a later copy has an older stored time. A data copy is eligible
 // once its expiry is committed (at or below the floor) and its deadline, an imported copy's by its
 // anchor, is more than EvidenceWindow old; a marker once the copy it covers lies inside the
 // coverage; and a lost marker, which covers its own sequence, once its own stored time is as old as
 // a data copy's must be. None is eligible while a decision of the project needs it, the pending one
 // or one that a record still owes behind it: the copy that the decision names, a refusal's original,
 // and the decision's own marker, by the rule of StoredAs. A descriptor over such a copy would tell a
-// later recovery that nothing is owed for it. One descriptor covers
-// (From, Through]: From is the handled position at the first install and stays when the
-// descriptor widens, Through the last eligible sequence, and the range identity is the shared
-// GapRangeDigest of the role mailbox subject, the stream identity, From and Through. Neither the
-// handled position nor the floor moves. A pending change or a receipt makes the revision stale,
-// and the caller decides again. Records listed before the lease read can miss a debt, so they
-// refuse with ErrIncompleteEvidence.
+// later recovery that nothing is owed for it. An imported copy that no import committed has neither
+// a record nor a marker, and is eligible as any other data copy once a later copy's expiry took the
+// floor past it. One descriptor covers (From, Through]: From is the handled position at the first
+// install and stays when the descriptor widens, Through the last eligible sequence, and the range
+// identity is the shared GapRangeDigest of the role mailbox subject, the stream identity, From and
+// Through. Neither the handled position nor the floor moves. A pending change or a receipt makes the
+// revision stale, and the caller decides again. So does a record that comes to owe a decision about
+// a stored copy after the listing, since that write is one of the lease too (SendDecision). A listing
+// that ends before its own Tail refuses with ErrReadBehind, and one from before the lease read with
+// ErrIncompleteEvidence: either can miss a debt.
 func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, records Listing, now time.Time) (RetentionDecision, error) {
 	r, err := read.activeRecord()
 	if err != nil {
@@ -111,6 +114,9 @@ func (d retentionDebt) needs(c MailboxCopy) bool {
 }
 
 func retentionDebts(read LeaseRead, r RoleRecord, project string, records Listing) ([]retentionDebt, error) {
+	if err := records.whole("adm." + generationToken(r.Lease.Generation) + ".*"); err != nil {
+		return nil, err
+	}
 	if records.LastSequence < read.reflects() {
 		return nil, fmt.Errorf("%w: the admission records were listed at %d, before the lease read at %d", ErrIncompleteEvidence, records.LastSequence, read.reflects())
 	}

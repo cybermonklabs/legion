@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,27 +19,30 @@ func StageImport(ctx context.Context, b *leasetest.Bucket, mailbox *leasetest.Ma
 }
 
 func stageImportNoting(ctx context.Context, b *leasetest.Bucket, mailbox *leasetest.Mailbox, lease rolelease.RoleRecord, activation string, candidate rolelease.ImportCandidate, note func(*rolelease.Batch) *rolelease.Batch) (rolelease.ImportDecision, rolelease.Entry, rolelease.MailboxCopy, error) {
+	return stageImportUnder(ctx, b, mailbox, lease, activation, activation, candidate, note)
+}
+
+func stageImportUnder(ctx context.Context, b *leasetest.Bucket, mailbox *leasetest.Mailbox, lease rolelease.RoleRecord, activation, copyActivation string, candidate rolelease.ImportCandidate, note func(*rolelease.Batch) *rolelease.Batch) (rolelease.ImportDecision, rolelease.Entry, rolelease.MailboxCopy, error) {
 	info, err := rolelease.ParseKey(lease.Key)
 	if err != nil {
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
 	candidate.Send.PublicationID = candidate.SenderKey
-	plan := rolelease.PlannedImport{Candidate: candidate, PublicationID: candidate.SenderKey}
+	plan := rolelease.PlannedImport{Candidate: candidate, ActivationID: copyActivation, PublicationID: candidate.SenderKey}
 	stream, err := mailbox.Info(ctx)
 	if err != nil {
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
-	publish, err := plan.Copy(stream.StreamID, 0)
+	publish, err := plan.Copy(stream.StreamID)
 	if err != nil {
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
-	var predecessor uint64
 	for _, copy := range mailbox.Stored() {
 		if copy.Subject == publish.Subject {
-			predecessor = max(predecessor, copy.Sequence)
+			plan.Predecessor = max(plan.Predecessor, copy.Sequence)
 		}
 	}
-	publish, err = plan.Copy(stream.StreamID, predecessor)
+	publish, err = plan.Copy(stream.StreamID)
 	if err != nil {
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
@@ -51,7 +55,7 @@ func stageImportNoting(ctx context.Context, b *leasetest.Bucket, mailbox *leaset
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
 	verify := candidate.Send
-	verify.OriginSubject = ""
+	verify.OriginSubject, verify.Anchor = "", &rolelease.ImportAnchor{}
 	for _, header := range copy.Headers {
 		if header.Name == native.HeaderOriginSubject {
 			verify.OriginSubject = header.Value
@@ -70,7 +74,8 @@ func stageImportNoting(ctx context.Context, b *leasetest.Bucket, mailbox *leaset
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
 	key := rolelease.AdmissionKey(info.Generation, rolelease.ImportedKeyHash(candidate.SenderKey))
-	batch, err := d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: activation, Key: key, Record: candidate.Send, Reads: rolelease.ImportStageRead{Read: true, Listing: listing, Copies: mailbox.Stored()}})
+	read := rolelease.ImportStageRead{Read: true, Listing: listing, Mailbox: rolelease.StreamPosition{StreamID: stream.StreamID, Sequence: max(stream.LastSequence, copy.Sequence)}, Copies: mailbox.Stored()}
+	batch, err := d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: activation, Key: key, Record: candidate.Send, Reads: read})
 	if err != nil {
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
@@ -127,7 +132,7 @@ func stageReads(t testing.TB, b *leasetest.Bucket, copies ...rolelease.MailboxCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rolelease.ImportStageRead{Read: true, Listing: listing, Copies: copies}
+	return rolelease.ImportStageRead{Read: true, Listing: listing, Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: rolelease.MaxCounter}, Copies: copies}
 }
 
 func stageFence(activation string) rolelease.FenceLog {
@@ -165,7 +170,7 @@ func stageCommit(t testing.TB, b *leasetest.Bucket, mailbox *leasetest.Mailbox) 
 	t.Helper()
 	request := rolelease.CommitRequest{
 		Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse,
-		At: recAt(0), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, b, mailbox.Stored()...),
+		At: recAt(0), ScanID: recWakeID, Scan: scanOver(drainEvidence()), Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, b, mailbox.Stored()...),
 		Drain: drainRead(b, 3, recRole, recActivation, nil),
 	}
 	committed, err := rolelease.DecideCommit(request)
@@ -241,7 +246,7 @@ func TestImportStageBatchUsesExactLeaseAndRevisions(t *testing.T) {
 
 func stageTargetCopy(t testing.TB, d rolelease.ImportDecision, base rolelease.SendRecord) rolelease.MailboxCopy {
 	t.Helper()
-	publish, err := d.Copy(base, d.Group.Target.StreamID, 0)
+	publish, err := d.Copy(base, recActivation, d.Group.Target.StreamID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,12 +272,61 @@ func TestImportCommitRefusesAListingFromBeforeItsLastStage(t *testing.T) {
 		if _, _, _, err := StageImport(t.Context(), b, mailbox, stageReadLease(t, b), recActivation, candidate); err != nil {
 			t.Fatal(err)
 		}
-		request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stale, Drain: drainRead(b, 3, recRole, recActivation, nil)}
-		if _, err := rolelease.DecideCommit(request); !errors.Is(err, rolelease.ErrIncompleteEvidence) {
+		request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Scan: scanOver(drainEvidence()), Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stale, Drain: drainRead(b, 3, recRole, recActivation, nil)}
+		if _, err := rolelease.DecideCommit(request); !errors.Is(err, rolelease.ErrIncompleteEvidence) && !errors.Is(err, rolelease.ErrReadBehind) {
 			t.Fatalf("a commit on a listing from before the last stage answers %v", err)
 		}
 	})
+	rows := []recRow[listingTaken]{{"partial-or-lagged-listing", func(taken listingTaken) error {
+		var errs []error
+		roleFilters := rolelease.RoleFilters(s3Gen, recRole)
+		for _, mode := range []string{"commit", "completion", "disposal"} {
+			for _, omit := range append(slices.Clone(roleFilters), "lag") {
+				b, mailbox, _, _, _ := stageWorld(t)
+				if mode == "completion" {
+					stageCommit(t, b, mailbox)
+				}
+				want, asked := rolelease.ErrIncompleteEvidence, slices.DeleteFunc(slices.Clone(roleFilters), func(f string) bool { return f == omit })
+				if omit == "lag" {
+					want = rolelease.ErrReadBehind
+					cut := b.Cut()
+					b.Put(rolelease.ProbeKey, []byte("{}"))
+					b.Lag(cut, 1)
+				}
+				listing, err := b.List(context.Background(), asked...)
+				if err != nil {
+					return err
+				}
+				read := rolelease.ImportStageRead{Read: true, Listing: taken(listing), Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 1}, Copies: mailbox.Stored(), Fence: stageFence(recActivation)}
+				switch mode {
+				case "commit":
+					_, err = rolelease.DecideCommit(rolelease.CommitRequest{
+						Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Scan: scanOver(drainEvidence()),
+						Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: read, Drain: drainRead(b, 3, recRole, recActivation, nil),
+					})
+				case "completion":
+					_, err = rolelease.DecideImportCompletion(stageReadLease(t, b), recActivation, read, recAt(time.Hour))
+				case "disposal":
+					_, err = rolelease.DecideDisposal(stageReadLease(t, b), recActivation, read)
+				}
+				errs = append(errs, s2Expect(errors.Is(err, want), "%s without %s answers %v, want %v", mode, omit, err, want))
+			}
+		}
+		return errors.Join(errs...)
+	}}}
+	recRunRows(t, listingTaken(func(l rolelease.Listing) rolelease.Listing { return l }), rows, []recFault[listingTaken]{
+		{"take-a-partial-listing-as-whole", "partial-or-lagged-listing", func(l rolelease.Listing) rolelease.Listing {
+			l.Filters = nil
+			return l
+		}},
+		{"take-a-lagged-listing-as-whole", "partial-or-lagged-listing", func(l rolelease.Listing) rolelease.Listing {
+			l.Tail = l.LastSequence
+			return l
+		}},
+	})
 }
+
+type listingTaken func(rolelease.Listing) rolelease.Listing
 
 func TestImportStageLossAndCommitHaveOneWinner(t *testing.T) {
 	for _, lossFirst := range []bool{false, true} {
@@ -286,11 +340,11 @@ func TestImportStageLossAndCommitHaveOneWinner(t *testing.T) {
 			send.StageDebt = true
 			b.Put(entry.Key, encodeSend(t, entry.Key, send))
 			entry, _ = b.Peek(entry.Key)
-			loss, err := rolelease.DecideStageLoss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, OldEndRead: true, Copies: mailbox.Stored(), Keys: stageReads(t, b).Listing, Now: recAt(72 * time.Hour)})
+			loss, err := rolelease.DecideStageLoss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 1}, OldEndRead: true, Copies: mailbox.Stored(), Keys: stageReads(t, b).Listing, Now: recAt(72 * time.Hour)})
 			if err != nil || loss == nil {
 				t.Fatalf("loss at deadline: %+v, %v", loss, err)
 			}
-			request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, b, mailbox.Stored()...), Drain: drainRead(b, 3, recRole, recActivation, nil)}
+			request := rolelease.CommitRequest{Lease: stageReadLease(t, b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Scan: scanOver(drainEvidence()), Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, b, mailbox.Stored()...), Drain: drainRead(b, 3, recRole, recActivation, nil)}
 			commit, err := rolelease.DecideCommit(request)
 			if err != nil {
 				t.Fatal(err)
@@ -312,7 +366,7 @@ func TestImportStageLossAndCommitHaveOneWinner(t *testing.T) {
 					t.Fatalf("loss was revived: %+v, lease %+v", got, lease)
 				}
 				candidate := stageCandidate(recAt(0))
-				plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 3, Lease: lease, Candidates: []rolelease.ImportCandidate{candidate}, Records: stageReads(t, b).Listing, Copies: mailbox.Stored()})
+				plans, err := rolelease.PlanImports(rolelease.ImportPlanInput{Generation: 3, ActivationID: recActivation, Lease: lease, Candidates: []rolelease.ImportCandidate{candidate}, Records: stageReads(t, b).Listing, Copies: mailbox.Stored()})
 				if err != nil || len(plans) != 1 || !plans[0].Join || plans[0].Existing.Decision == nil {
 					t.Fatalf("loss-first original does not join retained loss: %+v, %v", plans, err)
 				}

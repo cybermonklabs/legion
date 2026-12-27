@@ -1,7 +1,7 @@
 # pending-expiry-redecided-lost: a recovery that decides a loss for a publication whose expiry is pending violates oneDecisionPerMessage.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -118,7 +118,8 @@
+@@ -119,7 +119,8 @@
      val r = b.records.get(pub)
      val sl = l.projects.get(r.project).slot
      val named = namedElsewhere(l, m, b, pub)
@@ -11,10 +11,10 @@
      else if (not(undecided(r))) r.state
      else if (named != "") named
      else if (r.state == "accepting" or copyKept(m, pub, r.original)) ""
-@@ -314,7 +315,7 @@
-         ...now,
+@@ -324,7 +325,7 @@
+         lease: if (after.owed and after != r) rewritten(lease) else lease,
          mailbox: withEvidence(mailbox, r.project, pub, d),
-         bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
+         bucket: { ...heard(bucket, pub), nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, after) },
 -        ledger: if (undecided(r)) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
 +        ledger: if (undecided(r) or kind != r.state) decidedAs(ledger, { ...decision(pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce), by: refuserOf(mailbox, bucket, pub, kind) }) else ledger,
          outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },

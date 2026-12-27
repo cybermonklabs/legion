@@ -14,11 +14,21 @@ import (
 	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
+// lrRecovery is what the driver of one recovery keeps: the basis that it captured, the pin that its next
+// write carries, the sequences that it read, the guard that it left for a role with no lease, and the
+// listing that showed the move's end.
 type lrRecovery struct {
 	reads  []rolelease.SequenceRead
 	basis  rolelease.RecoveryBasis
 	copy   rolelease.GenerationCopy
+	pin    rolelease.RecoveryPin
+	guard  *rolelease.Activating
+	end    rolelease.Listing
 	served bool
+}
+
+func (r *lrRecovery) ref() *rolelease.RecoveryRef {
+	return &rolelease.RecoveryRef{Generation: r.basis.Generation, RecoveryID: r.basis.RecoveryID, Kept: !r.basis.Lossy}
 }
 
 var lrRestoreActions = []rolelease.RecoveryAction{rolelease.RecoverLease, rolelease.RecoverProjects, rolelease.RecoverRange, rolelease.RecoverRebase, rolelease.RecoverForward}
@@ -58,14 +68,14 @@ func (w *lrWorld) switchTo(generation uint64) {
 
 func (w *lrWorld) restoreLeases() {
 	w.leases.Restore(w.snapshot)
-	w.replaced = w.k
+	w.replaced, w.bucketID = w.k, lrBucketStream(w.k)
 	w.facts = w.snapshotted.clone()
 	w.switchTo(w.snapshotGen)
 }
 
 func (w *lrWorld) recreateLeases() {
 	w.leases.Recreate()
-	w.replaced = w.k
+	w.replaced, w.bucketID = w.k, lrBucketStream(w.k)
 	w.facts = newLRFacts()
 }
 
@@ -79,15 +89,43 @@ func (w *lrWorld) roleCopies() []rolelease.MailboxCopy {
 	return copies
 }
 
-func (w *lrWorld) captureRecovery(generation uint64, lossy bool) (rolelease.RecoveryBasis, error) {
-	info, err := w.mailbox.Info(w.ctx)
-	if err != nil {
-		return rolelease.RecoveryBasis{}, err
+// recoveryEvidence is what the stores show of the writes that they kept: the complete key of the source,
+// the present identity of the lease bucket's stream, and the identity that the mailbox's recovery record
+// names. The model's own word on a loss is no part of it.
+func (w *lrWorld) recoveryEvidence(from uint64) (rolelease.RecoveryEvidence, error) {
+	e := rolelease.RecoveryEvidence{LeaseStreamID: w.bucketID, MailboxRecord: w.mailboxRecord}
+	if from == 0 {
+		return e, nil
 	}
-	return rolelease.CaptureRecovery(generation, info, lossy, w.now())
+	key, err := rolelease.CompleteKey(from)
+	if err == nil {
+		e.Complete = w.keyRead(key)
+	}
+	return e, err
 }
 
-func (w *lrWorld) beginRecovery(lossy bool) error {
+func (w *lrWorld) captureRecovery(copy rolelease.GenerationCopy) error {
+	info, err := w.mailbox.Info(w.ctx)
+	if err != nil {
+		return err
+	}
+	var from uint64
+	if copy.Body.From != nil {
+		from = *copy.Body.From
+	}
+	evidence, err := w.recoveryEvidence(from)
+	if err != nil {
+		return err
+	}
+	basis, err := rolelease.CaptureRecovery(copy, info, evidence, w.now())
+	if err != nil {
+		return err
+	}
+	w.recovery = &lrRecovery{basis: basis, copy: copy}
+	return nil
+}
+
+func (w *lrWorld) beginRecovery() error {
 	read, err := w.object.Read(w.ctx)
 	if err != nil {
 		return err
@@ -97,63 +135,37 @@ func (w *lrWorld) beginRecovery(lossy bool) error {
 			return err
 		}
 	}
-	if read, err = w.moving(); err != nil {
-		return err
-	}
-	put, err := rolelease.MoveStampPut(read, w.stampRead())
+	copy, err := w.beginMove()
 	if err != nil {
 		return err
 	}
-	if err := w.apply(&put); err != nil {
-		return err
-	}
-	listing, err := w.leases.List(w.ctx)
-	if err != nil {
-		return err
-	}
-	copy, err := rolelease.MoveRaise(w.ctx, w.object, read, w.leases.LastSequence(), listing)
-	if err != nil {
-		return err
-	}
-	stamp, err := rolelease.MoveStampMoving(copy, w.stampRevision())
-	if err != nil {
-		return err
-	}
-	if err := w.apply(&stamp); err != nil {
-		return err
-	}
-	basis, err := w.captureRecovery(copy.Body.Generation, lossy)
-	if err != nil {
-		return err
-	}
-	if listing, err = w.leases.List(w.ctx); err != nil {
-		return err
-	}
-	plan, err := rolelease.MoveCopy(copy, w.stampRevision(), listing, basis)
-	if err != nil {
-		return err
-	}
-	if plan, err = rolelease.ReconcileCopy(plan, basis, w.roleCopies()); err != nil {
-		return err
-	}
-	for _, batch := range plan.Batches {
-		if err := w.apply(&batch); err != nil {
-			return err
-		}
-	}
-	w.facts.carry(*copy.Body.From, copy.Body.Generation)
-	w.switchTo(copy.Body.Generation)
-	w.recovery, w.recovered = &lrRecovery{basis: basis, copy: copy}, true
-	return nil
+	w.recovered = true
+	return w.copyGeneration(copy)
 }
 
+// decideRecovery reads the stores under the recovery's pin, which it takes before the first read of a pass,
+// and asks for the role's next step. The lease is read after the listing, and the mailbox after both.
 func (w *lrWorld) decideRecovery() (rolelease.RecoveryStep, error) {
 	r := w.recovery
-	keys, err := w.leases.List(w.ctx)
+	var err error
+	if r.pin == (rolelease.RecoveryPin{}) {
+		if r.pin, err = rolelease.PinRecovery(r.basis, w.stampRead()); err != nil {
+			return rolelease.RecoveryStep{}, err
+		}
+	}
+	keys, err := w.leases.List(w.ctx, rolelease.RecoveryFilters(r.basis.Generation, lrRole)...)
 	if err != nil {
 		return rolelease.RecoveryStep{}, err
 	}
-	in := rolelease.RecoveryInput{Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(), Sequences: r.reads, Read: true}
+	lease := w.read()
+	info, err := w.mailbox.Info(w.ctx)
+	if err != nil {
+		return rolelease.RecoveryStep{}, err
+	}
+	in := rolelease.RecoveryInput{
+		Basis: r.basis, Role: lrRole, Pin: r.pin, Lease: lease, Keys: keys,
+		Mailbox: rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}, Copies: w.roleCopies(), Sequences: r.reads, Read: true,
+	}
 	for _, c := range w.notes.Stored() {
 		switch {
 		case strings.HasPrefix(c.Subject, native.RoleDeadLetterPrefix):
@@ -194,16 +206,44 @@ func (w *lrWorld) ownNotice(key string, read rolelease.Entry) (*rolelease.SentNo
 	return nil, nil
 }
 
+// applyPinned applies a batch that carries the recovery's pin, and moves the pin by the bucket's answer.
+func (w *lrWorld) applyPinned(batch *rolelease.Batch) error {
+	if batch == nil {
+		return nil
+	}
+	if w.impl.disturb != nil {
+		w.impl.disturb(w)
+	}
+	applied, err := w.leases.Apply(w.ctx, *batch)
+	if err == nil {
+		w.recovery.pin, err = w.recovery.pin.Advance(*batch, applied)
+	}
+	return err
+}
+
 func (w *lrWorld) applyRecovery(step rolelease.RecoveryStep) error {
+	r := w.recovery
 	switch {
 	case step.Action == rolelease.RecoverSequence:
-		w.recovery.reads = append(w.recovery.reads, rolelease.SequenceRead{
+		r.reads = append(r.reads, rolelease.SequenceRead{
 			StreamID: w.streamID(), Sequence: step.Sequence,
 			Empty: !slices.ContainsFunc(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool { return c.Sequence == step.Sequence }),
 		})
 		return nil
 	case step.Write != nil:
-		return w.apply(step.Write)
+		err := w.applyPinned(step.Write)
+		if !lrLanded(err) {
+			return err
+		}
+		switch step.Action {
+		case rolelease.RecoverGuard:
+			r.guard = &rolelease.Activating{Phase: rolelease.PhaseGuard, GuardedAt: rolelease.RecordTime(w.now()), Recovery: r.ref()}
+		case rolelease.RecoverUnleased:
+			r.guard.Phase = rolelease.PhaseUnleased
+		case rolelease.RecoverImportCompletion:
+			w.facts.recovered = r.ref()
+		}
+		return err
 	case step.Publish != nil:
 		_, err := w.publish(w.recoveryStream(step.Action), *step.Publish)
 		return err
@@ -211,47 +251,118 @@ func (w *lrWorld) applyRecovery(step rolelease.RecoveryStep) error {
 	return fmt.Errorf("the recovery step %+v names nothing to do", step)
 }
 
-func (w *lrWorld) recoverWhile(concerns func(rolelease.RecoveryStep) bool) ([]rolelease.RecoveryStep, rolelease.RecoveryStep, error) {
-	var applied []rolelease.RecoveryStep
-	for range 200 {
-		step, err := w.decideRecovery()
-		if err != nil || !concerns(step) {
-			return applied, step, err
-		}
-		if err := w.applyRecovery(step); err != nil {
-			return applied, step, err
-		}
-		applied = append(applied, step)
-	}
-	return applied, rolelease.RecoveryStep{}, errors.New("the recovery made no end in 200 steps")
+// lrPassOver reports whether err ends a pass of the recovery: another writer moved the stamp, or the
+// answer to a write is lost, so nothing that was read under the pin counts any more.
+func lrPassOver(err error) bool {
+	return errors.Is(err, rolelease.ErrConditionFailed) || errors.Is(err, rolelease.ErrAnswerLost) || errors.Is(err, rolelease.ErrPinLost)
 }
 
-func (w *lrWorld) recoverToReady() error {
-	_, _, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return s.Action != rolelease.RecoverReady })
-	return err
+// lrLanded reports whether a batch that the bucket answered with err landed. Only the replay knows it of
+// a lost answer, and only what it compares may rest on it.
+func lrLanded(err error) bool { return err == nil || errors.Is(err, rolelease.ErrAnswerLost) }
+
+func (w *lrWorld) dropPin() {
+	if !w.impl.keepPin {
+		w.recovery.pin = rolelease.RecoveryPin{}
+	}
+}
+
+// carryOut carries out step. Where the pin is lost, it asks again under a new one and goes on while the
+// core still asks for the step that asked names.
+func (w *lrWorld) carryOut(step rolelease.RecoveryStep, asked func(rolelease.RecoveryStep) bool) error {
+	for range 10 {
+		err := w.applyRecovery(step)
+		if !lrPassOver(err) {
+			return err
+		}
+		w.dropPin()
+		if step, err = w.nextRecovery(); err != nil || !asked(step) {
+			return err
+		}
+	}
+	return errors.New("the recovery step made no end in 10 passes")
+}
+
+func (w *lrWorld) recoverWhile(concerns func(rolelease.RecoveryStep) bool) (rolelease.RecoveryStep, error) {
+	for range 200 {
+		step, err := w.decideRecovery()
+		if err == nil {
+			if !concerns(step) {
+				return step, nil
+			}
+			err = w.applyRecovery(step)
+		}
+		if lrPassOver(err) {
+			w.dropPin()
+		} else if err != nil {
+			return step, err
+		}
+	}
+	return rolelease.RecoveryStep{}, errors.New("the recovery made no end in 200 steps")
+}
+
+// endRecovery asks the role until it answers ready and ends the move under that one pin: the complete key,
+// then what MoveFinish still ends. The listing that shows nothing left is the one that the serving stamp
+// takes.
+func (w *lrWorld) endRecovery() error {
+	for range 10 {
+		if _, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return s.Action != rolelease.RecoverReady }); err != nil {
+			return err
+		}
+		err := w.completeRecovery()
+		if !lrPassOver(err) {
+			return err
+		}
+		w.dropPin()
+	}
+	return errors.New("the move reached no end in 10 passes")
+}
+
+func (w *lrWorld) completeRecovery() error {
+	r := w.recovery
+	for completed := false; ; completed = true {
+		listing, err := w.leases.List(w.ctx, rolelease.MoveFilters(r.basis.Generation)...)
+		if err != nil {
+			return err
+		}
+		var batch *rolelease.Batch
+		if completed {
+			batch, err = rolelease.MoveFinish(r.copy, r.pin, listing, w.now())
+		} else {
+			batch, err = rolelease.MoveComplete(r.copy, r.pin, listing)
+		}
+		if err != nil {
+			return err
+		}
+		if completed && batch == nil {
+			r.end = listing
+			return nil
+		}
+		err = w.applyPinned(batch)
+		if !completed && batch != nil && lrLanded(err) {
+			w.facts.complete[batch.Ops[0].Key] = w.completed(r.basis.Generation, *r.copy.Body.From)
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func (w *lrWorld) serveRecovery() error {
-	copy := w.recovery.copy
-	if _, err := w.completeMove(copy); err != nil {
+	r := w.recovery
+	if _, err := w.completeMove(); err != nil {
 		return err
 	}
-	stamp, _, err := w.servingStamp(lrHelper{copy: copy, rev: w.stampRevision(), nonce: fmt.Sprintf("%032x", 0x5e0000+w.k)})
+	stamp, stamped, err := w.servingStamp(lrHelper{copy: r.copy, pin: r.pin, end: r.end, nonce: fmt.Sprintf("%032x", 0x5e0000+w.k)})
 	if err != nil {
 		return err
 	}
-	served, err := rolelease.MoveServe(w.ctx, w.object, copy, stamp)
-	w.started = served.Body
-	w.recovery.served = true
-	return err
-}
-
-func (w *lrWorld) finishRecovery() error {
-	if err := w.recoverToReady(); err != nil {
-		return err
+	if !stamped {
+		return errors.New("the recovery's serving stamp lost its condition with no other helper")
 	}
-	err := w.serveRecovery()
-	w.recovery = nil
+	served, err := rolelease.MoveServe(w.ctx, w.object, r.copy, stamp)
+	w.started = served.Body
+	r.served = true
 	return err
 }
 
@@ -294,6 +405,7 @@ func (w *lrWorld) restoreMailbox(t uint64) error {
 		present[c.Sequence] = true
 	}
 	w.mailbox.Restore(cut, w.streamID())
+	w.mailboxRecord = w.streamID()
 	for _, c := range w.mailbox.Stored() {
 		if present[c.Sequence] {
 			continue
@@ -309,12 +421,12 @@ func (w *lrWorld) restoreMailbox(t uint64) error {
 	return nil
 }
 
-func (w *lrWorld) restoreStep(lossy bool) (string, error) {
-	if err := w.beginRecovery(lossy); err != nil {
+func (w *lrWorld) restoreStep() (string, error) {
+	if err := w.beginRecovery(); err != nil {
 		return "", err
 	}
 	restores := slices.Concat(lrOldPathActions, lrRestoreActions)
-	_, _, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return slices.Contains(restores, s.Action) })
+	_, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return slices.Contains(restores, s.Action) })
 	return "recovering", err
 }
 
@@ -322,7 +434,7 @@ func (w *lrWorld) restoreStreamStep(o outcome) (string, error) {
 	if err := w.restoreMailbox(uint64(o.Seq)); err != nil {
 		return "", err
 	}
-	return w.restoreStep(false)
+	return w.restoreStep()
 }
 
 func (w *lrWorld) restoreBothStep(o outcome) (string, error) {
@@ -330,12 +442,12 @@ func (w *lrWorld) restoreBothStep(o outcome) (string, error) {
 	if err := w.restoreMailbox(uint64(o.Seq)); err != nil {
 		return "", err
 	}
-	return w.restoreStep(true)
+	return w.restoreStep()
 }
 
 func (w *lrWorld) recreateLeaseBucketStep(outcome) (string, error) {
 	w.recreateLeases()
-	return w.restoreStep(true)
+	return w.restoreStep()
 }
 
 func (w *lrWorld) reconcileStep(o outcome) (string, error) {
@@ -371,7 +483,7 @@ func (w *lrWorld) reconcileStep(o outcome) (string, error) {
 		if !takes(step, actions) {
 			return "the code's next recovery step is " + w.stepAnswer(step), nil
 		}
-		if err := w.applyRecovery(step); err != nil {
+		if err := w.carryOut(step, func(step rolelease.RecoveryStep) bool { return takes(step, actions) }); err != nil {
 			return "", err
 		}
 	}
@@ -398,10 +510,9 @@ func lrDecisionKind(reason rolelease.NoticeReason) string {
 // nextRecovery writes each index key that a carried record lacks, which the model keeps with the
 // copy, reads each sequence that the code asks for, and returns the step after them.
 func (w *lrWorld) nextRecovery() (rolelease.RecoveryStep, error) {
-	_, next, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool {
+	return w.recoverWhile(func(s rolelease.RecoveryStep) bool {
 		return s.Action == rolelease.RecoverIndex || s.Action == rolelease.RecoverSequence
 	})
-	return next, err
 }
 
 func (w *lrWorld) installOwedStep(o outcome) (string, error) {
@@ -421,7 +532,7 @@ func (w *lrWorld) installOwedStep(o outcome) (string, error) {
 		case d.Step != rolelease.OwedScan:
 			return string(d.Step), nil
 		}
-		if scan, err = rolelease.ScanPrefix(w.ctx, w.mailbox, d.Scan, lrPage); err != nil {
+		if scan, err = w.scanPage(d.Scan); err != nil {
 			return "", err
 		}
 	}
@@ -463,7 +574,7 @@ func (w *lrWorld) answerSend(key, project string, at time.Time, waiting roleleas
 		if err != nil {
 			return "", err
 		}
-		d, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{project}, Waiting: waiting, Notice: notice}, at)
+		d, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{project}, Waiting: waiting, Owner: rolelease.OwnerRead{Notice: notice}}, at)
 		switch {
 		case err != nil:
 			return "", err
@@ -486,8 +597,10 @@ func (w *lrWorld) answerSend(key, project string, at time.Time, waiting roleleas
 
 func (w *lrWorld) restorePreClaimStep(outcome) (string, error) {
 	w.restoreLeases()
-	if err := w.beginRecovery(true); err != nil {
+	if err := w.beginRecovery(); err != nil {
 		return "", err
 	}
-	return "restored", w.finishRecovery()
+	err := w.serveRecovery()
+	w.recovery = nil
+	return "restored", err
 }

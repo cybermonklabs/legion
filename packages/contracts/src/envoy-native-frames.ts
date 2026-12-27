@@ -224,6 +224,7 @@ const HEADER_PREAMBLE = "NATS/1.0\r\n";
 const NAME_SEPARATOR = ": ";
 const LINE_END = "\r\n";
 const NONCE_SEPARATOR = ":";
+const ACTIVATION_SEPARATOR = ":";
 const NATS_TIME_STAMP_MAX_LENGTH = "2006-01-02T15:04:05.999999999Z".length;
 
 function headerLineBytes(name: string, valueBytes: number): number {
@@ -275,7 +276,13 @@ export const FANOUT_COPY_HEADER_BASE_BYTES =
 export const ROLE_COPY_HEADER_MAX_BYTES =
   HEADER_PREAMBLE.length +
   headerLineBytes(NATS_TTL_HEADER, ROLE_COPY_TTL.length) +
-  headerLineBytes(NATS_MSG_ID_HEADER, ROLE_COPY_MSG_ID_PREFIX.length + DIGEST_HEX_LENGTH) +
+  headerLineBytes(
+    NATS_MSG_ID_HEADER,
+    ROLE_COPY_MSG_ID_PREFIX.length +
+      DIGEST_HEX_LENGTH +
+      ACTIVATION_SEPARATOR.length +
+      RANDOM_ID_HEX_LENGTH
+  ) +
   headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   ROLE_COPY_ENVOY_BYTES +
@@ -486,6 +493,12 @@ export interface RoleCopyInput {
   readonly mailboxSubject: string;
   readonly mailboxStreamId: string;
   readonly predecessor: bigint;
+  /**
+   * The activation that first stores an imported copy. It is part of that copy's message id, so
+   * another activation can store the message again within the stream's duplicate window. Absent for a
+   * send's own copy.
+   */
+  readonly activationId?: string;
 }
 
 function checkCopyCommon(originSubject: string, originProject: string, mailboxStreamId: string) {
@@ -699,11 +712,16 @@ export function buildRoleCopyHeader(input: RoleCopyInput): NativeHeaders {
   if (mailboxKindOf(input.mailboxSubject) !== "role") {
     throw new TypeError("a role copy goes to a role mailbox");
   }
+  if (input.activationId !== undefined && !isRandomId(input.activationId)) {
+    throw new TypeError("an activation id is 32 lowercase hex characters");
+  }
   const digest = publicationDigest(input.sender, input.publicationId, input.originSubject);
+  const activation =
+    input.activationId === undefined ? "" : `${ACTIVATION_SEPARATOR}${input.activationId}`;
   const predecessor = formatSequence(input.predecessor);
   return [
     [NATS_TTL_HEADER, ROLE_COPY_TTL],
-    [NATS_MSG_ID_HEADER, `${ROLE_COPY_MSG_ID_PREFIX}${digest}`],
+    [NATS_MSG_ID_HEADER, `${ROLE_COPY_MSG_ID_PREFIX}${digest}${activation}`],
     [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, predecessor],
     [PUBLICATION_DIGEST_HEADER, digest],
     [ORIGIN_SUBJECT_HEADER, input.originSubject],

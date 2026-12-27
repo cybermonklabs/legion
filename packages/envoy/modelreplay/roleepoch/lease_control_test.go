@@ -220,7 +220,7 @@ var requiredControls = []string{
 	"lateResultBesideItsKeyTest", "lateResultAfterAResetTest", "lateResultBeforeTheResetsResultTest", "lateResultAfterAGenerationMoveTest",
 	"runningOperationsResultAfterAGenerationMoveTest", "losingStartResolvesNothingTest", "boundIdRefusesReuseTest",
 	"moveClosesAnIdThatNeverStartedTest", "moveClosesAWonStartUncertainTest", "resultBeforeTheCloseStaysTest", "abortOpensTheHeadTest", "idsFreezeAcrossMovesTest",
-	"startsWaitForAResetAndAPlaceTest", "moveAdmitsNoIdTest", "abortedMoveClosesNothingTest", "lateMoveClosesNoRetryTest", "retryAfterALostLeaseTest",
+	"startsWaitForAResetAndAPlaceTest", "secondResetHoldsTheDrainTest", "moveAdmitsNoIdTest", "abortedMoveClosesNothingTest", "lateMoveClosesNoRetryTest", "retryAfterALostLeaseTest",
 }
 
 func TestTheRoleEpochCodeFollowsTheOneHolderModelControlSchedules(t *testing.T) {
@@ -506,7 +506,9 @@ func (w *lcWorld) fixtureControls() error {
 				return err
 			}
 			w.leases.Put(key, value)
-			w.ended[key] = op.Ended
+			if op.Ended {
+				w.endAttempt(key)
+			}
 		}
 	}
 	maps.Copy(w.acts, s.Acts)
@@ -557,7 +559,7 @@ func (w *lcWorld) startInput(id int64, executor lcExecutor, reset bool) (rolelea
 			return in, err
 		}
 		if op.Found {
-			in.Operations = append(in.Operations, rolelease.LiveOperation{Key: op.Key, Revision: op.Revision, Operation: op.Operation, Ended: w.ended[op.Key]})
+			in.Operations = append(in.Operations, rolelease.LiveOperation{Key: op.Key, Revision: op.Revision, Operation: op.Operation, Ended: w.attemptEnded(op.Key)})
 		}
 	}
 	if reset {
@@ -682,7 +684,7 @@ func (w *lcWorld) controlStep(e lcEvent) (string, string, bool, error) {
 		}
 		return "lost", "", false, nil
 	case "end":
-		w.ended[lcOpKey(int64(w.gen), e.ID)] = true
+		w.endAttempt(lcOpKey(int64(w.gen), e.ID))
 		delete(w.ready, e.ID)
 		return "ended", "", false, nil
 	case "uncertain":
@@ -734,8 +736,10 @@ func (w *lcWorld) controlStep(e lcEvent) (string, string, bool, error) {
 		if drainErr != nil {
 			return "", "", false, drainErr
 		}
-		w.legacyRev++
-		batch, err = rolelease.DrainDelete(w.gen, lrRole, w.activationID(), drain, rolelease.LegacyBase{Revision: w.legacyRev, Absent: true})
+		if drain, err = w.claimReset(drain); err != nil {
+			return "", "", false, err
+		}
+		batch, err = rolelease.DrainDelete(w.gen, lrRole, w.activationID(), drain)
 		if errors.Is(err, rolelease.ErrIncompleteEvidence) {
 			return "running", "", false, nil
 		}
@@ -764,7 +768,7 @@ func (w *lcWorld) controlStep(e lcEvent) (string, string, bool, error) {
 			return "", "", false, err
 		}
 		r, after, err := w.control(e.ID)
-		if after.Revision == before.Revision {
+		if bytes.Equal(after.Value, before.Value) {
 			return "kept", "", false, err
 		}
 		return string(r.State), "", false, err
@@ -944,6 +948,7 @@ func (w *lcWorld) compareControl() error {
 				return err
 			}
 			diff.wantAll("operation "+key, reflect.ValueOf(code), reflect.ValueOf(lcCodeOperation(id, model)))
+			diff.want("the end of the attempt of "+key, w.attemptEnded(key), model.Ended)
 		}
 		for id, model := range keys.Stages {
 			key := lcStageKey(generation, id)

@@ -8,10 +8,14 @@ import (
 )
 
 // Copy is the import's canonical copy of record's message: its wrapper carries the anchor and no
-// verified sending caller. Unlike a send's own copy it has no stop time, since an original past its
-// deadline is imported too and only then ends. The driver reads the stored copy back before Batch
-// binds it, since the stream can answer a duplicate for a copy that was deleted.
-func (d ImportDecision) Copy(record SendRecord, mailboxStreamID string, predecessor uint64) (Publish, error) {
+// verified sending caller. Its message id names activationID, the activation that stores it, so the
+// stream's duplicate window keeps out neither a later activation's copy nor a repeat of this one's.
+// Unlike a send's own copy it has no stop time, since an original past its deadline is imported too
+// and only then ends. The driver reads the stored copy back before Batch binds it.
+func (d ImportDecision) Copy(record SendRecord, activationID, mailboxStreamID string, predecessor uint64) (Publish, error) {
+	if !isNonce(activationID) {
+		return Publish{}, fmt.Errorf("%w: an imported copy's id names no activation in %q", ErrInvalidRequest, activationID)
+	}
 	if record.Decision != nil || record.State == SendEnded {
 		return Publish{}, fmt.Errorf("%w: a decided send is not imported", ErrRecordState)
 	}
@@ -19,7 +23,7 @@ func (d ImportDecision) Copy(record SendRecord, mailboxStreamID string, predeces
 	record.State, record.Copy, record.Original, record.MarkerOnly = SendAccepting, nil, nil, false
 	record.Caller, record.Anchor, record.OriginSubject = nil, &anchor, d.OriginSubject
 	record.StagedBy, record.StageDebt = "", false
-	p, err := SendCopy(record, mailboxStreamID, predecessor)
+	p, err := roleCopy(record, activationID, mailboxStreamID, predecessor)
 	if err != nil {
 		return Publish{}, err
 	}
@@ -44,7 +48,7 @@ func (d ImportDecision) bindStored(record SendRecord, copies []MailboxCopy) (Imp
 	if err != nil {
 		return ImportDecision{}, err
 	}
-	if copy.Digest != digest || copy.MsgID != native.RoleCopyMsgIDPrefix+digest.String() {
+	if !copy.isRoleCopy(digest, true) {
 		return ImportDecision{}, fmt.Errorf("%w: the copy at %d has another id or digest", ErrCopyUnverified, copy.Sequence)
 	}
 	d.OriginSubject = origin

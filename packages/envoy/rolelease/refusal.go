@@ -151,15 +151,16 @@ func RefusalDeadLetter(in DeadLetterInput, lastSeq uint64) (Publish, error) {
 
 // FindDeadLetter returns the first of found, the leader-read records of the refusal's dead-letter
 // subject, that records the same copy, by the slot's stream identity, subject and sequence, and
-// routes to the sender that in names by kind and session, or nil where none does; a record of the
-// same subject and sequence under another stream identity is another copy's, and one that routes to
-// another sender is passed over for the next. Where in has no routing, as for a gone send, any
-// routing serves. It never reads the slot's holder, so it finds the dead letter of a refusal whose
-// holder is unknown.
-func FindDeadLetter(in DeadLetterInput, found []MailboxCopy) (*MailboxCopy, error) {
+// routes by kind and session to the refused send, as start, the pass's start read, gives it, or nil
+// where none does; a record of the same subject and sequence under another stream identity is another
+// copy's, and one that routes to another sender is passed over for the next. A gone send names no
+// sender, so any routing serves, and the record found is then the one that names it; in's Routing is
+// not read. Nor is the slot's holder, so it finds the dead letter of a refusal whose holder is
+// unknown.
+func FindDeadLetter(in DeadLetterInput, start NoticeStart, found []MailboxCopy) (*MailboxCopy, error) {
 	copy := StoredCopy{StreamID: in.Refusal.StreamID, Sequence: in.Refusal.Sequence}
 	stored, _, err := deadLetterOf(in.Role, in.Project, copy, found, func(routing native.DeadLetterSenderRouting) bool {
-		return in.Routing == (native.DeadLetterSenderRouting{}) || routing.Kind == in.Routing.Kind && routing.SessionID == in.Routing.SessionID
+		return start.send == nil || start.send.sentBy(routing)
 	})
 	return stored, err
 }
@@ -271,9 +272,9 @@ func refusalCase(read LeaseRead, project string, refusal PendingRefusal) (RoleRe
 // recorded one, never to the refused copy's old sequence, only while the slot still holds the
 // refusal and only after p's dead letter, the stored same-copy record naming the refusal's reason,
 // the sender that decided's record names, and the refusal's holder and pair where the slot knows
-// them, exists, or the refusal owes none: its holder is unknown, or decided shows its send gone. A
-// move past a gone send is conditioned on that read of the send's key too, so an older read of a
-// send that is still there moves nothing. It drops an input owner that the position passes, as a
+// them, exists, or the refusal owes none: its holder is unknown, or decided shows its send gone. The
+// move is conditioned on that read of the send's key too, so a helper that read the send before a
+// later write of its record moves nothing. It drops an input owner that the position passes, as a
 // receipt does, and keeps the slot and the descriptor, which only a handled receipt above it
 // removes. It is the one position move that no handled receipt makes, and it earns no delivery
 // credit.
@@ -287,7 +288,7 @@ func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal,
 	if err != nil {
 		return nil, err
 	}
-	if err := refusal.recorded(p.DeadLetter, r.Lease.Role, project, send); err != nil {
+	if _, err := refusal.recorded(p.DeadLetter, r.Lease.Role, project, send); err != nil {
 		return nil, err
 	}
 	state.Handled = to
@@ -297,26 +298,27 @@ func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal,
 	next := r.Lease.Active.clone()
 	next.Projects[project] = state
 	write, err := r.write(WriteRefusalMove, r.with(next))
-	if err != nil || send != nil {
-		return write, err
+	if err != nil {
+		return nil, err
 	}
 	op, kind := decided.unchanged()
 	batch := NewBatch(LeaseBucket, append(write.Kinds, kind), append(write.Ops, op)...)
 	return &batch, nil
 }
 
-func (r PendingRefusal) recorded(deadLetter *MailboxCopy, role, project string, send *SendRecord) error {
+func (r PendingRefusal) recorded(deadLetter *MailboxCopy, role, project string, send *SendRecord) (native.DeadLetterSenderRouting, error) {
+	none := native.DeadLetterSenderRouting{}
 	if deadLetter == nil {
 		if r.owesDeadLetter(send == nil) {
-			return fmt.Errorf("%w: the dead-letter record of %d is not stored", ErrRecordState, r.Sequence)
+			return none, fmt.Errorf("%w: the dead-letter record of %d is not stored", ErrRecordState, r.Sequence)
 		}
-		return nil
+		return none, nil
 	}
 	_, stored, err := deadLetterOf(role, project, StoredCopy{StreamID: r.StreamID, Sequence: r.Sequence}, []MailboxCopy{*deadLetter}, func(routing native.DeadLetterSenderRouting) bool {
 		return send == nil || send.sentBy(routing)
 	})
 	if err != nil {
-		return err
+		return none, err
 	}
 	if stored.DeadLetterHolder != nil && r.Holder == "" {
 		facts := refusalOf(stored)
@@ -324,12 +326,12 @@ func (r PendingRefusal) recorded(deadLetter *MailboxCopy, role, project string, 
 	}
 	want, _, err := DeadLetterInput{Role: role, Project: project, Refusal: r, Routing: stored.SenderRouting}.record()
 	if err != nil {
-		return err
+		return none, err
 	}
 	if !reflect.DeepEqual(stored, want) {
-		return fmt.Errorf("%w: the stored record at %d is not the refusal's dead letter", ErrRecordState, deadLetter.Sequence)
+		return none, fmt.Errorf("%w: the stored record at %d is not the refusal's dead letter", ErrRecordState, deadLetter.Sequence)
 	}
-	return nil
+	return stored.SenderRouting, nil
 }
 
 func refusalOf(d native.DeadLetter) RefusalFacts {
@@ -341,9 +343,11 @@ func refusalOf(d native.DeadLetter) RefusalFacts {
 // NoticeMsgID. It asks for the refusal's dead letter as the position move does, so a send that
 // nobody can be told of, which needs no notice, still leaves its genuine record. It writes the
 // decision into the refused send's record, settles it in the same atomic batch and waits for its
-// wake, as ClearPendingNotice does. A gone send needs its notice only where p's dead letter names
-// its sender, so its slot stays until the read of the dead letters answered. A send that nobody can
-// be told of needs none; its batch is marked UnknownSender.
+// wake, as ClearPendingNotice does. The dead letter's routing names the notice's destination, so a
+// notice stored on another subject clears nothing. A gone send needs its notice only where p's dead
+// letter names its sender, and there the dead letter alone gives that destination; its slot stays
+// until the read of the dead letters answered. A send that nobody can be told of needs none; its
+// batch is marked UnknownSender.
 func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p RefusalProgress, decided DecidedRecord) (*Batch, error) {
 	r, state, pending, err := refusalCase(read, project, refusal)
 	if err != nil || !pending {
@@ -359,8 +363,12 @@ func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p Refu
 	if send == nil && p.deadLetterUnread() {
 		return nil, fmt.Errorf("%w: the dead letters of %d are not read, and its send is gone", ErrRecordState, refusal.Sequence)
 	}
-	if err := refusal.recorded(p.DeadLetter, r.Lease.Role, project, send); err != nil {
+	routing, err := refusal.recorded(p.DeadLetter, r.Lease.Role, project, send)
+	if err != nil {
 		return nil, err
+	}
+	if p.Notice != nil && routing.Subject != "" && p.Notice.Subject != routing.Subject {
+		return nil, fmt.Errorf("%w: the notice at %d is on %s, and the dead letter names %s", ErrRecordState, p.Notice.Sequence, p.Notice.Subject, routing.Subject)
 	}
 	return r.clearSlot(WriteRefusalClear, project, state.Pending.decision(), p.Notice, p.DeadLetter != nil, p.unknownSender(), send, decided)
 }

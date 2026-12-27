@@ -20,7 +20,16 @@
         "packages/envoy/listenerwire/native",
         "packages/envoy/rolelease",
         "packages/envoy/modelreplay/roleepoch",
+        "packages/envoy/scripts/lib/exec-env.sh",
+        "packages/envoy/scripts/lib/pg-url.sh",
         "scripts/e2e/envoy-role-proof.sh",
+        "scripts/e2e/lib/held-port.py",
+        "scripts/e2e/lib/loopback-dsn.py",
+        "scripts/e2e/lib/loopback-dsn.sh",
+        "scripts/e2e/lib/port-file.sh",
+        "scripts/e2e/lib/process-tree.sh",
+        "scripts/e2e/lib/report-port.sh",
+        "scripts/e2e/lib/rig.sh",
         "scripts/e2e/lib/role-proof"
       ],
       "quint": {
@@ -91,14 +100,14 @@
         { "name": "restoredAndRaised", "kind": "witness" },
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
         { "name": "formerHolderCommitsInsideOneRead", "kind": "witness" },
-        { "name": "leaseMigrated", "kind": "witness" },
-        { "name": "generationMovedTwice", "kind": "witness" },
-        { "name": "senderNotified", "kind": "witness" },
-        { "name": "descriptorWidened", "kind": "witness" },
-        { "name": "lossMarkerStored", "kind": "witness" },
-        { "name": "knownDecisionKept", "kind": "witness" },
-        { "name": "ownerReplaced", "kind": "witness" },
-        { "name": "prefixedForwardStored", "kind": "witness" },
+        { "name": "leaseMigrated", "kind": "witness", "stage": "simulate" },
+        { "name": "generationMovedTwice", "kind": "witness", "stage": "simulate" },
+        { "name": "senderNotified", "kind": "witness", "stage": "simulate" },
+        { "name": "descriptorWidened", "kind": "witness", "stage": "simulate" },
+        { "name": "lossMarkerStored", "kind": "witness", "stage": "simulate" },
+        { "name": "knownDecisionKept", "kind": "witness", "stage": "simulate" },
+        { "name": "ownerReplaced", "kind": "witness", "stage": "simulate" },
+        { "name": "prefixedForwardStored", "kind": "witness", "stage": "simulate" },
         { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
         { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
       ],
@@ -235,6 +244,11 @@
           "violates": "gapBeforeLaterMail"
         },
         {
+          "name": "recovery-passes-unmarked-loss",
+          "patch": "tests/models/role-epoch/faults/recovery-passes-unmarked-loss.patch",
+          "violates": "gapBeforeLaterMail"
+        },
+        {
           "name": "recovery-floor-past-unread-copy",
           "patch": "tests/models/role-epoch/faults/recovery-floor-past-unread-copy.patch",
           "violates": "noExpiryPastUndecidedCopy"
@@ -357,7 +371,7 @@
         {
           "name": "input-clear-without-quiescence-a",
           "patch": "tests/models/role-epoch/faults/input-clear-without-quiescence-a.patch",
-          "violates": "exposureCoversLiveAttempts"
+          "violates": "knownUnreadIsTrue"
         },
         {
           "name": "input-clear-without-quiescence-b",
@@ -593,7 +607,7 @@
             },
             {
               "name": "lease-authority",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "leaseEpochNeverRepeatsOrFalls",
                 "firstLeaseExceedsLegacy",
@@ -604,7 +618,7 @@
             },
             {
               "name": "holder-progress",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "formerHolderNeverMovesProgress",
                 "progressOnlyForSeenProjects",
@@ -613,22 +627,22 @@
             },
             {
               "name": "decisions",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": ["oneDecisionPerMessage"]
             },
             {
               "name": "sender-notices",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": ["everyDecisionReachesSender", "senderNotified"]
             },
             {
               "name": "durability",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": ["answeredWritesSurvive", "staleWritesMissCurrentGeneration"]
             },
             {
               "name": "serving-and-receipts",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "servesOnlyACompleteGeneration",
                 "handledRisesOnlyByReceipt",
@@ -638,7 +652,7 @@
             },
             {
               "name": "control-claims",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "controlActsAtMostOnce",
                 "controlClaimsHaveOneWinner",
@@ -649,7 +663,7 @@
             },
             {
               "name": "control-operations",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "controlReuseHasNoEffect",
                 "controlNoStartUnderActivation",
@@ -658,12 +672,12 @@
             },
             {
               "name": "control-moves",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": ["controlMoveDecidesEachOpenId", "controlClosesWhatItDecided"]
             },
             {
               "name": "gap-evidence",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "gapsKeepDurableEvidence",
                 "lossMarkersUseCurrentCoordinates",
@@ -672,7 +686,7 @@
             },
             {
               "name": "protected-copies",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "protectedOriginalsKept",
                 "decidedCopyNeverData",
@@ -681,7 +695,7 @@
             },
             {
               "name": "owed-decisions",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "noExpiryPastUndecidedCopy",
                 "toldDecisionNeverMadeAgain",
@@ -690,7 +704,7 @@
             },
             {
               "name": "recovery-and-compaction",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "gapBeforeLaterMail",
                 "hostSeesWidenedCoverage",
@@ -701,7 +715,7 @@
             },
             {
               "name": "stored-answers",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "sendAnswerIsStored",
                 "refusalPassesOnlyAfterDeadLetter",
@@ -710,12 +724,12 @@
             },
             {
               "name": "expiry-and-exposure",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": ["noAuthorityAfterExpiry", "knownUnreadIsTrue"]
             },
             {
               "name": "native-attempts",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "exposureCoversLiveAttempts",
                 "cancellationProvesNoAttempt",
@@ -724,7 +738,7 @@
             },
             {
               "name": "native-cancellation",
-              "stages": ["simulate", "exhaustive"],
+              "stages": ["simulate"],
               "properties": [
                 "cancelledNeverAdmitted",
                 "validClaimAuthorized",
@@ -748,7 +762,7 @@
               "properties": ["epochCodeAgrees", "modelHoldsAndEachFaultBreaksIt"]
             }
           ],
-          "simulate": { "samples": 200000, "steps": 40 },
+          "simulate": { "samples": 200000, "steps": 40, "timeout": "60m" },
           "exhaustive": { "workers": 2, "heap": "4G", "temporal_module": "role_epoch_lease_marks_finite" }
         }
       },

@@ -145,7 +145,7 @@ func rcHandledOrphan(impl rcImpl) error {
 			if err != nil {
 				return err
 			}
-			if w.basis, err = w.rc.capture(w.gen, rolelease.MailboxInfo{StreamID: s3MailboxStream, LastSequence: m.seq}, true, time.Now()); err != nil {
+			if w.basis, err = w.rc.capture(rcMovingCopy(w.gen), rolelease.MailboxInfo{StreamID: s3MailboxStream, LastSequence: m.seq}, rolelease.RecoveryEvidence{LeaseStreamID: w.leaseStream}, time.Now()); err != nil {
 				return err
 			}
 			err = w.drive(ctx, func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
@@ -245,7 +245,7 @@ func rcClearKeepsChecked(impl rcImpl) error {
 		if err := w.owedPass(ctx); err != nil {
 			return err
 		}
-		if err := errors.Join(w.mailbox.Delete(before.Decision.Evidence.Sequence)); err != nil {
+		if err := errors.Join(w.mailbox.Lose(before.Decision.Evidence.Sequence)); err != nil {
 			return err
 		}
 		synctest.Sleep(time.Hour * 25)

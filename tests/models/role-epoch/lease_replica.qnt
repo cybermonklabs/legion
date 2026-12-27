@@ -99,6 +99,8 @@ module lease_replica {
   pure val EMPTY_HOST: Host = { position: PROJECTS.mapBy(_ => 0), log: [], ranges: Set() }
   pure val FIRST_BUCKET: Bucket = {
     purged: Set(),
+    left: Set(),
+    silent: Set(),
     records: Map(),
     generations: Map(1 -> { lease: true, complete: true, writes: Set(), rev: 0 }),
     stamp: FIRST_STAMP,
@@ -128,7 +130,7 @@ module lease_replica {
         outside: "",
         host: EMPTY_HOST,
       },
-      ledger: { decisions: Set(), erased: Set(), pairs: [l.pair], answers: Map(), answered: Set(), pages: 0, span: 0 },
+      ledger: { decisions: Set(), erased: Set(), older: Set(), pairs: [l.pair], answers: Map(), answered: Set(), pages: 0, span: 0 },
       outcome: NO_OUTCOME,
       replicas: IDLE,
       forward: NO_FORWARD,

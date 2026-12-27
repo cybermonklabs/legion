@@ -134,7 +134,7 @@ func TestADrainOfEveryOperationStaysWithinTheBatchLimit(t *testing.T) {
 		}
 		drain := drainRead(b, s3Gen, recRole, recActivation, ended)
 		for len(drain.Remaining) > 0 {
-			batch, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drain, ctlClaimReset)
+			batch, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drain)
 			if err != nil {
 				t.Fatal(err)
 			}

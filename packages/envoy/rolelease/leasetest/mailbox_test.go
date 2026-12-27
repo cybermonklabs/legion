@@ -105,6 +105,10 @@ func TestAFakeMailboxStoresCopiesByTheirConditions(t *testing.T) {
 		if _, err := m.Get(t.Context(), 1); !errors.Is(err, rolelease.ErrNotFound) {
 			t.Errorf("a deleted copy reads %v", err)
 		}
+		repeated := rolelease.NewPublish(rolelease.WriteRoleWake, roleSubject, "copy-1", nil, []byte("again"))
+		if answer, err := m.Publish(t.Context(), repeated); err != nil || !answer.Duplicate || answer.Sequence != 1 {
+			t.Errorf("the id of a deleted copy answered %+v, %v; want a duplicate at sequence 1, which holds nothing", answer, err)
+		}
 		cut := m.Cut()
 		m.Recreate(mailboxStream2)
 		if info, _ := m.Info(t.Context()); info.StreamID != mailboxStream2 || info.LastSequence != 0 {
@@ -116,6 +120,14 @@ func TestAFakeMailboxStoresCopiesByTheirConditions(t *testing.T) {
 		}
 		if copy, err := m.Get(t.Context(), 2); err != nil || copy.StreamID != mailboxStream2 {
 			t.Errorf("a restored copy reads %+v, %v; it takes the restored stream's identity", copy, err)
+		}
+		if err := m.Delete(2); err != nil {
+			t.Fatal(err)
+		}
+		m.Restart()
+		reused := rolelease.NewPublish(rolelease.WriteExpiryMarker, roleSubject, "marker-1", nil, []byte("marker"))
+		if answer, err := m.Publish(t.Context(), reused); err != nil || answer.Duplicate || answer.Sequence != 5 {
+			t.Errorf("the id of a deleted copy answered %+v, %v after a restart; want it stored at 5", answer, err)
 		}
 	})
 }

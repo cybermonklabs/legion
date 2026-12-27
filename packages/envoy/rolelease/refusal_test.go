@@ -349,13 +349,24 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 						return err
 					}
 					slot := *w.state(recProject).Pending
-					_, misnamed := w.impl.move(w.read(), recProject, *slot.Refusal, rolelease.RefusalProgress{DeadLetter: &forged, Start: w.startRead(slot)}, w.decided(slot))
+					_, misnamed := w.impl.move(w.read(), recProject, *slot.Refusal, rolelease.RefusalProgress{DeadLetter: &forged, Start: w.startRead(recProject, slot)}, w.decided(slot))
+					if err := w.helpUntil(ctx, rolelease.RefusalClear); err != nil {
+						return err
+					}
+					notice := w.findNotice(slot)
+					if notice == nil {
+						return fmt.Errorf("before the slot's clear no notice of the %s send is stored", kind)
+					}
+					elsewhere := *notice
+					elsewhere.Subject = s2SessionInbox
+					_, misdirected := w.impl.clearRefusal(w.read(), recProject, *slot.Refusal, rolelease.RefusalProgress{DeadLetter: &letters[0], Notice: &elsewhere, Start: w.startRead(recProject, slot)}, w.decided(slot))
 					if _, err := w.drain(ctx, recProject); err != nil {
 						return err
 					}
 					return errors.Join(
-						s2Expect(letter.SenderRouting == native.DeadLetterSenderRouting{Kind: string(kind), Subject: s2NoticeTopic}, "the dead letter of a %s send routes to %+v", kind, letter.SenderRouting),
+						s2Expect(letter.SenderRouting == native.DeadLetterSenderRouting{Kind: string(kind), Subject: notice.Subject}, "the dead letter of a %s send routes to %+v, and its notice went to %s", kind, letter.SenderRouting, notice.Subject),
 						s2Expect(errors.Is(misnamed, rolelease.ErrRecordState), "a dead letter that names another sender moves the position: %v", misnamed),
+						s2Expect(errors.Is(misdirected, rolelease.ErrRecordState), "a notice on %s clears a refusal whose dead letter names %s: %v", elsewhere.Subject, letter.SenderRouting.Subject, misdirected),
 						s2Expect(w.state(recProject).Handled == m.seq && w.state(recProject).Pending == nil && w.noticeCount(m.pub) == 1, "the refusal ends at %d with the slot %+v and %d notices", w.state(recProject).Handled, w.state(recProject).Pending, w.noticeCount(m.pub)))
 				}))
 			}
@@ -588,13 +599,21 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 		{"refusal-moves-position-before-record", "four-steps-in-order", s2MoveBeforeRecord},
 		{"exempt a service sender from its dead letter", "service-sender", s2MoveBeforeRecord},
 		{"take any dead letter of the copy for the sender's", "service-sender", s2MoveOnRouting(func(native.DeadLetterSenderRouting, rolelease.SendRecord) bool { return true })},
+		{"clear on a notice that went elsewhere than the dead letter names", "service-sender", s2Real().with(func(i *s2Impl) {
+			i.clearRefusal = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
+				if letter, err := native.DecodeDeadLetter(p.DeadLetter.Body); err == nil && p.Notice != nil {
+					moved := *p.Notice
+					moved.Subject, p.Notice = letter.SenderRouting.Subject, &moved
+				}
+				return rolelease.ClearRefusal(read, project, r, p, decided)
+			}
+		})},
 		{"take a service's source session for its sender", "another-senders-routing", s2MoveOnRouting(func(routing native.DeadLetterSenderRouting, send rolelease.SendRecord) bool {
 			return routing.Kind == "" && (send.SenderKind == rolelease.CallerDispatch || send.SenderKind == rolelease.CallerDaemon)
 		})},
 		{"stop at the first dead letter of the copy", "another-senders-routing", s2Real().with(func(i *s2Impl) {
-			i.findDead = func(in rolelease.DeadLetterInput, stored []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error) {
-				in.Routing = native.DeadLetterSenderRouting{}
-				return rolelease.FindDeadLetter(in, stored)
+			i.findDead = func(in rolelease.DeadLetterInput, _ rolelease.NoticeStart, stored []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error) {
+				return rolelease.FindDeadLetter(in, rolelease.NoticeStart{}, stored)
 			}
 		})},
 		{"clear on any dead letter of the copy", "another-senders-routing", s2ClearOnAnyDeadLetter()},
@@ -676,8 +695,8 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 func s2ClearOnAnyDeadLetter() s2Impl {
 	return s2Real().with(func(i *s2Impl) {
 		var found *rolelease.MailboxCopy
-		i.findDead = func(in rolelease.DeadLetterInput, stored []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error) {
-			letter, err := rolelease.FindDeadLetter(in, stored)
+		i.findDead = func(in rolelease.DeadLetterInput, start rolelease.NoticeStart, stored []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error) {
+			letter, err := rolelease.FindDeadLetter(in, start, stored)
 			found = letter
 			return letter, err
 		}
@@ -699,7 +718,7 @@ func s2MoveOnRouting(takes func(routing native.DeadLetterSenderRouting, send rol
 			if err != nil {
 				return nil, err
 			}
-			if own, ok := record.Send.SenderRouting(s2NoticeTopic); ok && takes(letter.SenderRouting, *record.Send) {
+			if own, ok := record.Send.SenderRouting(s2Destination(record.Send.SenderKind)); ok && takes(letter.SenderRouting, *record.Send) {
 				renamed := *p.DeadLetter
 				letter.SenderRouting = own
 				if renamed.Body, err = native.EncodeDeadLetter(letter); err != nil {
@@ -744,7 +763,8 @@ func s2AnotherSendersRouting(impl s2Impl) error {
 				}
 				wrong = append(wrong, forged)
 			}
-			found, err := w.impl.findDead(w.deadLetterInput(recProject, *w.state(recProject).Pending.Refusal), append(slices.Clone(wrong), letters[0]))
+			pending := *w.state(recProject).Pending
+			found, err := w.impl.findDead(w.deadLetterInput(recProject, *pending.Refusal), w.startRead(recProject, pending), append(slices.Clone(wrong), letters[0]))
 			if err != nil {
 				return err
 			}
@@ -752,7 +772,7 @@ func s2AnotherSendersRouting(impl s2Impl) error {
 				slot := *w.state(recProject).Pending
 				var errs []error
 				for _, forged := range wrong {
-					err := take(slot, rolelease.RefusalProgress{DeadLetter: &forged, Notice: w.findNotice(slot), Start: w.startRead(slot)})
+					err := take(slot, rolelease.RefusalProgress{DeadLetter: &forged, Notice: w.findNotice(slot), Start: w.startRead(recProject, slot)})
 					errs = append(errs, s2Expect(errors.Is(err, rolelease.ErrRecordState), "%s on the dead letter %s answers %v", step, forged.Body, err))
 				}
 				return errors.Join(errs...)
@@ -904,7 +924,7 @@ func s2OlderReadRun(ctx context.Context, w *s2World, sender s2Sender, absent boo
 		return err
 	}
 	slot := *w.state(recProject).Pending
-	_, unrecorded := w.impl.clearRefusal(w.read(), recProject, *slot.Refusal, rolelease.RefusalProgress{Notice: w.findNotice(slot), Start: w.startRead(slot)}, w.decided(slot))
+	_, unrecorded := w.impl.clearRefusal(w.read(), recProject, *slot.Refusal, rolelease.RefusalProgress{Notice: w.findNotice(slot), Start: w.startRead(recProject, slot)}, w.decided(slot))
 	_, err = w.drain(ctx, recProject)
 	state := w.state(recProject)
 	return errors.Join(err,
@@ -936,6 +956,63 @@ func s2NewSendUnderTheRefusedID(impl s2Impl) error {
 	})
 }
 
+func s2LaterSenderUnderTheRefusedID(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		sender := s2Sender{kind: "operator", source: true}
+		m, err := sender.post(ctx, w, "")
+		if err != nil {
+			return err
+		}
+		d, err := w.refuse(ctx, w.req(m), false)
+		if err := s2Installed(w, d, err, m); err != nil {
+			return err
+		}
+		if err := errors.Join(w.helpUntil(ctx, rolelease.RefusalPublishNotice), s2Purge(ctx, w, m)); err != nil {
+			return err
+		}
+		later := sender.send(m.pub)
+		later.StatedSender, later.Envelope = rcStranger, []byte(strings.ReplaceAll(string(later.Envelope), recSender, rcStranger))
+		if _, err := w.admit(ctx, m.key, later, "admitted"); err != nil {
+			return err
+		}
+		open := w.entry(m.key)
+		_, err = w.drain(ctx, recProject)
+		return errors.Join(err,
+			s2Expect(w.state(recProject).Pending == nil && w.noticeCount(m.pub) == 1, "beside a later send that states another sender the gone send's refusal leaves the slot %+v and %d notices, want its one notice", w.state(recProject).Pending, w.noticeCount(m.pub)),
+			s2Expect(string(w.entry(m.key).Value) == string(open.Value), "the refusal of the gone send changed the later send's record to %s", w.entry(m.key).Value))
+	})
+}
+
+func s2LaterWriteOfTheRefusedSend(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		m, err := w.send(ctx, recProject, "")
+		if err != nil {
+			return err
+		}
+		d, err := w.refuse(ctx, w.req(m), false)
+		if err := errors.Join(s2Installed(w, d, err, m), w.helpUntil(ctx, rolelease.RefusalMovePosition)); err != nil {
+			return err
+		}
+		slot, letters := *w.state(recProject).Pending, w.deadLetters(ctx, recProject)
+		if len(letters) != 1 {
+			return fmt.Errorf("before the position move %d dead letters are stored, want one", len(letters))
+		}
+		move, err := w.impl.move(w.read(), recProject, *slot.Refusal, rolelease.RefusalProgress{DeadLetter: &letters[0], Start: w.startRead(recProject, slot)}, w.decided(slot))
+		if err != nil {
+			return err
+		}
+		if _, err := w.retrySend(ctx, m); err != nil {
+			return err
+		}
+		lateErr := w.apply(ctx, move)
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		return errors.Join(s2Refused(w, m),
+			s2Expect(errors.Is(lateErr, rolelease.ErrConditionFailed), "a position move decided before a later write of the send's record answers %v, want %v", lateErr, rolelease.ErrConditionFailed))
+	})
+}
+
 func s2HoldsOnAnUnreadDeadLetter(impl s2Impl) error {
 	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
 		m, err := w.send(ctx, recProject, "")
@@ -951,7 +1028,7 @@ func s2HoldsOnAnUnreadDeadLetter(impl s2Impl) error {
 		}
 		state := w.state(recProject)
 		slot := *state.Pending
-		unread := rolelease.RefusalProgress{Start: w.startRead(slot)}
+		unread := rolelease.RefusalProgress{Start: w.startRead(recProject, slot)}
 		step := w.impl.refusalStep(state, unread)
 		batch, clearErr := w.impl.clearRefusal(w.read(), recProject, *slot.Refusal, unread, w.decided(slot))
 		_, err = w.drain(ctx, recProject)
@@ -1113,6 +1190,8 @@ func TestRecipientRefusalCompletesAfterCrash(t *testing.T) {
 		}},
 		{"older-read-of-the-send", s2OlderReadOfTheSend},
 		{"new-send-under-the-refused-id", s2NewSendUnderTheRefusedID},
+		{"later-sender-under-the-refused-id", s2LaterSenderUnderTheRefusedID},
+		{"later-write-of-the-refused-send", s2LaterWriteOfTheRefusedSend},
 		{"unread-dead-letter", s2HoldsOnAnUnreadDeadLetter},
 	}
 	rows = append(rows, s2SenderRows(s2UntoldSenders(), s2EndRefusal, 0, 1, 2)...)
@@ -1128,6 +1207,16 @@ func TestRecipientRefusalCompletesAfterCrash(t *testing.T) {
 			a := w.lease().Active
 			in.Refusal.Holder, in.Refusal.Pair = a.Holder.Session, a.Pair
 			return rolelease.RefusalDeadLetter(in, last)
+		}
+	})
+	unread := s2Real().with(func(i *s2Impl) {
+		i.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
+			batch, err := rolelease.MoveRefusedPosition(read, project, r, p, decided)
+			if err != nil || batch == nil {
+				return batch, err
+			}
+			alone := rolelease.NewBatch(batch.Bucket, batch.Kinds[:1], batch.Ops[0])
+			return &alone, nil
 		}
 	})
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
@@ -1146,22 +1235,22 @@ func TestRecipientRefusalCompletesAfterCrash(t *testing.T) {
 			}
 		})},
 		{"take a new send's open record for the refused send", "new-send-under-the-refused-id", s2Real().with(func(i *s2Impl) {
-			i.start = func(slot rolelease.PendingSlot, record rolelease.SendRecord, err error) rolelease.NoticeStart {
-				start := rolelease.NoticeStartOf(slot, record, err)
+			i.start = func(role, project string, slot rolelease.PendingSlot, record rolelease.SendRecord, err error) rolelease.NoticeStart {
+				start := rolelease.NoticeStartOf(role, project, slot, record, err)
 				if err == nil && record.State == rolelease.SendAccepting {
 					start.Gone, start.Open = false, true
 				}
 				return start
 			}
 		})},
-		{"move past a gone send with no condition on its read", "older-read-of-the-send", s2Real().with(func(i *s2Impl) {
-			i.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
-				batch, err := rolelease.MoveRefusedPosition(read, project, r, p, decided)
-				if err != nil || batch == nil {
-					return batch, err
-				}
-				alone := rolelease.NewBatch(batch.Bucket, batch.Kinds[:1], batch.Ops[0])
-				return &alone, nil
+		{"move past a gone send with no condition on its read", "older-read-of-the-send", unread},
+		{"move past a present send with no condition on its read", "later-write-of-the-refused-send", unread},
+		{"look for the dead letter by the sender of whatever record has the key", "later-sender-under-the-refused-id", s2Real().with(func(i *s2Impl) {
+			i.findDead = func(in rolelease.DeadLetterInput, _ rolelease.NoticeStart, stored []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error) {
+				return rolelease.FindDeadLetter(in, rolelease.NoticeStart{}, slices.DeleteFunc(slices.Clone(stored), func(c rolelease.MailboxCopy) bool {
+					letter, err := native.DecodeDeadLetter(c.Body)
+					return err != nil || letter.SenderRouting != in.Routing
+				}))
 			}
 		})},
 		{"clear a refusal whose dead letter nobody found", "older-read-of-the-send", s2ClearOnAnyDeadLetter()},

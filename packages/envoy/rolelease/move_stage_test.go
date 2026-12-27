@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -47,6 +48,71 @@ func s3CommittedIn(b *leasetest.Bucket, generation uint64, activation string) (r
 		return held, err
 	}
 	return s3PutLease(b, s3Committed(generation, activation).Lease)
+}
+
+func s3HeldBy(b *leasetest.Bucket, lease rolelease.RoleRecord, holder rolelease.HolderSnapshot) (rolelease.RoleRecord, error) {
+	if h := rolelease.SnapshotHolder(*lease.Lease.Active, holder.State); h != nil && *h == holder {
+		return lease, nil
+	}
+	active := *lease.Lease.Active
+	active.Pair = holder.Pair
+	active.Holder = &rolelease.Holder{Session: holder.Session, ClientInstanceID: holder.Process, LivePushContext: recDigest, ClaimedAt: rolelease.RecordTime(time.Now().UTC())}
+	return s3PutLease(b, rolelease.Lease{Generation: lease.Lease.Generation, Role: lease.Lease.Role, Active: &active})
+}
+
+func s3AnswerNamesTheHolder(impl s3Impl) error {
+	var errs []error
+	live := *s3HolderIn(rolelease.HolderLive)
+	other := func(change func(h *rolelease.HolderSnapshot)) *rolelease.HolderSnapshot {
+		h := live
+		change(&h)
+		return &h
+	}
+	for name, c := range map[string]struct{ holds, names *rolelease.HolderSnapshot }{
+		"a vacant lease and a named holder":      {nil, &live},
+		"a held lease and no holder":             {&live, nil},
+		"a held lease and another session":       {&live, other(func(h *rolelease.HolderSnapshot) { h.Session = "ses_09other" })},
+		"a held lease and an earlier process":    {&live, other(func(h *rolelease.HolderSnapshot) { h.Process = "proc-0" })},
+		"a held lease and an earlier epoch pair": {&live, other(func(h *rolelease.HolderSnapshot) { h.Pair.Count-- })},
+	} {
+		err := s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+			key := s3KeyFor(rolelease.CallerDaemon, "pub-1")
+			if err := w.openAction(ctx, key, "pub-1", rolelease.ActionKeep, rolelease.CallerDaemon); err != nil {
+				return err
+			}
+			if err := w.moveSend(ctx, key, s3MoveAt(time.Now()), rolelease.MoveSendEvidence{}); err != nil {
+				return err
+			}
+			lease, err := s3CommittedIn(w.leases, s3Gen, recActivation)
+			if err == nil && c.holds != nil {
+				lease, err = s3HeldBy(w.leases, lease, *c.holds)
+			}
+			if err != nil {
+				return err
+			}
+			apply := rolelease.MoveApply{Lease: lease, Stage: s3StageRead(w.leases, key), Holder: c.names}
+			batch, refused := w.impl.applyMoveSend(key, w.entry(key), apply)
+			apply.Holder = c.holds
+			right, err := w.impl.applyMoveSend(key, w.entry(key), apply)
+			if err != nil {
+				return err
+			}
+			if err := w.applyOptional(ctx, right); err != nil {
+				return err
+			}
+			record, _, err := w.record(key)
+			if err != nil {
+				return err
+			}
+			return s3Check(
+				s3Expect(errors.Is(refused, rolelease.ErrInvalidRequest) && batch == nil, "the application writes %t and answers %v", batch != nil, refused),
+				s3Expect(record.Answer != nil && (c.holds == nil) == (record.Answer.Holder == nil) && (c.holds == nil || *record.Answer.Holder == *c.holds), "with the lease's own holder the action answers %+v", record.Answer))
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("over %s: %w", name, err))
+		}
+	}
+	return s3Check(errs...)
 }
 
 func s3DeleteLease(ctx context.Context, b *leasetest.Bucket, generation uint64) error {
@@ -138,6 +204,11 @@ func (w *s3World) stagedBatch(key string, read rolelease.Entry, holder *roleleas
 	lease, err := s3CommittedIn(w.leases, info.Generation, recActivation)
 	if err != nil {
 		return nil, err
+	}
+	if holder != nil {
+		if lease, err = s3HeldBy(w.leases, lease, *holder); err != nil {
+			return nil, err
+		}
 	}
 	record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
 	if err != nil {
@@ -492,6 +563,67 @@ func s3StaleClose(impl s3Impl) error {
 	})
 }
 
+func s3ReusedID(impl s3Impl) error {
+	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		key := s3Key(1)
+		open := func() error { return w.openAction(ctx, key, "pub-1", rolelease.ActionKeep, rolelease.CallerSession) }
+		if err := open(); err != nil {
+			return err
+		}
+		first, opened, _ := w.record(key)
+		act, err := rolelease.DecideAct(first, s3PastTurn(rolelease.ExecutionEvidence{TooLarge: true}))
+		if err != nil {
+			return err
+		}
+		if err := w.deliver(ctx, key, rolelease.ExecutionResult{Outcome: rolelease.ExecutionBound, Binding: act.Binding}, s3Listener); err != nil {
+			return err
+		}
+		if _, err := w.retry(ctx, key, s3Retry()); err != nil {
+			return err
+		}
+		closed := w.entry(key)
+		synctest.Sleep(74 * time.Hour)
+		purge, err := rolelease.PurgeSendRecord(key, closed, nil, nil, legacyRoute(w.leases, s3Gen).Lease, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := s3Check(w.apply(ctx, purge), open()); err != nil {
+			return err
+		}
+		stage := func(action rolelease.Entry) error {
+			record, err := rolelease.DecodeAdmissionRecord(key, action.Value)
+			if err != nil {
+				return err
+			}
+			d, err := w.impl.decideMoveSend(s3MoveAt(time.Now()), *record.Send, rolelease.MoveSendEvidence{})
+			if err != nil {
+				return err
+			}
+			lease, err := s3QuiescedIn(w.leases, s3Gen, recActivation)
+			if err != nil {
+				return err
+			}
+			batch, err := w.impl.stageMove(rolelease.MoveStage{Lease: lease, ActivationID: recActivation, Action: action, Stage: s3StageRead(w.leases, key)}, d)
+			if err != nil {
+				return err
+			}
+			return w.applyOptional(ctx, batch)
+		}
+		stale, current := stage(opened), stage(w.entry(key))
+		consume, err := w.stagedBatch(key, closed, nil)
+		if err != nil {
+			return err
+		}
+		late, left := w.applyOptional(ctx, consume), s3Stages(w.leases)
+		applied := w.applyStaged(ctx, key, nil)
+		moved, _, err := w.record(key)
+		return s3Check(current, applied, err,
+			s3Expect(errors.Is(stale, rolelease.ErrConditionFailed), "a decision of the id's purged action stages with %v", stale),
+			s3Expect(errors.Is(late, rolelease.ErrConditionFailed) && left == 1, "an application on the purged action's closed record answers %v and leaves %d stages", late, left),
+			s3Expect(moved.Converted, "the open action under the id is %s with the answer %+v, not converted", moved.State, moved.Answer))
+	})
+}
+
 func s3StageFaults(real s3Impl) []recFault[s3Impl] {
 	applies := func(change func(a rolelease.MoveApply) rolelease.MoveApply) s3Impl {
 		return s3With(real, func(i *s3Impl) {
@@ -521,6 +653,20 @@ func s3StageFaults(real s3Impl) []recFault[s3Impl] {
 		{"apply-with-no-condition-on-the-lease", "stale-application", drops(rolelease.KindLease)},
 		{"leave-the-stage-after-its-application", "control-never-executed", drops(rolelease.KindMoveDecision)},
 		{"leave-the-stage-of-every-application", "needs-the-commit", drops(rolelease.KindMoveDecision)},
+		{"name-any-holder-in-the-answer", "answer-names-the-leases-holder", s3With(real, func(i *s3Impl) {
+			i.applyMoveSend = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
+				if a.Lease.Lease.Active != nil {
+					active := *a.Lease.Lease.Active
+					active.Holder = nil
+					if a.Holder != nil {
+						active.Pair = a.Holder.Pair
+						active.Holder = &rolelease.Holder{Session: a.Holder.Session, ClientInstanceID: a.Holder.Process, LivePushContext: recDigest, ClaimedAt: rolelease.RecordTime(recNow)}
+					}
+					a.Lease.Lease.Active = &active
+				}
+				return rolelease.ApplyMoveSend(key, read, a)
+			}
+		})},
 		{"stage-with-no-condition-on-the-lease", "stage-stands", s3With(real, func(i *s3Impl) {
 			i.stageMove = func(in rolelease.MoveStage, d rolelease.MoveDecision) (*rolelease.Batch, error) {
 				batch, err := rolelease.StageMoveDecision(in, d)
@@ -550,6 +696,21 @@ func s3StageFaults(real s3Impl) []recFault[s3Impl] {
 					d.Digest = s3AdmissionDigest(*r.Control)
 				}
 				return rolelease.StageMoveDecision(in, d)
+			}
+		})},
+		{"stage-with-no-condition-on-the-action", "reused-id", s3With(real, func(i *s3Impl) {
+			i.stageMove = func(in rolelease.MoveStage, d rolelease.MoveDecision) (*rolelease.Batch, error) {
+				batch, err := rolelease.StageMoveDecision(in, d)
+				return s3DropKind(batch, err, rolelease.KindAdmission)
+			}
+		})},
+		{"consume-the-stage-with-no-condition-on-the-closed-action", "reused-id", s3With(real, func(i *s3Impl) {
+			i.applyMoveSend = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
+				batch, err := rolelease.ApplyMoveSend(key, read, a)
+				if r, decodeErr := rolelease.DecodeAdmissionRecord(key, read.Value); decodeErr != nil || r.Send.State == rolelease.SendAccepting {
+					return batch, err
+				}
+				return s3DropKind(batch, err, rolelease.KindAdmission)
 			}
 		})},
 	}

@@ -72,7 +72,7 @@ func (s s2Sender) routing() native.DeadLetterSenderRouting {
 		return native.DeadLetterSenderRouting{Kind: native.DeadLetterUnknownKind}
 	}
 	if s.kind == "dispatch" || s.kind == "daemon" {
-		return native.DeadLetterSenderRouting{Kind: s.kind, Subject: s2NoticeTopic}
+		return native.DeadLetterSenderRouting{Kind: s.kind, Subject: s2Destination(rolelease.CallerKind(s.kind))}
 	}
 	return native.DeadLetterSenderRouting{SessionID: recSender, Subject: s2NoticeTopic}
 }
@@ -174,7 +174,7 @@ func s2SenderEnd(impl s2Impl, sender s2Sender, end s2End, crash int) error {
 		if w.state(recProject).Pending != nil || w.noticeCount(m.pub) != wantNotices || w.unknowns != wantUnknown || r.Decision == nil || r.Decision.Owed {
 			return fmt.Errorf("%s %s left slot %+v, notices %d, unknowns %d, decision %+v", sender.name(), end, w.state(recProject).Pending, w.noticeCount(m.pub), w.unknowns, r.Decision)
 		}
-		if got, ok := r.SenderRouting(s2NoticeTopic); !ok || got != sender.routing() {
+		if got, ok := r.SenderRouting(s2Destination(r.SenderKind)); !ok || got != sender.routing() {
 			return fmt.Errorf("after its %s the record of %s routes %+v (%t), want %+v", end, sender.name(), got, ok, sender.routing())
 		}
 		if end == s2EndRefusal {
@@ -349,7 +349,7 @@ func TestSenderRoutingRetainsOnlyGenuineUnknownProvenance(t *testing.T) {
 					return err
 				}
 				for _, kept := range []rolelease.SendRecord{r, *decoded.Send} {
-					got, ok := kept.SenderRouting(s2NoticeTopic)
+					got, ok := kept.SenderRouting(s2Destination(kept.SenderKind))
 					if !ok || got != sender.routing() || kept.Unaddressed() != sender.unknown() {
 						return fmt.Errorf("%s routes %+v (%t), unknown %t; want %+v", sender.name(), got, ok, kept.Unaddressed(), sender.routing())
 					}
@@ -410,7 +410,7 @@ func nlActNeedsALiveHolder(impl s3Impl) error {
 				if state != "" {
 					holder = s3Observed(state)
 				}
-				act, err := w.impl.decideAct(record, rolelease.ExecutionEvidence{Holder: holder})
+				act, err := w.impl.decideAct(record, s3PastTurn(rolelease.ExecutionEvidence{Holder: holder}))
 				if err != nil {
 					return err
 				}
@@ -459,7 +459,7 @@ func nlActPublishesForATellableSender(impl s3Impl) error {
 				if state != "" {
 					holder = s3Observed(state)
 				}
-				act, err := w.impl.decideAct(record, rolelease.ExecutionEvidence{Holder: holder})
+				act, err := w.impl.decideAct(record, s3PastTurn(rolelease.ExecutionEvidence{Holder: holder}))
 				return s3Check(err, s3Expect(act.Step == rolelease.ActPublish, "%s whose observed holder is %q decides %+v, want its publish", sender.name(), state, act))
 			}))
 		}
@@ -517,7 +517,7 @@ func nlDischarges(impl s3Impl, sender s2Sender) error {
 		if err != nil {
 			return err
 		}
-		start := rolelease.NoticeStartOf(slot, record, nil)
+		start := rolelease.NoticeStartOf(recRole, record.Project, slot, record, nil)
 		unmarked := rolelease.NextNoticeStep(&slot, rolelease.NoticeProgress{Start: start})
 		gap, err := rolelease.GapMarker(recRole, record.Project, *slot.Notice)
 		if err != nil {
@@ -603,7 +603,7 @@ func TestAnOperatorActionOfARoleWithNoLeaseFollowsTheSourceSessionRule(t *testin
 			if notice.MsgID == "" {
 				return nil, rolelease.ErrRecordState
 			}
-			return rolelease.DischargeNotice(key, read, lease, marker, notice)
+			return nlDischarge(key, read, lease, marker, notice)
 		}
 	})
 	skipped := s3With(real, func(i *s3Impl) { i.discharge = nlDischargeWithNoNotice })
@@ -690,7 +690,7 @@ func rcRebuiltKeepsItsSender(impl rcImpl, sender s2Sender) error {
 		if err != nil {
 			return err
 		}
-		if got, ok := record.SenderRouting(s2NoticeTopic); !ok || got != sender.routing() || record.Unaddressed() != sender.unknown() {
+		if got, ok := record.SenderRouting(s2Destination(record.SenderKind)); !ok || got != sender.routing() || record.Unaddressed() != sender.unknown() {
 			return fmt.Errorf("the record rebuilt for %s routes %+v (%t), want %+v", sender.name(), got, ok, sender.routing())
 		}
 		d, err := w.refuse(ctx, w.req(m), true)
@@ -923,7 +923,7 @@ func TestOnlyAnImportedRecoveryDebtDischargesWithoutALease(t *testing.T) {
 			if err == nil && record.Send != nil && record.Send.Path == rolelease.PathCanonical {
 				return nil, rolelease.ErrRecordState
 			}
-			return rolelease.DischargeNotice(key, read, lease, marker, notice)
+			return nlDischarge(key, read, lease, marker, notice)
 		}
 	})
 	anyCanonical := s3With(real, func(i *s3Impl) { i.discharge = nlDischargeWithNoNotice })

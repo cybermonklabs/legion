@@ -65,6 +65,8 @@ The three share one module, which pins their dependency versions, and one image;
   A decision that still owes a write stays owed in its record: every read of its copy takes the copy as decided, and it takes the project's one pending slot only behind the earlier undecided copies.
   A send's answer is selected once, before its copy is published, and its record and its copy's wrapper keep it with the holder and epoch pair observed then; no retry, move or recovery selects it again or takes the pair from the current lease.
   A send to a role that has no lease finishes in its own record: the record owes the loss's marker and notice, and an executed action's answer does not make it a canonical send, which only a move does.
+  A listing names the filters that it was asked for and the last sequence that the bucket's leader held then, since only a listing that reached that sequence shows that a key it lacks is absent.
+  The old claim names no live-push context, so a first move's lease states that its holder's context is unknown, and nothing is pushed to a native subject for it until the holder claims again.
 
 - A holder's suspend mark reaches the decisions as evidence that the role service qualifies; the core checks only that it names the holder and that its basis suffices, and what does not suffice grants, removes and refuses nothing.
   The storage adapter's fence-free leader absence proof serves only missed owner-wake recovery: it clears older wake debt, never none-waits answers or role-taking decisions.
@@ -80,16 +82,42 @@ The three share one module, which pins their dependency versions, and one image;
   The core binds the store condition and both predecessor headers together without changing the template or stable identity.
   A duplicate acknowledgement still requires authoritative readback of the stored marker, whose original predecessor remains unchanged.
 
+- A send's record in that core outlives the message: it is what a retry is answered from and what a recovery finishes.
+  A send's answer is selected once, before its copy is published, and its record and its copy's wrapper keep it with the holder and epoch pair observed then; no retry, move or recovery selects it again or takes the pair from the current lease.
+  A SEND admission's replay-retention horizon starts when its first conditional decision to return the stored outcome to an authorized caller commits, not at completion, settlement or physical reply.
+  Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
+  An imported record and a record rebuilt from a mailbox copy count as answered from the committed end of their move or recovery, so their horizons end even when no sender asks again.
+  A move carries every record that is open, owes a write or never had a first answer, so an earlier generation answers only from a record whose horizon still runs, and where none counts the id is new.
+  A send's expiry, loss or recipient refusal is decided once, and its SEND record keeps that decision with what the sender's notice prints of the message, so a recovery finishes the decision after the lease or the stored copy is lost.
+  A stored marker, dead letter or sender notice that is no older than the send names its decision; a handled position or a floor alone names none, since either can cover the other kind.
+  A decision that still owes a write stays owed in its record: every read of its copy takes the copy as decided, and it takes the project's one pending slot only behind the earlier undecided copies.
+  A send to a role that has no lease finishes in its own record: the record owes the loss's marker and notice, and an executed action's answer does not make it a canonical send, which only a move does.
+  A keep-again send that joins an imported message gets a record of its own that refers to the message's import group, owner and copy coordinate, but owns no copy: it answers what the owner answers now, so a loss after the join reaches it too.
+  A purge, move or import that removes or leaves behind the owner writes the owner's final outcome into the group in the same batch.
+  A committed group outlives every bound record that refers to it, since nothing else can answer once its owner is gone.
+
 - A role's move off the old path, and its recovery after a loss, are decisions of the same core.
   A move writes its imports before it commits, each stage under the move's activation id, and nothing reads a stage as mail or as an answer until the lease of that activation is Active: an aborted move leaves no authority, and the next move removes the copies that it does not take.
   NATS takes at most 1,000 messages in one atomic batch, and a role can have more unread messages than that: a move's commit writes only the stages that owe a report and relies on the lease's revision for the others, and a disposal or a drain deletes in slices that its caller repeats.
   A move stores its decision on each open legacy action in a stage key (`kdec`) before it commits, and the first application after the commit deletes that key in its own batch, so a crash cannot change a decision and a late repeat cannot close a retry that replaced the action.
   A move and a legacy admission share one condition: a prepare closes the role's CONTROL head, and each legacy admission writes that head again at the revision it read, so no action appears behind the list that the commit checks.
-  A send counts as new only on a lookup that follows a read of its role's Active lease and is as current as that lease, so a send whose message a move imported cannot be stored a second time.
+  A send counts as new only on a lookup that follows a read of its role's Active lease, and its admission depends on that lease's revision, so a send whose message a move or a recovery imported cannot be stored a second time; the price is that concurrent sends to one role look up again.
   A mailbox copy and its keys live in two streams that no batch joins, so a disposal first claims the copy's index key and only then deletes the copy: a claimed copy is never imported, and an imported one is never claimed.
   Each committed activation stores one commit mark on the role's fence subject before it retires an original, so a recovery that finds the role without a lease can still tell that there was one.
+
+- A start that finds the lease bucket or the mailbox stream lost or replaced moves every lease into a new generation, and the recovery in that move decides what the loss left open.
+  A generation counts positions in two streams, so its `stamp` names the identity of the lease bucket and of the mailbox stream as the move read them at its start: a start that finds another identity under its own generation gives that generation up and moves to the next, and a helper copies nothing more into it.
+  Replicas that join one long move write the same first stamp again, so each later stamp write rests on a read made directly before it and on the value that must still stand there, never on the revision of the helper's own earlier write: otherwise they would undo each other without end.
+  A recovery counts as one that can have lost records unless the streams' own identities show otherwise: the generation before it is complete, the lease bucket still has the identity that its complete key names, and the mailbox stream has another one than that key names, with the recovery record of it.
+  Each of its helpers takes the same result, which can turn to a possible loss when the bucket is lost again, and never back.
   A recovery that can have lost acknowledged writes trusts no lease alone: it takes its own fence and reads the role's old lanes with a first move's scan, behind a guard where the role has no lease, and only a commit mark or evidence that a leased role alone makes gives the role its lease back.
   Without that proof the old path keeps the role, and a staged copy whose past nobody can tell owes its sender one loss notice.
+  The guard, the pending import and the lease name the recovery that wrote them, and only that name shows whose work it is: an activation id, a fence message or an absent key shows nothing of who made it.
+  A recovery's decision that a role keeps no lease stays in the role's guard until the generation's complete key is written, and the serving stamp waits until every such guard is gone.
+  Two helpers can run one recovery, and one can go on with an old scan after the other finished: each lease-bucket write of a recovery, the serving stamp among them, is conditioned on the `moving` stamp as the helper found it before its first read, so a helper that another one overtook writes nothing.
+  The mailbox stream refuses a message id for its whole duplicate window, also once the copy under it is deleted, so an imported copy's id names the activation that first stored it, and another activation can store the message again.
+  That activation proves no commit, and a message can have several imported copies: only the one that a committed import's record names is mail, and a read, a receipt, an expiry and compaction pass over the others.
+  A lost bucket takes with it the claim that keeps a late delete off a copy, so an import takes a stored copy only under its own activation id or from a stage of its own generation, and otherwise stores its own.
 
 ### The Dispatch server
 

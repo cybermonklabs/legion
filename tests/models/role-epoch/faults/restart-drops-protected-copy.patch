@@ -9,4 +9,4 @@
 +    { kind: "data", project: p, pub: pub, age: 0, ttl: "deadline", present: true, indexed: false, gapSeq: 0, history: history }
  
    // A send of project p stores its copy, writes its index key, completes its admission record and
-   // answers the sender.
+   // answers the sender. Each new admission record writes the lease again, and the completion of a

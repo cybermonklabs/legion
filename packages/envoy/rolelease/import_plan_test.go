@@ -73,7 +73,7 @@ func TestImportPlanKeepsIdentityAcrossCollisionsAndLeftovers(t *testing.T) {
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			lease := stageLease(t, b, false)
 			later, earlier := otherCandidate(recAt(time.Hour)), stageCandidate(recAt(0))
-			plans, err := plan(rolelease.ImportPlanInput{Generation: 3, Lease: lease, Candidates: []rolelease.ImportCandidate{later, earlier}})
+			plans, err := plan(rolelease.ImportPlanInput{Generation: 3, ActivationID: recActivation, Lease: lease, Candidates: []rolelease.ImportCandidate{later, earlier}})
 			if err != nil {
 				return err
 			}
@@ -84,18 +84,43 @@ func TestImportPlanKeepsIdentityAcrossCollisionsAndLeftovers(t *testing.T) {
 			return s2Expect(ids["dispatch-42"] == "dk-42" && strings.HasSuffix(ids["dispatch-43"], ":30"), "two messages of one sender key take the ids %v", ids)
 		}},
 		{"a-settled-record-of-an-older-generation-joins", func(plan importPlan) error {
+			ctx := context.Background()
+			w := newRetirementWorld(t, true)
+			candidate := groupCandidate(w.group)
+			old := stageRecord(t, w.b, w.xKey)
+			old.State = rolelease.SendSettled
 			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
-			handled := storedSend()
-			handled.State, handled.WakePending, handled.WakeID, handled.ReadUnknown = rolelease.SendSettled, false, "", true
-			handled.PublicationID, handled.OriginSubject, handled.StatedSender, handled.SenderKind, handled.Caller = "dk-42", importSubject, "", rolelease.CallerDispatch, nil
-			handled.Anchor = &rolelease.ImportAnchor{StreamID: recStream, Sequence: 10, StoredAt: recAt(0)}
-			b.Put(importKey(2), encodeSend(t, importKey(2), handled))
+			b.Put(importKey(2), encodeSend(t, importKey(2), old))
+			putComplete(t, b, 2, 0)
+			b.Put(w.pKey, encodeSend(t, w.pKey, w.p))
 			lease := stageLease(t, b, false)
-			plans, err := plan(rolelease.ImportPlanInput{Generation: 3, Lease: lease, Candidates: []rolelease.ImportCandidate{stageCandidate(recAt(0))}, Records: stageReads(t, b).Listing})
+			plans, err := plan(rolelease.ImportPlanInput{Generation: 3, ActivationID: recActivation, Lease: lease, Candidates: []rolelease.ImportCandidate{candidate}, Records: stageReads(t, b).Listing})
+			if err != nil || len(plans) != 1 || !plans[0].Join || plans[0].Key != importKey(2) {
+				return fmt.Errorf("a message handled before the recovery is planned as %+v, %v; want a join", plans, err)
+			}
+			p := plans[0]
+			d, err := rolelease.DecideImport(3, candidate.Evidence, *p.Existing.Copy)
 			if err != nil {
 				return err
 			}
-			return s2Expect(len(plans) == 1 && plans[0].Join && plans[0].Key == importKey(2), "a message handled before the recovery is planned as %+v, want a join", plans)
+			batch, err := d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: recActivation, Key: p.Key, Record: *p.Existing, Join: true, Reads: stageReads(t, b)})
+			if err != nil {
+				return err
+			}
+			if _, err := b.Apply(ctx, batch); err != nil {
+				return err
+			}
+			lease = stageCommit(t, b, leasetest.NewMailbox("mailboxes", recOtherStream, nil))
+			read := stageReads(t, b)
+			read.Proved, read.Fence = true, stageFence(recActivation)
+			read.Mailbox = rolelease.StreamPosition{StreamID: w.group.Target.StreamID, Sequence: w.group.Target.Sequence}
+			next, err := rolelease.DecideImportCompletion(lease, recActivation, read, recAt(time.Hour))
+			if err != nil || next.Retire == nil || next.Retire.Entry.Key != w.pKey {
+				return fmt.Errorf("the completion of an older settled join decides %+v, %v; want the retirement of its original", next, err)
+			}
+			retired, err := rolelease.DecideRetirement(rolelease.RetirementRequest{Key: next.Retire.Entry.Key, Record: rolelease.AdmissionRecord{Send: &next.Retire.Record}, Revision: next.Retire.Entry.Revision, Lease: lease, Group: next.Retire.Group, Target: next.Retire.Group.Target, ActivationID: recActivation, Reads: read})
+			return errors.Join(err, s2Expect(retired != nil, "the original of an older settled join is not retired"),
+				s2Expect(next.Retire.Group.Outcome.Final == rolelease.ImportSettled, "the group joined a record that no later generation holds, and has the outcome %+v", next.Retire.Group.Outcome))
 		}},
 		{"a-join-replaces-another-moves-leftover-group", func(plan importPlan) error {
 			ctx := context.Background()
@@ -109,7 +134,7 @@ func TestImportPlanKeepsIdentityAcrossCollisionsAndLeftovers(t *testing.T) {
 			}
 			w.b.Put(key, value)
 			candidate := groupCandidate(w.group)
-			plans, err := plan(rolelease.ImportPlanInput{Generation: 3, Lease: stageReadLease(t, w.b), Candidates: []rolelease.ImportCandidate{candidate}, Records: stageReads(t, w.b).Listing})
+			plans, err := plan(rolelease.ImportPlanInput{Generation: 3, ActivationID: recActivation, Lease: stageReadLease(t, w.b), Candidates: []rolelease.ImportCandidate{candidate}, Records: stageReads(t, w.b).Listing})
 			if err != nil || len(plans) != 1 || !plans[0].Join {
 				return fmt.Errorf("the canonical record is planned as %+v, %v; want a join", plans, err)
 			}
@@ -126,7 +151,7 @@ func TestImportPlanKeepsIdentityAcrossCollisionsAndLeftovers(t *testing.T) {
 					return err
 				}
 			}
-			committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: stageReadLease(t, w.b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, w.b), Drain: drainRead(w.b, s3Gen, recRole, recActivation, nil)})
+			committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: stageReadLease(t, w.b), ActivationID: recActivation, Mover: rolelease.MoverFirstUse, At: recAt(0), ScanID: recWakeID, Scan: scanOver(drainEvidence()), Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase}, Stages: stageReads(t, w.b), Drain: drainRead(w.b, s3Gen, recRole, recActivation, nil)})
 			if err != nil {
 				return fmt.Errorf("the joining move does not commit: %w", err)
 			}
@@ -154,18 +179,15 @@ func TestImportPlanKeepsIdentityAcrossCollisionsAndLeftovers(t *testing.T) {
 type stageLoss func(rolelease.StageLossInput) (*rolelease.Batch, error)
 
 func TestStageLossIsOwedUnlessItsOwnOriginalEnded(t *testing.T) {
-	anchorAlone := stageLoss(func(in rolelease.StageLossInput) (*rolelease.Batch, error) {
-		in.Keys.Entries = nil
-		return rolelease.DecideStageLoss(in)
-	})
-	decide := func(loss stageLoss, live bool, now time.Time) (*rolelease.SendRecord, error) {
+	decide := func(loss stageLoss, shape string, now time.Time) (*rolelease.SendRecord, error) {
 		b, mailbox, d, entry, _ := stageWorld(t)
 		send := stageRecord(t, b, entry.Key)
 		send.StageDebt = true
 		b.Put(entry.Key, encodeSend(t, entry.Key, send))
 		entry, _ = b.Peek(entry.Key)
 		group := d.Group
-		if live {
+		switch shape {
+		case "live":
 			later := group.Occurrences[0]
 			later.Sequence, later.StoredAt = 30, recAt(20*time.Hour)
 			group.Occurrences = append(slices.Clone(group.Occurrences), later)
@@ -174,8 +196,31 @@ func TestStageLossIsOwedUnlessItsOwnOriginalEnded(t *testing.T) {
 				return nil, err
 			}
 			b.Put(d.GroupKey, value)
+		case "gone":
+			del := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteStageDisposal}, rolelease.DeleteOp(d.GroupKey, stageEntry(b, d.GroupKey).Revision))
+			if _, err := b.Apply(context.Background(), del); err != nil {
+				return nil, err
+			}
+		case "foreign":
+			other := group.Occurrences[0]
+			other.Sequence, other.StoredAt = 40, recAt(time.Hour)
+			group.Occurrences = []rolelease.ImportOccurrence{other}
+			group.Deadline = other.StoredAt.Add(rolelease.CopyWindow)
+			value, err := rolelease.EncodeImportGroup(d.GroupKey, group)
+			if err != nil {
+				return nil, err
+			}
+			b.Put(d.GroupKey, value)
 		}
-		batch, err := loss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Copies: mailbox.Stored(), OldEndRead: true, Ended: d.Group.Occurrences[:1], Keys: stageReads(t, b).Listing, Now: now})
+		info, err := mailbox.Info(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		ended := d.Group.Occurrences[:1]
+		if shape == "foreign" {
+			ended = group.Occurrences[:1]
+		}
+		batch, err := loss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Mailbox: rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}, Copies: mailbox.Stored(), OldEndRead: true, Ended: ended, Keys: stageReads(t, b).Listing, Now: now})
 		if err != nil || batch == nil {
 			return nil, err
 		}
@@ -190,14 +235,24 @@ func TestStageLossIsOwedUnlessItsOwnOriginalEnded(t *testing.T) {
 			before := stageReads(t, b).Listing
 			b.Put(entry.Key, encodeSend(t, entry.Key, send))
 			entry, _ = b.Peek(entry.Key)
-			batch, err := loss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Copies: mailbox.Stored(), OldEndRead: true, Ended: d.Group.Occurrences[:1], Keys: before, Now: recAt(72 * time.Hour)})
+			batch, err := loss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 1}, Copies: mailbox.Stored(), OldEndRead: true, Ended: d.Group.Occurrences[:1], Keys: before, Now: recAt(72 * time.Hour)})
 			return s2Expect(batch == nil && errors.Is(err, rolelease.ErrIncompleteEvidence), "a loss on groups listed before the record answers %v and writes %v, want ErrIncompleteEvidence", err, batch)
 		}},
-		{"an-earlier-sends-marker-and-notice-tell-nothing", func(loss stageLoss) error {
+		{"foreign-or-earlier-evidence-tells-nothing", func(loss stageLoss) error {
 			for _, c := range []struct {
-				at   time.Duration
-				owed bool
-			}{{-time.Hour, true}, {time.Hour, false}} {
+				name    string
+				at      time.Duration
+				project string
+				history string
+				reason  rolelease.NoticeReason
+				owed    bool
+			}{
+				{"earlier", -time.Hour, recProject, recOtherStream, rolelease.NoticeLost, true},
+				{"other-project", time.Hour, s2Bravo, recOtherStream, rolelease.NoticeLost, true},
+				{"other-history", time.Hour, recProject, rcThirdStream, rolelease.NoticeLost, true},
+				{"expired-notice", time.Hour, recProject, recOtherStream, rolelease.NoticeExpired, true},
+				{"exact", time.Hour, recProject, recOtherStream, rolelease.NoticeLost, false},
+			} {
 				b, mailbox, _, entry, copy := stageWorld(t)
 				send := stageRecord(t, b, entry.Key)
 				send.StageDebt = true
@@ -207,11 +262,15 @@ func TestStageLossIsOwedUnlessItsOwnOriginalEnded(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				template, err := rolelease.GapMarker(recRole, recProject, rolelease.PendingNotice{PublicationID: send.PublicationID, Digest: digest.String(), IDHash: recDigest, Reason: rolelease.NoticeLost, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: copy.StreamID})
+				template, err := rolelease.GapMarker(recRole, c.project, rolelease.PendingNotice{PublicationID: send.PublicationID, Digest: digest.String(), IDHash: recDigest, Reason: rolelease.NoticeLost, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: copy.StreamID})
 				if err != nil {
 					return err
 				}
-				bound, err := rolelease.BindRoleGapPredecessor(template, copy.Sequence)
+				predecessor := copy.Sequence
+				if c.project != recProject {
+					predecessor = 0
+				}
+				bound, err := rolelease.BindRoleGapPredecessor(template, predecessor)
 				if err != nil {
 					return err
 				}
@@ -224,52 +283,79 @@ func TestStageLossIsOwedUnlessItsOwnOriginalEnded(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				notice := rolelease.SentNotice{Reason: rolelease.NoticeLost, MailboxCopy: rolelease.MailboxCopy{
+				marker.StreamID = c.history
+				notice := rolelease.SentNotice{Reason: c.reason, MailboxCopy: rolelease.MailboxCopy{
 					MsgID: rolelease.NoticeMsgID(send.PublicationID, leaseNonce), StoredAt: marker.StoredAt, Headers: native.Headers{{Name: native.HeaderPublicationDigest, Value: digest.String()}},
 				}}
-				batch, err := loss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Copies: []rolelease.MailboxCopy{copy, marker}, OldEndRead: true, Notices: []rolelease.SentNotice{notice}, Keys: stageReads(t, b).Listing, Now: recAt(72 * time.Hour)})
+				batch, err := loss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Mailbox: rolelease.StreamPosition{StreamID: copy.StreamID, Sequence: marker.Sequence}, Copies: []rolelease.MailboxCopy{copy, marker}, OldEndRead: true, Notices: []rolelease.SentNotice{notice}, Keys: stageReads(t, b).Listing, Now: recAt(72 * time.Hour)})
 				if err != nil {
 					return err
 				}
 				got, err := rolelease.DecodeAdmissionRecord(entry.Key, batch.Ops[0].Value)
 				if err != nil || got.Send.Decision == nil || got.Send.Decision.Owed != c.owed {
-					return fmt.Errorf("with a marker and a notice stored %v from its copy, the loss decides %+v, %v; want its notice owed: %t", c.at, got.Send.Decision, err, c.owed)
+					return fmt.Errorf("%s: the loss decides %+v, %v; want its notice owed: %t", c.name, got.Send.Decision, err, c.owed)
 				}
 			}
 			return nil
 		}},
 		{"not-before-the-original-deadline", func(loss stageLoss) error {
-			early, err := decide(loss, false, recAt(72*time.Hour-time.Millisecond))
+			early, err := decide(loss, "exact", recAt(72*time.Hour-time.Millisecond))
 			return errors.Join(err, s2Expect(early == nil, "a debt before its deadline decides %+v", early))
 		}},
 		{"its-exact-end-owes-no-second-notice", func(loss stageLoss) error {
-			got, err := decide(loss, false, recAt(72*time.Hour))
+			got, err := decide(loss, "exact", recAt(72*time.Hour))
 			if err != nil || got == nil || got.Decision == nil {
 				return fmt.Errorf("the ended debt decides %+v, %v", got, err)
 			}
 			return s2Expect(!got.Decision.Owed && got.Original != nil && got.Source != nil, "the ended debt keeps %+v, want nothing owed and its genuine coordinates and notice inputs", got)
 		}},
 		{"a-live-later-attempt-keeps-the-notice-owed", func(loss stageLoss) error {
-			got, err := decide(loss, true, recAt(72*time.Hour))
+			got, err := decide(loss, "live", recAt(72*time.Hour))
 			if err != nil || got == nil || got.Decision == nil {
 				return fmt.Errorf("the debt decides %+v, %v", got, err)
 			}
 			return s2Expect(got.Decision.Owed && got.Decision.Origin == rolelease.LossRecovery, "the end of an earlier attempt discharges the later one: %+v", got.Decision)
 		}},
+		{"a-missing-or-unmatched-group-keeps-the-notice-owed", func(loss stageLoss) error {
+			for _, shape := range []string{"gone", "foreign"} {
+				got, err := decide(loss, shape, recAt(72*time.Hour))
+				if err != nil || got == nil || got.Decision == nil {
+					return fmt.Errorf("%s: the debt decides %+v, %v", shape, got, err)
+				}
+				if !got.Decision.Owed || got.Decision.Origin != rolelease.LossRecovery {
+					return fmt.Errorf("%s: a loss with no matching group decides %+v, want its notice owed", shape, got.Decision)
+				}
+			}
+			return nil
+		}},
 	}
 	recRunRows(t, stageLoss(rolelease.DecideStageLoss), rows, []recFault[stageLoss]{
-		{"take-the-anchors-end-alone", "a-live-later-attempt-keeps-the-notice-owed", anchorAlone},
+		{"take-the-anchors-end-alone", "a-live-later-attempt-keeps-the-notice-owed", func(in rolelease.StageLossInput) (*rolelease.Batch, error) {
+			in.Keys.Entries = slices.Clone(in.Keys.Entries)
+			for i, e := range in.Keys.Entries {
+				if g, err := rolelease.DecodeImportGroup(e.Key, e.Value); err == nil && len(g.Occurrences) > 1 {
+					g.Occurrences = g.Occurrences[:1]
+					in.Keys.Entries[i].Value, _ = rolelease.EncodeImportGroup(e.Key, g)
+				}
+			}
+			return rolelease.DecideStageLoss(in)
+		}},
 		{"take-the-groups-of-an-older-listing", "groups-older-than-the-record", func(in rolelease.StageLossInput) (*rolelease.Batch, error) {
 			in.Keys.LastSequence = in.Read.Revision
 			return rolelease.DecideStageLoss(in)
 		}},
-		{"take-an-earlier-sends-marker", "an-earlier-sends-marker-and-notice-tell-nothing", func(in rolelease.StageLossInput) (*rolelease.Batch, error) {
+		{"take-an-earlier-sends-marker", "foreign-or-earlier-evidence-tells-nothing", func(in rolelease.StageLossInput) (*rolelease.Batch, error) {
 			for i, c := range in.Copies {
 				in.Copies[i].StoredAt = maxTime(c.StoredAt, in.Copies[0].StoredAt)
 			}
 			return rolelease.DecideStageLoss(in)
 		}},
 	})
+}
+
+func stageEntry(b *leasetest.Bucket, key string) rolelease.Entry {
+	entry, _ := b.Peek(key)
+	return entry
 }
 
 func TestGenerationCopyCarriesDebtAndNoOtherAbortedStage(t *testing.T) {
@@ -291,6 +377,13 @@ func TestGenerationCopyCarriesDebtAndNoOtherAbortedStage(t *testing.T) {
 			for _, batch := range plan.Batches {
 				for _, op := range batch.Ops {
 					keys = append(keys, op.Key)
+					if op.Key != importKey(4) {
+						continue
+					}
+					record, err := rolelease.DecodeAdmissionRecord(op.Key, op.Value)
+					if err != nil || record.Send == nil || record.Send.StagedBy != "" || !record.Send.StageDebt {
+						t.Fatalf("the carried debt is %+v, %v; want it owed and staged by no activation of this generation", record.Send, err)
+					}
 				}
 			}
 			slices.Sort(keys)

@@ -494,7 +494,7 @@ func cutRacesAReceipt(ops leaseOps) error {
 	if err != nil {
 		return err
 	}
-	scan, err := rolelease.ScanPrefix(context.Background(), r.mailbox, decided.Scan, 8)
+	scan, err := r.scanPage(decided.Scan)
 	if err != nil {
 		return err
 	}

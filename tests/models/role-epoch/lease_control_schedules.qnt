@@ -7,6 +7,7 @@ module lease_control_schedules {
   import lease_log.* from "./lease_log"
   import lease_replica.* from "./lease_replica"
   import lease_control.* from "./lease_control"
+  import lease_control_state.* from "./lease_control_state"
 
   action init: bool = all { R::claimsInit, apply(CONTROL_NOW), initControls }
   action step: bool = controlStep
@@ -148,6 +149,22 @@ module lease_control_schedules {
       .then(controlResetResult)
       .then(controlStart(2, OTHER_EXECUTOR))
       .expect(answered("claimed") and controlKeys.head.open == 1)
+
+  // A second clearing reset takes the key that the first one left. Its own attempt still runs, so a
+  // move's drain waits for it.
+  run secondResetHoldsTheDrainTest =
+    uncertain
+      .then(controlResetStart(1))
+      .then(controlEnd(CONTROL_RESET))
+      .then(controlResetResult)
+      .then(controlAdmit(2, SECOND_CALLER))
+      .then(controlDispatch(2))
+      .then(controlStart(2, OTHER_EXECUTOR))
+      .then(controlEnd(2))
+      .then(controlResetStart(2))
+      .then(controlPrepare)
+      .then(controlDrain)
+      .expect(answered("running") and controlKeys.head.open == 1)
 
   // The cleared key's own real result lands before the reset's, which then lowers no count.
   run lateResultBeforeTheResetsResultTest =

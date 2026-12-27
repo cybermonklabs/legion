@@ -109,6 +109,7 @@ type copyHeaderInput struct {
 	FenceSeq        uint64              `json:"fence_seq,string"`
 	Nonce           string              `json:"nonce"`
 	Predecessor     uint64              `json:"predecessor,string"`
+	ActivationID    string              `json:"activation_id"`
 }
 
 func TestPublicationDigestVectors(t *testing.T) {

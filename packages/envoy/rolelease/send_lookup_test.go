@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/rolelease/leasetest"
@@ -26,6 +25,23 @@ func s3ActiveLease(generation uint64, role string) rolelease.RoleRecord {
 		Key: s3LeaseKey(generation, role), State: rolelease.RecordActive, Revision: 1,
 		Lease: rolelease.Lease{Generation: generation, Role: role, Active: vacantActive(generation)},
 	}
+}
+
+func s3LeasedIn(b *leasetest.Bucket, generation uint64, role string) rolelease.RoleRecord {
+	held, err := rolelease.ReadRoleRecord(context.Background(), b, generation, role)
+	if err == nil && held.State != rolelease.RecordActive {
+		held, err = s3PutLease(b, s3ActiveLease(generation, role).Lease)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return held
+}
+
+func s3NewIn(b *leasetest.Bucket, key string, send rolelease.CanonicalSend) rolelease.SendLookup {
+	found := s3NewAt(key, send)
+	found.Lease = s3LeasedIn(b, found.Lease.Lease.Generation, send.Role)
+	return found
 }
 
 func s3NewAt(key string, send rolelease.CanonicalSend) rolelease.SendLookup {
@@ -84,7 +100,7 @@ func lookJoin(send rolelease.CanonicalSend) rolelease.KeepAgainSend {
 
 func (w lookWorld) find(ctx context.Context, b rolelease.Bucket, lease rolelease.RoleRecord, send rolelease.CanonicalSend) (rolelease.SendLookup, error) {
 	caller := rolelease.VerifiedCaller{Kind: send.Caller.Kind, Identity: send.Caller.Identity, Session: send.Caller.Session, Projects: []string{send.Project}}
-	found, err := w.impl.lookUp(ctx, b, lease, rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: caller}, PublicationID: send.PublicationID, StatedSender: send.StatedSender})
+	found, err := w.impl.lookUp(ctx, b, lease, rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: caller}, PublicationID: send.PublicationID, StatedSender: send.StatedSender, At: recAt(0)})
 	if err != nil || found.Step != rolelease.LookupNew {
 		return found, err
 	}
@@ -263,7 +279,9 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 				errs = append(errs, s3Expect(err != nil && refused != nil && len(batch.Ops) == 0 && w.b.LastSequence() == landed, "over %s the admission answers %v and the refusal %v", name, err, refused),
 					s3Expect(name == "no lookup" || errors.Is(err, c.want) && errors.Is(refused, c.want), "over %s the admission answers %v and the refusal %v, want %v", name, err, refused, c.want))
 			}
-			errs = append(errs, w.deliver(ctx, ordinary, own), w.deliver(ctx, again, joined))
+			errs = append(errs, w.deliver(ctx, ordinary, own))
+			leases["own"] = w.lease(ctx)
+			errs = append(errs, w.deliver(ctx, again, look("own", again)))
 			repeated := w.deliver(ctx, ordinary, look("own", ordinary))
 			return s3Check(append(errs, s3Expect(errors.Is(repeated, rolelease.ErrLookupUnbound), "a send with a record of its own is admitted again: %v", repeated))...)
 		}},
@@ -325,7 +343,8 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 							errs = append(errs, fmt.Errorf("%s of %s, the first %d reads from a replica behind the lease: %w", name, state, reads, err))
 						}
 					}
-					errs = append(errs, s3Expect(behind == setup.behind, "%s of %s: a lookup asked for a later reading %t, want %t", name, state, behind, setup.behind))
+					want := setup.behind || string(send.Envelope) == lookKeepAgain
+					errs = append(errs, s3Expect(behind == want, "%s of %s: a lookup asked for a later reading %t, want %t", name, state, behind, want))
 				}
 			}
 			return s3Check(errs...)
@@ -353,14 +372,13 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 			}
 			return s3Check(errs...)
 		}},
-		{"beside-a-claim-and-a-receipt", func(impl lookImpl) error {
+		{"beside-a-receipt-and-another-send", func(impl lookImpl) error {
 			return s2Run(s2Real(), true, func(ctx context.Context, s *s2World) error {
 				w := lookWorld{impl: impl, b: s.leases, mailbox: s.mailbox}
 				m, err := s.send(ctx, recProject, "")
 				if err != nil {
 					return err
 				}
-				s.presence.Heartbeat(s2Holder, s2Proc, time.Now())
 				lease := w.lease(ctx)
 				sends := []rolelease.CanonicalSend{s3Send("pub-90"), s3Send("pub-91")}
 				var found []rolelease.SendLookup
@@ -371,33 +389,90 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 					}
 					found = append(found, lookup)
 				}
+				first := w.deliver(ctx, sends[0], found[0])
 				if _, err := s.receipt(ctx, s.req(m), false); err != nil {
 					return err
 				}
-				received := w.lease(ctx).Revision
-				pair := s.lease().Active.Pair
-				release, err := rolelease.DecideRelease(ctx, s.read(), laneRelease(s2Holder, s2Proc, pair), s.presence)
+				late := w.deliver(ctx, sends[1], found[1])
+				again, err := w.find(ctx, w.b, w.lease(ctx), sends[1])
 				if err != nil {
 					return err
 				}
-				if err := s.apply(ctx, release.Write); err != nil {
-					return err
-				}
-				claim, err := rolelease.DecideClaim(ctx, s.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), s.presence, rolelease.MarkEvidence{}, time.Now(), false)
-				if err != nil {
-					return err
-				}
-				if err := s.apply(ctx, claim.Write); err != nil {
-					return err
-				}
-				claimed := w.lease(ctx).Revision
-				var errs []error
-				for n, send := range sends {
-					errs = append(errs, w.deliver(ctx, send, found[n]))
-				}
-				return s3Check(append(errs, s3Expect(lease.Revision < received && received < claimed, "the receipt and the claim left the lease at %d and %d, after %d", received, claimed, lease.Revision),
-					s3Expect(len(s.mailbox.Stored()) == 3, "the mailbox holds %d copies, want 3", len(s.mailbox.Stored())))...)
+				return s3Check(first, w.deliver(ctx, sends[1], again),
+					s3Expect(errors.Is(late, rolelease.ErrConditionFailed), "a send on the lease from before another send and a receipt answers %v", late),
+					s3Expect(s.state(recProject).Handled == m.seq && len(s.mailbox.Stored()) == 3, "the receipt left the position at %d and the mailbox %d copies, want %d and 3", s.state(recProject).Handled, len(s.mailbox.Stored()), m.seq))
 			})
+		}},
+		{"commit-onto-an-active-lease", func(impl lookImpl) error {
+			ctx := context.Background()
+			var errs []error
+			commitOnto := func(b *leasetest.Bucket, held rolelease.RoleRecord) error {
+				pending := s3ActiveLease(3, recRole).Lease
+				pending.Active.PendingImport = stageDescriptor()
+				value, err := rolelease.EncodeLease(pending)
+				if err != nil {
+					return err
+				}
+				_, err = b.Apply(ctx, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteRecoveryGuard}, rolelease.UpdateOp(held.Key, value, held.Revision)))
+				return err
+			}
+			for name, send := range lookSends() {
+				for _, first := range []string{"the admission", "the refusal"} {
+					w := staged(impl)
+					held, err := s3PutLease(w.b, s3ActiveLease(3, recRole).Lease)
+					if err != nil {
+						return err
+					}
+					found, err := w.find(ctx, w.b, held, send)
+					if err != nil {
+						return err
+					}
+					if first == "the admission" {
+						err = w.deliver(ctx, send, found)
+					} else if _, refused, refuseErr := w.impl.refuse(send, found, nil, refusal); refuseErr != nil {
+						err = refuseErr
+					} else {
+						_, err = w.b.Apply(ctx, refused)
+					}
+					if err != nil {
+						return fmt.Errorf("%s, %s before the commit: %w", name, first, err)
+					}
+					late := commitOnto(w.b, held)
+					errs = append(errs, s3Expect(errors.Is(late, rolelease.ErrConditionFailed), "%s, %s before the commit: the late commit of its import answers %v", name, first, late))
+				}
+				for _, order := range []string{"the lookup before the commit", "a lookup on a replica from before it"} {
+					w := staged(impl)
+					held, err := s3PutLease(w.b, s3ActiveLease(3, recRole).Lease)
+					if err != nil {
+						return err
+					}
+					cut := w.b.Cut()
+					commit := func() error { return commitOnto(w.b, held) }
+					stale := order != "the lookup before the commit"
+					if stale {
+						err = commit()
+						w.b.Lag(cut, 100)
+					}
+					found, lookErr := w.find(ctx, w.b, w.lease(ctx), send)
+					w.b.Lag(cut, 0)
+					if !stale {
+						err = commit()
+					}
+					if err != nil || lookErr != nil || found.Step != rolelease.LookupNew {
+						return fmt.Errorf("%s, %s: %+v, %v, %v", name, order, found, err, lookErr)
+					}
+					_, refused, refuseErr := w.impl.refuse(send, found, nil, refusal)
+					if refuseErr == nil {
+						_, refuseErr = w.b.Apply(ctx, refused)
+					}
+					late := w.deliver(ctx, send, found)
+					errs = append(errs, s3Expect(errors.Is(late, rolelease.ErrConditionFailed) && errors.Is(refuseErr, rolelease.ErrConditionFailed), "%s, %s: the admission answers %v and the refusal %v", name, order, late, refuseErr))
+					if err := known(ctx, w, send); err != nil {
+						errs = append(errs, fmt.Errorf("%s, %s: %w", name, order, err))
+					}
+				}
+			}
+			return s3Check(errs...)
 		}},
 		{"way-without-a-lease", func(impl lookImpl) error {
 			ctx := context.Background()
@@ -501,6 +576,13 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 			return found, err
 		}
 	})
+	unleasedAdmit := real.with(func(i *lookImpl) {
+		i.admit = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, answer rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+			record, batch, err := rolelease.AdmitSend(send, lookup, answer)
+			batch.Ops = batch.Ops[:min(1, len(batch.Ops))]
+			return record, batch, err
+		}
+	})
 	faults := []recFault[lookImpl]{
 		{"admit-on-any-lookup", "commit-after-the-lookup", anyLookup},
 		{"refuse-on-any-lookup", "commit-after-the-lookup", refuseAny},
@@ -511,14 +593,12 @@ func TestSendAdmissionFollowsItsLookup(t *testing.T) {
 		{"judge-the-import-by-a-second-lease-read", "stale-replica", secondLease},
 		{"take-an-answer-that-states-no-sequence", "aborted-stage", anyReading},
 		{"take-a-group-answer-that-states-no-sequence", "aborted-stage", anyGroupReading},
-		{"condition-the-send-on-the-lease", "beside-a-claim-and-a-receipt", real.with(func(i *lookImpl) {
-			i.admit = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, answer rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
-				record, batch, err := rolelease.AdmitSend(send, lookup, answer)
-				if err != nil {
-					return record, batch, err
-				}
-				value, err := rolelease.EncodeLease(lookup.Lease.Lease)
-				batch.Ops = append(batch.Ops, rolelease.UpdateOp(lookup.Lease.Key, value, lookup.Lease.Revision))
+		{"admit-with-no-condition-on-the-lease", "beside-a-receipt-and-another-send", unleasedAdmit},
+		{"admit-with-no-condition-on-the-lease", "commit-onto-an-active-lease", unleasedAdmit},
+		{"refuse-with-no-condition-on-the-lease", "commit-onto-an-active-lease", real.with(func(i *lookImpl) {
+			i.refuse = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, route *rolelease.LegacyRoute, answer rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+				record, batch, err := rolelease.AdmitRefusal(send, lookup, route, answer)
+				batch.Ops = batch.Ops[:min(1, len(batch.Ops))]
 				return record, batch, err
 			}
 		})},

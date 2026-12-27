@@ -9,84 +9,8 @@ module lease_control {
   import lease_log.* from "./lease_log"
   import lease_replica.* from "./lease_replica"
   import lease_activation.* from "./lease_activation"
+  import lease_control_state.* from "./lease_control_state"
 
-  // The verified kind and identity of an executor's connection, and the instance id that its request
-  // states, which a restart changes.
-  type ControlExecutor = { kind: str, identity: str, instance: str }
-  // What a CONTROL id is bound to at its admission.
-  type ControlBinding = { kind: str, owner: int, scope: int, role: int, command: int, digest: int, attempt: int }
-  // A CONTROL admission record: its binding, its state, the steps of its two claims (0 before each),
-  // the executor that won the start, the known real result (0 when none) and the activation whose
-  // close it holds (0 when none).
-  type ControlRecord = {
-    binding: ControlBinding, state: str, dispatched: int, started: int, executor: ControlExecutor, result: int, closedBy: int,
-  }
-  // The role's head: whether the key exists, the activation that closed it, the count of the
-  // operation keys other than a clearing reset's, the clearing reset that holds the reserved place,
-  // and the step of the last abort.
-  type ControlHead = { present: bool, closed: int, open: int, clearing: int, reopened: int }
-  // An operation key: the executor that started it, whether its attempt ended, which its connection
-  // shows and the key does not record, and the id that a clearing reset clears.
-  type ControlOperation = { executor: ControlExecutor, ended: bool, clears: int }
-  // A move's stored decision to close an open id: the activation, the close, and the admission of the
-  // id that it was decided for, which the stored value does not tell from a later one of the same request.
-  type ControlStage = { activation: int, close: str, admission: int }
-  // The CONTROL keys of one generation, with the moves' stored decisions.
-  type ControlKeys = { records: int -> ControlRecord, head: ControlHead, operations: int -> ControlOperation, stages: int -> ControlStage }
-  // An admission of an id that a committed activation decided to close.
-  type ControlDecided = { id: int, admission: int, activation: int }
-  // The last CONTROL step with its arguments and its answer: whether it won a claim or gave a record
-  // its result, whether a result was stale to the operation keys, and whether an activation held the
-  // role as an operation started or acted. A stage names the activation whose driver makes it.
-  type ControlEvent = {
-    name: str, id: int, answer: str, request: ControlBinding, executor: ControlExecutor, carried: ControlExecutor,
-    attempt: int, result: int, won: bool, stale: bool, held: bool, activation: int,
-  }
-  // The keys of each generation, the steps taken, which date the claims, and beside them what the
-  // properties read: the first binding of each id, how often it was admitted, the won claims of its last
-  // admission, its acts and its first real result; the won starts whose act has not run and the acts
-  // whose answer was lost; the activations that quiesced, whose drivers can still run, the one whose
-  // import the Active lease owes (0 when none), and the closes that committed moves decided.
-  type ControlState = {
-    keys: int -> ControlKeys, tick: int, bound: int -> ControlBinding, dispatches: int -> int, starts: int -> int, acts: int -> int,
-    known: int -> int, ready: Set[int], lost: Set[int], admissions: int -> int,
-    movers: Set[int], committed: int, decided: Set[ControlDecided], event: ControlEvent,
-  }
-
-  var controls: ControlState
-
-  pure val CONTROL_IDS = Set(1, 2)
-  // The operation id of the clearing reset.
-  pure val CONTROL_RESET = 3
-  pure val CONTROL_LAST_GENERATION = 3
-  // The most operation keys that the head counts, N_ctl.
-  pure val CONTROL_OPEN_LIMIT = 2
-  pure val NO_EXECUTOR: ControlExecutor = { kind: "", identity: "", instance: "" }
-  pure val FIRST_EXECUTOR: ControlExecutor = { kind: "listener", identity: "x1", instance: "i1" }
-  // The first listener after a restart.
-  pure val RESTARTED_EXECUTOR: ControlExecutor = { ...FIRST_EXECUTOR, instance: "i2" }
-  pure val OTHER_EXECUTOR: ControlExecutor = { ...FIRST_EXECUTOR, identity: "x2" }
-  pure val OTHER_KIND_EXECUTOR: ControlExecutor = { ...FIRST_EXECUTOR, kind: "daemon" }
-  pure val UNSTATED_EXECUTOR: ControlExecutor = { ...FIRST_EXECUTOR, instance: "" }
-  pure val CONTROL_EXECUTORS = Set(FIRST_EXECUTOR, RESTARTED_EXECUTOR, OTHER_EXECUTOR, OTHER_KIND_EXECUTOR, UNSTATED_EXECUTOR)
-  pure def controlBinding(owner: int, command: int, attempt: int): ControlBinding =
-    { kind: "control", owner: owner, scope: 1, role: 1, command: command, digest: command, attempt: attempt }
-  pure val NO_BINDING: ControlBinding = { ...controlBinding(0, 0, 0), kind: "" }
-  pure def admitted(b: ControlBinding): ControlRecord =
-    { binding: b, state: "admitted", dispatched: 0, started: 0, executor: NO_EXECUTOR, result: 0, closedBy: 0 }
-  pure val NO_CONTROL: ControlRecord = { ...admitted(NO_BINDING), state: "" }
-  pure val NO_HEAD: ControlHead = { present: false, closed: 0, open: 0, clearing: 0, reopened: 0 }
-  pure val NO_CONTROL_KEYS: ControlKeys = { records: Map(), head: NO_HEAD, operations: Map(), stages: Map() }
-  pure val NO_CONTROL_EVENT: ControlEvent = {
-    name: "", id: 0, answer: "", request: NO_BINDING, executor: NO_EXECUTOR, carried: NO_EXECUTOR,
-    attempt: 0, result: 0, won: false, stale: false, held: false, activation: 0,
-  }
-  pure val NO_CONTROLS: ControlState = {
-    keys: Map(1 -> NO_CONTROL_KEYS), tick: 0, bound: Map(),
-    dispatches: CONTROL_IDS.mapBy(_ => 0), starts: CONTROL_IDS.mapBy(_ => 0), acts: CONTROL_IDS.mapBy(_ => 0),
-    known: Map(), ready: Set(), lost: Set(), admissions: CONTROL_IDS.mapBy(_ => 0),
-    movers: Set(), committed: 0, decided: Set(), event: NO_CONTROL_EVENT,
-  }
   // The role has no lease and its listener gate is open.
   pure val CONTROL_NOW: Now = {
     val n = servingNow(ABSENT_LEASE, EMPTY_MAILBOX, Map(), 0)
@@ -110,8 +34,8 @@ module lease_control {
     }
   }
 
-  def controlKeys: ControlKeys = if (controls.keys.keys().contains(world.object.generation)) controls.keys.get(world.object.generation) else NO_CONTROL_KEYS
-  def controlRecord(id: int): ControlRecord = if (controlKeys.records.keys().contains(id)) controlKeys.records.get(id) else NO_CONTROL
+  def controlKeys: ControlKeys = controlKeysAt(controls, world.object.generation)
+  def controlRecord(id: int): ControlRecord = controlRecordAt(controls, world.object.generation, id)
   // A move holds the role: its lease key is Activating, or Active for good.
   def controlHeld: bool = lease.state != "absent"
 
@@ -120,8 +44,6 @@ module lease_control {
   pure def counted(n: int -> int, id: int): int -> int = n.setBy(id, c => c + 1)
   pure def controlEvent(name: str, id: int, answer: str): ControlEvent = { ...NO_CONTROL_EVENT, name: name, id: id, answer: answer }
 
-  // An open id, whose close a move decides: never executed with no won start, and uncertain with one.
-  pure def controlOpen(r: ControlRecord): bool = r.closedBy == 0 and Set("admitted", "dispatched", "started").contains(r.state)
   pure def closeOf(r: ControlRecord): str = if (r.executor == NO_EXECUTOR) "never_executed" else "effect_unknown"
 
   // The answer of a same-id retry from its record. A won start claim with no result is uncertain,
@@ -513,76 +435,15 @@ module lease_control {
     }
   }
 
-  // One id runs its act at most once.
-  val controlActsAtMostOnce = CONTROL_IDS.forall(id => controls.acts.get(id) <= 1)
-
-  // Each admission of an id has at most one won dispatch claim and one won start claim, and an act only
-  // of a won start.
-  val controlClaimsHaveOneWinner = CONTROL_IDS.forall(id => all {
-    controls.dispatches.get(id) <= 1,
-    controls.starts.get(id) <= controls.dispatches.get(id),
-    controls.acts.get(id) == 0 or controls.starts.get(id) == 1,
-  })
-
-  // A known real result never changes, and each retry of its caller gets it.
-  val controlKnownResultReplays = {
-    val e = controls.event
-    all {
-      controls.known.keys().forall(id => controlRecord(id).state == "done" and controlRecord(id).result == controls.known.get(id)),
-      e.name != "retry" or not(controls.known.keys().contains(e.id)) or e.request != controls.bound.get(e.id)
-        or (e.answer == "result" and e.result == controls.known.get(e.id)),
-    }
-  }
-
-  // An id with a won start and no known result never starts again, and each retry of its caller says
-  // that the effect is unknown.
-  val controlUncertainNeverRunsAgain = {
-    val e = controls.event
-    val uncertain = CONTROL_IDS.filter(id => controls.starts.get(id) > 0 and not(controls.known.keys().contains(id)))
-    all {
-      uncertain.forall(id => controls.starts.get(id) == 1 and Set("started", "effect_unknown").contains(controlRecord(id).state)),
-      e.name != "retry" or not(uncertain.contains(e.id)) or e.request != controls.bound.get(e.id) or e.answer == "effect_unknown",
-    }
-  }
-
-  // Only the executor that won the start gives a record its result, by its verified kind and identity
-  // and its stated instance, for the attempt that the record keeps.
-  val controlOnlyTheWinnerResolves = {
-    val e = controls.event
-    e.name != "result" or not(e.won) or all {
-      e.executor.kind == controlRecord(e.id).executor.kind,
-      e.executor.identity == controlRecord(e.id).executor.identity,
-      e.executor.instance == controlRecord(e.id).executor.instance,
-      e.carried == controlRecord(e.id).executor,
-      e.attempt == controlRecord(e.id).binding.attempt,
-    }
-  }
-
-  // Another kind, owner, scope, role, command, digest or attempt under a bound id changes nothing and
-  // is refused.
-  val controlReuseHasNoEffect = {
-    val e = controls.event
-    all {
-      controlKeys.records.keys().forall(id => controlRecord(id).binding == controls.bound.get(id)),
-      e.name != "retry" or e.request == controls.bound.get(e.id) or e.answer == "reuse",
-    }
-  }
-
-  // No operation starts while a move holds the role, and none acts once the move is quiesced.
-  val controlNoStartUnderActivation = not(controls.event.held) or (controls.event.name == "start" and not(controls.event.won))
-
-  // A committed move decided each id that it found open.
-  val controlMoveDecidesEachOpenId = controls.event.name != "commit" or controls.event.answer != "active" or
-    controlKeys.records.keys().filter(id => controlOpen(controlRecord(id))).forall(id =>
-      controls.decided.contains({ id: id, admission: controls.admissions.get(id), activation: controls.committed }))
-
-  // A move closes only the admission of an id that it decided and committed.
-  val controlClosesWhatItDecided = controlKeys.records.keys().forall(id => controlRecord(id).closedBy == 0 or
-    controls.decided.contains({ id: id, admission: controls.admissions.get(id), activation: controlRecord(id).closedBy }))
-
-  // The head counts exactly the operation keys other than a clearing reset's, whose place it names.
-  val controlHeadCountsOperations = all {
-    controlKeys.head.open == controlKeys.operations.keys().exclude(Set(CONTROL_RESET)).size(),
-    (controlKeys.head.clearing == CONTROL_RESET) == controlKeys.operations.keys().contains(CONTROL_RESET),
-  }
+  // The safety properties of lease_control_state over this model's state.
+  val controlActsAtMostOnce = controlActsAtMostOnceAt(controls)
+  val controlClaimsHaveOneWinner = controlClaimsHaveOneWinnerAt(controls)
+  val controlKnownResultReplays = controlKnownResultReplaysAt(controls, world.object.generation)
+  val controlUncertainNeverRunsAgain = controlUncertainNeverRunsAgainAt(controls, world.object.generation)
+  val controlOnlyTheWinnerResolves = controlOnlyTheWinnerResolvesAt(controls, world.object.generation)
+  val controlReuseHasNoEffect = controlReuseHasNoEffectAt(controls, world.object.generation)
+  val controlNoStartUnderActivation = controlNoStartUnderActivationAt(controls)
+  val controlMoveDecidesEachOpenId = controlMoveDecidesEachOpenIdAt(controls, world.object.generation)
+  val controlClosesWhatItDecided = controlClosesWhatItDecidedAt(controls, world.object.generation)
+  val controlHeadCountsOperations = controlHeadCountsOperationsAt(controls, world.object.generation)
 }

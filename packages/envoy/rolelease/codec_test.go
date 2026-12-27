@@ -60,14 +60,14 @@ func registryKindRows(t testing.TB) []registryKindRow {
 			overMax: setLeaseMember(t, leaseValid, "/active/holder_epoch", leaseOverMax),
 		},
 		{
-			kind: rolelease.KindStamp, key: rolelease.StampKey, valid: []byte(`"serving:7:1735030800123456:` + leaseNonce + `"`), malformed: stampMalformed,
+			kind: rolelease.KindStamp, key: rolelease.StampKey, valid: encodeStampFixture(t, stampFixtures()[1]), malformed: stampMalformed,
 			unknown: []byte(`{"x_unknown":1}`),
-			overMax: []byte(`"moving:9007199254740992:12"`),
+			overMax: []byte(`"moving:9007199254740992:12:` + leaseStream + `:` + s3MailboxStream + `"`),
 		},
 		{
-			kind: rolelease.KindComplete, key: "complete.7", valid: []byte(`{"generation":7,"from":3}`), malformed: completeMalformed,
-			unknown: []byte(`{"generation":7,"from":3,"x_unknown":1}`),
-			overMax: []byte(`{"generation":7,"from":9007199254740992}`),
+			kind: rolelease.KindComplete, key: "complete.7", valid: []byte(`{"generation":7,"from":3,"stream_id":"` + leaseStream + `","mailbox_stream_id":"` + s3MailboxStream + `"}`), malformed: completeMalformed,
+			unknown: []byte(`{"generation":7,"from":3,"stream_id":"` + leaseStream + `","mailbox_stream_id":"` + s3MailboxStream + `","x_unknown":1}`),
+			overMax: []byte(`{"generation":7,"from":9007199254740992,"stream_id":"` + leaseStream + `","mailbox_stream_id":"` + s3MailboxStream + `"}`),
 		},
 		{
 			kind: rolelease.KindProbe, key: rolelease.ProbeKey, valid: []byte(`{}`),

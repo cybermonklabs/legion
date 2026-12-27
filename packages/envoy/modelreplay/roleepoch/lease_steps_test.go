@@ -244,10 +244,18 @@ func (w *lrWorld) settleReceipt(req rolelease.ReceiptRequest, decide lrReceiptDe
 		case d.Outcome != rolelease.ReceiptRetry || d.Help != rolelease.HelpScan || page == pages:
 			return d, nil
 		}
-		if scan, err = rolelease.ScanPrefix(w.ctx, w.mailbox, d.Scan, lrPage); err != nil {
+		if scan, err = w.scanPage(d.Scan); err != nil {
 			return d, err
 		}
 	}
+}
+
+func (w *lrWorld) scanPage(scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+	lease, err := w.read().Record()
+	if err != nil {
+		return scan, err
+	}
+	return rolelease.ScanPrefix(w.ctx, w.leases, lease, w.mailbox, scan, lrPage)
 }
 
 func (w *lrWorld) endReceived(req rolelease.ReceiptRequest) error {
@@ -472,7 +480,7 @@ func (w *lrWorld) decideExpiry(o outcome) (rolelease.ExpiryDecision, string, err
 		case d.Outcome != rolelease.ExpiryScan:
 			return d, string(d.Outcome), nil
 		}
-		if scan, err = rolelease.ScanPrefix(w.ctx, w.mailbox, d.Scan, lrPage); err != nil {
+		if scan, err = w.scanPage(d.Scan); err != nil {
 			return d, "", err
 		}
 	}
@@ -514,7 +522,7 @@ func (w *lrWorld) slotProgress(project string, slot rolelease.PendingSlot) (role
 	if slot.Notice == nil {
 		return rolelease.NoticeProgress{}, nil
 	}
-	return rolelease.NoticeProgress{Marker: w.findMarker(project, *slot.Notice), Notice: w.findNotice(slot), Start: w.start(slot)}, nil
+	return rolelease.NoticeProgress{Marker: w.findMarker(project, *slot.Notice), Notice: w.findNotice(project, slot), Start: w.start(project, slot)}, nil
 }
 
 func (w *lrWorld) refusalProgress(project string, slot rolelease.PendingSlot) (rolelease.RefusalProgress, error) {
@@ -522,7 +530,7 @@ func (w *lrWorld) refusalProgress(project string, slot rolelease.PendingSlot) (r
 	if err != nil {
 		return rolelease.RefusalProgress{}, err
 	}
-	return rolelease.RefusalProgress{DeadLetter: dl, DeadLetterRead: true, Notice: w.findNotice(slot), Start: w.start(slot)}, nil
+	return rolelease.RefusalProgress{DeadLetter: dl, DeadLetterRead: true, Notice: w.findNotice(project, slot), Start: w.start(project, slot)}, nil
 }
 
 func (w *lrWorld) storeMarkerStep(o outcome) (string, error) {
@@ -716,7 +724,7 @@ func (w *lrWorld) purgeAdmissionStep(o outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, held, lrIDHash(o.Pub))
+	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, held, lrIDHash(o.Pub), time.Time{})
 	if err != nil || !found {
 		return "missing", err
 	}
@@ -724,12 +732,12 @@ func (w *lrWorld) purgeAdmissionStep(o outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	info, err := rolelease.ParseKey(key)
+	if err != nil {
+		return "", err
+	}
 	var index *rolelease.Entry
 	if record.Send.Copy != nil {
-		info, err := rolelease.ParseKey(key)
-		if err != nil {
-			return "", err
-		}
 		indexKey, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindIndex, Generation: info.Generation, Role: record.Send.Role, Project: record.Send.Project, Sequence: record.Send.Copy.Sequence})
 		if err != nil {
 			return "", err
@@ -738,7 +746,16 @@ func (w *lrWorld) purgeAdmissionStep(o outcome) (string, error) {
 			index = &entry
 		}
 	}
-	batch, err := rolelease.PurgeSendRecord(key, read, index, w.read(), w.now())
+	leaseKey, err := rolelease.LeaseKey(info.Generation, lrRole)
+	if err != nil {
+		return "", err
+	}
+	lease := w.readKey(leaseKey)
+	group, err := rolelease.ReadTargetGroup(w.ctx, w.leases, lease, key, read)
+	if err != nil {
+		return "", err
+	}
+	batch, err := rolelease.PurgeSendRecord(key, read, index, group, lease, w.now())
 	if err != nil {
 		return "kept", err
 	}
@@ -967,7 +984,38 @@ func (w *lrWorld) drain() (rolelease.DrainState, error) {
 		answer.Messages = append(answer.Messages, rolelease.DrainMessage{Entry: e, Previous: answer.End.Last})
 		answer.End.Last = e.Revision
 	}
-	return rolelease.DecideDrain(w.gen, lrRole, lrActivationID(w.before().Lease.Activation.ID), w.facts.prepareAck, answer, w.ended)
+	ended := map[string]bool{}
+	for key := range w.ended {
+		ended[key] = w.attemptEnded(key)
+	}
+	activation, before := lrActivationID(w.before().Lease.Activation.ID), w.facts.drain
+	if before.Head.Head.Closed != activation {
+		before = rolelease.DrainState{}
+	}
+	return rolelease.DecideDrain(w.gen, lrRole, activation, w.facts.prepareAck, answer, ended, before)
+}
+
+// claimReset states the claim reset of the activation: one leader read, made before the drain's first
+// delete, or at the quiesce of a drain that deletes nothing.
+func (w *lrWorld) claimReset(drain rolelease.DrainState) (rolelease.DrainState, error) {
+	reset := drain.Reset
+	if reset == (rolelease.LegacyBase{}) {
+		w.legacyRev++
+		reset = rolelease.LegacyBase{Revision: w.legacyRev, Absent: w.before().Store[leaseRole].Kind != "claim"}
+	}
+	drain, err := drain.WithReset(reset)
+	w.facts.drain = drain
+	return drain, err
+}
+
+func (w *lrWorld) endAttempt(key string) {
+	entry, _ := w.leases.Peek(key)
+	w.ended[key] = entry.Revision
+}
+
+func (w *lrWorld) attemptEnded(key string) bool {
+	entry, stored := w.leases.Peek(key)
+	return stored && !entry.Deleted && w.ended[key] == entry.Revision
 }
 
 func (w *lrWorld) quiesceStep(outcome) (string, error) {
@@ -979,14 +1027,18 @@ func (w *lrWorld) quiesceStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	w.legacyRev++
+	if drain, err = w.claimReset(drain); err != nil {
+		return "", err
+	}
+	fence := rolelease.StreamPosition{StreamID: lrNotesStream, Sequence: 1}
 	evidence := rolelease.Quiesced{
 		Boundary:      w.mailboxPosition(),
-		LegacyBase:    rolelease.LegacyBase{Revision: w.legacyRev, Absent: w.before().Store[leaseRole].Kind != "claim"},
-		FenceAck:      rolelease.StreamPosition{StreamID: lrNotesStream, Sequence: 1},
+		LegacyBase:    drain.Reset,
+		FenceAck:      fence,
 		ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: drain.Head.Revision},
 	}
-	batch, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: w.activationID(), At: w.now(), Evidence: evidence, Drain: drain})
+	scan := rolelease.MoveScan{Complete: true, CapturedAt: w.now(), Upper: fence}
+	batch, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: w.activationID(), At: w.now(), Evidence: evidence, Scan: scan, Drain: drain})
 	if err != nil {
 		return "", err
 	}
@@ -1000,10 +1052,10 @@ func (w *lrWorld) commitStep(outcome) (string, error) {
 		return "", err
 	}
 	legacy, at := w.before().Store[leaseRole], w.now()
-	var holder *rolelease.Holder
+	var holder *rolelease.ClaimHolder
 	if legacy.Kind == "claim" {
-		holder = &rolelease.Holder{Session: lrSession(legacy.Session), ClientInstanceID: lrProcess(legacy.Process), LivePushContext: lrContext(legacy.Session)}
-		w.facts.held[w.gen] = lrHeld{push: holder.LivePushContext, at: at}
+		holder = &rolelease.ClaimHolder{Session: lrSession(legacy.Session), ClientInstanceID: lrProcess(legacy.Process)}
+		w.facts.held[w.gen] = lrHeld{push: rolelease.UnknownContext, at: at}
 	}
 	activation, scan := lrActivationID(w.before().Lease.Activation.ID), fmt.Sprintf("%032x", 0x5ca0000+w.k)
 	keys, err := w.leases.List(w.ctx)
@@ -1016,6 +1068,7 @@ func (w *lrWorld) commitStep(outcome) (string, error) {
 	}
 	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
 		Lease: record, ActivationID: activation, Mover: rolelease.MoverOperator, At: at, ScanID: scan, Claim: rolelease.ClaimSnapshot{Base: w.facts.quiesced.LegacyBase, Holder: holder},
+		Scan:   rolelease.MoveScan{Complete: true, CapturedAt: at, Upper: w.facts.quiesced.FenceAck},
 		Stages: rolelease.ImportStageRead{Read: true, Listing: keys, Copies: w.mailbox.Stored()}, Drain: drain,
 	})
 	if errors.Is(err, rolelease.ErrIncompleteEvidence) {

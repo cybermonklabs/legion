@@ -1,0 +1,12 @@
+# recovery-passes-unmarked-loss: a recovery that takes a loss whose record names no marker for one that the project passed serves with no marker of it, which violates gapBeforeLaterMail.
+--- a/tests/models/role-epoch/lease_recovery.qnt
++++ b/tests/models/role-epoch/lease_recovery.qnt
+@@ -39,7 +39,7 @@
+ 
+   // Handled progress or the descriptor passed s, so no evidence at s is needed. Sequence 0 is no
+   // place: a decision whose record names none has no evidence yet.
+-  pure def passed(pr: Project, s: int): bool = s > 0 and (s <= pr.handled or covers(pr.range, s))
++  pure def passed(pr: Project, s: int): bool = s <= pr.handled or covers(pr.range, s)
+   // The lease shows the message at s decided.
+   pure def decidedAt(pr: Project, s: int): bool = passed(pr, s) or s <= pr.floor or (pr.slot.kind != "" and pr.slot.seq == s)
+   // The current history keeps a copy of p that neither the lease nor its record's owed decision

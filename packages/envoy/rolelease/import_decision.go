@@ -24,43 +24,63 @@ func openLegacyAction(record AdmissionRecord) bool {
 	return false
 }
 
+func (s importSnapshot) actionOf(d moveDecisionEntry) (Entry, *AdmissionRecord, error) {
+	info, err := keyOf(KindMoveDecision, d.entry.Key)
+	if err != nil {
+		return Entry{}, nil, err
+	}
+	key, err := FormatKey(KeyInfo{Kind: KindAdmission, Generation: s.generation, IDHash: info.IDHash})
+	if err != nil {
+		return Entry{}, nil, err
+	}
+	action, ok := s.entries[key]
+	if !ok || action.Deleted {
+		return Entry{}, nil, nil
+	}
+	record, err := DecodeAdmissionRecord(action.Key, action.Value)
+	return action, &record, err
+}
+
 func (s importSnapshot) undecided(activation string) error {
 	decided := make(map[string]bool, len(s.decisions))
 	for _, d := range s.decisions {
-		decided[d.entry.Key] = d.decision.ActivationID == activation
+		if d.decision.ActivationID != activation {
+			continue
+		}
+		action, record, err := s.actionOf(d)
+		switch {
+		case err != nil:
+			return err
+		case record == nil:
+			return fmt.Errorf("%w: the listing holds the decision %s and no record of its action", ErrIncompleteEvidence, d.entry.Key)
+		}
+		if err := checkDecisionOf(*record, d.decision); err != nil {
+			return fmt.Errorf("%w: the stage %s can never be applied: %w", ErrIncompleteEvidence, d.entry.Key, err)
+		}
+		decided[action.Key] = true
 	}
 	for _, action := range s.open {
-		info, err := keyOf(KindAdmission, action.Key)
-		if err != nil {
-			return err
-		}
-		key, err := FormatKey(KeyInfo{Kind: KindMoveDecision, Generation: s.generation, Role: s.role, IDHash: info.IDHash})
-		if err != nil {
-			return err
-		}
-		if !decided[key] {
+		if !decided[action.Key] {
 			return fmt.Errorf("%w: activation %s staged no decision of the open action %s", ErrIncompleteEvidence, activation, action.Key)
 		}
 	}
 	return nil
 }
 
+// owed names no Action where the purge took the action's record, also where a canonical send of the
+// same id has the key since: the commit ended the role's legacy admissions, so the stage has nothing
+// left to apply to.
 func (s importSnapshot) owed(activation string) (*StagedDecision, error) {
 	for _, d := range s.decisions {
 		if d.decision.ActivationID != activation {
 			continue
 		}
-		info, err := keyOf(KindMoveDecision, d.entry.Key)
+		action, record, err := s.actionOf(d)
 		if err != nil {
 			return nil, err
 		}
-		key, err := FormatKey(KeyInfo{Kind: KindAdmission, Generation: s.generation, IDHash: info.IDHash})
-		if err != nil {
-			return nil, err
-		}
-		action, ok := s.entries[key]
-		if !ok || action.Deleted {
-			return nil, fmt.Errorf("%w: the listing holds the decision %s and no record of its action", ErrIncompleteEvidence, d.entry.Key)
+		if record == nil || record.Send != nil && record.Send.Action == nil {
+			action = Entry{}
 		}
 		return &StagedDecision{Stage: d.entry, Action: action}, nil
 	}

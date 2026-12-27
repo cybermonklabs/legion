@@ -1,6 +1,7 @@
 package rolelease_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -504,7 +505,7 @@ func mkOutlivesItsRecord(impl mkSend) error {
 			}
 			answer, err := w.retry(ctx, "pub-1", rcDaemon())
 			return errors.Join(err, s3Answer(answer, want),
-				s2Expect(lease.Revision == unchanged.Revision, "the admission wrote the lease"),
+				s2Expect(bytes.Equal(lease.Value, unchanged.Value), "the admission changed the lease from %s to %s", lease.Value, unchanged.Value),
 				s2Expect(rebuilt.Copy != nil && rebuilt.Copy.StoredAt.Equal(first.Copy.StoredAt), "the rebuilt record's deadline runs from %+v, want %+v", rebuilt.Copy, first.Copy),
 				s2Expect(impl.marked(first) == marked && impl.marked(rebuilt) == marked, "the record is classified as marked storage %t, then %t once rebuilt, want %t", impl.marked(first), impl.marked(rebuilt), marked))
 		})

@@ -21,10 +21,15 @@ type MailboxCut struct {
 	lastSeq uint64
 }
 
+type storedID struct {
+	sequence uint64
+	storedAt time.Time
+}
+
 // Mailbox is a fake stream of copies. It stores each publication at the next sequence with the
 // stored time that NextStoredAt names, or the bubble's clock, so stored times can fall as
 // sequences rise. It holds expected-last-subject-sequence conditions, answers a message id seen
-// within DuplicateWindow as a duplicate, refuses a send's copy at or after its stop time, and
+// within DuplicateWindow as a duplicate, also once its copy was deleted, refuses a send's copy at or after its stop time, and
 // refuses every publication past a positive byte limit.
 type Mailbox struct {
 	mu            sync.Mutex
@@ -34,6 +39,7 @@ type Mailbox struct {
 	maxBytes      int64
 	lastSeq       uint64
 	copies        map[uint64]rolelease.MailboxCopy
+	ids           map[string]storedID
 	nextStoredAt  *time.Time
 	duplicateOnce []uint64
 	loseNext      int
@@ -42,7 +48,7 @@ type Mailbox struct {
 // NewMailbox returns an empty stream named name with stream identity streamID that records its
 // landed publications in journal, which can be nil.
 func NewMailbox(name, streamID string, journal *Journal) *Mailbox {
-	return &Mailbox{name: name, journal: journal, streamID: streamID, copies: map[uint64]rolelease.MailboxCopy{}}
+	return &Mailbox{name: name, journal: journal, streamID: streamID, copies: map[uint64]rolelease.MailboxCopy{}, ids: map[string]storedID{}}
 }
 
 // CopyBytes is the stored size that a fake mailbox counts for a copy.
@@ -109,6 +115,33 @@ func (m *Mailbox) Delete(seq uint64) error {
 	return nil
 }
 
+// Lose is the loss of the copy at seq with the part of the stream that held it: a stream that never
+// had the copy holds no message id of it either.
+func (m *Mailbox) Lose(seq uint64) error {
+	if err := m.Delete(seq); err != nil {
+		return err
+	}
+	m.Restart()
+	return nil
+}
+
+// Restart restarts the server, which reads its message ids back from the copies that are stored: the
+// id of a deleted copy is free again.
+func (m *Mailbox) Restart() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.readIDs()
+}
+
+func (m *Mailbox) readIDs() {
+	m.ids = map[string]storedID{}
+	for _, seq := range slices.Sorted(maps.Keys(m.copies)) {
+		if c := m.copies[seq]; c.MsgID != "" {
+			m.ids[c.MsgID] = storedID{sequence: seq, storedAt: c.StoredAt}
+		}
+	}
+}
+
 // Stored returns every stored copy in sequence order.
 func (m *Mailbox) Stored() []rolelease.MailboxCopy {
 	m.mu.Lock()
@@ -137,13 +170,14 @@ func (m *Mailbox) Restore(cut MailboxCut, streamID string) {
 		c.StreamID = streamID
 		m.copies[seq] = c
 	}
+	m.readIDs()
 }
 
 // Recreate empties the mailbox under the new stream identity streamID; its sequences start again.
 func (m *Mailbox) Recreate(streamID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.streamID, m.lastSeq, m.copies = streamID, 0, map[uint64]rolelease.MailboxCopy{}
+	m.streamID, m.lastSeq, m.copies, m.ids = streamID, 0, map[uint64]rolelease.MailboxCopy{}, map[string]storedID{}
 }
 
 // Info answers the stream identity and its first and last sequences.
@@ -195,12 +229,10 @@ func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolel
 		m.duplicateOnce = m.duplicateOnce[1:]
 		return rolelease.Published{StreamID: m.streamID, Sequence: seq, StoredAt: m.copies[seq].StoredAt, Duplicate: true}, nil
 	}
-	for _, seq := range slices.Sorted(maps.Keys(m.copies)) {
-		if c := m.copies[seq]; publish.MsgID != "" && c.MsgID == publish.MsgID && storedAt.Sub(c.StoredAt) < DuplicateWindow {
-			return rolelease.Published{StreamID: m.streamID, Sequence: seq, StoredAt: c.StoredAt, Duplicate: true}, nil
-		}
+	if held, ok := m.ids[publish.MsgID]; ok && storedAt.Sub(held.storedAt) < DuplicateWindow {
+		return rolelease.Published{StreamID: m.streamID, Sequence: held.sequence, StoredAt: held.storedAt, Duplicate: true}, nil
 	}
-	if publish.Kind == rolelease.WriteSendCopy && !unstopped(publish) && !storedAt.Before(publish.StopAt) {
+	if publish.Stopped(storedAt) {
 		return rolelease.Published{}, fmt.Errorf("%w: stored at %s, stop at %s", rolelease.ErrCopyStopped, storedAt, publish.StopAt)
 	}
 	if expect := publish.ExpectLastSubjectSequence; expect != nil {
@@ -226,17 +258,15 @@ func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolel
 	m.nextStoredAt = nil
 	m.lastSeq = c.Sequence
 	m.copies[c.Sequence] = c
+	if c.MsgID != "" {
+		m.ids[c.MsgID] = storedID{sequence: c.Sequence, storedAt: c.StoredAt}
+	}
 	m.journal.land(Landed{Store: m.name, Kinds: []rolelease.WriteKind{publish.Kind}, Class: publish.Class, Subject: c.Subject, MsgID: c.MsgID, Sequence: c.Sequence})
 	if m.loseNext > 0 {
 		m.loseNext--
 		return rolelease.Published{}, rolelease.ErrAnswerLost
 	}
 	return rolelease.Published{StreamID: m.streamID, Sequence: c.Sequence, StoredAt: storedAt}, nil
-}
-
-func unstopped(publish rolelease.Publish) bool {
-	_, wrapper, err := rolelease.DecodeStoredRoleCopy(publish.Body)
-	return publish.StopAt.IsZero() && err == nil && wrapper.Anchor != nil
 }
 
 func (m *Mailbox) lastOnSubject(subject string) uint64 {

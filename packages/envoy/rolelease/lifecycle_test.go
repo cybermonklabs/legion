@@ -85,7 +85,7 @@ func lifeHead(b *leasetest.Bucket) (rolelease.HeadRead, error) {
 
 func lifeStages(ctx context.Context, b *leasetest.Bucket, copies ...rolelease.MailboxCopy) (rolelease.ImportStageRead, error) {
 	listing, err := b.List(ctx)
-	return rolelease.ImportStageRead{Read: err == nil, Listing: listing, Copies: copies}, err
+	return rolelease.ImportStageRead{Read: err == nil, Listing: listing, Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: rolelease.MaxCounter}, Copies: copies}, err
 }
 
 func lifeApply(ctx context.Context, b *leasetest.Bucket, batch *rolelease.Batch) error {
@@ -126,7 +126,7 @@ func lifeDrain(ctx context.Context, b *leasetest.Bucket, id string) (rolelease.D
 	if err != nil {
 		return rolelease.DrainState{}, err
 	}
-	return rolelease.DecideDrain(s3Gen, recRole, id, 0, ctlAnswer(listing), nil)
+	return ctlReset(rolelease.DecideDrain(s3Gen, recRole, id, 0, ctlAnswer(listing), nil, rolelease.DrainState{}))
 }
 
 func lifeQuiesce(ctx context.Context, b *leasetest.Bucket, id string, note func(*rolelease.Batch) *rolelease.Batch) (rolelease.RoleRecord, error) {
@@ -141,7 +141,7 @@ func lifeQuiesce(ctx context.Context, b *leasetest.Bucket, id string, note func(
 	if err != nil {
 		return rolelease.RoleRecord{}, err
 	}
-	quiesced, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: id, At: time.Now(), Evidence: answeredAt(drainEvidence(), drain), Drain: drain})
+	quiesced, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: id, At: time.Now(), Evidence: answeredAt(drainEvidence(), drain), Scan: scanOver(drainEvidence()), Drain: drain})
 	if err != nil {
 		return rolelease.RoleRecord{}, err
 	}
@@ -151,7 +151,7 @@ func lifeQuiesce(ctx context.Context, b *leasetest.Bucket, id string, note func(
 	return rolelease.ReadRoleRecord(ctx, b, s3Gen, recRole)
 }
 
-func lifeCommit(ctx context.Context, b *leasetest.Bucket, id string, mover rolelease.Mover, holder *rolelease.Holder, note func(*rolelease.Batch) *rolelease.Batch, copies ...rolelease.MailboxCopy) error {
+func lifeCommit(ctx context.Context, b *leasetest.Bucket, id string, mover rolelease.Mover, holder *rolelease.ClaimHolder, note func(*rolelease.Batch) *rolelease.Batch, copies ...rolelease.MailboxCopy) error {
 	record, err := lifeQuiesce(ctx, b, id, note)
 	if err != nil {
 		return err
@@ -164,7 +164,7 @@ func lifeCommit(ctx context.Context, b *leasetest.Bucket, id string, mover rolel
 	if err != nil {
 		return err
 	}
-	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: record.Lease.Activating.Quiesced.LegacyBase, Holder: holder}, Stages: stages, Drain: drain})
+	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Scan: scanOver(*record.Lease.Activating.Quiesced), Claim: rolelease.ClaimSnapshot{Base: record.Lease.Activating.Quiesced.LegacyBase, Holder: holder}, Stages: stages, Drain: drain})
 	if err != nil {
 		return err
 	}
@@ -368,11 +368,11 @@ func lifeActivationAndControl(lifeImpl) error {
 	if err != nil {
 		return err
 	}
-	drained, err := rolelease.DecideDrain(s3Gen, recRole, recActivation, head.Revision, ctlAnswer(listing), w.ended)
+	drained, err := ctlReset(rolelease.DecideDrain(s3Gen, recRole, recActivation, head.Revision, ctlAnswer(listing), w.ended, rolelease.DrainState{}))
 	if err != nil {
 		return err
 	}
-	drain, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drained, ctlClaimReset)
+	drain, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drained)
 	if err != nil {
 		return err
 	}
@@ -389,7 +389,7 @@ func lifeActivationAndControl(lifeImpl) error {
 	if err := lifePrepare(ctx, w.leases, moved, rolelease.MoverFirstUse, lifeAsIs); err != nil {
 		return err
 	}
-	if err := lifeCommit(ctx, w.leases, moved, rolelease.MoverFirstUse, actHolder(), lifeAsIs); err != nil {
+	if err := lifeCommit(ctx, w.leases, moved, rolelease.MoverFirstUse, actClaimHolder(), lifeAsIs); err != nil {
 		return err
 	}
 	committed, ok, err := lifeLease(w.leases)
@@ -417,8 +417,8 @@ func lifeActivationAndControl(lifeImpl) error {
 }
 
 func lifePurgeDeleting(when func(rolelease.Lease) bool) lifeImpl {
-	return lifeImpl{purge: func(key string, read rolelease.Entry, index *rolelease.Entry, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
-		batch, err := rolelease.PurgeSendRecord(key, read, index, lease, now)
+	return lifeImpl{purge: func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
+		batch, err := rolelease.PurgeSendRecord(key, read, index, group, lease, now)
 		if err != nil || !lease.Found {
 			return batch, err
 		}
