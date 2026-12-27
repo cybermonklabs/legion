@@ -393,20 +393,19 @@ func afterExecEOF[T any](t *testing.T, engine *execEngine, run func(testing.TB) 
 		completed = true
 	}()
 	waitFor := func(what string, barrier <-chan struct{}) bool {
-		select {
-		case <-returned:
-			return false
-		default:
-		}
-		select {
-		case <-barrier:
-			return true
-		case <-returned:
-			return false
-		case <-engine.ctx.Done():
-			t.Fatalf("wait for %s: %v", what, engine.ctx.Err())
-			return false
-		}
+		return testwait.Until(t, what, func() (bool, bool) {
+			select {
+			case <-returned:
+				return false, true
+			default:
+			}
+			select {
+			case <-barrier:
+				return true, true
+			default:
+				return false, false
+			}
+		})
 	}
 	finishing := false
 	if waitFor("the exec stream reader", engine.drained) && waitFor("the exec process start", engine.started) {
@@ -417,17 +416,9 @@ func afterExecEOF[T any](t *testing.T, engine *execEngine, run func(testing.TB) 
 			finishing = true
 		}
 	}
-	select {
-	case <-returned:
-	case <-engine.ctx.Done():
-		t.Fatalf("wait for the canary helper return: %v", engine.ctx.Err())
-	}
+	testwait.Receive(t, "the canary helper return", returned)
 	if finishing {
-		select {
-		case <-engine.streamDone:
-		case <-engine.ctx.Done():
-			t.Fatalf("wait for the exec stream handler: %v", engine.ctx.Err())
-		}
+		testwait.Receive(t, "the exec stream handler", engine.streamDone)
 	} else if len(recorder.messages) == 0 {
 		t.Fatal("the canary helper returned before the process exited or its output reached EOF")
 	}
