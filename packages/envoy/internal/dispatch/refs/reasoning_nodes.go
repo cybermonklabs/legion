@@ -312,16 +312,13 @@ func removedBlockPinSQL(document, block string) string {
 
 func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 	held, pinnedReadable := "", ""
-	heldAt := `held_block.node_id = ` + idExpr
 	if reader != nil {
 		held = ` and ` + documentBlockReadable("held_block", reader.seen, reader.viewer)
 		pinnedReadable = `
 			and ` + documentReadable("pinned_document", reader.seen, reader.viewer)
 		if reader.riskPlacement != "" {
-			riskBlock := reader.riskBlock(kindExpr, idExpr)
-			heldAt = `(case when ` + riskBlock + ` then ` + blockHeldAt("held_block", idExpr) + ` else ` + heldAt + ` end)`
 			pinnedReadable += `
-			and (not ` + riskBlock + ` or ` + unhiddenKind(BlockNodeKind, idExpr, reader.seen) + `)`
+			and (not ` + reader.riskBlock(kindExpr, idExpr) + ` or ` + unhiddenKind(BlockNodeKind, idExpr, reader.seen) + `)`
 		}
 	}
 	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
@@ -353,7 +350,7 @@ func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 		cross join lateral (
 			select case
 				when ` + kindExpr + ` = '` + graphstore.KindArtifact + `'
-					or exists (select 1 from document_blocks held_block where ` + heldAt + held + `)
+					or exists (select 1 from document_blocks held_block where held_block.node_id = ` + idExpr + held + `)
 				then case when exists (select 1 from artifact_retirements r where r.artifact_id = pinned_document.id) then ` + last + ` end
 				else ` + removedBlockPinSQL("pinned_document.id", block) + `
 			end as version
