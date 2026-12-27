@@ -19,7 +19,7 @@ const (
 	layerTableName = "api." + layerTableVar
 	nextLayerCall  = "next layer"
 	rowAdvice      = "Name in the row the judge that calls the predicate its wrap decides by, so judgeStep judges the rule at the row routeLayers applies it from; " +
-		"a stop the walk shows goes into capabilitycensus.Stops with its reason"
+		"a stop the walk shows goes into Stops in internal/dispatch/api/capability_census*.go with its reason"
 	apiRouteName      = apiPath + ".apiRoute"
 	routeHandlerField = "Handler"
 )

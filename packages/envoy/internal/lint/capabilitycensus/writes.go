@@ -24,6 +24,8 @@ const (
 	graphstorePath  = report.ModulePath + "/internal/dispatch/graphstore"
 	cutEnd          = "store.endRead"
 	asOfAnswers     = "asOfAnswers"
+	pgxModule       = pgxPath
+	goldmarkModule  = "github.com/yuin/goldmark"
 )
 
 var lockingFunctions = []string{
@@ -308,8 +310,8 @@ func (r *run) valueHoldings(table Census, pinned, held holdings) []finding {
 		delete(pinned, key)
 		if !maps.Equal(items, was) {
 			faults = append(faults, r.c.findingAt(nodes[0], checkHeld, "the entry of Census.ValueMethods of "+name+" holds "+differing(was, items)+"; beneath it now "+
-				differing(items, was)+". It holds only what Census.Held pins for it (capabilitycensus's stops_held.txt): pin a write or a call beneath it only where "+
-				"the entry's reason holds for it; "+heldOutVar+"=<path> writes the lines the census finds"))
+				differing(items, was)+". It holds only what Census.Held pins for it (internal/dispatch/api/capability_census_held.go): pin a write or a call beneath it only where "+
+				"the entry's reason holds for it; "+heldOutVar+"=<path> writes the file the census finds"))
 		}
 	}
 	return faults

@@ -1,4 +1,6 @@
-package capabilitycensus
+//go:build ignore
+
+package api
 
 var carryHelpers = map[string]CarryEntry{
 	"api.server.judgeStep.refused": {Reason: "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)",

@@ -383,22 +383,6 @@ var readOnlyBuiltins = map[string]string{
 	"websearch_to_tsquery":     "a tsquery of its text read as a web search, read with the text search configuration",
 }
 
-var viewCalls = map[string][]string{
-	"ci_lane_serving": {}, "ci_receipt_uncovered": {}, "ci_repair_needs": {}, "graph_edges": {},
-	"merge_window_current_file_lists": {}, "pull_request_serving_window_checks": {},
-}
-
-var readOnlyFunctions = []string{
-	"artifact_review_carried_version", "artifact_review_named_version", "artifact_version_search", "artifact_version_text_sha256", "ask_search_suffix",
-	"asks_approved_review_identity_readable", "backlink_ask_of_part", "block_id_key", "block_pointer_targets", "block_ref_listed",
-	"check_states_issue_repo", "ci_evidence_repository_id", "ci_suite_current", "ci_suite_newest_attempt", "ci_suite_short",
-	"ci_window_evidence_current", "ci_window_evidence_stamp", "decisions_documents", "issue_embedding_spec", "issue_embedding_text",
-	"meaning_vectors_owner", "meaning_vectors_partition_name", "merge_bot_claim_candidates", "merge_bot_claimed_heads", "merge_bot_claimed_issue",
-	"merge_bot_linked_issue", "owner_lock_fleet_read", "pull_request_head_in_repo", "pull_request_heads_moves_to", "search_coverage_issue_inputs",
-	"search_document_text", "search_items_bm25_config", "search_items_bm25_min_bytes", "search_text", "session_clause_visible", "session_content_visible",
-	"user_threads_login",
-}
-
 func runtimeTable(fn *node, text string) bool {
 	if fn == nil || fn.fn == nil {
 		return false

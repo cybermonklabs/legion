@@ -1,6 +1,6 @@
-package capabilitycensus
+//go:build ignore
 
-import "github.com/sjawhar/envoy/internal/lint/internal/report"
+package api
 
 var depsReads = map[string]map[string]string{
 	"api.Deps.ResolveWriteDestinations": {
@@ -56,12 +56,6 @@ var depsReads = map[string]map[string]string{
 		"store.cutTx.QueryRow":               "bacaab4f6bd3414e",
 		"texttrees.Table.ReadKeys":           "a4551d4a013e2b48",
 	},
-}
-
-var censusPackages = map[string]string{
-	"ratelimit": report.ModulePath + "/internal/dispatch/githubapp/ratelimit",
-	"routing":   report.ModulePath + "/internal/dispatch/platform/routing",
-	"store":     report.ModulePath + "/internal/dispatch/store",
 }
 
 var depsFields = map[string]string{
@@ -308,28 +302,6 @@ var batchCallbacks = map[string]string{
 		"and no other batch's",
 }
 
-var requestScoped = map[string]string{
-	"docs.Ledger": "every Ledger is made for one transaction (queueWrites, Service.Join and joinAtOnce in ledger.go, and the own-transaction " +
-		"writers of service.go and settlement.go) and committed or discarded with it; the two types that hold one, settlement and " +
-		"blockWriteReads, are request-scoped too",
-	"docs.settlement":      "Service.settleRoomWithin makes one for each settlement it runs (settlement.go) and drops it when that settlement ends",
-	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
-	"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains its step onto the request's context under it (pool.go), and the census " +
-		"holds each call of it to a route's request path and the context it answers to its run (scopedSetterFaults): withControllerAdmission " +
-		"returns it as r.WithContext (controller_rule.go). A context.WithoutCancel copy that the request's own code keeps and commits under on its " +
-		"own goroutine runs that request's own work, so the step it keeps is the request's own; a side effect that writes nothing of the " +
-		"request's write takes it off itself (WithoutRequestWriteCommit, pool.go; ratelimit.Store.record). On the walk of each route whose own " +
-		"path calls WithBeforeRequestWriteCommit (its handler, routeLayers, and the steps its callers install), work a go statement starts, and " +
-		"work a runner can share with another request, takes the step off before it hands the context on, which package api's pass holds " +
-		"(Census.RequestStrips), unless an entry of Census.UnsharedWork pins code that shows that work's results reach no other request. " +
-		"Request-local holders such as store.cutRow.ctx and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
-}
-
-var requestStrips = map[string]string{
-	"store.WithoutBeforeCommit":       "store.beforeRequestWriteCommitKey",
-	"store.WithoutRequestWriteCommit": "store.beforeRequestWriteCommitKey",
-}
-
 var unsharedWork = map[string]CarryEntry{
 	"ciphertoken.Verifier.join": {Code: "cd7abdbaa7cbf7de", Reason: "the function value it hands v.flight.DoChan captures r, whose context " +
 		"holds the request's steps, and introspects the broker token over HTTP for every caller that joins the flight's key; it opens no " +
@@ -416,49 +388,6 @@ var admission = Admission{
 		"api.v1Route":                        "dc471f8c905abaf5",
 		"api.mountRow":                       "da10b5f755de9fdb",
 	},
-}
-
-var undeletedTables = map[string][]string{
-	"asks": {"route PATCH /api/v2/issues/{key} api.artifactMetadata", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
-		"route PUT /api/v2/asks/{id}/state docs.Ledger.CommitReading", "route POST /api/v2/artifacts/{id}/approval-requests docs.Ledger.CommitReading",
-		"route PATCH /api/v2/issues/{key} api.specFormRestoreReason",
-		"route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions", "state api.server.loadAskOwnerAndScope"},
-	"comments": {"state api.scanComment"},
-	"events":   {"route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions"},
-	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route POST /api/v2/issues/{key}/lenses api.lockIssueOwner",
-		"route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
-		"state POST /api/v2/issues/{key}/comments the function literal #1 in api.pooledOwnerRead",
-		"state api.readStatusChange", "state api.scanIssueRow"},
-	"messages": {"state api.scanMessage"},
-}
-
-var unreadDeletes = map[string]UnreadDelete{
-	"refs.ItemIndexing.queueBlockRefs": {Reason: "its table is the refs table of an item kind's tables (ItemKind.tables: comment_block_refs, " +
-		"message_block_refs or ask_block_refs), which planItemBlocks gives the indexing",
-		Code: map[string]string{
-			"refs.ItemIndexing.queueBlockRefs": "7708703f4afaf46f",
-			"refs.ItemKind.tables":             "30e3f613ae5d6ac1",
-			"refs.planItemBlocks":              "8850e51e3a58a6bf",
-		}},
-	"refs.OwedQueue.settleOwedStatement": {Reason: "its table is an owed queue's (OwedQueue.table, unexported), which only the queues package refs " +
-		"declares name: the *_owed tables of the grammar and the forms rebuilds",
-		Code: map[string]string{
-			"refs.OwedQueue.settleOwedStatement": "57f355315e84f569",
-			"refs.BlockGrammarOwed":              "ae30d64887f26653",
-			"refs.RefsGrammarOwed":               "8e8f2e06c08b350c",
-			"refs.RefsFormsOwed":                 "aaec976b9c043c8a",
-			"refs.RefsStoreFormsOwed":            "e71d6ba455ae7a54",
-			"refs.RefsResultFormsOwed":           "e360b98617915c36",
-			"refs.RefsDecisionsFormsOwed":        "8ffc5ddee091fdd3",
-			"refs.RefsDecisionsFormsSeedOwed":    "60f970c63b67ac14",
-		}},
-	"legionbench.resetConsumers": {Reason: "it truncates the tables of consumerTables the database holds (existingTables), the Legion facts " +
-		"consumer's: issue_facts, issue_filings, issue_facts_cursor, issue_facts_computed and delivery_changes_pending",
-		Code: map[string]string{
-			"legionbench.resetConsumers": "e8926ed93c73a370",
-			"legionbench.consumerTables": "21828c5f29249c17",
-			"legionbench.existingTables": "1841077f5f03f61a",
-		}},
 }
 
 var resolutionWrites = []ResolutionWrite{
@@ -794,32 +723,50 @@ const attributorHeadsReason = "Attributor is a *delivery.Attributor, a struct, w
 	"pull request heads on the queryer it is handed ("
 
 var atCalls = map[SiteKey][]string{
-	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.SetAskBlockText", "docs.Ledger.Commit",
-		"docs.Ledger.CommitReading"}, specFormCarry...),
+	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: {
+		"docs.Service.SetAskBlockText", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
+		"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+		"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+	},
 	{Function: "api.blockStateAtCall", Form: atCallForm, Ordinal: 1}:            {"docs.Service.KeepAskBlockInStep", "docs.Ledger.Commit", "docs.Ledger.CommitReading"},
 	{Function: "api.server.judgeAskSetterAtCall", Form: atCallForm, Ordinal: 1}: {"api.askStateRefusal"},
 	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 1}:              {"api.refuseClosed"},
 	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 2}:              {"api.artifactDeletedError"},
-	{Function: "api.server.judgeCommentDelete", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.RejectDeletedCommentSuggestion",
-		"docs.Service.SettleVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
-	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.AcceptSuggestion", "docs.Service.NamedVersion",
-		"graphstore.QueueCaused", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "docs.Service.SuggestionKind"}, specFormCarry...),
+	{Function: "api.server.judgeCommentDelete", Form: atCallForm, Ordinal: 1}: {
+		"docs.Service.RejectDeletedCommentSuggestion", "docs.Service.SettleVersion", "docs.Ledger.Commit", "graphstore.QueueCaused",
+		"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+		"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+	},
+	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 1}: {
+		"docs.Service.AcceptSuggestion", "docs.Service.NamedVersion", "graphstore.QueueCaused", "docs.Ledger.Commit",
+		"docs.Ledger.CommitReading", "docs.Service.SuggestionKind",
+		"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+		"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+	},
 	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 2}: {"docs.Service.RejectSuggestion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "docs.Service.SuggestionKind"},
-	{Function: "api.projectMarkAtCall", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ProjectMark", "docs.Ledger.Commit",
-		"docs.Ledger.CommitReading", "docs.Service.SuggestionKind"}, specFormCarry...),
+	{Function: "api.projectMarkAtCall", Form: atCallForm, Ordinal: 1}: {
+		"docs.Service.ProjectMark", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "docs.Service.SuggestionKind",
+		"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+		"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+	},
 	{Function: "api.anchorDocumentAtCall", Form: atCallForm, Ordinal: 1}: {"api.commentAnchorDocument"},
-	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.MarkQuote", "docs.Service.SnapshotVersion",
-		"docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"}, specFormCarry...),
+	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 1}: {
+		"docs.Service.MarkQuote", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
+		"graphstore.QueueCaused", "docs.Service.SuggestionKind",
+		"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+		"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+	},
 	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 2}: {"api.suggestionMarkRefusal", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
-	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 3}: append([]string{"docs.Service.VerifyMark", "docs.Service.JoinWrite",
-		"docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
-		specFormCarry...),
-	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.ApplyOps",
-		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused"}, specFormCarry...),
-	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: append([]string{"docs.Service.ApplyOps",
-		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused"}, specFormCarry...),
-	{Function: "api.parentWaitPathAtCall", Form: atCallForm, Ordinal: 1}: {"api.assertNoWaitPath"},
-	{Function: "api.closeMoveAtCall", Form: atCallForm, Ordinal: 1}:      {"api.refuseBoardRank"},
+	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 3}: {
+		"docs.Service.VerifyMark", "docs.Service.JoinWrite", "docs.Service.SnapshotVersion", "docs.Ledger.Commit",
+		"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind",
+		"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+		"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+	},
+	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 1}: judgeDocumentEditAtCall,
+	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: judgeDocumentEditAtCall,
+	{Function: "api.parentWaitPathAtCall", Form: atCallForm, Ordinal: 1}:     {"api.assertNoWaitPath"},
+	{Function: "api.closeMoveAtCall", Form: atCallForm, Ordinal: 1}:          {"api.refuseBoardRank"},
 	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
 		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
 	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 1}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
@@ -830,8 +777,11 @@ var atCalls = map[SiteKey][]string{
 		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets", "versions.Text", "versions.Stored.Tree"},
 	{Function: "api.laterStepConflictAtCall", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}: {"api.nearCopyRefusal"},
-	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: append([]string{"docs.WriteDocumentText", "docs.Ledger.Commit",
-		"docs.Ledger.CommitReading", "graphstore.QueueCaused"}, specFormCarry...),
+	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: {
+		"docs.WriteDocumentText", "docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused",
+		"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+		"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+	},
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 2}: {"api.assertNoWaitPath"},
 	{Function: "api.claimAtCall", Form: atCallForm, Ordinal: 1}:                  {"api.claimBlockedBy"},
 	{Function: "api.server.judgeMessageReply", Form: atCallForm, Ordinal: 1}:     {"api.replierRefusal"},
@@ -857,10 +807,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 2}: {"api.lensKindNamed"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 3}: {"graphstore.Write", "graphstore.InvalidPointerError.NamedAt"},
-	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 1}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
-	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 2}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
-	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 3}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
-	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 4}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 1}:         judgeUploadAtCall,
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 2}:         judgeUploadAtCall,
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 3}:         judgeUploadAtCall,
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 4}:         judgeUploadAtCall,
 	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 1}:          {"api.blankUploadRefusal"},
 	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 2}:          {"api.blankUploadRefusal"},
 	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 3}:          {"api.blankUploadRefusal"},
@@ -870,11 +820,19 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.statusChangeSettlesAtCall", Form: atCallForm, Ordinal: 1}: {"api.issueWriteFence.refuseForeignEvents"},
 }
 
-var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
-	"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact"}
+var judgeDocumentEditAtCall = []string{
+	"docs.Service.ApplyOps", "docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit",
+	"docs.Ledger.CommitReading", "graphstore.QueueCaused",
+	"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+	"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+}
 
-var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval"},
-	specFormCarry...)
+var judgeUploadAtCall = []string{
+	"docs.WriteDocumentText",
+	"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval",
+	"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+	"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact",
+}
 
 var atCallReasons = map[string]string{
 	"api.issueSequenceRefusal": "a close whose checks refuse nothing saves the issue's pending document edits (settleIssueBeforeClose) before " +

@@ -119,7 +119,7 @@ func (r *run) admissionFaults(admission Admission) []finding {
 	}
 	for _, n := range slices.SortedFunc(maps.Keys(unpinned), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
 		faults = append(faults, c.findingAt(n, checkStop, "routeLayers' walk enters it, and "+unpinned[n]+", and the entry pins no code of it: read the "+
-			"entry's reason against its code, and pin its hash there (capabilitycensus.Stops) where the reason holds for it"))
+			"entry's reason against its code, and pin its hash there (Stops in internal/dispatch/api/capability_census*.go) where the reason holds for it"))
 	}
 	if c.code == nil {
 		c.code = newBuiltCode(c.prog)

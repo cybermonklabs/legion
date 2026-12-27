@@ -45,7 +45,7 @@ func (c *checker) staleSameRead(sameRead map[string]map[string]SameReadStop) []f
 					"declarations and functions of the module alone, or answer the read from the judge")
 			default:
 				fault("its same-read stop pins the statement " + hash + ", which no read of one row in it runs; its statements hash to " + orNone(held) +
-					": read the statement again and pin its hash (capabilitycensus.Stops) where the stop's reason holds for it, or take the stop off")
+					": read the statement again and pin its hash (Stops in internal/dispatch/api/capability_census*.go) where the stop's reason holds for it, or take the stop off")
 			}
 			later := slices.Contains(built, hash)
 			for _, earlier := range slices.Sorted(maps.Keys(sameRead[name][hash].Earlier)) {

@@ -1,20 +1,61 @@
-package capabilitycensus
+//go:build ignore
 
-import (
-	"maps"
-)
+package api
 
 var routeStops = map[string]map[string]RouteStop{
-	"PATCH /api/v2/issues/{key}":   issuePatchStops,
-	"PATCH /api/v2/asks/{id}":      withStops(runOnlyWrites, documentGraphWrites, map[string]RouteStop{"versions.Text": versionTextStop}),
-	"PATCH /api/v2/comments/{id}":  withStops(runOnlyWrites, documentGraphWrites, commentEditStops),
-	"DELETE /api/v2/comments/{id}": withStops(runOnlyWrites, documentGraphWrites, commentDeleteStops),
-	"PATCH /api/v2/messages/{id}":  withStops(runOnlyWrites, messageCorrectionStops),
-	"DELETE /api/v2/messages/{id}": withStops(runOnlyWrites, messageCorrectionStops, messageDeleteStops),
-	"POST /api/v2/issues/{key}/comments": withStops(commentNodeWrites, commentCreateStops, map[string]RouteStop{
+	"PATCH /api/v2/issues/{key}": issuePatchStops,
+	"PATCH /api/v2/asks/{id}": {
+		"graphstore.PlanChangedForRun":            runOnlyStop,
+		"graphstore.QueueNodes":                   docQueueNodesStop,
+		"graphstore.QueueCaused":                  docQueueCausedStop,
+		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+		"versions.Text":                           versionTextStop,
+	},
+	"PATCH /api/v2/comments/{id}": {
+		"graphstore.PlanChangedForRun":            runOnlyStop,
+		"graphstore.QueueNodes":                   docQueueNodesStop,
+		"graphstore.QueueCaused":                  docQueueCausedStop,
+		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+		"api.commentBodyPrecondition":             {Kind: Holds, Reason: ifMatchReason},
+		"api.readCommentBody":                     {Kind: Holds, Reason: ifMatchReason},
+		"docs.Ledger.CommitReading": {Kind: Holds, Reason: ifMatchReason + "; every PATCH commits through docs.Ledger.Commit, which is CommitReading " +
+			"with no read, and the document writes that commit applies are the margin projection of an anchored thread's record, which the judge " +
+			"answers at-call with this commit (judgeCommentEdit's threadMarkAtCall, projectMarkAtCall); an edit in no anchored thread projects none; " +
+			newerContentReason + "; " + ledgerPublishReason, Facts: ledgerPublishFacts},
+		"versions.Text": versionTextStop,
+	},
+	"DELETE /api/v2/comments/{id}": {
+		"graphstore.PlanChangedForRun":            runOnlyStop,
+		"graphstore.QueueNodes":                   docQueueNodesStop,
+		"graphstore.QueueCaused":                  docQueueCausedStop,
+		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+		"refs.PlanItemIndex":                      {Kind: Holds, Reason: "the delete's clear indexes the empty body it leaves (clearDeletedPostBody), which it cannot refuse"},
+		"versions.Text":                           versionTextStop,
+	},
+	"PATCH /api/v2/messages/{id}": {
+		"graphstore.PlanChangedForRun": runOnlyStop,
+		"graphstore.QueueNodes":        runOnlyStop,
+		"graphstore.QueueCaused":       runOnlyStop,
+		"api.loadMessageReplyParent":   messageCorrectionStop,
+	},
+	"DELETE /api/v2/messages/{id}": {
+		"graphstore.PlanChangedForRun": runOnlyStop,
+		"graphstore.QueueNodes":        runOnlyStop,
+		"graphstore.QueueCaused":       runOnlyStop,
+		"api.loadMessageReplyParent":   messageCorrectionStop,
+		"refs.PlanItemIndex":           {Kind: Holds, Reason: "the delete indexes the body it clears, an empty text, which no plan of an index refuses"},
+	},
+	"POST /api/v2/issues/{key}/comments": {
+		"graphstore.QueueAuthored":                commentAuthoredStop,
+		"graphstore.QueueNodes":                   commentQueueNodesStop,
+		"graphstore.QueueCaused":                  commentQueueCausedStop,
+		"graphstore.CheckVisibilityAdmitted":      commentVisibilityStop,
+		"asks.PlannedFollow.Queue":                commentFollowStop,
+		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+		"versions.Text":                           versionTextStop,
 		"api.server.ownerAddress": {Kind: Holds, Reason: "the owner of this route's comment is the path's issue (issueOwner), whose ArtifactID is nil, so " +
 			"ownerAddress answers the issue's key before its read of a document's address, which runs only for a document's comment"},
-	}),
+	},
 	"POST /api/v2/issues": issueCreateStops,
 	"POST /api/v2/issues/{key}/results": {
 		"api.server.prepareCarryResult": {Kind: Holds, Reason: "recordIssueResultV2 builds resultWrite from checkResultInput with no CarriedFrom, " +
@@ -25,7 +66,7 @@ var routeStops = map[string]map[string]RouteStop{
 		"api.server.readFreshResultRequest": {Kind: Holds, Reason: resultCarryBranchReason},
 		"api.prepareFreshResult":            {Kind: Holds, Reason: resultCarryBranchReason},
 	},
-	"POST /api/v2/artifacts/{id}/comments": withStops(commentNodeWrites, commentCreateStops),
+	"POST /api/v2/artifacts/{id}/comments": commentCreateStops,
 	"POST /api/v2/issues/{key}/asks":       askCreateStops,
 	"POST /api/v2/artifacts/{id}/asks":     askCreateStops,
 	"PUT /api/v2/asks/{id}/state": {
@@ -105,14 +146,15 @@ var routeStops = map[string]map[string]RouteStop{
 					"api.server.removeArtifact": "88847270a7e63ecd",
 					"api.commitUnderBound":      "cac0dd1332eed29e",
 				},
-				Callers: map[string][]string{"api.commitUnderBound": {"api.server.removeArtifact"}},
 			}},
 	},
 	"POST /api/v2/issues/{key}/messages": messageCreateStops,
-	"POST /api/v2/agents/{session_id}/messages": withStops(messageCreateStops, map[string]RouteStop{
+	"POST /api/v2/agents/{session_id}/messages": {
+		"graphstore.QueueNodes":  {Kind: Holds, Reason: messageNodeReason},
+		"graphstore.QueueCaused": {Kind: Holds, Reason: messageNodeReason},
 		"api.server.lockIssue": {Kind: Holds, Reason: "an agent's message names no issue: sendAgentMessage hands createStoredMessage no issue key, so the " +
 			"message is inserted with none and createStoredMessage takes no issue lock; the read never runs on this route"},
-	}),
+	},
 	"POST /api/v2/messages/{id}/replies":         messageReplyStops,
 	"POST /api/v2/issues/{key}/artifacts":        uploadStops,
 	"POST /api/v2/projects/{key}/artifacts":      uploadStops,
@@ -140,36 +182,6 @@ const (
 		"gone, over nodes the server builds from the row it removes and the person who removes it"
 )
 
-func withStops(stops ...map[string]RouteStop) map[string]RouteStop {
-	union := map[string]RouteStop{}
-	for _, each := range stops {
-		maps.Copy(union, each)
-	}
-	return union
-}
-
-var commentCreateStops = map[string]RouteStop{
-	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the follow of the ask a session's reply joins (asks.PlanFollowAuthor): the writer's own follow, over nodes the server builds; " +
-		"and " + askBlockFollowReason},
-	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
-	"versions.Text": versionTextStop,
-}
-
-var commentEditStops = map[string]RouteStop{
-	"api.commentBodyPrecondition": {Kind: Holds, Reason: ifMatchReason},
-	"api.readCommentBody":         {Kind: Holds, Reason: ifMatchReason},
-	"docs.Ledger.CommitReading": {Kind: Holds, Reason: ifMatchReason + "; every PATCH commits through docs.Ledger.Commit, which is CommitReading " +
-		"with no read, and the document writes that commit applies are the margin projection of an anchored thread's record, which the judge " +
-		"answers at-call with this commit (judgeCommentEdit's threadMarkAtCall, projectMarkAtCall); an edit in no anchored thread projects none; " +
-		newerContentReason + "; " + ledgerPublishReason, Facts: ledgerPublishFacts},
-	"versions.Text": versionTextStop,
-}
-
-var commentDeleteStops = map[string]RouteStop{
-	"refs.PlanItemIndex": {Kind: Holds, Reason: "the delete's clear indexes the empty body it leaves (clearDeletedPostBody), which it cannot refuse"},
-	"versions.Text":      versionTextStop,
-}
-
 const ifMatchReason = "PATCH passes editCommentAs no If-Match, so only PUT /api/v2/comments/{id}/body holds the edit to the body read under one"
 
 const newerContentReason = "DOC_NEWER_CONTENT (docs.newerContent) refuses a stored tree that holds an element this build does not know, which only " +
@@ -194,19 +206,14 @@ var architectureImportUnread = map[string]string{
 	"the function literal #1 in store.withTextTreePartitionKey":     "96b8174d6317f2d0",
 }
 
-var runOnlyWrites = map[string]RouteStop{
-	"graphstore.PlanChangedForRun": {Kind: Holds, Reason: runOnlyReason},
-	"graphstore.QueueNodes":        {Kind: Holds, Reason: runOnlyReason},
-	"graphstore.QueueCaused":       {Kind: Holds, Reason: runOnlyReason},
-}
+var runOnlyStop = RouteStop{Kind: Holds, Reason: runOnlyReason}
 
 const runOnlyReason = "a run-only graph write graphstore.PlanChangedForRun plans, which writes nothing for a call made for no going run"
 
-var documentGraphWrites = map[string]RouteStop{
-	"graphstore.QueueNodes":                   {Kind: Holds, Reason: runOnlyReason + "; and " + documentNodesReason},
-	"graphstore.QueueCaused":                  {Kind: Holds, Reason: runOnlyReason + "; and " + answerFactsReason},
-	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
-}
+var (
+	docQueueNodesStop  = RouteStop{Kind: Holds, Reason: runOnlyReason + "; and " + documentNodesReason}
+	docQueueCausedStop = RouteStop{Kind: Holds, Reason: runOnlyReason + "; and " + answerFactsReason}
+)
 
 const (
 	documentNodesReason = "the nodes a document's version and its asks' answers write (refs.BlockIndexing.Queue, refs.DecisionIndexing.Queue, docs.queueRemovals, " +
@@ -223,7 +230,11 @@ const (
 		"(settlement.appendEvents), over the nodes documentNodesReason names"
 )
 
-var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]RouteStop{
+var issuePatchStops = map[string]RouteStop{
+	"graphstore.PlanChangedForRun":            runOnlyStop,
+	"graphstore.QueueNodes":                   docQueueNodesStop,
+	"graphstore.QueueCaused":                  docQueueCausedStop,
+	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 	"docs.documentOwner": {Kind: Holds, Reason: "it reads the owner of each of the issue's own documents, which the write lists in its transaction " +
 		"under the issue's owner lock, the lock a document's removal takes before it deletes the row (removeArtifact), so a listed row stands " +
 		"until the write ends"},
@@ -251,8 +262,6 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.artifactRemovalClears":    "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":    "3003f11fa9f8d0c7",
 			},
-			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
-			Callers:  map[string][]string{"api.artifactRemovalClears": {"api.server.removeArtifact"}},
 		}},
 	"docs.Ledger.Commit":             issuePatchCommitStop,
 	"docs.Ledger.CommitReading":      issuePatchCommitStop,
@@ -270,7 +279,6 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.server.openRestoredRequests": "c8725ca3094009ea",
 				"api.server.removeArtifact":       "88847270a7e63ecd",
 			},
-			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}},
 		}},
 	"docs.Service.ClosedIssueVersions": {Kind: Holds, Reason: "a reopen's read of the issue's documents it lists in its transaction under the issue's owner lock, " +
 		"which its caller takes before it (writeIssueAttempt, prepareRestoration, and planReopenAbove for each closed issue above it the reopen " +
@@ -298,13 +306,6 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "ffda4d7e17489f95",
 			},
-			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
-			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact", "main.seedRun.writeDocument",
-				"eval.seedWriter.writeIssues", "eval.seedWriter.writeArtifacts"}},
-			Callers: map[string][]string{
-				"api.artifactRemovalClears": {"api.server.removeArtifact"},
-				"docs.QueueNewArtifact":     {"api.server.storeArtifact", "docs.CreateDocument"},
-			},
 		}},
 	"api.specFormRestoreReason": {Kind: Holds, Reason: "a reopen's form judgment leaves a request resolved with the refusal's words, rather than returning SPEC_FORM " +
 		"(specFormRestoreReason); its audience filtering (specFormRefusal.heldToAskReaders, heldFrom) returns every read error to the reopen. The only missing-row " +
@@ -329,7 +330,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"a PATCH carries none, so the index never refuses it"},
 	"api.outageEndWrite.prepare": {Kind: Holds, Reason: "the outage route's end, whose effect and recovery point the issue write checks only where the end sets them (issueWriteCall.outageEnd): " +
 		"a PATCH sets none, so no step reaches it"},
-})
+}
 
 const reopenSpecFormReadsReason = "the reads of the versions a reopen's judgment of each withdrawn approval request it restores names, whose errors the reopen " +
 	"returns: they refuse only a version a request names that no row holds, stored state no write of this server produces; and " + issueDescendantsRow
@@ -382,14 +383,29 @@ var issueCreateCommitStop = RouteStop{Kind: Holds, Reason: "it commits an empty 
 	"so an ordinary step passes nil and adds no read there; and " + newerContentReason + "; " + ledgerPublishReason,
 	Facts: ledgerPublishFacts}
 
-var commentNodeWrites = map[string]RouteStop{
-	"graphstore.QueueAuthored": {Kind: Holds, Reason: "the author node of a comment, over a node the server builds"},
-	"graphstore.QueueNodes": {Kind: Holds, Reason: "the comment's own node (queueCommentRow), whose visibility the going tool sets no input for; and " +
-		documentNodesReason},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: "the comment's own node (queueCommentCreated), whose visibility the going tool sets no input for; and " +
-		answerFactsReason},
-	"graphstore.CheckVisibilityAdmitted": {Kind: Holds, Reason: "commentStored's check of the comment's own node, whose visibility the going tool sets no input for"},
+var (
+	commentAuthoredStop   = RouteStop{Kind: Holds, Reason: "the author node of a comment, over a node the server builds"}
+	commentQueueNodesStop = RouteStop{Kind: Holds, Reason: "the comment's own node (queueCommentRow), whose visibility the going tool sets no input for; and " +
+		documentNodesReason}
+	commentQueueCausedStop = RouteStop{Kind: Holds, Reason: "the comment's own node (queueCommentCreated), whose visibility the going tool sets no input for; and " +
+		answerFactsReason}
+	commentVisibilityStop = RouteStop{Kind: Holds, Reason: "commentStored's check of the comment's own node, whose visibility the going tool sets no input for"}
+	commentFollowStop     = RouteStop{Kind: Holds, Reason: "the follow of the ask a session's reply joins (asks.PlanFollowAuthor): the writer's own follow, over nodes the server builds; " +
+		"and " + askBlockFollowReason}
+)
+
+var commentCreateStops = map[string]RouteStop{
+	"graphstore.QueueAuthored":                commentAuthoredStop,
+	"graphstore.QueueNodes":                   commentQueueNodesStop,
+	"graphstore.QueueCaused":                  commentQueueCausedStop,
+	"graphstore.CheckVisibilityAdmitted":      commentVisibilityStop,
+	"asks.PlannedFollow.Queue":                commentFollowStop,
+	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+	"versions.Text":                           versionTextStop,
 }
+
+var messageCorrectionStop = RouteStop{Kind: Holds, Reason: "the thread of a stored issue message, read for its correction's event: its in_reply_to " +
+	"names a message of its own issue, which its create held it to, and no write of this server moves or removes a message"}
 
 var messageCreateStops = map[string]RouteStop{
 	"graphstore.QueueNodes":  {Kind: Holds, Reason: messageNodeReason},
@@ -403,15 +419,6 @@ var messageReplyStops = map[string]RouteStop{
 	"graphstore.QueueWrite":           {Kind: Holds, Reason: answeredDeliveryReason},
 	"api.server.answerDefinitionFrame": {Kind: Holds, Reason: "the answer to a definition's side question, which names the definition's id: " +
 		"this route's path names a message (requireMessageV2), and no definition's id names one"},
-}
-
-var messageCorrectionStops = map[string]RouteStop{
-	"api.loadMessageReplyParent": {Kind: Holds, Reason: "the thread of a stored issue message, read for its correction's event: its in_reply_to " +
-		"names a message of its own issue, which its create held it to, and no write of this server moves or removes a message"},
-}
-
-var messageDeleteStops = map[string]RouteStop{
-	"refs.PlanItemIndex": {Kind: Holds, Reason: "the delete indexes the body it clears, an empty text, which no plan of an index refuses"},
 }
 
 const (
@@ -485,9 +492,6 @@ var socketProjectAccessStop = RouteStop{Kind: Holds, Reason: "the read of the pr
 			"docs.checkSocketProjectAccess": "eb5afad3dda9db05",
 			"api.documentErrorCode":         "0e9d8eb1440585d9",
 		},
-		Callers: map[string][]string{
-			"api.socketProjectCredential.canReadRoom": {"api.withDocumentSocketCaller", "api.server.documentSocketStillReadsRoom"},
-		},
 	}}
 
 var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one stored version by its number, and its not-found reaches a writer " +
@@ -517,12 +521,4 @@ var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one st
 			"docs.moveApprovalAsk":       "404ac7fee65901fd",
 			"docs.readSpecRemoval":       "a05a871b9d0efa8f",
 		},
-		Callers: map[string][]string{
-			"versions.Text": {"api.server.documentVersionAt", "api.server.blockWordingAt", "api.readParentApprovalContent",
-				"api.transactionVersionMarkdown", "api.specFormMarkdown", "docs.approvedVersion", "docs.editNoticeVersion",
-				"refs.VersionTexts.BlockText", "api.ciPlanRoleTypes"},
-			"docs.approvedVersion": {"docs.carryNewestApproval", "docs.changesAskAttributesAlone", "docs.readSpecRemoval"},
-		},
 	}}
-
-var artifactVersionDeleters = []string{"api.artifactRemovalClears", "github.com/sjawhar/envoy/internal/dispatch/versions.DeleteVersionsOf"}

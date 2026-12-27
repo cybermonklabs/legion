@@ -15,8 +15,12 @@ import (
 
 func TestEachForeignKeyAStopRestsOnHolds(t *testing.T) {
 	t.Parallel()
+	keys := readCensus(t).ForeignKeys()
+	if len(keys) == 0 {
+		t.Fatal("census foreign keys are empty")
+	}
 	database := storetest.Open(t)
-	faults, err := foreignKeyFaults(testwait.Context(t), database.Pool, capabilitycensus.ForeignKeys())
+	faults, err := foreignKeyFaults(testwait.Context(t), database.Pool, keys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +31,7 @@ func TestEachForeignKeyAStopRestsOnHolds(t *testing.T) {
 
 func TestEachControlFailsTheForeignKeyCheck(t *testing.T) {
 	t.Parallel()
-	keys := capabilitycensus.ForeignKeys()
+	keys := readCensus(t).ForeignKeys()
 	if len(keys) == 0 {
 		t.Fatal("no stop rests on a foreign key, so no control can fail the check")
 	}

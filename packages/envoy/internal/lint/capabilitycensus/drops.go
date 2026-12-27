@@ -23,10 +23,10 @@ func (r *run) drops(table Census) []finding {
 }
 
 const (
-	kindAdvice = "make it Drops (capabilitycensus.Stops) where its reason is that a refusal beneath it is logged, recorded or dropped and the call answers on, " +
+	kindAdvice = "make it Drops (Stops in internal/dispatch/api/capability_census*.go) where its reason is that a refusal beneath it is logged, recorded or dropped and the call answers on, " +
 		"or Holds where no input of a step and no stored row can make the refusals beneath it refuse"
 	dropsAdvice = "a Drops stop holds only while its function's signature can carry no error out, so answer the value alone and log the dropped error inside the " +
-		"function (slog.Warn with docs.LoggedError), or make the stop Holds (capabilitycensus.Stops) where no input of a step and no stored row can make the " +
+		"function (slog.Warn with docs.LoggedError), or make the stop Holds (Stops in internal/dispatch/api/capability_census*.go) where no input of a step and no stored row can make the " +
 		"refusals beneath it refuse"
 )
 
@@ -60,7 +60,7 @@ func (c *checker) carriesOut(n *node, named string) []finding {
 		ways = n.fn.Function.CarriesOut
 	default:
 		return []finding{c.findingAt(n, checkDrops, named+" is Drops, and the census keeps no signature of it: point the stop at a declared "+
-			"function that drops the error, or make it Holds (capabilitycensus.Stops) where no input of a step and no stored row can make the "+
+			"function that drops the error, or make it Holds (Stops in internal/dispatch/api/capability_census*.go) where no input of a step and no stored row can make the "+
 			"refusals beneath it refuse")}
 	}
 	faults := make([]finding, 0, len(ways))
@@ -94,7 +94,7 @@ func (r *run) unreadWriteFaults(stop heldStop, items map[string]int) []finding {
 		}
 		faults = append(faults, r.c.findingAt(stop.nodes[0], checkStop, fmt.Sprintf("%s %s in UnreadWrites, which writes beneath it what the census "+
 			"cannot read, and that code now hashes to %s: read the stop's reason again against that code, and pin its hash in UnreadWrites "+
-			"(capabilitycensus.Stops) where the reason holds for it", stop.named, was, orNone(now[name]))))
+			"(Stops in internal/dispatch/api/capability_census*.go) where the reason holds for it", stop.named, was, orNone(now[name]))))
 	}
 	for _, name := range slices.Sorted(maps.Keys(stop.unreadWrites)) {
 		if _, held := now[name]; !held {

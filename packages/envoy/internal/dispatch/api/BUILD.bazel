@@ -202,6 +202,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        ":capability_census_tables",  # keep
         "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -811,4 +812,11 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "capability_census_tables",
+    srcs = glob(["capability_census*.go"]),
+    visibility = ["//packages/envoy/internal/lint/capabilitycensus:__subpackages__"],
 )

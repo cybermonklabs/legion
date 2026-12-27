@@ -42,7 +42,7 @@ var forwarded = Census{
 		"api.pinnedRow":        {"f0528dc1d8f1d357": {Reason: withOneRow}},
 		"api.stalePinned":      {"f0528dc1d8f1d357": {Reason: withOneRow}},
 		"api.updatedPinned":    {"875b7d91512fb180": {Reason: "the key names one row"}},
-		"indexer.RecordDeploy": {"0154d25375bc98b7": {Reason: oneValuesRow, Insert: "deploys"}},
+		"indexer.RecordDeploy": {"0154d25375bc98b7": {Reason: "an INSERT ... RETURNING of one VALUES row with no ON CONFLICT inserts the row and returns it, or fails with its own error; no trigger or rule of its table drops a row", Insert: "deploys"}},
 	},
 	Built: map[string]map[string]string{
 		"api.builtLimited": {"0000000000000000": "its limit is whatever the request names"},
@@ -192,10 +192,14 @@ func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 			Facts: Facts{
 				Code: map[string]string{"api.addKept": "b4a9e00a62bc5642", "api.titleColumn": "b6cd608dbcda2967", "api.dropKept": "0000000000000000",
 					"api.noSuchCode": "1111111111111111"},
-				Deleters:  map[string][]string{"kept_rows": {"api.dropKept"}},
-				Inserters: map[string][]string{"kept_rows": {"api.addKept"}},
-				Callers:   map[string][]string{"api.keepGate": {"api.addKept", "api.dropKept"}},
 			}}},
+	}
+	census.RouteFacts = map[string]map[string]RouteFacts{
+		"POST /api/v2/forwards/cut": {"api.keep": {
+			Deleters:  map[string][]string{"kept_rows": {"api.dropKept"}},
+			Inserters: map[string][]string{"kept_rows": {"api.addKept"}},
+			Callers:   map[string][]string{"api.keepGate": {"api.addKept", "api.dropKept"}},
+		}},
 	}
 	census.Undeleted = map[string][]string{"asks": {"route POST /api/v2/forwards/cut api.keep"}}
 	census.UnreadDeletes = map[string]UnreadDelete{"api.sweepKept": {Reason: "its table is one of sweptTables, kept_rows",
@@ -241,8 +245,10 @@ func TestADeleterNamedByItsPathHoldsOnlyInItsPackage(t *testing.T) {
 	claimed, other := "github.com/sjawhar/envoy/internal/dispatch/versions", "github.com/sjawhar/envoy/internal/dispatch/kept/versions"
 	census := forwarded
 	census.Routes = map[string]map[string]RouteStop{
-		"POST /api/v2/forwards/cut": {"api.keep": {Kind: Holds, Reason: "it returns the error it is given, which the route's step never meets",
-			Facts: Facts{Deleters: map[string][]string{"kept_rows": {"api.dropKept", claimed + ".DeleteKeptOf"}}}}},
+		"POST /api/v2/forwards/cut": {"api.keep": {Kind: Holds, Reason: "it returns the error it is given, which the route's step never meets"}},
+	}
+	census.RouteFacts = map[string]map[string]RouteFacts{
+		"POST /api/v2/forwards/cut": {"api.keep": {Deleters: map[string][]string{"kept_rows": {"api.dropKept", claimed + ".DeleteKeptOf"}}}},
 	}
 	var got []string
 	for _, line := range linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(held(t, census, "forwards")), linttest.Unmatched, claimed, other) {

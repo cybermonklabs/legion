@@ -497,7 +497,7 @@ func (r *run) carryFaultsOf(w *walk, reach *carryReach, passed map[paramKey][]*n
 					site = fmt.Sprintf("its site %q #%d", kept.Needs[0].Form, kept.Needs[0].Ordinal)
 				}
 				carry.faults = append(carry.faults, r.carryAt(n, c, what+", and the census table does not say how the judge carries it ("+site+"): name the site in "+
-					"Census.Results (capabilitycensus.Stops) with how the judge carries it, or answer the refusal as an error"))
+					"Census.Results (Stops in internal/dispatch/api/capability_census*.go) with how the judge carries it, or answer the refusal as an error"))
 			}
 		}
 		for _, each := range held.rewrites {
@@ -507,14 +507,14 @@ func (r *run) carryFaultsOf(w *walk, reach *carryReach, passed map[paramKey][]*n
 			}
 			message := rewriteText(each) + ", so what the judge answers is not what its return statement answers: change the function so nothing that runs after its return can change its results"
 			if each.deferAt.Function != "" {
-				message += fmt.Sprintf(", or name the defer statement's site %q #%d in Census.Rewrites (capabilitycensus.Stops) with why it changes no answer", each.deferAt.Form, each.deferAt.Ordinal)
+				message += fmt.Sprintf(", or name the defer statement's site %q #%d in Census.Rewrites (Stops in internal/dispatch/api/capability_census*.go) with why it changes no answer", each.deferAt.Form, each.deferAt.Ordinal)
 			}
 			carry.faults = append(carry.faults, finding{at: each.at, site: each.site, check: checkCarry, subject: n.function(), message: message})
 		}
 		if _, named := carry.contexts[n.name]; !named {
 			for _, each := range held.derives {
 				carry.faults = append(carry.faults, finding{at: each.at, site: each.site, check: checkCarry, subject: n.function(), message: "it returns a context.Context it derives with " +
-					each.name + ", which can carry a refusal past the judge's carry: answer the refusal as an error, or name the function in Census.Contexts (capabilitycensus.Stops) " +
+					each.name + ", which can carry a refusal past the judge's carry: answer the refusal as an error, or name the function in Census.Contexts (Stops in internal/dispatch/api/capability_census*.go) " +
 					"with why the context carries none"})
 			}
 		}
@@ -720,7 +720,7 @@ func (r *run) helperFaults(helper *node, translations map[SiteKey]bool) []findin
 			}
 			faults = append(faults, finding{at: x.Pos(), check: checkCarry, subject: helper.function(), message: "the carry helper answers here neither its error parameter in " +
 				"its error position nor a verdict (" + strings.Join(verdicts, ", ") + ") in its first, so a judge that hands it a refusal can drop it: answer the parameter, " +
-				"or name the clause in Census.Translations (capabilitycensus.Stops) with its reason"})
+				"or name the clause in Census.Translations (Stops in internal/dispatch/api/capability_census*.go) with its reason"})
 		}
 		return true
 	})

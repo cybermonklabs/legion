@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-const bindingStopAdvice = "; take the entry out of capabilitycensus.Stops (BindingStops), or change the write so that the claim holds"
+const bindingStopAdvice = "; take the entry out of Stops in internal/dispatch/api/capability_census*.go (BindingStops), or change the write so that the claim holds"
 
 type bindingWalk struct {
 	bound binding
@@ -487,11 +487,11 @@ func (r *run) bindingStopFaults(code *builtCode, handler *node, held bindingWalk
 		case !ok:
 			findings = append(findings, r.c.findingAt(held.bound.judge, checkStop, bindingStopText(key)+"it pins no code of "+name+
 				", which its claim rests on, and that code now hashes to "+pins[name]+": read the reason again against that code, and pin its hash "+
-				"in Code (capabilitycensus.Stops) where the reason holds for it, or take the entry out"))
+				"in Code (Stops in internal/dispatch/api/capability_census*.go) where the reason holds for it, or take the entry out"))
 		case pinned != pins[name]:
 			findings = append(findings, r.c.findingAt(held.bound.judge, checkStop, bindingStopText(key)+"it pins the code of "+name+" as "+pinned+
 				", and that code now hashes to "+pins[name]+": read the reason again against that code, and pin its hash in Code "+
-				"(capabilitycensus.Stops) where the reason holds for it, or take the entry out"))
+				"(Stops in internal/dispatch/api/capability_census*.go) where the reason holds for it, or take the entry out"))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(plan.stop.Code)) {

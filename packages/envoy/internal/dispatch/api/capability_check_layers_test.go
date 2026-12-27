@@ -23,8 +23,15 @@ func TestTheCensusNamesTheLayersThatWrapTheCapabilityCheck(t *testing.T) {
 			wrapping = append(wrapping, censusName(layer.wrap))
 		}
 	}
-	if named := capabilitycensus.Stops.CheckLayers; !slices.Equal(named, wrapping) {
-		t.Errorf("capabilitycensus.Stops.CheckLayers is %q, want the rows that wrap %s, in the table's order: %q", named, introspectionCheck, wrapping)
+	census, err := capabilitycensus.Read(".")
+	if err != nil {
+		t.Fatalf("read census tables: %v", err)
+	}
+	if len(census.CheckLayers) == 0 {
+		t.Fatal("Census.CheckLayers is empty")
+	}
+	if named := census.CheckLayers; !slices.Equal(named, wrapping) {
+		t.Errorf("Census.CheckLayers is %q, want the rows that wrap %s, in the table's order: %q", named, introspectionCheck, wrapping)
 	}
 }
 

@@ -1,4 +1,8 @@
-atcall api.SpecForm.approvedSpecTexts	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
+//go:build ignore
+
+package api
+
+var stopsHeld = `atcall api.SpecForm.approvedSpecTexts	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 atcall api.SpecForm.approvedSpecTexts	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall api.SpecForm.approvedSpecTexts	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall api.artifactDeletedError	api.artifactDeletedError 410 ARTIFACT_DELETED	1
@@ -1575,14 +1579,14 @@ returns api.SpecForm.approvedSpecTexts	pmdoc.parseMarkdownSource returns built g
 returns api.SpecForm.approvedSpecTexts	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.decodeV2Body	api.decodeJSONValue returns call internal/dispatch/api.memberCheckedBody.validateJSONBody error	1
 returns api.goingRouteMutation.keepEffect	goingplan.readPlanItem returns call encoding/json.Unmarshal error	1
-returns api.goingRouteMutation.keepEffect	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
-returns api.goingRouteMutation.keepEffect	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
+returns api.goingRouteMutation.keepEffect	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, ` + "`" + `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1` + "`" + `, email)	1
+returns api.goingRouteMutation.keepEffect	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, ` + "`" + `select generation from user_sessions where login = $1` + "`" + `, login)	1
 returns api.goingRouteMutation.keepFollower	goingplan.readPlanItem returns call encoding/json.Unmarshal error	1
-returns api.goingRouteMutation.keepFollower	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
-returns api.goingRouteMutation.keepFollower	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
+returns api.goingRouteMutation.keepFollower	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, ` + "`" + `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1` + "`" + `, email)	1
+returns api.goingRouteMutation.keepFollower	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, ` + "`" + `select generation from user_sessions where login = $1` + "`" + `, login)	1
 returns api.goingRouteMutation.keepIssue	goingplan.readPlanItem returns call encoding/json.Unmarshal error	1
-returns api.goingRouteMutation.keepIssue	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
-returns api.goingRouteMutation.keepIssue	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
+returns api.goingRouteMutation.keepIssue	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, ` + "`" + `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1` + "`" + `, email)	1
+returns api.goingRouteMutation.keepIssue	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, ` + "`" + `select generation from user_sessions where login = $1` + "`" + `, login)	1
 returns api.lockIssueOwner	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
 returns api.outageEndWrite.prepare	api.requestKeyRecoveryArgs returns call encoding/json.Marshal error	1
 returns api.outageEndWrite.prepare	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
@@ -1600,8 +1604,8 @@ returns api.server.optionalActor	identity.Membership.confirm returns call golang
 returns api.server.optionalActor	identity.Membership.confirm returns field singleflight.Result.Err error	1
 returns api.server.optionalActor	oidc.IAPVerifier.Verify returns built github.com/sjawhar/envoy/internal/oidc.IAPExpiredError	1
 returns api.server.optionalActor	oidc.Verifier.verify returns field oidc.keySetError.err error	1
-returns api.server.optionalActor	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email)	1
-returns api.server.optionalActor	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login)	1
+returns api.server.optionalActor	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, ` + "`" + `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1` + "`" + `, email)	1
+returns api.server.optionalActor	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, ` + "`" + `select generation from user_sessions where login = $1` + "`" + `, login)	1
 returns api.server.prepareCarryResult	api.server.prepareResultCarry returns row the census cannot follow	1
 returns api.server.prepareCarryResult	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.server.prepareCarryResult	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
@@ -3592,3 +3596,4 @@ writer api.server.writeStatusChangeRefusal	api.server.writeStatusChangeRefusal 4
 writer api.server.writeUploadDocumentError	api.server.writeUploadDocumentError 409 PRECONDITION_FAILED	2
 writer api.server.writeUploadNoTokenError	api.server.writeUploadNoTokenError 409 PRECONDITION_FAILED	1
 writer api.server.writeV2DecodeError	api.server.writeV2DecodeError 400 QUERY_KEY_UNKNOWN	1
+`

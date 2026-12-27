@@ -21,6 +21,7 @@ go_library(
         "block_texts.go",
         "blocks.go",
         "blocks_respelled.go",
+        "capability_census_unread_deletes.go",  # keep
         "catalogue_nodes.go",
         "closure.go",
         "comment_nodes.go",

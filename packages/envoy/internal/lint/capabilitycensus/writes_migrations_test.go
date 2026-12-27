@@ -19,15 +19,20 @@ const migrationsDir = "internal/dispatch/store/migrations"
 
 func TestViewCallsAreTheMigrations(t *testing.T) {
 	t.Parallel()
+	census := readCensus(t)
+	if len(census.Views) == 0 || len(census.ReadFunctions) == 0 || len(census.Resolution) == 0 || len(census.Triggers) == 0 {
+		t.Fatalf("census migration tables are empty (views %d, functions %d, resolution %d, triggers %d)",
+			len(census.Views), len(census.ReadFunctions), len(census.Resolution), len(census.Triggers))
+	}
 	read := readMigrations(t, testcheckout.In(t, filepath.Join("../../..", migrationsDir)))
-	for _, fault := range append(read.faults, writeRunFaults(read, Stops.Resolution, Stops.Triggers)...) {
+	for _, fault := range append(read.faults, writeRunFaults(read, census.Resolution, census.Triggers)...) {
 		t.Error(fault)
 	}
-	if !maps.EqualFunc(read.views, viewCalls, slices.Equal) {
-		t.Errorf("viewCalls is %v, and the migrations leave the views %v: set it to theirs", viewCalls, read.views)
+	if !maps.EqualFunc(read.views, census.Views, slices.Equal) {
+		t.Errorf("Census.Views is %v, and the migrations leave the views %v: set it to theirs", census.Views, read.views)
 	}
-	if !slices.Equal(read.functions, readOnlyFunctions) {
-		t.Errorf("readOnlyFunctions is %q, and the migrations prove %q only read: set it to theirs", readOnlyFunctions, read.functions)
+	if !slices.Equal(read.functions, census.ReadFunctions) {
+		t.Errorf("Census.ReadFunctions is %q, and the migrations prove %q only read: set it to theirs", census.ReadFunctions, read.functions)
 	}
 	if listed := slices.Sorted(maps.Keys(migrationExtensions)); !slices.Equal(read.extensions, listed) {
 		t.Errorf("migrationExtensions names %q, and the migrations create %q: name each extension they create, and no other", listed, read.extensions)

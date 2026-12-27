@@ -591,7 +591,7 @@ func (c *checker) staleBuilt(built map[string]map[string]string) []finding {
 					now = strings.Join(hashes, ", ")
 				}
 				fault("its built-statement stop pins the code that builds its statement as " + hash + ", and that code now hashes to " + now +
-					": read again each function and declaration the statement's text is built from, and pin its hash (capabilitycensus.Stops) where the stop's reason holds for it, or take the stop off")
+					": read again each function and declaration the statement's text is built from, and pin its hash (Stops in internal/dispatch/api/capability_census*.go) where the stop's reason holds for it, or take the stop off")
 			}
 		}
 	}
@@ -616,7 +616,7 @@ func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding 
 				named = unreadable.String()
 			}
 			message := "its site stop of " + named + " pins the code that builds its statements as " + stop.Code + ", and that code now hashes to " + orNone(now) +
-				": read again the function and each function and declaration its statements' text is built from, and pin its hash (capabilitycensus.Stops) " +
+				": read again the function and each function and declaration its statements' text is built from, and pin its hash (Stops in internal/dispatch/api/capability_census*.go) " +
 				"where the stop's reason holds for it, or take the stop off"
 			if literal {
 				message = "its site stop of " + named + literalPinFault(stop.Code, now, "SiteStop.Code")
@@ -710,7 +710,7 @@ func literalPinFault(pin string, now []string, field string) string {
 		pinned = " pins its code as " + pin
 	}
 	return " names a function literal by its place and" + pinned + ", and the literal there now hashes to " + strings.Join(now, ", ") + ": a literal an " +
-		"edit moves to that place would take the entry's reason, so read the literal there again and pin its hash (" + field + ", capabilitycensus.Stops) " +
+		"edit moves to that place would take the entry's reason, so read the literal there again and pin its hash (" + field + ", Stops in internal/dispatch/api/capability_census*.go) " +
 		"where the entry's reason holds for it, or take the entry off"
 }
 

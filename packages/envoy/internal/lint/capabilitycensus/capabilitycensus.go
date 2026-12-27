@@ -38,11 +38,13 @@
 // the package's non-test files, which the census reads from their syntax, and the verdict matrix's
 // files. Every other package of the program is read from its summary (package program), which
 // keeps what the census reads of each function of the module (program.CensusSite) and the codes
-// apicode declares; the route table is package routes'. The package's plain pass reports nothing.
+// apicode declares; the route table is package routes'. The package's plain pass reports nothing
+// beyond table read faults and exports cmd/dispatch's seven served tables as an analysis fact.
 //
-// Stops is the census of where the rule stops, each entry with its reason; an entry that names a
-// function the program does not hold, or a route the census does not cover, is reported at the
-// package clause of the package it names, so a rename cannot leave one behind. Each entry holds
+// Stops, declared in internal/dispatch/api's ignored capability_census*.go files, is the census of
+// where the rule stops, each entry with its reason; an entry that names a function the program
+// does not hold, or a route the census does not cover, is reported at the package clause of the
+// package it names, so a rename cannot leave one behind. Each entry holds
 // only what its reason was written for: a site stop the refusals of its code its function makes,
 // by their count, and a walk or a route stop the lines Census.Held pins for it, the refusals in and
 // beneath the function it names and that function's callers among them. A stop whose holdings
@@ -146,20 +148,21 @@ import (
 // of the module-wide checks in the packages the server links besides package api's program
 // (servedPass); and in the pass of every package, each statement or call that breaks a fact of
 // the code a stop's reason leans on (factFaults).
-var Analyzer = newAnalyzer(Stops)
+var Analyzer = analyzer(passTables)
 
-func newAnalyzer(table Census) *analysis.Analyzer {
+func analyzer(read func(*analysis.Pass) (Census, error)) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "capabilitycensus",
 		Doc: "reports, in the test pass of internal/dispatch/api, each rule a write the capability route answers for runs (a refusal of 403, 409, 410, " +
 			"or of another 4xx over a stored row, reached from the route's handler or from routeLayers) that the route's judge (declareCapabilityJudge) " +
-			"or judgeStep does not reach and no stop of capabilitycensus.Stops names, each covered route no judge names, each fault of an at-call name " +
+			"or judgeStep does not reach and no stop of Stops names, each covered route no judge names, each fault of an at-call name " +
 			"(ruleAtCallOf) or a stop, each such rule with no state in a capabilityMatrixStates literal, and each write the capability route's handler " +
 			"or a judge can make; in the pass of cmd/dispatch, each fault of the module-wide checks in the packages the server links besides " +
-			"package api's program; and in the pass of every package, each statement or call that breaks a fact of the code a stop's reason leans on",
+			"package api's program; and in the pass of every package, each statement or call that breaks a fact of the code a stop's reason leans on. " +
+			"Reads the package's ignored " + tableFiles + " files via pass.IgnoredFiles and pass.ReadFile",
 		Requires:  []*analysis.Analyzer{program.Analyzer, routes.Analyzer, sqltext.Analyzer},
-		FactTypes: []analysis.Fact{new(sharedWorkFact)},
-		Run:       func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, table) },
+		FactTypes: []analysis.Fact{new(sharedWorkFact), new(servedTablesFact)},
+		Run:       func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, read) },
 	}
 }
 
@@ -192,7 +195,12 @@ const (
 	checkCarry  = "carry"
 )
 
-func judgePass(pass *analysis.Pass, table Census) error {
+func judgePass(pass *analysis.Pass, read func(*analysis.Pass) (Census, error)) error {
+	table, err := read(pass)
+	if err != nil {
+		report.Absence(pass, token.NoPos, "%s: %s: %v", checkInput, strings.TrimPrefix(pass.Pkg.Path(), report.ModulePath+"/"), err)
+		return nil
+	}
 	factFaults(pass, table)
 	scopedEscapes(pass, table)
 	shared := sharedWorkFaults(pass, table)
@@ -202,7 +210,12 @@ func judgePass(pass *analysis.Pass, table Census) error {
 		if !servedHere(pass) {
 			return nil
 		}
-		return servedPass(pass, table)
+		served, err := importServedTables(pass)
+		if err != nil {
+			report.Absence(pass, token.NoPos, "%s: %s: %v", checkInput, strings.TrimPrefix(serverPath, report.ModulePath+"/"), err)
+			return nil
+		}
+		return servedPass(pass, served)
 	case apiPath:
 	default:
 		return nil
@@ -219,7 +232,7 @@ func judgePass(pass *analysis.Pass, table Census) error {
 		}
 	}
 	if len(tests) == 0 {
-		return nil
+		return exportServedTables(pass, table)
 	}
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	c := &checker{
@@ -230,7 +243,7 @@ func judgePass(pass *analysis.Pass, table Census) error {
 	findings, held := c.judge(table, shared)
 	c.report(findings)
 	if path := os.Getenv(heldOutVar); path != "" {
-		return os.WriteFile(path, []byte(held.text()), 0o644)
+		return os.WriteFile(path, []byte(heldGoFile(held.text())), 0o644)
 	}
 	return nil
 }
@@ -376,14 +389,14 @@ func (c *checker) staleOneRow(oneRow map[string]map[string]OneRowStop) []finding
 			case ok && !pin.OneRow:
 				fault("its one-row stop pins the statement " + hash + ", which a one-row stop cannot hold: only a SELECT, or an INSERT ... RETURNING of one " +
 					"VALUES row with no ON CONFLICT, answers its row whatever the stored rows hold: answer the read from the judge, or hold it with a same-read " +
-					"stop (capabilitycensus.Stops) where an earlier read of the judge finds its row")
+					"stop (Stops in internal/dispatch/api/capability_census*.go) where an earlier read of the judge finds its row")
 			case !ok:
 				fault("its one-row stop pins the statement " + hash + ", which no read of one row in it runs; the statements of its reads a one-row stop can pin " +
 					"(a SELECT, or an INSERT ... RETURNING of one VALUES row with no ON CONFLICT) hash to " + orNone(held) + ": read the statement again and pin its hash " +
-					"(capabilitycensus.Stops) where the stop's reason holds for it, or take the stop off")
+					"(Stops in internal/dispatch/api/capability_census*.go) where the stop's reason holds for it, or take the stop off")
 			case pin.Insert != oneRow[name][hash].Insert:
 				fault(fmt.Sprintf("its one-row stop of the statement %s names the table %q, and the statement inserts into %q: name the table it inserts into "+
-					"(capabilitycensus.Stops), whose triggers and rules the stop's reason leans on, and none for a SELECT", hash, oneRow[name][hash].Insert, pin.Insert))
+					"(Stops in internal/dispatch/api/capability_census*.go), whose triggers and rules the stop's reason leans on, and none for a SELECT", hash, oneRow[name][hash].Insert, pin.Insert))
 			}
 		}
 	}
@@ -442,8 +455,8 @@ func (c *checker) miscounted(n *node, key string, count int) []finding {
 
 const (
 	uncountedAdvice = "a site stop holds only the refusals it counts, so make each one it does not hold a rule the route's judge reaches (call the predicate that decides it " +
-		"from the judge, or name it at-call with ruleAtCallOf), or count it in the stop (capabilitycensus.Stops) where the stop's reason holds for it too"
-	overcountedAdvice = "set the stop's count (capabilitycensus.Stops) to the refusals it still makes, or take the stop off where it makes none"
+		"from the judge, or name it at-call with ruleAtCallOf), or count it in the stop (Stops in internal/dispatch/api/capability_census*.go) where the stop's reason holds for it too"
+	overcountedAdvice = "set the stop's count (Stops in internal/dispatch/api/capability_census*.go) to the refusals it still makes, or take the stop off where it makes none"
 )
 
 func (n *node) madeOf(key string) int {

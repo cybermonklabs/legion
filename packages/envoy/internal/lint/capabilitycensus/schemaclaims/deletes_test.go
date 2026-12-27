@@ -10,14 +10,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/lint/capabilitycensus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestNoSchemaDeletesARowOfATableTheStopsLeanOn(t *testing.T) {
 	t.Parallel()
+	tables := readCensus(t).DeletedTables()
+	if len(tables) == 0 {
+		t.Fatal("census deleted tables are empty")
+	}
 	database := storetest.Open(t)
-	faults, err := schemaDeleteFaults(testwait.Context(t), database.Pool, capabilitycensus.DeletedTables())
+	faults, err := schemaDeleteFaults(testwait.Context(t), database.Pool, tables)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +31,7 @@ func TestNoSchemaDeletesARowOfATableTheStopsLeanOn(t *testing.T) {
 
 func TestEachControlFailsTheSchemaDeleteCheck(t *testing.T) {
 	t.Parallel()
-	tables := capabilitycensus.DeletedTables()
+	tables := readCensus(t).DeletedTables()
 	if !slices.Contains(tables, "asks") {
 		t.Fatalf("no stop says which statements may delete the rows of asks, the table each control deletes from; the stops name %v", tables)
 	}

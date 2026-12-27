@@ -36,7 +36,7 @@ func isTestFile(pass *analysis.Pass, file *ast.File) bool {
 	return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go")
 }
 
-func servedPass(pass *analysis.Pass, table Census) error {
+func servedPass(pass *analysis.Pass, table servedTables) error {
 	prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
 	byPath := map[string]*program.Package{}
 	sentinels := map[string]bool{}
@@ -115,7 +115,7 @@ func servedPass(pass *analysis.Pass, table Census) error {
 	return nil
 }
 
-func servedImplementers(pass *analysis.Pass, prog *program.Program, served map[string]bool, table Census) {
+func servedImplementers(pass *analysis.Pass, prog *program.Program, served map[string]bool, table servedTables) {
 	for _, name := range slices.Sorted(maps.Keys(table.Implementers)) {
 		methods := interfaceMethods(prog, name)
 		if methods == nil {
@@ -177,7 +177,7 @@ func runsMethodOf(pkg *program.Package, t program.Type, methods map[string]strin
 	return matched == len(methods) && runs
 }
 
-func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
+func mainStores(pass *analysis.Pass, prog *program.Program, table servedTables) {
 	keyer := program.NewKeyer()
 	copied := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
@@ -260,7 +260,7 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 	}
 }
 
-func depsReadFaults(pass *analysis.Pass, prog *program.Program, api map[string]bool, table Census) {
+func depsReadFaults(pass *analysis.Pass, prog *program.Program, api map[string]bool, table servedTables) {
 	outsideOpen := map[string]bool{}
 	for _, pkg := range prog.Packages {
 		if api[pkg.Path] {
@@ -488,7 +488,7 @@ func funcDeclName(decl *ast.FuncDecl) string {
 	return types.ExprString(decl.Recv.List[0].Type) + "." + decl.Name.Name
 }
 
-func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table, census Census) {
+func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table, census servedTables) {
 	others := func(yield func(*program.Package) bool) {
 		for _, pkg := range prog.Packages {
 			if served[pkg.Path] && !api[pkg.Path] && !yield(pkg) {
@@ -731,7 +731,7 @@ func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
 	return roots
 }
 
-func keptMethods(prog *program.Program, conversion program.Conversion, from, to string, held map[*program.Func][]*program.Func, census Census) bool {
+func keptMethods(prog *program.Program, conversion program.Conversion, from, to string, held map[*program.Func][]*program.Func, census servedTables) bool {
 	if conversion.Promoted {
 		return true
 	}
@@ -765,7 +765,7 @@ func keptMethods(prog *program.Program, conversion program.Conversion, from, to 
 	return false
 }
 
-func paramsAlone(prog *program.Program, method *program.Func, held map[*program.Func][]*program.Func, census Census) bool {
+func paramsAlone(prog *program.Program, method *program.Func, held map[*program.Func][]*program.Func, census servedTables) bool {
 	var fromParams func(frame *program.Func, reads []program.Read) bool
 	fromParams = func(frame *program.Func, reads []program.Read) bool {
 		for _, read := range reads {
@@ -846,7 +846,7 @@ func paramsAlone(prog *program.Program, method *program.Func, held map[*program.
 	return alone(method)
 }
 
-func admitted(census Census, call outsideCall) bool {
+func admitted(census servedTables, call outsideCall) bool {
 	if standardLibrary(call.path) && slices.ContainsFunc(call.keys(), func(key string) bool { _, named := census.ResultOnly[key]; return named }) {
 		return true
 	}

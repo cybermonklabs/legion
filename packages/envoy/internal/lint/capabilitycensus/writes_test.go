@@ -28,7 +28,7 @@ const writesRows = "internal/dispatch/api/rows_writes.go"
 
 func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) {
 	t.Parallel()
-	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping}, AtCalls: map[SiteKey][]string{
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: readCensus(t).ResultOnly, Mappings: []Mapping{noRowsMapping}, AtCalls: map[SiteKey][]string{
 		{Function: "api.server.judgeSteps", Form: atCallForm, Ordinal: 1}: {"api.server.recordStep"},
 		{Function: "api.server.judgeSteps", Form: atCallForm, Ordinal: 2}: {"api.auditStep"},
 	}, AtCallReasons: map[string]string{
@@ -70,7 +70,7 @@ const (
 
 func TestASQLTheFoldCannotReadPassesOnlyAsItsConstantsOrItsPin(t *testing.T) {
 	t.Parallel()
-	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping}, BuiltReads: map[SiteKey]BuiltRead{
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: readCensus(t).ResultOnly, Mappings: []Mapping{noRowsMapping}, BuiltReads: map[SiteKey]BuiltRead{
 		{Function: "api.countSteps", Form: "Exec", Ordinal: 1}:     {Code: countStepsCode, Reason: "countStatement reads the count of a table its caller names, a constant"},
 		{Function: "api.countDrafts", Form: "Exec", Ordinal: 1}:    {Code: "0000000000000000", Reason: "the count of a table, read when its code hashed otherwise"},
 		{Function: "api.countOrAudit", Form: "Exec", Ordinal: 1}:   {Code: countOrAuditCode, Reason: "an entry whose builder also writes"},
@@ -106,21 +106,22 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 		return ResolutionWrite{Site: SiteKey{Function: function, Form: "Exec", Ordinal: 1}, Table: "ties", Columns: []string{"login", "session_id"},
 			Takes: []string{"pg_advisory_xact_lock_shared"}}
 	}
+	source := readCensus(t)
 	listed := func(function, form, at string) ResolutionWrite {
-		index := slices.IndexFunc(Stops.Resolution, func(each ResolutionWrite) bool {
+		index := slices.IndexFunc(source.Resolution, func(each ResolutionWrite) bool {
 			return each.Site == SiteKey{Function: function, Form: form, Ordinal: 1}
 		})
 		if index < 0 {
 			t.Fatalf("Census.Resolution names no %s %s 1", function, form)
 		}
-		listed := Stops.Resolution[index]
+		listed := source.Resolution[index]
 		listed.Site.Function = at
 		return listed
 	}
 	sends := func(text, fault string) string {
 		return "it sends " + strconv.Quote(text) + ", which " + fault
 	}
-	resultOnly := maps.Clone(Stops.ResultOnly)
+	resultOnly := maps.Clone(source.ResultOnly)
 	resultOnly["api.noteStep io.Writer.Write"] = "a test entry"
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: resultOnly, Mappings: []Mapping{noRowsMapping},
 		ThirdParty: map[string]ThirdPartyRead{
@@ -147,7 +148,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			listed("access.TieSession", "QueryRow", "api.tieSessionSettingTheSession"), listed("access.TieSession", "QueryRow", "api.tieSessionLockingTwice"),
 			listed("access.TieSession", "QueryRow", "api.tieSessionCallingUnproven"),
 			listed("peoplestore.PgPeopleStore.EndSubject", "QueryRow", "api.endSubjectCallingUnproven"),
-		}, Stops.Resolution),
+		}, source.Resolution),
 		Implementers: map[string][]string{"journal.Pacer": {"journal.filePacer", "journal.lostPacer"}},
 	}, "writesettle")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writesettle"), newAnalyzer(census), linttest.Unmatched, apiTree),
@@ -210,7 +211,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 
 func TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone(t *testing.T) {
 	t.Parallel()
-	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, CheckLayers: []string{"api.server.countAnswers", "api.server.goneLayer"},
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: readCensus(t).ResultOnly, CheckLayers: []string{"api.server.countAnswers", "api.server.goneLayer"},
 		AtCut: map[string]string{cutEnd: "a test entry", "store.goneRead": "a test entry"}}, "writelayers")
 	var writes []string
 	for _, line := range linttest.Reported(t, filepath.Join(analysistest.TestData(), "writelayers"), newAnalyzer(census), linttest.Unmatched, apiTree) {
@@ -235,7 +236,7 @@ func TestDecoderStateDoesNotReadButDecoderReadsRunTheModuleReader(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, CheckLayers: []string{"api.server.countAnswers"},
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: readCensus(t).ResultOnly, CheckLayers: []string{"api.server.countAnswers"},
 		AtCut: map[string]string{cutEnd: "a test entry"}}, "writelayers")
 	for _, row := range []struct {
 		method, call string
@@ -317,23 +318,31 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 
 func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 	t.Parallel()
+	census := readCensus(t)
+	if len(census.ThirdParty) == 0 || len(census.ResultOnly) == 0 {
+		t.Fatalf("census outside tables are empty (thirdParty %d, resultOnly %d)", len(census.ThirdParty), len(census.ResultOnly))
+	}
 	gomod, err := os.ReadFile(testcheckout.In(t, "../../../go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fault := range thirdPartyFaults("Census.ThirdParty", Stops.ThirdParty, string(gomod)) {
+	for _, fault := range thirdPartyFaults("Census.ThirdParty", census.ThirdParty, string(gomod)) {
 		t.Error(fault)
+	}
+	pgxVersion := census.ThirdParty[pgxModule+".Conn.Close"].Version
+	if pgxVersion == "" {
+		t.Fatal("Census.ThirdParty gives no pgx version")
 	}
 	pgx := map[string]ThirdPartyRead{}
 	for _, name := range append(slices.Clone(pgxReads), slices.Collect(maps.Keys(methodsRun))...) {
-		if _, read := Stops.ThirdParty[name]; !standardLibrary(name) && !read {
+		if _, read := census.ThirdParty[name]; !standardLibrary(name) && !read {
 			pgx[name] = ThirdPartyRead{Module: pgxModule, Version: pgxVersion}
 		}
 	}
 	for _, fault := range thirdPartyFaults("pgxReads", pgx, string(gomod)) {
 		t.Error(fault)
 	}
-	for _, name := range slices.Sorted(maps.Keys(Stops.ResultOnly)) {
+	for _, name := range slices.Sorted(maps.Keys(census.ResultOnly)) {
 		if call := name[strings.LastIndex(name, " ")+1:]; !standardLibrary(call) {
 			t.Errorf("Census.ResultOnly names %s, which is no call of the standard library: name each of its functions in Census.ThirdParty", name)
 		}
@@ -343,7 +352,7 @@ func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 			t.Errorf("methodsRun's entry %s gives no reason: say why its call runs what it lists of the values it is handed", key)
 		}
 	}
-	bumped := map[string]ThirdPartyRead{"github.com/google/uuid.Parse": {Module: uuidModule, Version: "v0.0.1", Reason: "a test entry"}}
+	bumped := map[string]ThirdPartyRead{"github.com/google/uuid.Parse": {Module: "github.com/google/uuid", Version: "v0.0.1", Reason: "a test entry"}}
 	if faults := thirdPartyFaults("Census.ThirdParty", bumped, string(gomod)); len(faults) != 1 || !strings.Contains(faults[0], "github.com/google/uuid.Parse") {
 		t.Errorf("an entry read against another version than go.mod's gives %q, want one fault naming it", faults)
 	}

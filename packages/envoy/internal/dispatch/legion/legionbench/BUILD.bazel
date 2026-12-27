@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "legionbench",
     srcs = [
+        "capability_census_unread_deletes.go",  # keep
         "delivery.go",
         "infra.go",
         "legionbench.go",

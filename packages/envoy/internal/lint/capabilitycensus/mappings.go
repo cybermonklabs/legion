@@ -56,8 +56,8 @@ func (r *run) mappingFaults(table Census) []finding {
 		for _, each := range sortedCodes(read.codes) {
 			if !name(read.in.function(), read.err, "", each) {
 				faults = append(faults, finding{at: read.at, check: checkMap, subject: read.in.function(), message: fmt.Sprintf(
-					"it maps %s, declared outside the module, to %s, and the census table names no such mapping: name it in capabilitycensus.Stops' "+
-						"Mappings with what makes the error and why the capability check's answer holds where the write meets it", read.err, each)})
+					"it maps %s, declared outside the module, to %s, and the census table names no such mapping: name it in Census.Mappings "+
+						"(Stops in internal/dispatch/api/capability_census*.go) with what makes the error and why the capability check's answer holds where the write meets it", read.err, each)})
 			}
 		}
 	}
@@ -74,7 +74,7 @@ func (r *run) mappingFaults(table Census) []finding {
 			}
 			faults = append(faults, finding{at: read.at, check: checkMap, subject: in, message: fmt.Sprintf(
 				"its unique-violation (%s) test answers %s and names no constraint, so it admits every unique index behind the statements its error "+
-					"comes from: test the constraint (ConstraintName == the constraint's name) and name the mapping in capabilitycensus.Stops' Mappings "+
+					"comes from: test the constraint (ConstraintName == the constraint's name) and name the mapping in Census.Mappings (Stops in internal/dispatch/api/capability_census*.go) "+
 					"by function, constraint and code", uniqueViolation, codesText(read.codes))})
 			continue
 		}
@@ -82,8 +82,8 @@ func (r *run) mappingFaults(table Census) []finding {
 			for _, each := range sortedCodes(read.codes) {
 				if !name(in, pgErrorName, constraint, each) {
 					faults = append(faults, finding{at: read.at, check: checkMap, subject: in, message: fmt.Sprintf(
-						"its unique-violation (%s) test of %s answers %s, and the census table names no such mapping: name it in capabilitycensus.Stops' "+
-							"Mappings by function, constraint and code, with why no step meets that index where the capability check answers allowed", uniqueViolation, constraint, each)})
+						"its unique-violation (%s) test of %s answers %s, and the census table names no such mapping: name it in Census.Mappings "+
+							"(Stops in internal/dispatch/api/capability_census*.go) by function, constraint and code, with why no step meets that index where the capability check answers allowed", uniqueViolation, constraint, each)})
 				}
 			}
 		}

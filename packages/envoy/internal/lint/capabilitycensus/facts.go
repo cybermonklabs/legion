@@ -25,21 +25,22 @@ import (
 // fails until the stop is read again. A table no statement deletes a row of is no stop's own fact:
 // Census.Undeleted lists it.
 type Facts struct {
-	Code                map[string]string
-	Deleters, Inserters map[string][]string
-	Callers             map[string][]string
-	ForeignKeys         []ForeignKey
+	Code        map[string]string
+	ForeignKeys []ForeignKey
 }
 
-// DeletedTables are the tables Stops says which statements may delete the rows of, sorted: those
-// no statement deletes a row of (Census.Undeleted) and those a route stop names the deleters of
-// (Facts.Deleters). Package schemaclaims holds the migrated schema to deleting none of their rows
-// itself, by a foreign key's delete action, a trigger or a rule.
-func DeletedTables() []string {
-	tables := slices.Collect(maps.Keys(Stops.Undeleted))
-	for _, stops := range Stops.Routes {
-		for _, stop := range stops {
-			tables = append(tables, slices.Collect(maps.Keys(stop.Facts.Deleters))...)
+// RouteFacts are the route-stop limits checked in every lower-package pass.
+type RouteFacts struct {
+	Deleters, Inserters map[string][]string
+	Callers             map[string][]string
+}
+
+// DeletedTables are the tables whose deletes the census limits, sorted.
+func (census Census) DeletedTables() []string {
+	tables := slices.Collect(maps.Keys(census.Undeleted))
+	for _, stops := range census.RouteFacts {
+		for _, facts := range stops {
+			tables = append(tables, slices.Collect(maps.Keys(facts.Deleters))...)
 		}
 	}
 	slices.Sort(tables)
@@ -67,12 +68,32 @@ func (c *checker) staleFacts(table Census) []finding {
 				switch {
 				case !found:
 					fault("its stop on " + route + " pins the code of " + name + ", which is no one function or package-level declaration of the program: " +
-						"point the pin at the code the stop's reason reads (capabilitycensus.Stops), or take the stop off")
+						"point the pin at the code the stop's reason reads (Stops in internal/dispatch/api/capability_census*.go), or take the stop off")
 				case now != pins[name]:
 					fault("its stop on " + route + " pins the code of " + name + " as " + pins[name] + ", and that code now hashes to " + now + ": read again " +
-						name + " and the code its statements' text is built from, and pin its hash (capabilitycensus.Stops) where the stop's reason holds for it, " +
+						name + " and the code its statements' text is built from, and pin its hash (Stops in internal/dispatch/api/capability_census*.go) where the stop's reason holds for it, " +
 						"or take the stop off")
 				}
+			}
+		}
+	}
+	for _, route := range slices.Sorted(maps.Keys(table.RouteFacts)) {
+		for _, function := range slices.Sorted(maps.Keys(table.RouteFacts[route])) {
+			fault := func(message string) {
+				if named := c.named[function]; len(named) > 0 {
+					faults = append(faults, c.findingAt(named[0], checkStop, message))
+					return
+				}
+				faults = append(faults, c.staleAt(function, checkStop, message))
+			}
+			facts := table.RouteFacts[route][function]
+			if _, found := table.Routes[route][function]; !found {
+				fault("Census.RouteFacts names its stop on " + route +
+					", and Census.Routes has no matching stop: point the facts at the stop whose reason needs them, or take them off")
+			}
+			if len(facts.Deleters)+len(facts.Inserters)+len(facts.Callers) == 0 {
+				fault("Census.RouteFacts names its stop on " + route +
+					" with no Deleters, Inserters or Callers: list the limits its reason leans on, or take the entry off")
 			}
 		}
 	}
@@ -116,9 +137,9 @@ func writes(table Census) []tableWrite {
 		found = append(found, tableWrite{verb: "delete", table: name, pattern: regexp.MustCompile(deletePattern(name)),
 			claim: strings.Join(table.Undeleted[name], ", ") + " lean on no statement of the module deleting a row of it (Census.Undeleted)"})
 	}
-	for _, route := range slices.Sorted(maps.Keys(table.Routes)) {
-		for _, function := range slices.Sorted(maps.Keys(table.Routes[route])) {
-			facts := table.Routes[route][function].Facts
+	for _, route := range slices.Sorted(maps.Keys(table.RouteFacts)) {
+		for _, function := range slices.Sorted(maps.Keys(table.RouteFacts[route])) {
+			facts := table.RouteFacts[route][function]
 			for _, name := range slices.Sorted(maps.Keys(facts.Deleters)) {
 				found = append(found, tableWrite{verb: "delete", table: name, pattern: regexp.MustCompile(deletePattern(name)), allowed: facts.Deleters[name],
 					claim: "the stop of " + function + " on " + route + " claims that only " + strings.Join(facts.Deleters[name], " and ") + " may delete its rows"})
@@ -143,9 +164,9 @@ func factFaults(pass *analysis.Pass, table Census) {
 		claim   string
 	}
 	called := map[string][]callers{}
-	for _, route := range slices.Sorted(maps.Keys(table.Routes)) {
-		for _, function := range slices.Sorted(maps.Keys(table.Routes[route])) {
-			for name, allowed := range table.Routes[route][function].Facts.Callers {
+	for _, route := range slices.Sorted(maps.Keys(table.RouteFacts)) {
+		for _, function := range slices.Sorted(maps.Keys(table.RouteFacts[route])) {
+			for name, allowed := range table.RouteFacts[route][function].Callers {
 				called[name] = append(called[name], callers{allowed: allowed, claim: "the stop of " + function + " on " + route + " claims that " +
 					mayDo("call it", allowed)})
 			}
@@ -174,7 +195,7 @@ func factFaults(pass *analysis.Pass, table Census) {
 					continue
 				}
 				report.Reportf(pass, statement.Expr.Pos(), "%s: %s: it %ss rows of %s, and %s: take the statement out, or read the claim "+
-					"(capabilitycensus.Stops) and each reason that leans on it again", checkStop, holder, limit.verb, limit.table, limit.claim)
+					"(Census.RouteFacts and Census.Undeleted, lower_tables.go) and each reason that leans on it again", checkStop, holder, limit.verb, limit.table, limit.claim)
 			}
 		}
 	}
@@ -214,7 +235,7 @@ func factFaults(pass *analysis.Pass, table Census) {
 						continue
 					}
 					report.Reportf(pass, ident.Pos(), "%s: %s: it calls %s, and %s: read the stop again, and name the caller in its facts "+
-						"(capabilitycensus.Stops) only where its reason holds for it", checkStop, holder, callee, limit.claim)
+						"(Census.RouteFacts, lower_tables.go) only where its reason holds for it", checkStop, holder, callee, limit.claim)
 				}
 				return true
 			})
@@ -232,12 +253,7 @@ type UnreadDelete struct {
 }
 
 func unreadDeleteFaults(pass *analysis.Pass, table Census, name func(string) string) {
-	unread := map[string]UnreadDelete{}
-	for function, entry := range table.UnreadDeletes {
-		if table.means(function, pass.Pkg.Path()) {
-			unread[function] = entry
-		}
-	}
+	unread := table.UnreadDeletes
 	fold := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	found := map[string]bool{}
 	declarations := map[string]ast.Node{}
@@ -247,8 +263,9 @@ func unreadDeleteFaults(pass *analysis.Pass, table Census, name func(string) str
 			return
 		}
 		report.Reportf(pass, at, "%s: %s: it deletes rows of a table it names at run time, which the census cannot read, while Stops limits who "+
-			"deletes rows: spell the table in the statement's text, or list the function in Census.UnreadDeletes with why no table it can name is "+
-			"one Stops limits the deletes of, pinning its code and the code that gives the table's name", checkStop, holder)
+			"deletes rows: spell the table in the statement's text, or list the function in Census.UnreadDeletes (capability_census_unread_deletes.go "+
+			"in the function's own package, named in its srcs, or Stops.UnreadDeletes in internal/dispatch/api/capability_census*.go for package api) "+
+			"with why no table it can name is one Stops limits the deletes of, pinning its code and the code that gives the table's name", checkStop, holder)
 	}
 	for _, file := range fold.Files {
 		if file.Test {
@@ -297,6 +314,8 @@ func unreadDeleteFaults(pass *analysis.Pass, table Census, name func(string) str
 	for _, function := range slices.Sorted(maps.Keys(unread)) {
 		declared := declarations[function]
 		if declared == nil {
+			report.Absence(pass, token.NoPos, "%s: %s: Census.UnreadDeletes lists it, and package %s declares no function of that name: take the entry off",
+				checkStop, function, pass.Pkg.Name())
 			continue
 		}
 		if !found[function] {

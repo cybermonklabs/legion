@@ -47,7 +47,7 @@ func (r *run) handOffs(code *builtCode, key SiteKey, entry Translation, site str
 			}
 			if pin := entry.Handed[held].Builders[builder]; !slices.Contains(now, pin) {
 				findings = append(findings, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("%s pins the code of %s as %s in Handed, and that code "+
-					"now hashes to %s: read the hold's reason again against that code, and pin its hash in Builders (capabilitycensus.Stops) where "+
+					"now hashes to %s: read the hold's reason again against that code, and pin its hash in Builders (Stops in internal/dispatch/api/capability_census*.go) where "+
 					"the reason holds for it, or take the builder out", site, builder, orNone([]string{pin}), orNone(now))))
 			}
 		}

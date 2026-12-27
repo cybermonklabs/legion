@@ -10,7 +10,7 @@ import (
 )
 
 const writerReadAdvice = "a writer's stop holds that it answers an error made elsewhere, and Census.RowIndependent admits a writer before a read check: " +
-	"move the read out of the writer, or into a function named in Census.WriterReads (capabilitycensus.Stops) with why what it reads decides no " +
+	"move the read out of the writer, or into a function named in Census.WriterReads (Stops in internal/dispatch/api/capability_census*.go) with why what it reads decides no " +
 	"refusal and answers nothing of a row the caller may not read, wherever a writer runs it, and the hash of its code"
 
 func (r *run) writerReadFaults(entries map[string]WriterRead) []finding {
@@ -138,7 +138,7 @@ func (r *run) beneathFaults(named []*node, pins map[string]string, passes func(*
 			was = "pins the code of " + name + " in Beneath as " + pin
 		}
 		faults = append(faults, c.findingAt(named[0], checkStop, fmt.Sprintf("the entry of Census.WriterReads of it %s, a function beneath it that reads "+
-			"rows, and that code now hashes to %s: read the entry's reason again against that code, and pin its hash in Beneath (capabilitycensus.Stops) "+
+			"rows, and that code now hashes to %s: read the entry's reason again against that code, and pin its hash in Beneath (Stops in internal/dispatch/api/capability_census*.go) "+
 			"where the reason holds for it, or take the entry out", was, orNone(now[name]))))
 	}
 	for _, name := range slices.Sorted(maps.Keys(pins)) {

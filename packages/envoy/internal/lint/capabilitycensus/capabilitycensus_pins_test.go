@@ -204,7 +204,7 @@ func callbackRead(ctx context.Context, q queryer, visible, supplied func() strin
 			"the call supplied in " + apiTree + ".callbackStatement",
 			"strings.Join of a slice that is no literal in " + apiTree + ".callbackKindsList",
 			"parameter 0 of " + apiTree + ".callbackColumnSQL, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give"}}
-	table := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping},
+	table := held(t, Census{StatusAnswerers: answerers, ResultOnly: readCensus(t).ResultOnly, Mappings: []Mapping{noRowsMapping},
 		BuiltReads: map[SiteKey]BuiltRead{key: entry}}, "writetexts")
 	reports := func(t *testing.T, dir string, table Census) []string {
 		t.Helper()

@@ -423,7 +423,7 @@ func (r *run) holdFaults(code *builtCode) []finding {
 			faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("%s %s in Holds, whose code its reason reads, as a function that makes "+
 				"both its call and its later call, one that answers the later call at call time, or one a write hands, between them, a value that can share "+
 				"memory with the later call's operands (Translation.Holds), and that code now hashes to %s: read the entry's reason again against that code, "+
-				"and pin its hash in Holds (capabilitycensus.Stops) where the reason holds for it, or take the entry out", site, was, strings.Join(now[name], " or "))))
+				"and pin its hash in Holds (Stops in internal/dispatch/api/capability_census*.go) where the reason holds for it, or take the entry out", site, was, strings.Join(now[name], " or "))))
 		}
 		for _, name := range slices.Sorted(maps.Keys(entry.Holds)) {
 			if _, read := now[name]; !read {
@@ -455,7 +455,7 @@ func (r *run) pinFaultOf(codeOf func(*node) string, check, entry, function strin
 		pinned = "pins the code of " + function + " as " + pin
 	}
 	return r.c.findingAt(named[0], check, "the entry of Census."+entry+" "+pinned+", and that code now hashes to "+orNone(now)+": read the entry's "+
-		"reason again against that code, and pin its hash there (capabilitycensus.Stops) where the reason holds for it, or take the entry out"), true
+		"reason again against that code, and pin its hash there (Stops in internal/dispatch/api/capability_census*.go) where the reason holds for it, or take the entry out"), true
 }
 
 func (r *run) pinFaults(code *builtCode) []finding {

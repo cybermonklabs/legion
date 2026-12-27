@@ -10,16 +10,46 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
+
+const dispatchPath = "github.com/sjawhar/envoy/internal/dispatch"
 
 const apiTree = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 const serverTree = "github.com/sjawhar/envoy/cmd/dispatch"
 
 const pass = "internal/dispatch/api [internal/dispatch/api.test]: "
+
+func readCensus(t testing.TB) Census {
+	t.Helper()
+	census, err := Read(filepath.Join(testcheckout.RepositoryRoot(t), "packages/envoy/internal/dispatch/api"))
+	if err != nil {
+		t.Fatalf("read census tables: %v", err)
+	}
+	return census
+}
+
+func newAnalyzer(table Census) *analysis.Analyzer {
+	return analyzer(func(pass *analysis.Pass) (Census, error) {
+		passTable := table
+		if len(table.UnreadDeletes) > 0 {
+			filtered := map[string]UnreadDelete{}
+			prefix := pass.Pkg.Name() + "."
+			for function, entry := range table.UnreadDeletes {
+				if strings.HasPrefix(function, prefix) && table.means(function, pass.Pkg.Path()) {
+					filtered[function] = entry
+				}
+			}
+			passTable.UnreadDeletes = filtered
+		}
+		return passTable, nil
+	})
+}
 
 func held(t *testing.T, census Census, module string) Census {
 	t.Helper()

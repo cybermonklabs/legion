@@ -1,8 +1,6 @@
-package capabilitycensus
+//go:build ignore
 
-import (
-	"maps"
-)
+package api
 
 var callbacks = map[string]Callback{
 	"github.com/reearth/ygo/provider/websocket.Server.Apply": {Arg: 2, Param: 1,
@@ -268,7 +266,7 @@ const (
 
 const reflectReason = "it reads or builds a type or a value and calls no function of it"
 
-var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
+var thirdParty = map[string]ThirdPartyRead{
 	"github.com/google/uuid.Parse":       {Module: uuidModule, Version: uuidVersion, Reason: "it parses its argument"},
 	"github.com/google/uuid.UUID.String": {Module: uuidModule, Version: uuidVersion, Reason: "it renders the id"},
 	"github.com/google/uuid.NewString":   {Module: uuidModule, Version: uuidVersion, Reason: "it reads crypto/rand into a new id and writes nothing"},
@@ -358,7 +356,138 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 		Reason: "store.argumentReleaser.TraceRelease closes the connection the pool's release hands it where its overwrite of a large " +
 			"statement's kept arguments failed; pgxpool destroys a closed connection rather than keep it (pgxpool/conn.go), so the close ends " +
 			"one connection of the pool and changes no row"},
-})
+	goldmarkModule + "/ast.Node.Kind":                      goldmarkRead,
+	goldmarkModule + "/ast.Node.Type":                      goldmarkRead,
+	goldmarkModule + "/ast.Node.Parent":                    goldmarkRead,
+	goldmarkModule + "/ast.Node.FirstChild":                goldmarkRead,
+	goldmarkModule + "/ast.Node.LastChild":                 goldmarkRead,
+	goldmarkModule + "/ast.Node.NextSibling":               goldmarkRead,
+	goldmarkModule + "/ast.Node.PreviousSibling":           goldmarkRead,
+	goldmarkModule + "/ast.Node.ChildCount":                goldmarkRead,
+	goldmarkModule + "/ast.Node.HasChildren":               goldmarkRead,
+	goldmarkModule + "/ast.Node.Lines":                     goldmarkRead,
+	goldmarkModule + "/ast.Node.Pos":                       goldmarkRead,
+	goldmarkModule + "/ast.Node.Attribute":                 goldmarkRead,
+	goldmarkModule + "/ast.Node.HasBlankPreviousLines":     goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.Attribute":             goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.AttributeString":       goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.ChildCount":            goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.FirstChild":            goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.LastChild":             goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.NextSibling":           goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.Parent":                goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.Pos":                   goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.PreviousSibling":       goldmarkRead,
+	goldmarkModule + "/ast.BaseBlock.Lines":                goldmarkRead,
+	goldmarkModule + "/ast.Text.HardLineBreak":             goldmarkRead,
+	goldmarkModule + "/ast.Text.SoftLineBreak":             goldmarkRead,
+	goldmarkModule + "/ast.Text.IsRaw":                     goldmarkRead,
+	goldmarkModule + "/ast.Text.Value":                     goldmarkRead,
+	goldmarkModule + "/ast.AutoLink.Label":                 goldmarkRead,
+	goldmarkModule + "/ast.FencedCodeBlock.Language":       goldmarkRead,
+	goldmarkModule + "/ast.HTMLBlock.HasClosure":           goldmarkRead,
+	goldmarkModule + "/ast.List.IsOrdered":                 goldmarkRead,
+	goldmarkModule + "/ast.NodeKind.String":                goldmarkRead,
+	goldmarkModule + "/extension/ast.Alignment.String":     goldmarkRead,
+	goldmarkModule + "/text.Segment.IsEmpty":               goldmarkRead,
+	goldmarkModule + "/text.Segment.Value":                 goldmarkRead,
+	goldmarkModule + "/text.Segment.WithStart":             goldmarkRead,
+	goldmarkModule + "/text.Segment.WithStop":              goldmarkRead,
+	goldmarkModule + "/text.Segments.At":                   goldmarkRead,
+	goldmarkModule + "/text.Segments.Len":                  goldmarkRead,
+	goldmarkModule + "/util.FindClosure":                   goldmarkRead,
+	goldmarkModule + "/util.FindEmailIndex":                goldmarkRead,
+	goldmarkModule + "/util.FindURLIndex":                  goldmarkRead,
+	goldmarkModule + "/parser.Delimiter.CalcComsumption":   goldmarkRead,
+	goldmarkModule + "/util.IsBlank":                       goldmarkRead,
+	goldmarkModule + "/util.IsPunct":                       goldmarkRead,
+	goldmarkModule + "/util.IsPunctRune":                   goldmarkRead,
+	goldmarkModule + "/util.IsSpace":                       goldmarkRead,
+	goldmarkModule + "/util.IsSpaceRune":                   goldmarkRead,
+	goldmarkModule + "/util.ToRune":                        goldmarkRead,
+	goldmarkModule + "/text.Reader.Source":                 goldmarkRead,
+	goldmarkModule + "/text.Reader.Peek":                   goldmarkRead,
+	goldmarkModule + "/text.Reader.PeekLine":               goldmarkRead,
+	goldmarkModule + "/text.Reader.PrecendingCharacter":    goldmarkRead,
+	goldmarkModule + "/text.Reader.Value":                  goldmarkRead,
+	goldmarkModule + "/text.Reader.Position":               goldmarkRead,
+	goldmarkModule + "/ast.BaseNode.RemoveChild":           goldmarkChange,
+	goldmarkModule + "/ast.BaseNode.SetAttribute":          goldmarkChange,
+	goldmarkModule + "/ast.BaseNode.SetPos":                goldmarkChange,
+	goldmarkModule + "/ast.NewRawTextSegment":              goldmarkChange,
+	goldmarkModule + "/ast.Node.InsertAfter":               goldmarkChange,
+	goldmarkModule + "/ast.Node.InsertBefore":              goldmarkChange,
+	goldmarkModule + "/ast.Node.RemoveChild":               goldmarkChange,
+	goldmarkModule + "/ast.Node.ReplaceChild":              goldmarkChange,
+	goldmarkModule + "/ast.Node.SetAttribute":              goldmarkChange,
+	goldmarkModule + "/ast.Walk":                           goldmarkChange,
+	goldmarkModule + "/parser.Context.Get":                 goldmarkChange,
+	goldmarkModule + "/parser.Context.Set":                 goldmarkChange,
+	goldmarkModule + "/parser.NewContext":                  goldmarkChange,
+	goldmarkModule + "/parser.WithContext":                 goldmarkChange,
+	goldmarkModule + "/text.NewReader":                     goldmarkChange,
+	goldmarkModule + "/text.Reader.ResetPosition":          goldmarkChange,
+	goldmarkModule + "/text.Reader.LineOffset":             goldmarkChange,
+	goldmarkModule + "/text.Reader.SetPosition":            goldmarkChange,
+	goldmarkModule + "/text.Reader.SetPadding":             goldmarkChange,
+	goldmarkModule + "/text.Reader.Advance":                goldmarkChange,
+	goldmarkModule + "/text.Reader.AdvanceAndSetPadding":   goldmarkChange,
+	goldmarkModule + "/text.Reader.AdvanceToEOL":           goldmarkChange,
+	goldmarkModule + "/text.Reader.AdvanceLine":            goldmarkChange,
+	goldmarkModule + "/text.Reader.SkipSpaces":             goldmarkChange,
+	goldmarkModule + "/text.Reader.SkipBlankLines":         goldmarkChange,
+	goldmarkModule + "/text.Reader.Match":                  goldmarkChange,
+	goldmarkModule + "/text.Reader.FindSubMatch":           goldmarkChange,
+	goldmarkModule + "/text.Reader.FindClosure":            goldmarkChange,
+	goldmarkModule + "/ast.Node.AppendChild":               goldmarkChange,
+	goldmarkModule + "/ast.BaseNode.RemoveChildren":        goldmarkChange,
+	goldmarkModule + "/ast.MergeOrAppendTextSegment":       goldmarkChange,
+	goldmarkModule + "/ast.MergeOrReplaceTextSegment":      goldmarkChange,
+	goldmarkModule + "/ast.NewAutoLink":                    goldmarkChange,
+	goldmarkModule + "/ast.NewEmphasis":                    goldmarkChange,
+	goldmarkModule + "/ast.NewRawHTML":                     goldmarkChange,
+	goldmarkModule + "/ast.NewTextSegment":                 goldmarkChange,
+	goldmarkModule + "/ast.Text.SetHardLineBreak":          goldmarkChange,
+	goldmarkModule + "/ast.Text.SetSoftLineBreak":          goldmarkChange,
+	goldmarkModule + "/extension/ast.NewFootnoteLink":      goldmarkChange,
+	goldmarkModule + "/extension/ast.NewStrikethrough":     goldmarkChange,
+	goldmarkModule + "/extension/ast.NewTaskCheckBox":      goldmarkChange,
+	goldmarkModule + "/parser.Context.IsInLinkLabel":       goldmarkChange,
+	goldmarkModule + "/parser.Delimiter.ConsumeCharacters": goldmarkChange,
+	goldmarkModule + "/parser.NewDelimiter":                goldmarkChange,
+	goldmarkModule + "/text.NewBlockReader":                goldmarkChange,
+	goldmarkModule + "/text.NewSegment":                    goldmarkChange,
+	goldmarkModule + "/text.Segments.Append":               goldmarkChange,
+	ygoModule + "/awareness.Awareness.EncodeUpdate":        ygoRead,
+	ygoModule + "/awareness.Awareness.GetStates":           ygoRead,
+	ygoModule + "/encoding.Decoder.ReadVarString":          ygoRead,
+	ygoModule + "/encoding.Decoder.ReadVarUint":            ygoRead,
+	ygoModule + "/encoding.Decoder.Remaining":              ygoRead,
+	ygoModule + "/encoding.EncodeBytes":                    ygoRead,
+	ygoModule + "/encoding.Encoder.WriteRaw":               ygoRead,
+	ygoModule + "/encoding.Encoder.WriteVarString":         ygoRead,
+	ygoModule + "/encoding.Encoder.WriteVarUint":           ygoRead,
+	ygoModule + "/encoding.NewDecoder":                     ygoRead,
+	goldmarkModule + ".Markdown.Parser":                    {Module: goldmarkModule, Version: goldmarkVersion, Reason: "it answers the parser the Markdown was built with"},
+	goldmarkModule + "/parser.Parser.Parse": {Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "it parses the reader into a tree with the parsers and transformers registered with it",
+		FollowedInterfaces: []string{
+			goldmarkModule + "/parser.BlockParser", goldmarkModule + "/parser.InlineParser", goldmarkModule + "/parser.ASTTransformer",
+			goldmarkModule + "/parser.ParagraphTransformer",
+		}},
+	goldmarkModule + "/parser.InlineParser.Parse": {Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "the module calls it only on the goldmark parser a wrapper of its own holds: goldmark's raw-HTML parser (pmdoc's inlineRawHTMLParser, " +
+			"emphasis.go, and rawHTMLParser, render_inline.go) and link parser (pmdoc's imageNesting, emphasis.go; mentions' rangedLinkParser, runes.go). " +
+			"Each reads the reader it is handed, moving only it, builds its node, and changes only the parser context and the tree under the parent " +
+			"(raw_html.go, link.go); the link parser's ProcessDelimiters runs the processors of the delimiters the context holds, which only goldmark's " +
+			"own emphasis parser pushes there (emphasis.go), pmdoc's keeping its delimiters in a list of its own (delimiters.go)"},
+	goldmarkModule + "/parser.ScanDelimiter": {Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "it reads the line it is handed, asks the processor it is handed whether its first byte is a delimiter (IsDelimiter), and answers a " +
+			"new delimiter that keeps the processor (delimiter.go); the module hands it pmdoc's tildeDelimiters alone (emphasis.go), whose methods the " +
+			"walk enters as a handed value's"},
+	goldmarkModule + "/parser.DelimiterProcessor.CanOpenCloser": {Module: goldmarkModule, Version: goldmarkVersion, Reason: goldmarkProcessorReason},
+	goldmarkModule + "/parser.DelimiterProcessor.OnMatch":       {Module: goldmarkModule, Version: goldmarkVersion, Reason: goldmarkProcessorReason},
+}
 
 const (
 	uuidModule      = "github.com/google/uuid"
@@ -392,83 +521,19 @@ const (
 
 const pgtypeCompositeReason = "it answers what the scanner read of the composite it holds (composite.go)"
 
-var goldmarkChanges = []string{
-	"ast.BaseNode.RemoveChild", "ast.BaseNode.SetAttribute", "ast.BaseNode.SetPos", "ast.NewRawTextSegment", "ast.Node.InsertAfter",
-	"ast.Node.InsertBefore", "ast.Node.RemoveChild", "ast.Node.ReplaceChild", "ast.Node.SetAttribute", "ast.Walk", "parser.Context.Get",
-	"parser.Context.Set", "parser.NewContext", "parser.WithContext", "text.NewReader",
-	"text.Reader.ResetPosition", "text.Reader.LineOffset", "text.Reader.SetPosition", "text.Reader.SetPadding", "text.Reader.Advance",
-	"text.Reader.AdvanceAndSetPadding", "text.Reader.AdvanceToEOL", "text.Reader.AdvanceLine", "text.Reader.SkipSpaces",
-	"text.Reader.SkipBlankLines", "text.Reader.Match", "text.Reader.FindSubMatch", "text.Reader.FindClosure", "ast.Node.AppendChild",
-	"ast.BaseNode.RemoveChildren", "ast.MergeOrAppendTextSegment", "ast.MergeOrReplaceTextSegment", "ast.NewAutoLink", "ast.NewEmphasis",
-	"ast.NewRawHTML", "ast.NewTextSegment", "ast.Text.SetHardLineBreak", "ast.Text.SetSoftLineBreak", "extension/ast.NewFootnoteLink",
-	"extension/ast.NewStrikethrough", "extension/ast.NewTaskCheckBox", "parser.Context.IsInLinkLabel", "parser.Delimiter.ConsumeCharacters",
-	"parser.NewDelimiter", "text.NewBlockReader", "text.NewSegment", "text.Segments.Append",
-}
-
-var ygoReads = []string{
-	"awareness.Awareness.EncodeUpdate", "awareness.Awareness.GetStates", "encoding.Decoder.ReadVarString", "encoding.Decoder.ReadVarUint",
-	"encoding.Decoder.Remaining", "encoding.EncodeBytes", "encoding.Encoder.WriteRaw", "encoding.Encoder.WriteVarString",
-	"encoding.Encoder.WriteVarUint", "encoding.NewDecoder",
-}
-
-var goldmarkParse = map[string]ThirdPartyRead{
-	goldmarkModule + ".Markdown.Parser": {Module: goldmarkModule, Version: goldmarkVersion, Reason: "it answers the parser the Markdown was built with"},
-	goldmarkModule + "/parser.Parser.Parse": {Module: goldmarkModule, Version: goldmarkVersion,
-		Reason: "it parses the reader into a tree with the parsers and transformers registered with it",
-		FollowedInterfaces: []string{
-			goldmarkModule + "/parser.BlockParser", goldmarkModule + "/parser.InlineParser", goldmarkModule + "/parser.ASTTransformer",
-			goldmarkModule + "/parser.ParagraphTransformer",
-		}},
-	goldmarkModule + "/parser.InlineParser.Parse": {Module: goldmarkModule, Version: goldmarkVersion,
-		Reason: "the module calls it only on the goldmark parser a wrapper of its own holds: goldmark's raw-HTML parser (pmdoc's inlineRawHTMLParser, " +
-			"emphasis.go, and rawHTMLParser, render_inline.go) and link parser (pmdoc's imageNesting, emphasis.go; mentions' rangedLinkParser, runes.go). " +
-			"Each reads the reader it is handed, moving only it, builds its node, and changes only the parser context and the tree under the parent " +
-			"(raw_html.go, link.go); the link parser's ProcessDelimiters runs the processors of the delimiters the context holds, which only goldmark's " +
-			"own emphasis parser pushes there (emphasis.go), pmdoc's keeping its delimiters in a list of its own (delimiters.go)"},
-	goldmarkModule + "/parser.ScanDelimiter": {Module: goldmarkModule, Version: goldmarkVersion,
-		Reason: "it reads the line it is handed, asks the processor it is handed whether its first byte is a delimiter (IsDelimiter), and answers a " +
-			"new delimiter that keeps the processor (delimiter.go); the module hands it pmdoc's tildeDelimiters alone (emphasis.go), whose methods the " +
-			"walk enters as a handed value's"},
-	goldmarkModule + "/parser.DelimiterProcessor.CanOpenCloser": {Module: goldmarkModule, Version: goldmarkVersion, Reason: goldmarkProcessorReason},
-	goldmarkModule + "/parser.DelimiterProcessor.OnMatch":       {Module: goldmarkModule, Version: goldmarkVersion, Reason: goldmarkProcessorReason},
-}
+var (
+	goldmarkRead = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "it reads goldmark's tree, a segment of its source or a byte, and changes nothing"}
+	goldmarkChange = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "it changes only the tree, the parser context or the reader the caller built, or visits a tree with the walker it is handed"}
+	ygoRead = ThirdPartyRead{Module: ygoModule, Version: ygoVersion,
+		Reason: "it encodes or decodes a buffer the caller holds, or reads an awareness's states under its in-process lock"}
+)
 
 const goldmarkProcessorReason = "the module calls it only on a delimiter of pmdoc's own list (delimiterList.advance, delimiters.go), which pmdoc's " +
 	"emphasis and tilde parsers made with processors of its own (emphasisDelimiters, tildeDelimiters, emphasis.go), whose methods the walk enters " +
 	"where parser.NewDelimiter and parser.ScanDelimiter are handed them; goldmark's own processors compare the two delimiters' characters, or " +
 	"answer a new emphasis or strikethrough node (emphasis.go, strikethrough.go)"
-
-var goldmarkReads = []string{
-	"ast.Node.Kind", "ast.Node.Type", "ast.Node.Parent", "ast.Node.FirstChild", "ast.Node.LastChild", "ast.Node.NextSibling",
-	"ast.Node.PreviousSibling", "ast.Node.ChildCount", "ast.Node.HasChildren", "ast.Node.Lines", "ast.Node.Pos", "ast.Node.Attribute",
-	"ast.Node.HasBlankPreviousLines", "ast.BaseNode.Attribute", "ast.BaseNode.AttributeString", "ast.BaseNode.ChildCount",
-	"ast.BaseNode.FirstChild", "ast.BaseNode.LastChild", "ast.BaseNode.NextSibling", "ast.BaseNode.Parent", "ast.BaseNode.Pos",
-	"ast.BaseNode.PreviousSibling", "ast.BaseBlock.Lines", "ast.Text.HardLineBreak", "ast.Text.SoftLineBreak", "ast.Text.IsRaw",
-	"ast.Text.Value", "ast.AutoLink.Label", "ast.FencedCodeBlock.Language", "ast.HTMLBlock.HasClosure", "ast.List.IsOrdered",
-	"ast.NodeKind.String", "extension/ast.Alignment.String", "text.Segment.IsEmpty", "text.Segment.Value", "text.Segment.WithStart",
-	"text.Segment.WithStop", "text.Segments.At", "text.Segments.Len", "util.FindClosure", "util.FindEmailIndex", "util.FindURLIndex",
-	"parser.Delimiter.CalcComsumption",
-	"util.IsBlank", "util.IsPunct", "util.IsPunctRune", "util.IsSpace", "util.IsSpaceRune", "util.ToRune",
-	"text.Reader.Source", "text.Reader.Peek", "text.Reader.PeekLine", "text.Reader.PrecendingCharacter", "text.Reader.Value",
-	"text.Reader.Position",
-}
-
-func withThirdPartyLists(reads map[string]ThirdPartyRead) map[string]ThirdPartyRead {
-	for _, name := range goldmarkReads {
-		reads[goldmarkModule+"/"+name] = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
-			Reason: "it reads goldmark's tree, a segment of its source or a byte, and changes nothing"}
-	}
-	for _, name := range goldmarkChanges {
-		reads[goldmarkModule+"/"+name] = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
-			Reason: "it changes only the tree, the parser context or the reader the caller built, or visits a tree with the walker it is handed"}
-	}
-	for _, name := range ygoReads {
-		reads[ygoModule+"/"+name] = ThirdPartyRead{Module: ygoModule, Version: ygoVersion,
-			Reason: "it encodes or decodes a buffer the caller holds, or reads an awareness's states under its in-process lock"}
-	}
-	maps.Copy(reads, goldmarkParse)
-	return reads
-}
 
 var statusAnswerers = map[string]string{
 	"api.refusalPair": "it answers the status the request's API version gives the code it is given (renderCode), so the code is the refusal",

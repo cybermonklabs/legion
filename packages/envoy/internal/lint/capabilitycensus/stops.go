@@ -2,7 +2,6 @@ package capabilitycensus
 
 import (
 	"cmp"
-	_ "embed"
 	"slices"
 	"strings"
 )
@@ -24,6 +23,7 @@ type Census struct {
 	Callbacks       map[string]Callback
 	Undeleted       map[string][]string
 	UnreadDeletes   map[string]UnreadDelete
+	RouteFacts      map[string]map[string]RouteFacts
 	Held            string
 	Origins         map[string]string
 	StatusAnswerers map[string]string
@@ -413,96 +413,25 @@ type Admission struct {
 	Code   map[string]string
 }
 
-// Stops is the census of the server's routes.
-var Stops = Census{
-	Walk:            walkStops,
-	Sites:           siteStops,
-	OneRow:          oneRowStops,
-	Built:           builtStops,
-	SameRead:        sameReadStops,
-	Routes:          routeStops,
-	AtCalls:         atCalls,
-	AtCallReasons:   atCallReasons,
-	Callbacks:       callbacks,
-	Undeleted:       undeletedTables,
-	UnreadDeletes:   unreadDeletes,
-	Held:            stopsHeld,
-	Origins:         unreadOrigins,
-	RowIndependent:  rowIndependent,
-	WriterReads:     writerReads,
-	BindingStops:    bindingStops,
-	JudgeStepCalls:  judgeStepCalls,
-	LayerVerdicts:   layerVerdicts,
-	StatusAnswerers: statusAnswerers,
-	StatusReaders:   statusReaders,
-	NoStatus:        noStatus,
-	ServeHTTP:       serveHTTP,
-	ResultOnly:      resultOnly,
-	ThirdParty:      thirdParty,
-	Calls:           depsCalls,
-	Resolution:      resolutionWrites,
-	Triggers:        resolutionTriggers,
-	OutboundReads:   outboundReads,
-	AtCut:           atCut,
-	ValueMethods:    valueMethods,
-	ResolutionCalls: resolutionCalls,
-	BuiltReads:      builtReads,
-	ParamSent:       paramSent,
-	Views:           viewCalls,
-	ReadFunctions:   readOnlyFunctions,
-	CheckLayers: []string{
-		"api.server.drainBeforeAnswer", "api.server.varyOnDisplayTreesLayer", "api.server.refuseLimitedToken", "api.server.asOfGate",
-		"api.server.readV2QueryLayer", "api.server.refuseUnstorableParametersLayer", "api.server.resolveIDPrefixes", "api.server.withinSeenTarget",
-		"api.server.refuseChangedLoginLayer", "api.server.writeNeedsASignedInPerson", "api.server.withinSessionScope",
-		"api.server.holdToSight",
-		"api.server.withinProjectScope", "api.server.gateDelegatedWriteLayer", "api.server.withinGoingRunLayer", "api.server.readV2BodyLayer",
-		"api.server.gateCredentialCreationStates", "api.server.gateApproveOnlyStates", "api.server.gateV2Authorities",
-		"api.server.readV2UploadLayer", "api.server.withinSeenDocument", "api.server.reportsContextEndLayer",
-	},
-	Seams:          testSeams,
-	BatchCallbacks: batchCallbacks,
-	RequestScoped:  requestScoped,
-	RequestStrips:  requestStrips,
-	UnsharedWork:   unsharedWork,
-	Unfollowed:     unfollowedCalls,
-	Renderings:     renderings,
-	Admission:      admission,
-	NotFoundReads:  notFoundReads,
-	Mappings:       mappings,
-	CarryHelpers:   carryHelpers,
-	Translations:   carryTranslations,
-	Results:        carryResults,
-	Rewrites:       carryRewrites,
-	Contexts:       carryContexts,
-	DepsFields:     depsFields,
-	MainHashes:     mainHashes,
-	DepsReads:      depsReads,
-	Implementers:   implementers,
-	Packages:       censusPackages,
-}
-
-//go:embed stops_held.txt
-var stopsHeld string
-
 // OneRowInsertTables are the tables of the INSERT statements whose stops claim they answer one
 // row, sorted: the one-row stops' and the site stops' that name a table (OneRowStop.Insert,
 // SiteStop.Insert). Those reasons hold only while no trigger or rule of these tables can drop the
 // inserted row.
-func OneRowInsertTables() []string {
-	return Stops.insertTables(false)
+func (census Census) OneRowInsertTables() []string {
+	return census.insertTables(false)
 }
 
 // OneRowUpsertTables are the tables of OneRowInsertTables whose stopped INSERT updates the row it
 // conflicts on (SiteStop.Upsert), sorted: on a conflict the table's BEFORE UPDATE triggers and
 // its UPDATE rules run, and one of them can drop the row the statement returns.
-func OneRowUpsertTables() []string {
-	return Stops.insertTables(true)
+func (census Census) OneRowUpsertTables() []string {
+	return census.insertTables(true)
 }
 
-// ForeignKeys are the foreign keys the same-read stops and the route stops of Stops rest on
+// ForeignKeys are the foreign keys the same-read stops and the route stops rest on
 // (SameReadStop.ForeignKeys, Facts.ForeignKeys), each once, sorted, which package schemaclaims
 // holds the migrated schema to.
-func ForeignKeys() []ForeignKey {
+func (census Census) ForeignKeys() []ForeignKey {
 	var keys []ForeignKey
 	add := func(named []ForeignKey) {
 		for _, key := range named {
@@ -511,12 +440,12 @@ func ForeignKeys() []ForeignKey {
 			}
 		}
 	}
-	for _, statements := range Stops.SameRead {
+	for _, statements := range census.SameRead {
 		for _, stop := range statements {
 			add(stop.ForeignKeys)
 		}
 	}
-	for _, stops := range Stops.Routes {
+	for _, stops := range census.Routes {
 		for _, stop := range stops {
 			add(stop.Facts.ForeignKeys)
 		}

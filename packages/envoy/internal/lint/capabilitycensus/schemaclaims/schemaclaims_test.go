@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/lint/capabilitycensus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
+
+func readCensus(t testing.TB) capabilitycensus.Census {
+	t.Helper()
+	census, err := capabilitycensus.Read(filepath.Join(testcheckout.RepositoryRoot(t), "packages/envoy/internal/dispatch/api"))
+	if err != nil {
+		t.Fatalf("read census tables: %v", err)
+	}
+	return census
+}
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
@@ -35,9 +46,13 @@ var keptRowTriggers = []keptRowTrigger{
 
 func TestNoTriggerOrRuleDropsTheRowOfAOneRowInsert(t *testing.T) {
 	t.Parallel()
+	census := readCensus(t)
+	inserts, upserts := census.OneRowInsertTables(), census.OneRowUpsertTables()
+	if len(inserts) == 0 || len(upserts) == 0 {
+		t.Fatalf("census one-row tables are empty (inserts %d, upserts %d)", len(inserts), len(upserts))
+	}
 	database := storetest.Open(t)
-	faults, err := oneRowFaults(testwait.Context(t), database.Pool,
-		capabilitycensus.OneRowInsertTables(), capabilitycensus.OneRowUpsertTables(), keptRowTriggers)
+	faults, err := oneRowFaults(testwait.Context(t), database.Pool, inserts, upserts, keptRowTriggers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +63,11 @@ func TestNoTriggerOrRuleDropsTheRowOfAOneRowInsert(t *testing.T) {
 
 func TestEachControlFailsTheOneRowInsertCheck(t *testing.T) {
 	t.Parallel()
-	inserts, upserts := capabilitycensus.OneRowInsertTables(), capabilitycensus.OneRowUpsertTables()
+	census := readCensus(t)
+	inserts, upserts := census.OneRowInsertTables(), census.OneRowUpsertTables()
+	if len(inserts) == 0 || len(upserts) == 0 {
+		t.Fatalf("census one-row tables are empty (inserts %d, upserts %d)", len(inserts), len(upserts))
+	}
 	type control struct {
 		name             string
 		inserts, upserts []string

@@ -554,7 +554,7 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 	for _, key := range slices.SortedFunc(maps.Keys(stops), compareBindingKeys) {
 		if !used[key] {
 			findings = append(findings, r.c.staleAt(key.Judge, checkStop, bindingStopText(key)+"no binding of the route has this judge, so the "+
-				"stop holds nothing: take the entry out of capabilitycensus.Stops (BindingStops)"))
+				"stop holds nothing: take the entry out of Stops in internal/dispatch/api/capability_census*.go (BindingStops)"))
 		}
 	}
 	return findings
@@ -562,8 +562,8 @@ func (r *run) census(rows []row, inventory map[string][]rule, reaches map[string
 
 const (
 	ruleAdvice = "Call the predicate that decides the rule from the route's judge (declareCapabilityJudge) as the write calls it, or name it at-call (ruleAtCallOf) " +
-		"where only the write itself or an outside read decides it; a stop the walk shows goes into capabilitycensus.Stops with its reason"
-	layerAdvice  = "Call the predicate that decides the rule from judgeStep, in the order routeLayers applies its wrapper; a stop the walk shows goes into capabilitycensus.Stops with its reason"
+		"where only the write itself or an outside read decides it; a stop the walk shows goes into Stops in internal/dispatch/api/capability_census*.go with its reason"
+	layerAdvice  = "Call the predicate that decides the rule from judgeStep, in the order routeLayers applies its wrapper; a stop the walk shows goes into Stops in internal/dispatch/api/capability_census*.go with its reason"
 	inlineAdvice = "; the handler makes it inline, so it fails until it moves into a predicate that the handler and the judge both call"
 )
 

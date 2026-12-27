@@ -225,6 +225,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Code-rule facts carry the full module dependency closure, because analysis drivers do not forward imported package facts.
   SQL dependency pins retain known sources and require `BuiltReads` entries to justify named opaque leaves.
   They do not prove collection storage, aliases, receivers or initializer effects.
+  Route-local capability-census pins and held lines live beside the code they check (`internal/dispatch/api/capability_census*.go`, and per-package `capability_census_unread_deletes.go`), because a change to the compiled analyzer rebuilds every Go package.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

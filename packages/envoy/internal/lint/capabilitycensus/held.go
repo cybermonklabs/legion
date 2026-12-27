@@ -24,6 +24,10 @@ func (h holdings) text() string {
 	return strings.Join(lines, "")
 }
 
+func heldGoFile(text string) string {
+	return "//go:build ignore\n\npackage api\n\nvar stopsHeld = `" + strings.ReplaceAll(text, "`", "` + \"`\" + `") + "`\n"
+}
+
 type heldStop struct {
 	key, named, route               string
 	nodes                           []*node
@@ -273,9 +277,9 @@ func originKind(leaf value) string {
 	return strings.TrimSuffix(text, " error")
 }
 
-const heldAdvice = "A stop holds only what Census.Held pins for it (capabilitycensus's stops_held.txt): make each refusal it does not pin a rule the route's judge reaches " +
+const heldAdvice = "A stop holds only what Census.Held pins for it (internal/dispatch/api/capability_census_held.go): make each refusal it does not pin a rule the route's judge reaches " +
 	"(call the predicate that decides it from the judge, or name it at-call with ruleAtCallOf), and pin a line, a caller or a caller's test of an error among them, " +
-	"only where the stop's reason holds for it; " + heldOutVar + "=<path> writes the lines the census finds"
+	"only where the stop's reason holds for it; " + heldOutVar + "=<path> writes the file the census finds"
 
 func differing(from, other map[string]int) string {
 	var texts []string
