@@ -1,7 +1,6 @@
 package auditreader
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -83,22 +82,18 @@ func (d *driven) tends(t *testing.T, clock string) {
 	d.tend(t.Context())
 }
 
-func (d *driven) tend(ctx context.Context) {
-	d.Reader.tend(ctx)
-	if _, held := d.config.Token.(*heldToken); held || !d.acquiring {
-		return
-	}
-	select {
-	case read := <-d.tokens:
-		d.acceptToken(ctx, read)
-	case <-ctx.Done():
-	}
+func (d *driven) acceptsToken(t *testing.T) {
+	t.Helper()
+	d.acceptToken(t.Context(), testwait.Receive(t, "the reader's credential acquisition", d.tokens))
 }
 
 func (d *driven) renewsAt(t *testing.T, clock string) bool {
 	t.Helper()
 	d.at, d.dialNext = at(clock), time.Time{}
 	d.tend(t.Context())
+	if d.acquiring {
+		d.acceptsToken(t)
+	}
 	return d.dialling
 }
 
@@ -158,6 +153,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 				d.reads(before, "3s", "INITIAL")
 				d.at, d.dialNext, before.lameDuck = at("57.5s"), time.Time{}, true
 				d.tend(t.Context())
+				d.acceptsToken(t)
 				made := d.confirmedDial(t)
 				require.NoError(t, made.err)
 				t.Cleanup(made.link.close)
@@ -402,6 +398,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 			d.lose(closure{at: d.at, err: io.EOF})
 			old.close()
 			d.tend(t.Context())
+			d.acceptsToken(t)
 			made := d.confirmedDial(t)
 			require.NoError(t, made.err)
 			t.Cleanup(made.link.close)
@@ -431,6 +428,7 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 		d.dialNext = time.Time{}
 		d.current.lameDuck = true
 		d.tend(t.Context())
+		d.acceptsToken(t)
 		made := d.confirmedDial(t)
 		require.NoError(t, made.err)
 		t.Cleanup(made.link.close)
@@ -623,6 +621,7 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 		d.config.Token = &sequenceToken{values: []string{string(token("841s")), string(token("800s"))}}
 		d.at, d.dialNext = at("540s"), time.Time{}
 		d.tend(t.Context())
+		d.acceptsToken(t)
 		made := testwait.Receive(t, "the conditional rollback dial", d.dialled)
 		require.NoError(t, made.err)
 		t.Cleanup(made.link.close)
@@ -632,13 +631,19 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	t.Run("a failed token read holds only token-limited renewal", func(t *testing.T) {
 		d := renewing(t, "0s", "4s", "840s", "")
 		failed := &sequenceToken{err: io.ErrUnexpectedEOF}
+		log := &written{}
+		d.config.Log = slog.New(slog.NewJSONHandler(log, nil))
 		tends := func(clock string, held natscred.TokenReader) bool {
 			d.at, d.config.Token = at(clock), held
 			d.tend(t.Context())
+			if d.acquiring {
+				d.acceptsToken(t)
+			}
 			return d.dialling
 		}
 		d.dialNext = time.Time{}
 		require.False(t, tends("540s", failed))
+		require.Contains(t, log.String(), "the audit reader keeps its connection")
 		require.False(t, tends("544.9s", token("841s")), "the retry waits its 5 seconds")
 		require.False(t, tends("545s", token("840s")), "an unchanged token renews nothing")
 		d.current.lameDuck = true

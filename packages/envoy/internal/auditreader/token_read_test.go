@@ -216,7 +216,10 @@ func TestAReaderStopsWhileItsTokenFileDoesNotAnswer(t *testing.T) {
 	h.stillHeld(t)
 	written := h.out.String()
 	h.answer()
-	testwait.Receive(t, "the read to end after the reader has", h.tokens)
+	testwait.Until(t, "the token read to finish its buffered handoff after stop", func() (int, bool) {
+		queued := len(h.tokens)
+		return queued, queued == 1
+	})
 	require.Equal(t, written, h.out.String())
 	require.Same(t, h.before, h.current)
 	require.True(t, h.current.conn.IsClosed())
@@ -331,33 +334,43 @@ func TestATokenReadForOneConnectionReplacesNoOther(t *testing.T) {
 	}
 }
 
-func TestAFailedTokenReadKeepsTheReconnectTimeOfAClose(t *testing.T) {
+func TestATokenReadKeepsTheReconnectTimeOfAClose(t *testing.T) {
 	t.Parallel()
-	d, peer, _ := fenceDriven(t)
-	token := newHeldToken(at("900s"))
-	token.err = io.ErrUnexpectedEOF
-	answer := sync.OnceFunc(func() { close(token.release) })
-	t.Cleanup(answer)
-	d.config.Token = token
-	d.current.started, d.current.connected, d.current.tokenExpiry = at("55s"), at("55s"), at("300s")
-	d.at, d.dialNext = at("55s"), time.Time{}
-	d.tend(t.Context())
-	testwait.Receive(t, "the read of the token before the close", token.asked)
-	closes(t, d, peer, "55.2s")
-	answer()
-	d.acceptToken(t.Context(), testwait.Receive(t, "the failed read", d.tokens))
-	require.Nil(t, d.current)
-	require.False(t, d.dialling)
-	require.Equal(t, at("56s"), d.dialNext)
-	d.at = at("55.9s")
-	d.tend(t.Context())
-	require.False(t, d.acquiring, "the reader waits a second from its last connection's start")
-	d.at = at("56s")
-	d.tend(t.Context())
-	require.True(t, d.acquiring)
-	d.acceptToken(t.Context(), testwait.Receive(t, "the read for the reconnect", d.tokens))
-	require.EqualValues(t, 2, token.calls.Load())
-	require.False(t, token.concurrent.Load())
+	for _, row := range []struct {
+		name string
+		err  error
+	}{{"a failed read", io.ErrUnexpectedEOF}, {"a good token", nil}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d, peer, _ := fenceDriven(t)
+			token := newHeldToken(at("900s"))
+			token.err = row.err
+			answer := sync.OnceFunc(func() { close(token.release) })
+			t.Cleanup(answer)
+			d.config.Token = token
+			d.current.started, d.current.connected, d.current.tokenExpiry = at("55s"), at("55s"), at("300s")
+			d.at, d.dialNext = at("55s"), time.Time{}
+			d.tend(t.Context())
+			testwait.Receive(t, "the read of the token before the close", token.asked)
+			closes(t, d, peer, "55.2s")
+			answer()
+			d.acceptsToken(t)
+			require.Nil(t, d.current)
+			require.False(t, d.dialling)
+			require.Equal(t, at("56s"), d.dialNext)
+			d.at = at("55.9s")
+			d.tend(t.Context())
+			require.False(t, d.acquiring, "the reader waits a second from its last connection's start")
+			if row.err != nil {
+				d.at = at("56s")
+				d.tend(t.Context())
+				require.True(t, d.acquiring)
+				d.acceptsToken(t)
+				require.EqualValues(t, 2, token.calls.Load())
+			}
+			require.False(t, token.concurrent.Load())
+		})
+	}
 }
 
 func closes(t *testing.T, d *driven, peer *fencePeer, clock string) {
@@ -370,4 +383,25 @@ func closes(t *testing.T, d *driven, peer *fencePeer, clock string) {
 	require.NoError(t, err)
 	current.closed <- testwait.Receive(t, "the hub's close of the current connection", current.closed)
 	d.at = at(clock)
+}
+
+func TestATokenReadCountsTowardsTheRetry(t *testing.T) {
+	t.Parallel()
+	d, _, _ := fenceDriven(t)
+	token := newHeldToken(at("900s"))
+	answer := sync.OnceFunc(func() { close(token.release) })
+	t.Cleanup(answer)
+	d.config.Servers, d.config.Token = []string{"nats://127.0.0.1:1"}, token
+	d.current.connected, d.current.tokenExpiry = noon, at("300s")
+	d.at, d.dialNext = at("55s"), time.Time{}
+	d.tend(t.Context())
+	testwait.Receive(t, "the read of the token for a renewal", token.asked)
+	d.at = at("59s")
+	answer()
+	d.acceptsToken(t)
+	require.True(t, d.dialling)
+	made := testwait.Receive(t, "the refused CONNECT", d.dialled)
+	require.Error(t, made.err)
+	d.acceptDial(t.Context(), made)
+	require.Equal(t, at("60s"), d.dialNext, "the next try comes 5 seconds after this one began")
 }

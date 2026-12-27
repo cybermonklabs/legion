@@ -580,6 +580,7 @@ func readersOwnSubscriptionSeesAnEpisodeEnd(t *testing.T) {
 			d.config.Timing.Ping = time.Hour
 			d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
 			d.tend(t.Context())
+			d.acceptsToken(t)
 			d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT before SUB", d.dialled))
 			l := d.pending
 			t.Cleanup(l.close)

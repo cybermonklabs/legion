@@ -281,6 +281,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				d.config.Timing.Ping = time.Hour
 				d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
 				d.tend(t.Context())
+				d.acceptsToken(t)
 				d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT before SUB", d.dialled))
 				t.Cleanup(d.pending.close)
 				testwait.Receive(t, "B's pending subscription PONG", peer.subscriptionPing)
@@ -322,6 +323,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				d.config.Timing.Ping = time.Hour
 				d.at, d.dialNext, d.current.lameDuck = at(lastRead), time.Time{}, true
 				d.tend(t.Context())
+				d.acceptsToken(t)
 				d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT", d.dialled))
 				t.Cleanup(d.pending.close)
 				testwait.Receive(t, "B's pending confirmation", pendingPeer.subscriptionPing)
@@ -383,6 +385,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				d.config.Timing.Ping = time.Hour
 				d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
 				d.tend(t.Context())
+				d.acceptsToken(t)
 				d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT result", d.dialled))
 				pending := d.pending
 				t.Cleanup(pending.close)
@@ -566,6 +569,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				d.ledger.heartbeatFrom = noon
 				d.at, d.dialNext, before.lameDuck = at("55s"), time.Time{}, true
 				d.tend(t.Context())
+				d.acceptsToken(t)
 				made := d.confirmedDial(t)
 				after := made.link
 				t.Cleanup(after.close)

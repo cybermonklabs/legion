@@ -248,18 +248,17 @@ func (r *Reader) acceptToken(ctx context.Context, read tokenRead) {
 	case read.err != nil:
 		r.notConnected(read.err)
 	case wants && (!later || tokenEnd(read.token).After(r.current.tokenExpiry)):
-		r.startDial(ctx, now, read.token)
+		r.startDial(ctx, read.token)
 	}
 }
 
-func (r *Reader) startDial(ctx context.Context, now time.Time, token string) {
+func (r *Reader) startDial(ctx context.Context, token string) {
 	r.dialling = true
 	r.dialOverlap = r.current != nil
 	r.dialReads = nil
 	if r.dialOverlap {
 		r.ledger.startOverlap()
 	}
-	r.dialNext = now.Add(r.config.Timing.Retry)
 	go func() {
 		made, err := r.dial(token)
 		select {
