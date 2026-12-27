@@ -388,10 +388,13 @@ of the tree's root.
 Legion works only the issues handed to it with the Dispatch label **`legion`** (in any case), so it
 can share a Dispatch project with people and other agents. A root issue is admitted when it carries
 the label, Dispatch reports it eligible, it is in `todo`, and a slot is free; its admission moves it
-to `in_progress` before its first turn. A labelled root that a person started before Legion queued
-it, in `in_progress`, `testing`, `needs_review` or `retro`, waits in the same line and takes its slot
-without a status write. A root already waiting in the line that a person or an outside session moves
-to one of those statuses leaves the workflow: Legion runs nothing another owner took. A slot is one issue the daemon has started, a root or a
+to `in_progress` before its first turn. A labelled root that a person or the project's controller
+starts, in `in_progress`, `testing`, `needs_review` or `retro`, before or after Legion queued it, or
+that a reopen of a closed child below it moves back to `in_progress` (it runs again as a new
+generation), is an active entry: that status write reserves nothing and starts nothing; the entry
+waits in the same line and, when a slot frees, takes it by Dispatch's order and starts its architect
+once, with no status write. A start by any other session takes the root out of the workflow: Legion
+runs nothing another owner took. A slot is one issue the daemon has started, a root or a
 child, so a tree of four started issues holds four of them. The number of slots is `admission_cap`
 in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
 a labelled root takes its place in that line by its delivery rank, Dispatch's one board order
