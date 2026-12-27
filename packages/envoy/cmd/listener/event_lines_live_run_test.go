@@ -231,13 +231,12 @@ type apiErrorAnswers struct {
 
 const apiAuditClient = "lines-api-audit"
 
-// apiAnswerWindow is how long before its line a line's error answer may be audited. Eight runs of
-// this test at 7def8395 on 2026-12-27, one with every answer and line logged, three positive and
-// four with a line duplicated, matched each line with a largest lag of 0.66 ms to 15.6 ms each, so
-// 1 s is 64 times the largest lag measured. nats.go's bind of a KV bucket sends STREAM.INFO on its
-// KV_ stream and keeps the answer, so those answers have no line; unanswered leaves them out of the
-// STREAM.INFO pool, and with them out no family and code of those runs held an answer without a
-// line. A second line of a family and code that the server also answers without a line within the
+// apiAnswerWindow is how long before its line a line's error answer may be audited. In 22 runs of
+// this test in a shared pod on 2026-12-27 the largest lag of a matched line was 0.66 ms to 41.7 ms a
+// run, so 1 s is 24 times the largest lag measured. nats.go's bind of a KV bucket sends STREAM.INFO
+// on its KV_ stream and keeps the answer, so those answers have no line; unanswered leaves them out
+// of the STREAM.INFO pool, and with them out no family and code of those runs held an answer without
+// a line. A second line of a family and code that the server also answers without a line within the
 // window can claim such an answer, and is not seen.
 const apiAnswerWindow = time.Second
 
