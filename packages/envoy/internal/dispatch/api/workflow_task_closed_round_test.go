@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -25,9 +24,9 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 			consumer := map[string]any{"id": "consumer", "role": "joiner", "needs": []string{"join"}, "merges": false}
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("first-review"), reviewOfJoin("owed-review"), consumer)
 			producer := f.take(t, "join", f.team)
-			joiner := f.worker(t, "session-joiner")
-			accepted := f.reportFor(t, producer, f.confirmAt(t, producer, joiner, taskWorkflowHead), joiner,
-				report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
+			// The join's launch recorded no GitHub IDs: its original report stays pending until its pull
+			// request is attributed, then is accepted once.
+			joiner, producerBinding, accepted := f.reportJoinPendingUntilAttributed(t, producer)
 			first, owed := f.take(t, "first-review", f.team), f.take(t, "owed-review", f.team)
 			firstWorker, owedWorker := f.worker(t, "session-first-reviewer"), f.worker(t, "session-owed-reviewer")
 			firstBinding, owedBinding := f.confirmAt(t, first, firstWorker, taskWorkflowHead), f.confirmAt(t, owed, owedWorker, taskWorkflowHead)
@@ -79,9 +78,12 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
 						"team_run": f.team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{{Attempt: producer, Number: 2}},
 					}), http.StatusConflict)
+				// The end proof names the stopped launch's binding, as the daemon proves an ended launch.
+				ended := slices.Clone(closed.Launches)
+				ended[0].BindingID = producerBinding
 				wantStatus(t, "release after proving the exact stopped launch ended",
 					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
-						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
+						"team_run": f.team, "release_id": closed.ReleaseID, "ended": ended,
 					}), http.StatusOK)
 				opened := taskSlotIn(t, f.workflow(t), "join")
 				if opened.Attempt != "" || opened.ClosedAt != nil {

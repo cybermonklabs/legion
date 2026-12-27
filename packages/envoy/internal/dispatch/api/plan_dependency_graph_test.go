@@ -795,14 +795,21 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 		map[string]any{"status": "todo", "labels": []string{"legion"}}), http.StatusOK)
 	wantStatus(t, "hold a task on the original issue's whole delivery", tour.serve(qualified.selection(t, uuid.NewString(), 2,
 		graphTask("work", "dispatch://"+producer.issue.Key))), http.StatusOK)
-	record := func(number int, head, base, merge string) {
+	// observe records a pull request as the pull_request webhook records it (recordPullRequestHead): the
+	// event names the head repository, and its envelope carries the repository and pull IDs. A nil issue
+	// is an observation whose attribution has not named an issue yet.
+	observe := func(number int, head, base, merge string, issue *string) {
 		t.Helper()
 		now := time.Now().UTC()
+		repositoryID, pullID := testPullIDs(repository, number)
 		pull := delivery.PullRequestHead{
 			Repo: repository, Number: number, HeadSHA: head, HeadRef: "legion/work", BaseRef: base,
-			State: "open", IssueKey: &producer.issue.Key, AttributionComplete: true, AttributionSource: "title",
-			VerifiedHeadRepository: repository,
-			EventAt:                &now, CheckedAt: &now,
+			State: "open", IssueKey: issue, AttributionComplete: true, AttributionSource: "title",
+			VerifiedHeadRepository: repository, PullRepositoryID: repositoryID, PullRequestID: pullID,
+			EventAt: &now, CheckedAt: &now,
+		}
+		if issue == nil {
+			pull.AttributionSource = ""
 		}
 		if merge != "" {
 			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &now
@@ -810,6 +817,10 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 		if err := delivery.UpsertPullRequestHead(t.Context(), tour.database.Pool, nil, pull); err != nil {
 			t.Fatal(err)
 		}
+	}
+	record := func(number int, head, base, merge string) {
+		t.Helper()
+		observe(number, head, base, merge, &producer.issue.Key)
 	}
 	finalize := func(issue string, number int, head, base, merge string, protected bool) string {
 		t.Helper()
@@ -834,19 +845,35 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 	team := uuid.NewString()
 	worker := producer.worker(t, "session-qualified-merges")
 	secondHead := strings.Repeat("d", 40)
-	for _, source := range []struct {
+	for i, source := range []struct {
 		task   string
 		number int
 		head   string
 	}{{"first", 70, taskWorkflowHead}, {"second", 71, secondHead}} {
-		record(source.number, source.head, "main", "")
+		pending := i == 0
+		if pending {
+			// The webhook recorded the first pull request before its attribution named the issue.
+			observe(source.number, source.head, "main", "", nil)
+		} else {
+			record(source.number, source.head, "main", "")
+		}
 		key := selectedDependencyTaskPath(t, producer, source.task)
 		attempt := decodeBody[taskTakeResult](t, wantStatus(t, "take "+source.task, producer.call(t, http.MethodPost,
 			"/tasks/"+key+"/take", producer.daemon, takeTaskBody(team, uuid.NewString(), producer.revision(t, source.task))), http.StatusOK))
 		binding := producer.confirm(t, attempt.Attempt, team, worker)
-		wantStatus(t, "report exact pull request for "+source.task, producer.submit(t, attempt.Attempt, binding, worker,
-			report.Facts{Summary: "Finished the source task", Commit: source.head, Body: "{}",
-				PullRequest: &report.ResultPullRequest{Repository: repository, Number: source.number}}), http.StatusOK)
+		facts := report.Facts{Summary: "Finished the source task", Commit: source.head, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: repository, Number: source.number}}
+		if !pending {
+			wantStatus(t, "report exact pull request for "+source.task, producer.submit(t, attempt.Attempt, binding, worker, facts), http.StatusOK)
+			continue
+		}
+		// GitHub did not answer the first launch, so it recorded no IDs; GitHub answers from here on.
+		// The original name-only report stays pending until the pull is attributed, then is accepted once.
+		producer.serveTaskPullIdentity(repository, 70)
+		producer.serveTaskPullIdentity(repository, 71)
+		producer.requireReportPendingUntilAttributed(t, attempt.Attempt, binding, worker, facts, func() {
+			record(source.number, source.head, "main", "")
+		})
 	}
 	check := func(rig dependencyPlanIssue, revisions ...string) {
 		t.Helper()

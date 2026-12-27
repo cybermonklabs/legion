@@ -104,6 +104,64 @@ func (rig taskWorkflowRig) serveTaskPullIdentity(repo string, number int) {
 	})
 }
 
+// requireReportPendingUntilAttributed sends the original report of a launch that recorded no GitHub
+// IDs, naming its pull request without IDs, while Dispatch holds no repository ID from an attributed
+// observation. The report stays pending (503) and leaves no receipt. attribute then records the pull
+// attributed to the issue with its IDs, as the pull_request webhook does. The same submission is then
+// accepted, once: its resend returns the same receipt, the attempt holds that one receipt, and the
+// launch holds the repository ID it was confirmed with.
+func (rig taskWorkflowRig) requireReportPendingUntilAttributed(t *testing.T, attempt, binding string, worker tourCaller,
+	facts report.Facts, attribute func()) report.Receipt {
+	t.Helper()
+	launch := func() report.Placement {
+		t.Helper()
+		var placement report.Placement
+		if err := rig.database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+			where issue_key = $1 and run_id = $2 and launch = 1`, rig.issue.Key, attempt).Scan(&placement); err != nil {
+			t.Fatalf("read the launch placement of %s: %v", attempt, err)
+		}
+		return placement
+	}
+	receipts := func() int {
+		t.Helper()
+		var count int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_reports
+			where issue_key = $1 and run_id = $2`, rig.issue.Key, attempt).Scan(&count); err != nil {
+			t.Fatalf("count the receipts of %s: %v", attempt, err)
+		}
+		return count
+	}
+	placement := launch()
+	if placement.Repository == "" || placement.RepositoryID != 0 || placement.PullID != 0 {
+		t.Fatalf("launch of %s holds %+v, want a repository and no GitHub IDs", attempt, placement)
+	}
+	pending := rig.submit(t, attempt, binding, worker, facts)
+	requireRefused(t, pending, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	if !strings.Contains(pending.Body.String(), "holds no repository ID for "+placement.Repository) {
+		t.Errorf("refusal %s does not name the missing repository ID of %s", pending.Body.String(), placement.Repository)
+	}
+	if count := receipts(); count != 0 {
+		t.Fatalf("a report nobody could confirm left %d receipts", count)
+	}
+	attribute()
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the pending report once its pull request is attributed",
+		rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
+	if receipt.ID == "" || receipt.Run != attempt || receipt.Status != report.Accepted || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("receipt %+v, want an accepted receipt of %s with the original facts", receipt, attempt)
+	}
+	replay := decodeBody[report.Receipt](t, wantStatus(t, "resend the accepted report", rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
+	if !reflect.DeepEqual(replay, receipt) {
+		t.Fatalf("the resend returned %+v, want the original receipt %+v", replay, receipt)
+	}
+	if count := receipts(); count != 1 {
+		t.Fatalf("the attempt holds %d receipts, want the one accepted receipt %s", count, receipt.ID)
+	}
+	if repositoryID, _ := testPullIDs(placement.Repository, 0); launch().RepositoryID != repositoryID {
+		t.Fatalf("launch of %s holds %+v after confirmation, want repository ID %d", attempt, launch(), repositoryID)
+	}
+	return receipt
+}
+
 func (rig taskWorkflowRig) requestFor(t *testing.T, method, path string, caller tourCaller, body any) *http.Request {
 	t.Helper()
 	return rig.request(t, apiRoute{routeRow: routeRow{Method: method, Pattern: "/api/v2/issues/" + rig.issue.Key + path}}, tourRequest{As: caller, Body: body}, "")

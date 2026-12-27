@@ -5,10 +5,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -82,7 +84,9 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 			wantStatus(t, "register the issue architect", f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
 				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			producer := f.take(t, "join", f.team)
-			f.reportJoin(t, producer, taskWorkflowHead, taskWorkflowHead)
+			// The join's launch recorded no GitHub IDs: its original report stays pending until its pull
+			// request is attributed, then is accepted once.
+			f.reportJoinPendingUntilAttributed(t, producer)
 			late := f.take(t, "late", f.team)
 			worker := f.worker(t, "session-tester")
 			binding := f.confirmAt(t, late, worker, taskWorkflowHead)
@@ -186,7 +190,9 @@ func TestTaskTesterMergedFailureSurvivesReload(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(),
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
 	producer := f.take(t, "join", f.team)
-	f.reportJoin(t, producer, taskWorkflowHead, taskWorkflowHead)
+	// The join's launch recorded no GitHub IDs: its original report stays pending until its pull request
+	// is attributed, then is accepted once.
+	f.reportJoinPendingUntilAttributed(t, producer)
 	attempt := f.take(t, "test", f.team)
 	worker := f.worker(t, "session-tester")
 	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
@@ -291,15 +297,23 @@ func publishTesterHeads(t *testing.T, f taskSettlementFixture, heads ...headStat
 	}
 }
 
+// markTesterInputMerged records the join's merge as the pull_request webhook records it
+// (recordPullRequestHead): the event names the head repository, so the pull's protection rests on
+// that proof, and its envelope carries the repository and pull IDs.
 func markTesterInputMerged(t *testing.T, f taskSettlementFixture) {
 	t.Helper()
-	writeHead(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, "merged", f.issue.Key)
 	if _, err := f.database.Pool.Exec(t.Context(), `insert into merge_window_repositories
 		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, settlementRepo, lifecycleNextHead); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true, merge_commit_sha = $4
-		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key, lifecycleNextHead); err != nil {
-		t.Fatal(err)
+	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
+	mergedAt := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/work",
+		VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
+		BaseRef: "main", State: "merged", IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: lifecycleNextHead, MergedAt: &mergedAt,
+	}); err != nil {
+		t.Fatalf("record the merge of %s#%d: %v", settlementRepo, settlementPull, err)
 	}
 }

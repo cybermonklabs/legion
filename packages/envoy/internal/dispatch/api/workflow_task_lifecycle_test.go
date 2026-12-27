@@ -4,10 +4,12 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -49,6 +51,49 @@ func (f taskSettlementFixture) reportJoin(t *testing.T, attempt, checkout, head 
 	f.reportFor(t, attempt, f.confirmAt(t, attempt, worker, checkout), worker,
 		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: head})
 	return worker
+}
+
+// confirmWithoutLaunchIdentity confirms attempt's launch while GitHub does not answer, so the launch
+// records no GitHub IDs, as a launch whose GitHub read failed does. Dispatch's observation of the
+// pull is not attributed to the issue yet: the pull_request webhook recorded it with its IDs before
+// its attribution named the issue. GitHub answers again after the launch.
+func (f taskSettlementFixture) confirmWithoutLaunchIdentity(t *testing.T, attempt string, worker tourCaller) string {
+	t.Helper()
+	seedExec(t, f.database, "the webhook's observation of the pull is not attributed to the issue yet",
+		`update pull_request_heads set issue_key = null where repo = $1 and number = $2`, settlementRepo, settlementPull)
+	f.github.answer(http.MethodGet, "/repos/"+settlementRepo, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	f.serveTaskPullIdentity(settlementRepo, settlementPull)
+	return binding
+}
+
+// attributeSettlementPull records the open pull attributed to the issue, with its IDs and head
+// repository, as the pull_request webhook records the event whose attribution names the issue.
+func (f taskSettlementFixture) attributeSettlementPull(t *testing.T) {
+	t.Helper()
+	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
+	at := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/work",
+		VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
+		BaseRef: "main", State: "open", IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &at, CheckedAt: &at,
+	}); err != nil {
+		t.Fatalf("attribute %s#%d to %s: %v", settlementRepo, settlementPull, f.issue.Key, err)
+	}
+}
+
+// reportJoinPendingUntilAttributed is reportJoin for a launch that recorded no GitHub IDs: its
+// original report stays pending until the pull is attributed, and is then accepted once.
+func (f taskSettlementFixture) reportJoinPendingUntilAttributed(t *testing.T, attempt string) (tourCaller, string, report.Receipt) {
+	t.Helper()
+	worker := f.worker(t, "session-joiner")
+	binding := f.confirmWithoutLaunchIdentity(t, attempt, worker)
+	receipt := f.requireReportPendingUntilAttributed(t, attempt, binding, worker,
+		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead}, func() { f.attributeSettlementPull(t) })
+	return worker, binding, receipt
 }
 
 func (f taskSettlementFixture) reportReview(t *testing.T, attempt, binding string, worker tourCaller, verdict string) report.Receipt {

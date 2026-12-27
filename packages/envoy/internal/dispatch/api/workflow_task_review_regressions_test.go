@@ -102,7 +102,9 @@ func TestCompletedTaskReleaseKeepsItsStandingResult(t *testing.T) {
 func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("late"), reviewOfJoin("current"))
 	join := f.take(t, "join", f.team)
-	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+	// The join's launch recorded no GitHub IDs: its original report stays pending until its pull request
+	// is attributed, then is accepted once.
+	f.reportJoinPendingUntilAttributed(t, join)
 	late := f.take(t, "late", f.team)
 	current := f.take(t, "current", f.team)
 	lateWorker := f.worker(t, "session-late-reviewer")
@@ -116,9 +118,13 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, settlementRepo, merge)
 	now := time.Now().UTC()
+	// The merge is recorded as the pull_request webhook records it (recordPullRequestHead): its envelope
+	// carries the repository and pull IDs, and an upsert without them clears the stored pair.
+	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
 		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/review-source",
-		VerifiedHeadRepository: settlementRepo, BaseRef: "main", State: "merged", MergeCommitSHA: merge,
+		VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
+		BaseRef: "main", State: "merged", MergeCommitSHA: merge,
 		IssueKey: &f.issue.Key, AttributionComplete: true, AttributionSource: "title",
 		EventAt: &now, CheckedAt: &now, MergedAt: &now,
 	}); err != nil {
