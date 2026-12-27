@@ -223,23 +223,3 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 		t.Errorf("events.first_starts after a tree facts refresh:\n got %s\nwant %s", got, startingStarts)
 	}
 }
-
-func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	const rows = "SELECT count() FROM events.timeline_changes"
-	before := count(t, store, rows)
-	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
-	admin := store.Client(telemetrytest.Admin)
-	for _, statement := range []string{
-		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
-			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
-		"DELETE FROM events.timeline_changes WHERE changed_at >= '" + first + "'",
-	} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if after := count(t, store, rows); after != before {
-		t.Fatalf("moving the timeline changes one hour back left %d of %d", after, before)
-	}
-}
