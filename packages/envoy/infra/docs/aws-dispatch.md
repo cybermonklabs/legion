@@ -258,7 +258,8 @@ Wait until `aws ecs list-tasks --cluster <cluster> --family <namePrefix><N>-boot
 The bootstrap then analyzes only the tables that still have no statistics, and the update continues.
 
 If the server refuses the update of `vector`, for example because another role owns the extension, the bootstrap writes the server's error to the log group `/ecs/<namePrefix><N>-bootstrap` and the update continues.
-Dispatch then runs on the `vector` that is there, from version 0.7.0 on.
+Dispatch then runs on the `vector` that is there.
+The database must hold version 0.7.0 or later, and the pgvector installed on the server must be 0.8.0 or later.
 
 ### Loading `pg_textsearch`
 
