@@ -922,6 +922,7 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	ordered := releaseOrder(children)
 	underTodo := underTodoChild(children)
 	written := make(map[string]dispatch.Issue, len(ordered))
+	defer s.restoreUnwrittenReleases(r.Context(), grant.Tree, children, written)
 	var wrote []string
 	route := statusWriteRoute{
 		name:    releaseChildrenRoute,
@@ -1156,18 +1157,44 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 }
 
 // releaseReadings is what the release read of each child it releases, for the copy of Dispatch the
-// admission judges from: the status, the parent and Dispatch's own eligibility. A child whose
-// record stands in another tree is adopted into this one from the same reading; adoptChildren
-// passes over every other child, which it reads as already in the tree or not recorded at all.
+// admission judges from: the status, the parent and Dispatch's own eligibility. A child the release
+// writes todo enters the copy at todo, so that no admission pass between this entry and the write
+// reads the status the write replaces. A child whose record stands in another tree is adopted into
+// this one from the same reading; adoptChildren passes over every other child, which it reads as
+// already in the tree or not recorded at all.
 func releaseReadings(children []releasedChild) []intake.AdoptedChild {
 	readings := make([]intake.AdoptedChild, 0, len(children))
 	for _, child := range children {
 		reading := intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
 			Status: child.view.Status, Seq: child.view.LastSeq}
 		reading.Eligible = child.view.Eligible
+		if child.write {
+			reading.Writing = "todo"
+		}
 		readings = append(readings, reading)
 	}
 	return readings
+}
+
+// restoreUnwrittenReleases puts back into the copy of Dispatch the read status of each child the
+// release entered at todo but did not write, because Dispatch refused a write or the release
+// stopped before it.
+func (s *server) restoreUnwrittenReleases(ctx context.Context, tree string, children []releasedChild, written map[string]dispatch.Issue) {
+	var unwritten []intake.AdoptedChild
+	for _, reading := range releaseReadings(children) {
+		if _, wrote := written[reading.Issue]; reading.Writing == "" || wrote {
+			continue
+		}
+		reading.Writing = reading.Status
+		unwritten = append(unwritten, reading)
+	}
+	if len(unwritten) == 0 {
+		return
+	}
+	if _, err := s.apply(ctx, "api", requestFactID("waves/unwritten"), intake.ChildAdoption{Tree: tree, Children: unwritten}); err != nil {
+		s.log.Warn("api: release_children could not put back the read status of the children it did not write; the next Dispatch event of each puts it back",
+			"tree", tree, "error", err)
+	}
 }
 
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {

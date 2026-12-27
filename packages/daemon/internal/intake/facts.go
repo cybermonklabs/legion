@@ -227,6 +227,7 @@ type AdoptedChild struct {
 	Issue    string
 	Parent   string
 	Status   string
+	Writing  string
 	Eligible *bool
 	Seq      int64
 }

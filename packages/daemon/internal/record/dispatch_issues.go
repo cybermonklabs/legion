@@ -128,6 +128,15 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
 }
 
+func (s *Postgres) PutDispatchStatusAt(ctx context.Context, tx pgx.Tx, key string, seq int64, status string) error {
+	tag, err := tx.Exec(ctx, `update dispatch_issues set status = $3 where key = $1 and status_seq <= $2`, key, seq, status)
+	if err != nil {
+		return fmt.Errorf("put the status %s of the Dispatch copy of %s at %d: %w", status, key, seq, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func carriedOr[T any](value Carried[T], none T) T {
 	if value.Carried {
 		return value.Value

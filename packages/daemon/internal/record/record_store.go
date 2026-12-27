@@ -90,6 +90,8 @@ type Store interface {
 
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
 
+	PutDispatchStatusAt(ctx context.Context, tx pgx.Tx, key string, seq int64, status string) error
+
 	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
 
 	PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder string, seq int64) error
