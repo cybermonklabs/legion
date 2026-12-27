@@ -60,7 +60,7 @@ func newPersonPodFixture(t *testing.T, adjust func(*oauth.Config)) *personPodFix
 		}
 		id.reads = nil
 		id.personPods = persons
-	})
+	}, warmedToo(central, centralKey))
 	return &personPodFixture{exchangeFixture: f, central: central, centralKey: centralKey, api: cluster, rosters: rosters, persons: persons}
 }
 
