@@ -6,9 +6,11 @@ body: |-
   environment of its own, and those that read the bus client's log a logger of its own, in place of
   the process's. The tests' own JetStream handles, the concurrent-create racer's among them, wait
   until the test gives up in place of nats.go's 5 seconds, and the racer's and the held create's
-  waits do so in place of fixed 10- and 30-second spans. The restore refused by the server ends on
-  that refusal, which the test now names, in place of a 5-second timeout. The command itself is
-  unchanged.
+  waits do so in place of fixed 10- and 30-second spans. The racer
+  asks for its stream's state again after an unanswered request, and a test that deletes a stream on
+  the cluster waits for every server to apply the removal before the command reads that stream
+  again. The restore refused by the server ends on that refusal, which the test now names, on the
+  server too, in place of two 5-second timeouts. The command itself is unchanged.
 time: 2026-12-27T12:12:00Z
 custom:
     Issue: INFRA-8088

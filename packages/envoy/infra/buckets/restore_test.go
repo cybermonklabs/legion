@@ -61,11 +61,11 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 }
 
-func restoreAs(ctx context.Context, conn *natsgo.Conn, stream string, config, state json.RawMessage, data []byte) error {
+func restoreAs(ctx context.Context, conn *natsgo.Conn, stream string, config, state json.RawMessage, data []byte) (chunks string, err error) {
 	request, _ := json.Marshal(map[string]json.RawMessage{"config": config, "state": state})
 	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+stream, request)
 	if err != nil {
-		return fmt.Errorf("restore request: %w", err)
+		return "", fmt.Errorf("restore request: %w", err)
 	}
 	var answer struct {
 		DeliverSubject string `json:"deliver_subject"`
@@ -74,22 +74,22 @@ func restoreAs(ctx context.Context, conn *natsgo.Conn, stream string, config, st
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil {
-		return fmt.Errorf("restore request answered %s (%v)", reply.Data, err)
+		return "", fmt.Errorf("restore request answered %s (%v)", reply.Data, err)
 	}
 	for start := 0; start < len(data); start += 64 * 1024 {
 		chunk := data[start:min(start+64*1024, len(data))]
 		if _, err := conn.RequestWithContext(ctx, answer.DeliverSubject, chunk); err != nil {
-			return fmt.Errorf("send a chunk to %s: %w", answer.DeliverSubject, err)
+			return answer.DeliverSubject, fmt.Errorf("send a chunk to %s: %w", answer.DeliverSubject, err)
 		}
 	}
 	done, err := conn.RequestWithContext(ctx, answer.DeliverSubject, nil)
 	if err != nil {
-		return fmt.Errorf("end the restore: %w", err)
+		return answer.DeliverSubject, fmt.Errorf("end the restore: %w", err)
 	}
 	if strings.Contains(string(done.Data), `"error"`) {
-		return fmt.Errorf("the restore answered %s", done.Data)
+		return answer.DeliverSubject, fmt.Errorf("the restore answered %s", done.Data)
 	}
-	return nil
+	return answer.DeliverSubject, nil
 }
 
 func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
@@ -140,12 +140,16 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 				t.Fatalf("connect as the buckets user: %v", err)
 			}
 			defer user.Close()
-			err = restoreAs(ctx, user, stream, streamConfig, state, data)
+			held, err := restoreAs(ctx, user, stream, streamConfig, state, data)
 			cause := context.Cause(ctx)
 			if c.refused {
 				if !errors.Is(err, context.Canceled) || !errors.Is(cause, natsgo.ErrPermissionViolation) ||
 					!strings.Contains(cause.Error(), `Permissions Violation for Publish to "`+strings.TrimSuffix(chunks, "*")) {
 					t.Fatalf("the restore as a user granted Grant() without %s returned %v, want the server's refusal of a publish there; cause: %v", chunks, err, cause)
+				}
+				ended, err := operator.RequestWithContext(testwait.Context(t), held, nil)
+				if err != nil || !strings.Contains(string(ended.Data), `"error"`) {
+					t.Fatalf("the operator's empty chunk on %s, which ends the restore the server still holds for its refused chunks: answer %v, error %v; want the server's error of a restore with no data", held, ended, err)
 				}
 				return
 			}

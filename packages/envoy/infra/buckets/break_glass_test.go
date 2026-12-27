@@ -328,9 +328,12 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 		if r.err = makeBucket(js); r.err != nil {
 			return
 		}
+		asks := testnats.NewReadLimit()
 		r.err = testwait.InHelper("race", "the hub to answer for "+stream, func() bool {
 			var err error
-			r.made, err = js.StreamInfo(stream)
+			r.made, err = testnats.ReadWithin(ctx, asks, func(ctx context.Context) (*natsgo.StreamInfo, error) {
+				return js.StreamInfo(stream, natsgo.Context(ctx))
+			})
 			return err == nil
 		})
 	}()
@@ -472,7 +475,8 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 			sent:     []string{"INFO", "INFO", "INFO"},
 		},
 	} {
-		for _, path := range []string{"break-glass", "normal"} {
+		paths := []string{"break-glass", "normal"}
+		for i, path := range paths {
 			t.Run(c.name+", "+path, func(t *testing.T) {
 				args := []string{"create", "--break-glass", "--operator", "op", "--bucket", c.bucket}
 				env := testEnv(bus.ReplicasEnvVar, "3", "NATS_NKEY_SEED", seed)
@@ -484,6 +488,9 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 				t.Cleanup(func() {
 					if err := js.DeleteStream(stream); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
 						t.Errorf("delete %s for the next run: %v", stream, err)
+					}
+					if i < len(paths)-1 {
+						cluster.AwaitMetaApplied(t)
 					}
 				})
 				requests.take(t)
