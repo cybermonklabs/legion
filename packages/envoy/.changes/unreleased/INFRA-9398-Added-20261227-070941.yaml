@@ -7,10 +7,13 @@ body: |-
   route's `total` does, so where it is more than `steps` holds, that route at `offset=200` reads
   the rest. The steps of a page's issues are read together, so a caller reads a project's or a
   label's Legion runs a page of 20 issues at a time instead of one request for each issue. A page
-  with `include=steps` holds at most 20 issues, a `changed_after` page among them. The two
-  members are optional members of the lists' row, `IssueListItemV2`, which only a list read with
-  `include=steps` carries. A list without `include=steps` answers the same bytes as before, except
-  the `400 QUERY_KEY_UNKNOWN` refusal, whose `error` and `declared` now name `include` among the
+  with `include=steps` holds at most 20 issues. `include=steps` beside `changed_after` is
+  `400 INVALID_QUERY`: a step write appends no event of its issue, so it does not move the
+  issue's `last_event_id`, and a `changed_after` poll would miss an issue whose steps alone
+  changed; `GET /api/v2/issues/{key}/steps` reads an issue's steps. The two members are optional
+  members of the lists' row, `IssueListItemV2`, which only a list read with `include=steps`
+  carries. A list without `include=steps` answers the same bytes as before, except the
+  `400 QUERY_KEY_UNKNOWN` refusal, whose `error` and `declared` now name `include` among the
   route's keys. An issue list's access-log line names `include` in its `query_keys` where the
   query uses it.
 time: 2026-12-27T07:09:41Z

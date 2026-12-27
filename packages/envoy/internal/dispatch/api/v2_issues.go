@@ -206,7 +206,10 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"each row: steps holds the issue's runs as GET /api/v2/issues/{key}/steps?limit=%d answers them, the first "+
 	"%d in that route's order, [] for an issue no step ran on, and step_count counts every run of the issue, as "+
 	"that route's total does, so where step_count is more than steps holds, that route at offset=%d reads the "+
-	"rest. The runs of the page's issues are read together.",
+	"rest. The runs of the page's issues are read together. include=steps beside changed_after is 400 "+
+	"INVALID_QUERY: a step write appends no event of its issue, so it does not move the issue's last_event_id, "+
+	"and a changed_after poll would miss an issue whose steps alone changed; GET /api/v2/issues/{key}/steps reads "+
+	"an issue's steps.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, maxListLimit, maxListLimit, maxListLimit)
 
@@ -572,6 +575,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
+	if filters.ChangedAfter != nil && slices.Contains(filters.Include, "steps") {
+		writeError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
+		return
+	}
 	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
@@ -729,41 +736,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		}
 	}
 	s.answerPlainIssueListV2(w, r, read)
-}
-
-func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, items []issueListItemV2) bool {
-	keys := make([]string, len(items))
-	for index, item := range items {
-		keys[index] = item.Key
-	}
-	steps, err := workflowstore.IssuesStepReads(r.Context(), s.deps.Store.Pool, keys)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the steps of the listed issues: %w", err))
-		return false
-	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, keys)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the plans of the listed issues: %w", err))
-		return false
-	}
-	for index := range items {
-		key := items[index].Key
-		first := pageOf(stepRecordsOf(issueStepTasks(key, plans[key].Versions, steps[key]).Tasks), pageQuery{Limit: maxListLimit})
-		items[index].Steps, items[index].StepCount = &first.Items, &first.Total
-	}
-	return true
-}
-
-func stepRecordsOf(tasks []model.StepTask) []model.StepRecord {
-	runs := 0
-	for _, task := range tasks {
-		runs += len(task.Steps)
-	}
-	records := make([]model.StepRecord, 0, runs)
-	for _, task := range tasks {
-		records = append(records, task.Steps...)
-	}
-	return records
 }
 
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
@@ -1262,17 +1234,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	if !s.requireIssueV2(w, r, key) {
 		return nil, false
 	}
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	return read[key].Tasks, true
 }
 
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {

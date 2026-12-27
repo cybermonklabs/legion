@@ -881,6 +881,8 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 			list: "/api/v2/artifacts/" + document.ID + "/asks", include: "thread",
 			missing: "/api/v2/artifacts/" + uuid.NewString() + "/asks", reads: marked, rows: asked, field: "thread",
 		},
+		{list: "/api/v2/issues", include: "steps", field: "steps"},
+		{list: "/api/v2/projects/CORE/issues", include: "steps", missing: "/api/v2/projects/NOPE/issues", field: "steps"},
 	} {
 		refused := []string{row.list + "?limit=21&include=" + row.include, row.list + "?limit=200&include=" + row.include}
 		if row.missing != "" {
