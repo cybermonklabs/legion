@@ -53,6 +53,9 @@ func (pk *pkgIndex) isElapsed(call *ast.CallExpr, f *srcFile) bool {
 	return false
 }
 
+// markReturnsElapsed sets returnsElapsed to the directory's functions and
+// methods that return a member of E. It grows the set in place, since
+// isElapsed reads it to follow a call of one already found.
 func (pk *pkgIndex) markReturnsElapsed() {
 	pk.returnsElapsed = map[*funcDecl]bool{}
 	for changed := true; changed; {
@@ -94,11 +97,16 @@ func (pk *pkgIndex) markReturnsElapsed() {
 	}
 }
 
+// fieldKey is a field's declaration in its struct type: the field and the
+// name it declares there, an embedded field's being its type's name.
 type fieldKey struct {
 	field *ast.Field
 	name  string
 }
 
+// fieldOf is the declaration of the field sel selects, as P9 reads it: where
+// x's type is not shown, the one field that may be selected, and none where
+// several may.
 func (pk *pkgIndex) fieldOf(sel *ast.SelectorExpr) (fieldKey, bool) {
 	one, many := pk.fieldDecls(sel, 0)
 	if one == nil && len(many) == 1 {
@@ -230,6 +238,10 @@ func (pk *pkgIndex) elapsedFieldDecls() map[fieldKey]bool {
 	return fields
 }
 
+// elide records in elided, for each element of lit written as a literal with
+// its type elided, the type that t, lit's type, gives it: an array's or
+// slice's element type, a map's key or value type. ast.Inspect visits lit
+// before its elements, so an element finds its type recorded.
 func (pk *pkgIndex) elide(lit *ast.CompositeLit, t ast.Expr, elided map[*ast.CompositeLit]ast.Expr) {
 	mark := func(e, given ast.Expr) {
 		if c, ok := e.(*ast.CompositeLit); ok && c.Type == nil && given != nil {

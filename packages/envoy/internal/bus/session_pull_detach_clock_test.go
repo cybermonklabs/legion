@@ -13,6 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// holdDetachClock has every pull consumers starts after it time its Detach's confirmation bound,
+// the drain's start plus sessionPullFlushBound, on a fake that holds still until the test's give-up
+// (movedAtTheGiveUp), for a row that needs the server's answer to a Detach's or a Release's flush:
+// on the real clock a slow machine can pass that bound between the drain's start and the answer,
+// and the row would fail on a bound of no one's making. A row that never gets the answer fails at
+// the give-up, where the move ends the flush.
 func holdDetachClock(t *testing.T, consumers *SessionConsumers) {
 	t.Helper()
 	consumers.detachClock = movedAtTheGiveUp(t, clocktest.New(time.Now()))

@@ -67,7 +67,10 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 		}
 	}
 
-	js := bustest.JetStream(t, reader)
+	js, err := reader.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
@@ -295,7 +298,10 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 		t.Fatalf("connect the window's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js := bustest.JetStream(t, admin)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the admin's JetStream context: %v", err)
+	}
 	bustest.RemoveStream(t, js)
 	testnats.AwaitStreamDeleteCleanups(t)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})

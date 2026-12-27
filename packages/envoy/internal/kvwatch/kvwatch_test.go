@@ -1309,7 +1309,7 @@ func TestABucketRecreatedWithAShorterTTLShortensTheStaleBound(t *testing.T) {
 func TestADisconnectStartsAStaleEpisodeThatTheReadAfterTheReconnectEnds(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client := bustest.Client(t, uri, bustest.Answered(t)...)
+	client := bustest.Client(t, uri, bustest.AnsweredOnTheWallClock(t)...)
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

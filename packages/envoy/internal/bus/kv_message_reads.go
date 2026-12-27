@@ -74,15 +74,7 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 	}
 	bucket := kv.Bucket()
 	stream, subject := "KV_"+bucket, "$KV."+bucket+"."+key
-	ctx := context.Background()
-	wait := kv.owner.jetStreamWait()
-	if retained := legacyPolicy(kv.KeyValue); retained != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = retained.context(nil, retained.request)
-		defer cancel()
-		wait = noEnd
-	}
-	message, err := leaderGet(kv.owner, ctx, wait, stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		if revision == 0 {
 			return kv.js.GetLastMsg(stream, subject, opt)
 		}

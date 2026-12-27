@@ -9,6 +9,8 @@ import (
 
 var timeUnits = map[string]bool{"Nanosecond": true, "Microsecond": true, "Millisecond": true, "Second": true, "Minute": true, "Hour": true}
 
+// durationNames are the directory-level constants and variables that name a
+// duration: typed time.Duration, or valued with a duration expression.
 func (pk *pkgIndex) durationNames() map[string]bool {
 	names := map[string]bool{}
 	for changed := true; changed; {
@@ -26,6 +28,9 @@ func (pk *pkgIndex) durationNames() map[string]bool {
 	return names
 }
 
+// isDurationExpr reports whether e is a duration expression: a
+// time.<Unit>, a directory-level name of names or a local of locals, or
+// arithmetic, a conversion to time.Duration, or min or max over one.
 func (pk *pkgIndex) isDurationExpr(f *srcFile, e ast.Expr, names map[string]bool, locals map[*ast.Object]bool) bool {
 	switch x := e.(type) {
 	case *ast.ParenExpr:
@@ -54,6 +59,10 @@ func (pk *pkgIndex) isDurationExpr(f *srcFile, e ast.Expr, names map[string]bool
 	return false
 }
 
+// durationUse classifies one selector or identifier: F1 for a
+// time.<Unit>, F2 for a local of locals, a directory-level name of names, or
+// a selector of one on the directory's own package. name is the match as the
+// source spells it.
 func (pk *pkgIndex) durationUse(f *srcFile, n ast.Node, names map[string]bool, locals map[*ast.Object]bool) (id, name string) {
 	switch x := n.(type) {
 	case *ast.SelectorExpr:
@@ -76,6 +85,9 @@ func (pk *pkgIndex) durationUse(f *srcFile, n ast.Node, names map[string]bool, l
 	return "", ""
 }
 
+// durations calls use for each match of durationUse in n. The identifiers
+// of defs, a method's name, an import's name and the keys of composite
+// literals are no uses.
 func (pk *pkgIndex) durations(f *srcFile, n ast.Node, names map[string]bool, locals map[*ast.Object]bool,
 	defs map[*ast.Ident]bool, use func(pos token.Pos, id, name string)) {
 	ast.Inspect(n, func(n ast.Node) bool {
@@ -107,6 +119,9 @@ func (pk *pkgIndex) durations(f *srcFile, n ast.Node, names map[string]bool, loc
 	})
 }
 
+// localDurations are the locals of a top-level declaration that name a
+// duration, as durationNames reads directory-level names, and defs the
+// identifiers that declare a local.
 func (pk *pkgIndex) localDurations(f *srcFile, decl ast.Decl, names map[string]bool) (map[*ast.Object]bool, map[*ast.Ident]bool) {
 	type binding struct {
 		id    *ast.Ident
@@ -162,6 +177,8 @@ func (pk *pkgIndex) localDurations(f *srcFile, decl ast.Decl, names map[string]b
 	return locals, defs
 }
 
+// forms are the form records of f: each line that holds a time.<Unit> or a
+// use of a named duration and that carries no pattern or call record.
 func (pk *pkgIndex) forms(f *srcFile, names map[string]bool, taken map[int]bool) []entry {
 	type lineForms struct {
 		col   int

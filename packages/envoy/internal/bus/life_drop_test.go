@@ -96,7 +96,10 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			}
 			t.Cleanup(client.Close)
 			conn := client.Connection()
-			js := jetStreamUntilTheGiveUp(t, conn)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open a JetStream context of nats.go's own on the client's connection: %v", err)
+			}
 			legacy, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
 			if err != nil {
 				t.Fatalf("create the bucket: %v", err)

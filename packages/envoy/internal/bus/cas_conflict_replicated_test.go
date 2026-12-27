@@ -27,7 +27,10 @@ func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	rowJS := jetStreamUntilTheGiveUp(t, conn)
+	rowJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	legacy, err := rowJS.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
@@ -85,7 +88,10 @@ func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASCo
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL())
 	proxied := testnats.Connect(t, proxy.URL())
 	t.Cleanup(proxied.Close)
-	bucketJS := jetStreamUntilTheGiveUp(t, proxied)
+	bucketJS, err := proxied.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
 	legacy, err := bucketJS.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open the bucket through the proxy: %v", err)

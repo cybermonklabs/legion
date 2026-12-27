@@ -317,7 +317,7 @@ func (w *forwardedKeyWatcher) Updates() <-chan jetstream.KeyValueEntry { return 
 // If this test fails because it is brittle, delete it.
 func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t, bustest.Answered(t)...)
+	client := setupNATS(t, bustest.AnsweredOnTheWallClock(t)...)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
 	filling := openKnownOn(t, client.Conn, time.Now)

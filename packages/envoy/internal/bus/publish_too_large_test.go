@@ -398,6 +398,10 @@ func mustEncode(t *testing.T, item contracts.Envelope) []byte {
 
 func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
 	t.Parallel()
+	// The windows' deadlines and their first sends' waits for a connection run on a window clock
+	// that stands still until the test's give-up (WithWindowClock, movedAtTheGiveUp), and the live
+	// request's pre-send read and its wait for the stream's answer take the time left to the give-up
+	// (RequestOptions.Timeout), so no five-second bound on the wall clock decides a control.
 	windows := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	rig := newSizeRig(t, WithWindowClock(windows))
 	ended, cancel := context.WithCancel(context.Background())

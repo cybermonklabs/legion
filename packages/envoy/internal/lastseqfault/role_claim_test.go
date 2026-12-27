@@ -139,7 +139,7 @@ func sessionOf(name string) string { return name[len("lastseqfault-"):] }
 func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*lastseqfault.Contender, *store.Registry) {
 	t.Helper()
 	name := "lastseqfault-" + session
-	client := bustest.Client(t, rig.ContenderURL(n), bustest.Answered(t, bus.WithName(name))...)
+	client := bustest.Client(t, rig.ContenderURL(n), bustest.AnsweredOnTheWallClock(t, bus.WithName(name))...)
 	reg, err := store.Open(testwait.Context(t), bustest.Fixture(client.Connection()), store.WithReplicas(3))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", session, err)

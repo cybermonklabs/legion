@@ -15,6 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// startWithDeadline is one way a start in the foreground dials, given a deadline
+// (WithStartDeadline): waits is the fake its waits between tries run on, the dial clock
+// (WithDialClock), or, for a start that waits out refusals of its credential, the start clock
+// (WithStartClock).
 type startWithDeadline struct {
 	name  string
 	start func(t *testing.T, url string, waits *clocktest.Fake, deadline clock.Deadline) error
@@ -45,6 +49,10 @@ var startsWithDeadline = []startWithDeadline{
 	}},
 }
 
+// failingDials is the URL of a listener of the row's own that takes each dial and fails it. With
+// hold, it keeps each connection open and sends nothing, as a server that never answers the
+// handshake does, until the row ends; without, it closes each at once, so each try fails as soon
+// as it is made.
 func failingDials(t *testing.T, hold bool) string {
 	t.Helper()
 	listener, err := testport.ListenLoopback()

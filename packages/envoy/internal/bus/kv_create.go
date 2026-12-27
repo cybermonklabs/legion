@@ -215,3 +215,16 @@ func bucketStreamConfig(config *nats.KeyValueConfig, serverVersion string) (*nat
 	}
 	return stream, nil
 }
+
+func copiedSource(source *nats.StreamSource) *nats.StreamSource {
+	copied := *source
+	if source.OptStartTime != nil {
+		start := *source.OptStartTime
+		copied.OptStartTime = &start
+	}
+	if source.External != nil {
+		external := *source.External
+		copied.External = &external
+	}
+	return &copied
+}

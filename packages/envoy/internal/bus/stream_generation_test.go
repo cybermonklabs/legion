@@ -77,7 +77,10 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 	}
 	t.Cleanup(client.Close)
 	admin := testnats.Connect(t, uri)
-	adminJS := jetStreamUntilTheGiveUp(t, admin)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	if err := adminJS.DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}

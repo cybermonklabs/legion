@@ -224,56 +224,16 @@
 //
 // The nats.go lines are the pinned version's. The defaults of a D5 span are
 // read at the commit from the non-test files of packages/envoy/internal/bus,
-// each a constant that is a named duration (as F2 reads one).
-// Duration defaults are the constants selected beside a resolved read of the client's field.
-// Duration fields retain the direct return/assignment/cmp.Or rule.
-// A policy-valued field is followed through local values, selected fields,
-// receiver-resolved directory methods and their returned values. Only an
-// actual cmp.Or alternative or a guarded return's following fallback return
-// establishes a constant. A guard must compare the returned identifier with
-// literal zero using > or !=, with swapped operands and equivalent negations
-// supported. Reversed, arithmetic and unrelated predicates prove no default.
-// A recognized positive policy guard without an immediately following fallback
-// return is unresolved. Assignment-form defaults such as
-// "if w == 0 { w = d }" are not recognized or reported by this policy resolver.
-// A policy receiver's method may substitute its actual production-default
-// argument in that same rule. A directly passed identifier declared as
-// time.Duration is a scalar copy, not a mutation of the caller's value.
-// Taking its address, including a local pointer binding or a closure/loop path,
-// invalidates resolution even after a later unconditional assignment.
-// Captured or conditional writes still invalidate resolution; an unexposed
-// value's last unconditional assignment still replaces an entry binding.
-// Calls and fields of an unknown receiver, locally shadowed functions/constants,
-// unrelated caller statements and alternative receivers supply no provenance.
-// Policy-valued first results join every explicit and bare return path:
-// a bare return reads the first named result at that return's position.
-// The target operation field, its client's fallback end and an empty policy
-// are one compatible family. A result branch supplying another span/end
-// invalidates that provenance. Unknown named results remain unknown; named
-// results with defer are unknown because deferred calls can replace them.
-// A multi-result assignment resolves the first call result only, never a
-// later result as though it were the first.
-// Receiver/formal field selections substitute actual arguments before matching
-// declarations. A visible preceding direct field write invalidates that field.
-// Aliased field writes and mutations inside unrelated callees are not followed.
-// Duration projection methods may retain their terminal constants/floor
-// expressions, but cannot turn a foreign policy receiver into family evidence.
-// Function/result recursion stops at depth 12 and revisiting a declaration.
-// Exceeding the policy fallback scan's depth bound makes that family unresolved;
-// revisiting an active declaration still stops the recursion cycle.
-// Policy defaults sort by file path, then numeric source line.
-// The census and -defaults exit 2 when a D5, D6 or D7 span has no constant,
-// or a recognized policy fallback slot cannot resolve to one.
+// each a constant that is a named duration (as F2 reads one): connectTimeout
+// is the constant of that name, which no option sets; any other span's are
+// the constants that a function reading the client's field of the span's
+// name returns, passes to cmp.Or beside that field, or assigns. The census
+// and -defaults exit 2 when a D5, D6 or D7 span has none.
 //
 // A D6 or D7 function is one of the bus's non-test files whose body names the
 // constant, or, until none is added, calls such a function: by its bare name,
 // or as a method of that name on the type its receiver resolves to. Its
 // default is the constant, read as connectTimeout's is.
-// D6 keeps the logical span name publishBound. The scanned commit must declare
-// exactly one named duration constant spelled publishBound or PublishBound.
-// Source lookup and armed-function discovery use that declaration's name;
-// its value and location retain the source spelling. Neither recognized spelling,
-// or both, makes the census and -defaults exit 2.
 //
 // A function counts when its callee is a selector on its package's import,
 // alias included, or, in a file of that package, its bare name. A method
@@ -310,50 +270,6 @@
 // through every value its enclosing top-level declaration assigns or
 // declares it with. A parameter, a range variable, a package-level name, and
 // any other selector or index, are unseen.
-//
-// When bus.WithFallbackWaitUntil exists at the scanned commit, it and
-// option-returning wrappers join the requestWait/startGuard/bucketReadTimeout
-// setter inventory. The left/set/unseen prefix and its footer counts are
-// syntactic presence evidence, not final policy or verdict classes.
-// Those three spans append "|effective:E" to their flag.
-// E is deployed, or origin-kind:source, where origin is explicit, fallback
-// or clock; kind is span, until, unbounded or unseen. Source spells the
-// actual setter, or the unresolved expression, in its defining file.
-// Explicit operation policy wins over fallback regardless of option order.
-// Each slot otherwise takes its last visible write. Zero clears its own
-// slot only; request spans use nonzero, start/bucket spans use positive.
-// Explicit unbounded is not zero and adds no expiry of its own.
-//
-// Effective evidence expands option returns with formal/actual entry bindings,
-// append, full slices, literals and unconditional local assignments preceding
-// the use. A later unconditional assignment replaces an entry binding.
-// A branch-dependent assignment, captured local, loop-carried value, partial
-// slice, opaque parameter, recursive wrapper or unresolved mutation is unseen.
-// An option closure's direct field writes are compared with the fields written
-// by the span's own setters, fallback setter and applicable clock setter.
-// A possible matching write makes that slot unseen; proven unrelated writes
-// leave its known policy intact. Other uses of the closure's options parameter
-// are opaque and make the policy unseen. Literal integer-duration
-// arithmetic, local/constants, empty clock.Deadline and explicit
-// clock.DeadlineAt(..., false) are understood; a bounded DeadlineAt is proven
-// only with a literal, nonzero UTC time.Date (years 2-9999, days 1-28).
-// External GiveUpDeadline, Context and MaxWait helper values remain unseen:
-// their names prove no deadline value. WithClock contributes only clock-unseen
-// evidence for startGuard/bucketReadTimeout, not an operation policy.
-//
-// bus.JetStreamUntil is a declaration-gated D1 constructor root. Functions
-// returning its first result, including jetStreamUntilTheGiveUp and
-// bustest.JetStream, inherit D1 by resolved return/local provenance, with their
-// actual option and end arguments substituted. A declaration-backed possible
-// constructor assignment keeps its D1 inventory when its returned value is
-// uncertain, but its effective policy and retained end are unseen.
-// Each outer constructor call retains D1's pinned native default provenance
-// and adds "|effective-native:E|retained:R|covered:C". E describes native
-// options; R is unset or kind:source for the separately retained end.
-// C is native, explicit-span, retained-noEnd or unseen, describing the covered
-// handle's timeout selection. An explicit native wait and a retained end are
-// not the same constraint. No retained handle-flow, lifetime or verdict
-// classification is inferred.
 //
 // -defaults prints, separated by tabs, a line for each API, span and
 // default: D id, API, span, the default's name and value as its source

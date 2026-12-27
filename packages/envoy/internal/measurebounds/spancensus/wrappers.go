@@ -13,6 +13,7 @@ var (
 	testwaitDl = map[string]bool{"Remaining": true, "Context": true, "Margin": true}
 )
 
+// A call record's flag kinds, which its flag begins with.
 const (
 	flagOwn       = "own:a"
 	flagDeadline  = "deadline"
@@ -20,6 +21,7 @@ const (
 	flagAmbiguous = "ambiguous"
 )
 
+// wrappers are the package's helpers (P6).
 func (pk *pkgIndex) wrappers() []*funcDecl {
 	var ws []*funcDecl
 	for _, list := range pk.funcs {
@@ -187,6 +189,7 @@ func (pk *pkgIndex) markWrappers() {
 	}
 }
 
+// ownSpan is a resolved call's flag kind and flag.
 func (pk *pkgIndex) ownSpan(stack []ast.Node, args []ast.Expr) (string, string) {
 	var encl *ast.FuncDecl
 	for _, n := range stack {

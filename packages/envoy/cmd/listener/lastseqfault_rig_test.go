@@ -45,7 +45,7 @@ func recordWindowGivesUp(start, _ time.Time) time.Time {
 // connection of its own to url, named name, with its stores' buckets on the rig's cluster.
 func lastSeqListener(t *testing.T, url, name string) listenerDeliveryHarness {
 	t.Helper()
-	return newListenerDeliveryHarnessOn(t, bustest.Client(t, url, bustest.Answered(t, bus.WithName(name))...))
+	return newListenerDeliveryHarnessOn(t, bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t, bus.WithName(name))...))
 }
 
 // lastSeqRoleMessage is the n-th role message lastSeqSender publishes to role.

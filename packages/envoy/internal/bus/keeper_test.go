@@ -573,7 +573,10 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 	const replaced, replacing = "notifications.github.*", "notifications.github.>"
 	srv, uri := testnats.Start(t)
 	deploy := testnats.Connect(t, uri)
-	js := jetStreamUntilTheGiveUp(t, deploy)
+	js, err := deploy.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream context: %v", err)
+	}
 	deployed := *streamCfg
 	deployed.Subjects = slices.Clone(streamCarriedSubjects)
 	deployed.Subjects[slices.Index(deployed.Subjects, replacing)] = replaced

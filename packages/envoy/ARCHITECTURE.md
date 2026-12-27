@@ -67,8 +67,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
-  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
-  Expiry of the listener record does not restore a superseded result.
+  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result. Expiry of the listener record does not restore a superseded result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
@@ -77,10 +76,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
-  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
-  `check.state_changed` carries that failure as evidence without making it the check's verdict.
-  A plan, step or role-holder change can change whether an absent-job result counts.
-  Its write marks the issue that owns the check for publication and the merge window in the same transaction.
+  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names. `check.state_changed` carries that failure as evidence without making it the check's verdict.
+  A plan, step or role-holder change can change whether an absent-job result counts. Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
@@ -207,20 +204,6 @@ The three share one module, which pins their dependency versions, and one image;
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
-
-- A bus wait selects, in this order, the operation's own span or end, the client's fallback end (`WithFallbackWaitUntil`), then the deployed default; an end is a moment on the wall clock, which a held product clock does not move, and a span keeps the clock it runs on.
-  A deployed client sets no fallback, so its waits are the deployed defaults.
-  Publish and acknowledgement waits are separate families: an acknowledgement span does not change an outer or core publish bound.
-  A non-default publish clock keeps its five-second product bound alongside a fallback wall end; a custom acknowledgement clock likewise keeps its product bound unless an explicit acknowledgement span replaces it.
-  Default real-clock publishes with a fallback use that end without a competing five-second child.
-  An end a legacy handle holds travels with the handle, not with the client that owns its connection, so an ownerless or unwatched handle, the key-value handles it returns and their modern lookups end at the same moment.
-  Where nats.go takes no context, the bus waits beside the call and returns at the end; the native call already entered may go on until its reply or its connection's close, and the bus reports no later answer as the call's.
-  A subscription or watcher keeps its caller's lifetime once its setup completes, and only the setup's guard ends there; one whose setup completes after its caller gave up is disposed of off the caller's goroutine and settles no newer attempt's binding.
-  Setup cancellation on client stop does not become an implicit native subscription lifetime: graceful drain keeps queued deliveries, and registration replacement retains ownership of the displaced subscription through retirement.
-  With a fallback end, a client's window publishes through a native publisher of its own for each connection, apart from `Client.JS()`; the client's teardown cleans that publisher's pending futures, and one message's expiry cleans no other future.
-  A window's renewable deadline grants admission to native publication, including while private capacity is full; the admitted message's acknowledgement policy is independent of that deadline.
-  A stopped client grants no new end-mode pin, and a missing private publisher never redirects an end-mode send to the public publisher.
-  A bounded call that can leave native work running snapshots mutable caller input that the native work reads after return.
 
 ## Delegated credentials
 

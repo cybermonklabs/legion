@@ -13,21 +13,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natscred"
 )
 
 const ciPurgeWait = 10 * time.Second
-
-// CIPurgeOption configures the operator's management requests independently of
-// the bus client's connection options.
-type CIPurgeOption func(*CIPurgeOperator)
-
-// WithCIPurgeWaitUntil selects one wall-clock end for all operator requests.
-// An unset deadline retains the ten-second default; an unbounded one adds no timer.
-func WithCIPurgeWaitUntil(end clock.Deadline) CIPurgeOption {
-	return func(o *CIPurgeOperator) { o.waitUntil = end }
-}
 
 // CIPurgeOperator is the connection `envoy-dispatch ci-purge` makes as the deployment's operator,
 // the BROKER_NATS_SERVICES entry of kind operator, under a writer hold: the held operator's grant
@@ -35,14 +24,13 @@ func WithCIPurgeWaitUntil(end clock.Deadline) CIPurgeOption {
 // stream's stored messages, and can purge the copy stream. Outside a hold the operator can read
 // only the two info endpoints. Dispatch's own user cannot purge the stream.
 type CIPurgeOperator struct {
-	conn      *nats.Conn
-	js        nats.JetStreamContext
-	refused   context.Context
-	release   context.CancelCauseFunc
-	waitUntil clock.Deadline
+	conn    *nats.Conn
+	js      nats.JetStreamContext
+	refused context.Context
+	release context.CancelCauseFunc
 }
 
-func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string, opts ...CIPurgeOption) (*CIPurgeOperator, error) {
+func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string) (*CIPurgeOperator, error) {
 	if len(urls) == 0 || strings.TrimSpace(token) == "" || inboxPrefix == "" {
 		return nil, errors.New("NATS URLs, the operator's token and the operator's inbox prefix are required")
 	}
@@ -65,11 +53,7 @@ func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string, opts ...CI
 		refuse(nil)
 		return nil, err
 	}
-	operator := &CIPurgeOperator{conn: conn, js: js, refused: refused, release: refuse}
-	for _, opt := range opts {
-		opt(operator)
-	}
-	return operator, nil
+	return &CIPurgeOperator{conn: conn, js: js, refused: refused, release: refuse}, nil
 }
 
 func (o *CIPurgeOperator) Close() {
@@ -78,8 +62,7 @@ func (o *CIPurgeOperator) Close() {
 }
 
 func (o *CIPurgeOperator) request(ctx context.Context) (context.Context, context.CancelFunc) {
-	bounded, cancelWait := o.waitUntil.WithWallDeadline(ctx, ciPurgeWait)
-	bounded, _ = clock.WithShownDeadline(bounded)
+	bounded, cancelWait := context.WithTimeout(ctx, ciPurgeWait)
 	ended, end := context.WithCancelCause(bounded)
 	stop := context.AfterFunc(o.refused, func() { end(context.Cause(o.refused)) })
 	return ended, func() {

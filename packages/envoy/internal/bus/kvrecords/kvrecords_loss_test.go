@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,7 +38,8 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	js := bustest.JetStream(t, admin)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
 	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
 	require.NoError(t, err)
 	_, err = kv.Put("s-ses_a", []byte(`{"name":"consumer-a"}`))

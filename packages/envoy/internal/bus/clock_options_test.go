@@ -49,7 +49,7 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 					t.Fatalf("open the legacy jetstream context: %v", err)
 				}
 			} else {
-				client, err := Connect([]string{uri}, answered(t, WithFallbackWaitUntil(clock.Deadline{}), WithName(t.Name()))...)
+				client, err := Connect([]string{uri}, answered(t, WithName(t.Name()))...)
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}
@@ -58,6 +58,7 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 				wait = client.jetStreamWait
 			}
 			bucket := "jetstream_default_" + strings.NewReplacer(" ", "_").Replace(row.name)
+			// answered's request wait ends at the give-up, so the handle takes what is left as it opens.
 			before := wait()
 			kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 			after := wait()
@@ -182,10 +183,9 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 		{name: "the largest value's read", call: func(t *testing.T, conn *nats.Conn, _ *testnats.Server) func() error {
 			streams := newStuckStreams(conn)
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, streams)
-			ctx := testwait.Context(t)
 			formatted := make(chan error, 1)
 			go func() {
-				formatted <- kv.tooLarge(ctx, "key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
+				formatted <- kv.tooLarge("key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
 			}()
 			readCtx := testwait.Receive(t, "the largest value's read to receive its request context", streams.started)
 			if _, ok := readCtx.Deadline(); !ok {
@@ -244,8 +244,8 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			options []ConnectOption
 			ends    time.Duration
 		}{
-			{name: "RequestTimeout", options: []ConnectOption{WithFallbackWaitUntil(clock.Deadline{})}, ends: RequestTimeout},
-			{name: "WithBucketReadTimeout(0)", options: []ConnectOption{WithBucketReadTimeout(0), WithFallbackWaitUntil(clock.Deadline{})}, ends: RequestTimeout},
+			{name: "RequestTimeout", ends: RequestTimeout},
+			{name: "WithBucketReadTimeout(0)", options: []ConnectOption{WithBucketReadTimeout(0)}, ends: RequestTimeout},
 			{name: "WithBucketReadTimeout(1m)", options: []ConnectOption{WithBucketReadTimeout(time.Minute)}, ends: time.Minute},
 		} {
 			t.Run(row.name+" on "+bound.name, func(t *testing.T) {
@@ -448,31 +448,59 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
-	giveUp := testnats.GiveUpDeadline(t)
-	return append([]ConnectOption{WithFallbackWaitUntil(giveUp), WithStartDeadline(giveUp)}, options...)
-}
-
-func answeredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
-	return append([]ConnectOption{WithFallbackWaitUntil(testnats.GiveUpDeadline(t))}, options...)
-}
-
-func startDeadline(t testing.TB) DialOption {
-	return WithStartDeadline(testnats.GiveUpDeadline(t))
-}
-
-func answeredOnTheWallClock(t *testing.T, options ...ConnectOption) []ConnectOption {
-	return answered(t, options...)
-}
-
-func jetStreamUntilTheGiveUp(t testing.TB, conn *nats.Conn, opts ...nats.JSOpt) nats.JetStreamContext {
-	t.Helper()
-	js, err := JetStreamUntil(testwait.Context(t), conn, testnats.GiveUpDeadline(t), opts...)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return options
 	}
-	return js
+	giveUp := clock.DeadlineAt(end, bounded)
+	return append([]ConnectOption{WithStartHangGuardUntil(giveUp), WithRequestWaitUntil(giveUp), WithStartDeadline(giveUp)}, options...)
 }
 
+// answeredFailingDials is answered without its start deadline, for a start whose every dial the
+// row expects to fail: such a start keeps its connectTries tries and ends after the last with that
+// dial's error (connectTrying), where under the start deadline it would try until the give-up and
+// end with context.DeadlineExceeded. A start whose dial the row needs connected takes answered,
+// even one the row expects to fail at a later step.
+func answeredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return options
+	}
+	giveUp := clock.DeadlineAt(end, bounded)
+	return append([]ConnectOption{WithStartHangGuardUntil(giveUp), WithRequestWaitUntil(giveUp)}, options...)
+}
+
+// startDeadline is WithStartDeadline at the test's give-up (testwait.GiveUpAt), the start deadline
+// answered puts first, for a start the row needs connected whose other options it leaves alone: a
+// Dial, which takes no ConnectOption, and a client whose requests keep the bus's own waits. Under
+// -timeout 0, where answered puts none first, it names no end, and the start tries until it
+// connects.
+func startDeadline(t testing.TB) DialOption {
+	return WithStartDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))
+}
+
+// answeredOnTheWallClock is answered with the bound the bus arms itself, on the client's clock, for
+// each bucket read on the client's connection whose caller holds no deadline of its own ending at
+// the test's give-up too (WithBucketReadTimeoutUntil), put first, as
+// bustest.AnsweredOnTheWallClock gives it outside the package: a client that keeps the real clock
+// would otherwise end such a read at RequestTimeout's ten seconds, a margin a loaded runner can
+// pass. Under -timeout 0 it is answered's.
+func answeredOnTheWallClock(t *testing.T, options ...ConnectOption) []ConnectOption {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return answered(t, options...)
+	}
+	return answered(t, append([]ConnectOption{WithBucketReadTimeoutUntil(clock.DeadlineAt(end, bounded))}, options...)...)
+}
+
+// acknowledgementsUntilTheGiveUp is the client's acknowledgement clock
+// (WithPublishAcknowledgementClock) a fake that nothing moves before the test's give-up
+// (movedAtTheGiveUp), for a client whose stored publishes the row needs acknowledged: each stored
+// publish's bound (PublishBound) and each wait for a stream acknowledgement in a publish window run
+// on that clock, and their spans on the wall clock, PublishBound's five seconds among them, are
+// margins a loaded runner can pass, which would end a publish acknowledged after them as one
+// nobody answered. A publish left unanswered ends at the give-up, where the row fails naming the
+// move. Under -timeout 0 nothing moves the fake.
 func acknowledgementsUntilTheGiveUp(t testing.TB) ConnectOption {
 	return WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now())))
 }
@@ -630,6 +658,12 @@ type namedBucket struct {
 
 func (b namedBucket) Bucket() string { return b.name }
 
+// readsUntilTheGiveUp is ctx with a run of reads (withReadLimit) whose read limits run on a fake
+// that nothing moves before the test's give-up (movedAtTheGiveUp), for a row that holds a read's
+// reply until the drop of the connection reaches the client. On the wall clock, once a read of the
+// run is answered, each later read's limit is at most RequestTimeout's ten seconds
+// (readLimit.answered), whatever first limit the row gave (firstReadLimitKey), so a held read
+// would end there, before the drop it waits for. Under -timeout 0 nothing moves the fake.
 func readsUntilTheGiveUp(t testing.TB, ctx context.Context) context.Context {
 	return startReads(ctx, movedAtTheGiveUp(t, clocktest.New(time.Now())))
 }

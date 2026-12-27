@@ -59,7 +59,6 @@ type connectOpts struct {
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
-	publishAcknowledgementWait  time.Duration
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	environment                 func(string) (string, bool)
@@ -107,7 +106,6 @@ type connectOpts struct {
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
 	requestWait                 setWait
-	fallbackWaitUntil           clock.Deadline
 	connectTimeout              setWait
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	startDeadline               clock.Deadline
@@ -395,14 +393,12 @@ type Client struct {
 	Conn                        *nats.Conn
 	severable                   atomic.Pointer[severableConnection]
 	js                          nats.JetStreamContext
-	publisher                   *asyncPublisher
 	urls                        []string
 	name                        string
 	logger                      *slog.Logger
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
-	publishAcknowledgementWait  time.Duration
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	reconnectWaitTick           func()
@@ -507,7 +503,6 @@ type Client struct {
 	publishBoundClock       clock.Clock
 	dialClock               clock.Clock
 	requestWait             setWait
-	fallbackWaitUntil       clock.Deadline
 	connectTimeout          setWait
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
@@ -663,7 +658,6 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		connectionSettings:          settings,
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
-		publishAcknowledgementWait:  opts.publishAcknowledgementWait,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
@@ -695,7 +689,6 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
-		fallbackWaitUntil:           opts.fallbackWaitUntil,
 		connectTimeout:              opts.connectTimeout,
 		connectedVersion:            opts.connectedVersion,
 		requestExpiry:               opts.requestExpiry,
@@ -760,15 +753,11 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 }
 
 func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
-	timeout := cmp.Or(c.publishAcknowledgementWait, publishAcknowledgementTimeout)
+	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
 		timeout = 0
 	}
-	js, err := jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
-	if err != nil || c.effectiveRequestWait().end.IsZero() {
-		return js, err
-	}
-	return retainJetStream(js, c, context.Background())
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
 }
 
 func (c *Client) customAcknowledgementClock() bool {
@@ -799,22 +788,13 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 			return err
 		}
 	}
-	publisher, err := c.newAsyncPublisher(nc)
-	if err != nil {
-		return err
-	}
 	c.mu.Lock()
-	previous := c.publisher
-	c.publisher = publisher
 	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
 	c.markConnected(nc, dialedUp, maxPayload)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()
 	c.clearPublishDenials()
 	c.mu.Unlock()
-	if previous != nil {
-		previous.retire()
-	}
 	registerClient(c)
 	if dialedUp {
 		followStatus(nc)
@@ -835,7 +815,7 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.effectiveStartWait())), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -850,8 +830,8 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pag
 }
 
 func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
-	guard := c.effectiveStartWait()
-	ctx, cancel := startGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), guard), guard)
+	guard := c.ownStartGuard()
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), guard), guard)
 	defer cancel()
 	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
 		c.warnRetentionStep(msg, err)
@@ -953,7 +933,7 @@ func (c *Client) keepSubjects(started uint64, subjects []string) {
 
 func (c *Client) readDeployedSubjectsUntilRead(ctx context.Context, conn *nats.Conn) error {
 	if c.deployedSubjects.Load() == nil && !c.subjectsRefused.Load() {
-		c.readDeployedSubjects(ctx, conn, cmp.Or(c.effectiveRequestWait().left(), firstStreamSubjectsRead))
+		c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait.left(), firstStreamSubjectsRead))
 	}
 	return nil
 }
@@ -984,7 +964,7 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 func (c *Client) followRead(conn *nats.Conn) bool {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.effectiveRequestWait().left(), streamSubjectsRead))
+	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait.left(), streamSubjectsRead))
 }
 
 func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(context.Context, *nats.Conn) error {
@@ -1118,13 +1098,21 @@ func (c *Client) rereadClock() clock.Clock {
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
 }
 
+// setWait is a wait an option set in place of one of the bus's own: a span, or an end that each
+// arm of the wait takes the time left to, so a wait armed after the options were read still ends at
+// end. The zero value sets neither, and every reader then keeps the bus's own wait.
 type setWait struct {
 	span time.Duration
 	end  clock.Deadline
 }
 
+// noEnd is the span left gives an end that is none, a test's under -timeout 0: 1<<60 ns, about 36
+// years, which no wait reaches, with room under time.Duration's limit for a reader that adds to it.
 const noEnd = time.Duration(1 << 60)
 
+// left is the span to arm now, the time to end read on the wall clock, where a test's give-up is a
+// moment. Past end it is a nanosecond rather than zero or less, which every reader takes for no
+// wait set, arming the bus's own in its place, which would outlast end.
 func (w setWait) left() time.Duration {
 	if w.end.IsZero() {
 		return w.span
@@ -1137,13 +1125,19 @@ func (w setWait) left() time.Duration {
 }
 
 func (c *Client) jetStreamWait() time.Duration {
-	return cmp.Or(c.effectiveRequestWait().left(), RequestTimeout)
+	if c == nil {
+		return RequestTimeout
+	}
+	return cmp.Or(c.requestWait.left(), RequestTimeout)
 }
 
 const flushWait = 10 * time.Second
 
 func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
-	wait := cmp.Or(c.effectiveRequestWait().left(), flushWait)
+	wait := flushWait
+	if c != nil {
+		wait = cmp.Or(c.requestWait.left(), flushWait)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	if err := conn.FlushWithContext(ctx); err != nil {
@@ -1153,26 +1147,41 @@ func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
 }
 
 func (c *Client) RequestWait() time.Duration {
-	return c.effectiveRequestWait().left()
+	if c == nil {
+		return 0
+	}
+	return c.requestWait.left()
 }
 
 func (c *Client) confirmedWait() time.Duration {
-	return cmp.Or(c.effectiveRequestWait().left(), storedMessageWait)
+	if c == nil {
+		return storedMessageWait
+	}
+	return cmp.Or(c.requestWait.left(), storedMessageWait)
 }
 
 func (c *Client) streamReadWait() time.Duration {
-	return cmp.Or(c.effectiveRequestWait().left(), sessionStreamReadWait)
+	if c == nil {
+		return sessionStreamReadWait
+	}
+	return cmp.Or(c.requestWait.left(), sessionStreamReadWait)
 }
 
 func (c *Client) ownStartGuard() time.Duration {
-	if guard := c.effectiveStartWait().left(); guard > 0 {
+	if c == nil {
+		return startHangGuard
+	}
+	if guard := c.startGuard.left(); guard > 0 {
 		return guard
 	}
 	return startHangGuard
 }
 
 func (c *Client) ownBucketReadTimeout() time.Duration {
-	if bound := c.effectiveBucketWait().left(); bound > 0 {
+	if c == nil {
+		return RequestTimeout
+	}
+	if bound := c.bucketReadTimeout.left(); bound > 0 {
 		return bound
 	}
 	return RequestTimeout
@@ -1242,22 +1251,15 @@ func (c *Client) markHooksDueLocked() {
 }
 
 func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
-	ctx := context.Background()
-	if wait := c.effectiveRequestWait(); !wait.end.IsZero() {
-		var cancel context.CancelFunc
-		ctx, cancel = wait.withContext(c.ownClock(), requestContext(opts), RequestTimeout)
-		defer cancel()
-	}
-	current, err := c.connectionForBind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.registerSubscription(ctx, recoverableSubscription{
+	c.mu.Lock()
+	conn, js := c.Conn, c.js
+	c.mu.Unlock()
+	return c.registerSubscription(recoverableSubscription{
 		transport: jetStreamSubscription,
 		subject:   subject,
 		handler:   handler,
 		opts:      opts,
-	}, current.conn, current.js)
+	}, conn, js)
 }
 
 func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues ...string) (*nats.Subscription, error) {
@@ -1277,16 +1279,13 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
-	return c.registerSubscription(context.Background(), next, conn, js)
+	return c.registerSubscription(next, conn, js)
 }
 
-func (c *Client) registerSubscription(ctx context.Context, next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
+func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[next.transport]
-	if err := c.awaitBindLocked(ctx, subscription); err != nil {
-		c.subscriptionsMu.Unlock()
-		return nil, err
-	}
+	c.awaitBindLocked(subscription)
 	if c.stopped() {
 		c.subscriptionsMu.Unlock()
 		return nil, errStopped
@@ -1296,18 +1295,19 @@ func (c *Client) registerSubscription(ctx context.Context, next recoverableSubsc
 		c.subscriptionsMu.Unlock()
 		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
 	}
-	if ctx.Done() != nil {
-		next.opts = copiedOptions(next.opts)
-	}
 	replaced := subscription.active
 	*subscription = next
+	subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
 	subscription.binding = make(chan struct{})
-	registration := *subscription
-	if ctx.Done() == nil {
-		subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
-	}
 	c.subscriptionsMu.Unlock()
-	return c.bindRegistered(ctx, subscription, registration, conn, js, replaced, true)
+	if replaced != nil {
+		_ = replaced.Unsubscribe()
+	}
+	sub, err := bind(next, conn, js)
+	if err := c.endBind(subscription, sub, err, true); err != nil {
+		return nil, err
+	}
+	return sub, nil
 }
 
 func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
@@ -1316,7 +1316,7 @@ func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, 
 	}
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[jetStreamSubscription]
-	_ = c.awaitBindLocked(context.Background(), subscription)
+	c.awaitBindLocked(subscription)
 	if subscription.subscribed != sub {
 		c.subscriptionsMu.Unlock()
 		return nil, nil
@@ -1370,7 +1370,7 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 func (c *Client) ReleaseFailed(subject string) {
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[jetStreamSubscription]
-	_ = c.awaitBindLocked(context.Background(), subscription)
+	c.awaitBindLocked(subscription)
 	if subscription.handler == nil || subscription.subject != subject || subscription.subscribed != nil {
 		c.subscriptionsMu.Unlock()
 		return
@@ -1383,20 +1383,13 @@ func (c *Client) ReleaseFailed(subject string) {
 	}
 }
 
-func (c *Client) awaitBindLocked(ctx context.Context, s *recoverableSubscription) error {
+func (c *Client) awaitBindLocked(s *recoverableSubscription) {
 	for s.binding != nil {
 		inFlight := s.binding
 		c.subscriptionsMu.Unlock()
-		select {
-		case <-inFlight:
-		case <-ctx.Done():
-		}
+		<-inFlight
 		c.subscriptionsMu.Lock()
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 	}
-	return ctx.Err()
 }
 
 func describeSubscription(subject, queue string) string {
@@ -1427,22 +1420,11 @@ func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStre
 	return sub, nil
 }
 
-func (c *Client) endBind(subscription *recoverableSubscription, attempt chan struct{}, sub *nats.Subscription, err error, returned bool) error {
+func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscription, err error, returned bool) error {
 	c.subscriptionsMu.Lock()
-	if attempt == nil || subscription.binding != attempt {
-		c.subscriptionsMu.Unlock()
-		if sub != nil {
-			go retireSubscription(sub)
-		}
-		if err != nil {
-			return err
-		}
-		return errSendSuperseded
-	}
-	close(attempt)
+	close(subscription.binding)
 	subscription.binding = nil
 	mode := c.stopMode
-	bounded := subscription.transport == jetStreamSubscription && !c.effectiveRequestWait().end.IsZero()
 	if err == nil && (mode == clientRunning || mode == clientDraining) {
 		subscription.active = sub
 		if returned {
@@ -1455,12 +1437,11 @@ func (c *Client) endBind(subscription *recoverableSubscription, attempt chan str
 		return err
 	}
 	switch mode {
-	case clientDrainCollected, clientClosed:
-		if bounded {
-			go retireStoppedSubscription(sub, mode)
-		} else {
-			retireStoppedSubscription(sub, mode)
-		}
+	case clientDrainCollected:
+		_ = sub.Drain()
+		return errStopped
+	case clientClosed:
+		_ = sub.Unsubscribe()
 		return errStopped
 	}
 	return nil
@@ -1528,7 +1509,7 @@ func (c *Client) ResendRefusedCore() error {
 		subscription.queue = queue
 		c.subscriptionsMu.Unlock()
 	}
-	if err := c.endBind(subscription, registration.binding, sub, err, false); err != nil {
+	if err := c.endBind(subscription, sub, err, false); err != nil {
 		if errors.Is(err, errNoQueueAccepted) || errors.Is(err, errSendSuperseded) {
 			return nil
 		}
@@ -1715,20 +1696,12 @@ func (c *Client) Close() {
 	c.subscriptionsMu.Unlock()
 	c.stop()
 	c.mu.Lock()
-	conn, publisher := c.Conn, c.publisher
-	c.publisher = nil
+	if c.Conn != nil {
+		c.noteConnection(c.Conn, false)
+		markClosing(c.Conn)
+		c.Conn.Close()
+	}
 	c.mu.Unlock()
-	if publisher != nil {
-		publisher.retire()
-	}
-	if conn != nil {
-		c.noteConnection(conn, false)
-		markClosing(conn)
-		conn.Close()
-	}
-	if publisher != nil {
-		<-publisher.finished
-	}
 	c.awaitKeeper()
 }
 
@@ -1751,15 +1724,6 @@ func (c *Client) Drain(timeout time.Duration) error {
 	c.mu.Unlock()
 	defer c.awaitKeeper()
 	defer conn.Close()
-	defer func() {
-		c.mu.Lock()
-		publisher := c.publisher
-		c.publisher = nil
-		c.mu.Unlock()
-		if publisher != nil {
-			publisher.retire()
-		}
-	}()
 	if conn.IsReconnecting() {
 		c.runDrainHooks(conn, deadline)
 		return fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)
@@ -1896,20 +1860,12 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.Close()
 			return err
 		}
-		publisher, err := c.newAsyncPublisher(nc)
-		if err != nil {
-			nc.Close()
-			return err
-		}
 		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
 
 		c.mu.Lock()
 		if c.stopped() {
 			c.mu.Unlock()
 			nc.Close()
-			if publisher != nil {
-				publisher.retire()
-			}
 			return errStopped
 		}
 		if c.Conn != conn {
@@ -1917,14 +1873,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.SetClosedHandler(nil)
 			nc.SetDisconnectErrHandler(nil)
 			nc.Close()
-			if publisher != nil {
-				publisher.retire()
-			}
 			c.log().Info("envoy nats discarded a second replacement connection", slog.String("name", c.name))
 			continue
 		}
-		previous := c.publisher
-		c.publisher = publisher
 		c.Conn = nc
 		c.noteSeverable(nc)
 		c.js = c.readsOwnRefusals(nc, js)
@@ -1932,9 +1883,6 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		c.markHooksDueLocked()
 		c.connectionChangedLocked()
 		c.mu.Unlock()
-		if previous != nil {
-			previous.retire()
-		}
 		followStatusWithin(ctx, nc)
 		c.afterInstallForTest(nc)
 		return nil
@@ -2091,6 +2039,8 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted, c.subjectsRereadFor = reading, seq, c.rereadClock().Now(), c.subjectsRereadWait()
 	go func() {
 		conn.Status()
+		// Read once Status returns, which can wait on nats.go's connection lock, so a wait set to an
+		// end (WithRequestWaitUntil) still ends there; subjectsRereadFor is the start's reading.
 		wait := c.subjectsRereadWait()
 		ctx, cancel := clock.WithShownTimeout(c.rereadClock(), context.Background(), wait)
 		c.readDeployedSubjectsAs(ctx, conn, wait, seq)
@@ -2105,7 +2055,7 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 }
 
 func (c *Client) subjectsRereadWait() time.Duration {
-	return cmp.Or(c.effectiveRequestWait().left(), firstStreamSubjectsRead)
+	return cmp.Or(c.requestWait.left(), firstStreamSubjectsRead)
 }
 
 func (c *Client) SubjectsRereadEnded() time.Time {
@@ -2193,7 +2143,7 @@ func (c *Client) ownPublishBoundClock() clock.Clock {
 }
 
 func (c *Client) Publish(item contracts.Envelope) error {
-	ctx, cancel := c.publishContext(context.Background())
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), PublishBound)
 	defer cancel()
 	return c.PublishWithin(ctx, item)
 }
@@ -2204,7 +2154,7 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 }
 
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
-	ctx, cancel := c.publishContext(context.Background())
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), PublishBound)
 	defer cancel()
 	return c.PublishReportingDuplicateWithin(ctx, item)
 }
@@ -2458,7 +2408,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementContext(ctx)
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
@@ -2468,7 +2418,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 }
 
 func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
-	ctx, cancel := c.publishAcknowledgementContext(ctx)
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
@@ -2499,7 +2449,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err := c.checkSend(msg); err != nil {
 		return err
 	}
-	ctx, cancel := c.publishContext(ctx)
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), ctx, PublishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err

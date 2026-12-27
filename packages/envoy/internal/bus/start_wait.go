@@ -45,17 +45,6 @@ func hangGuard(ctx context.Context, guard time.Duration) (context.Context, conte
 	return waitClockOf(ctx).WithTimeoutCause(ctx, guard, fmt.Errorf("%w after %s: %w", errHangGuard, guard, context.DeadlineExceeded))
 }
 
-func startGuard(ctx context.Context, wait setWait) (context.Context, context.CancelFunc) {
-	if !wait.end.IsZero() {
-		return startGuardUntil(ctx, wait.end)
-	}
-	guard := startHangGuard
-	if wait.span > 0 {
-		guard = wait.span
-	}
-	return hangGuard(ctx, guard)
-}
-
 type waitClockKey struct{}
 
 func withWaitClock(ctx context.Context, c clock.Clock) context.Context {

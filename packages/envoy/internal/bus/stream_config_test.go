@@ -428,7 +428,7 @@ func answeredStart(t *testing.T) context.Context {
 	if !bounded {
 		return ctx
 	}
-	return withStartGuard(ctx, setWait{end: clock.DeadlineAt(end, true)})
+	return withStartGuard(ctx, time.Until(end))
 }
 
 func deployedStream(t *testing.T, js nats.JetStreamContext) *nats.StreamInfo {

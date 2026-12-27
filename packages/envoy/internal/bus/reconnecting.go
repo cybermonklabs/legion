@@ -41,9 +41,6 @@ type namedRequests struct {
 	conn             *nats.Conn
 	bucketCreateWait time.Duration
 	unwatched        bool
-	retained         *retainedWait
-	covered          nats.JetStreamContext
-	options          []nats.JSOpt
 }
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }
@@ -52,34 +49,7 @@ func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, er
 	return jetStreamOn(conn, 0, opts...)
 }
 
-// JetStreamUntil retains one wall-clock end and the caller's cleanup lifetime.
-// It adds no connection-loss or refusal watch to the native handle.
-func JetStreamUntil(ctx context.Context, conn *nats.Conn, end clock.Deadline, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
-	wait := setWait{end: end}
-	explicitNativeWait := suppliedOption[nats.MaxWait](opts) != 0
-	coveredOpts := opts
-	if !end.IsZero() && !explicitNativeWait {
-		coveredOpts = append(slices.Clone(opts), nats.MaxWait(noEnd))
-	}
-	js, err := conn.JetStream(opts...)
-	if err != nil {
-		return nil, err
-	}
-	if end.IsZero() {
-		return js, nil
-	}
-	covered, err := conn.JetStream(coveredOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return namedRequests{
-		JetStreamContext: js, covered: covered, conn: conn, unwatched: true,
-		retained: &retainedWait{life: ctx, clock: clock.Real(), request: wait, bucket: wait, start: wait, jetstream: wait, explicitNativeWait: explicitNativeWait},
-	}, nil
-}
-
 func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
-	options := opts
 	if bucketCreateWait != 0 {
 		opts = append(opts, nats.MaxWait(bucketCreateWait))
 	}
@@ -87,7 +57,7 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait, options: options}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
 }
 
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
@@ -140,21 +110,10 @@ func alreadyWatched(ctx context.Context) bool {
 }
 
 func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
-	bounded := func() (T, error) {
-		if j.retained != nil {
-			value, _, err := Bounded(ctx, nil, call)
-			return value, err
-		}
+	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
 	}
-	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
-		return bounded()
-	}
-	owner := clientOwning(j.conn)
-	if owner == nil {
-		return bounded()
-	}
-	return watchedBy(j, ctx, owner, call)
+	return watchedBy(j, ctx, clientOwning(j.conn), call)
 }
 
 func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call func() (T, error)) (T, error) {
@@ -213,8 +172,13 @@ func namedWith[O any](j namedRequests, err error, opts []O) error {
 }
 
 func requestContext[O any](opts []O) context.Context {
-	if ctx := suppliedContext(opts); ctx != nil {
-		return ctx
+	for i := len(opts) - 1; i >= 0; i-- {
+		if given, ok := any(opts[i]).(nats.ContextOpt); ok {
+			if given.Context == nil {
+				return context.Background()
+			}
+			return given.Context
+		}
 	}
 	return context.Background()
 }
@@ -239,49 +203,36 @@ func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) err
 }
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	if j.retained != nil {
-		cfg = copiedStreamConfig(cfg)
-	}
-	return namedCall(j, ctx, func() (*nats.StreamInfo, error) {
-		return j.requests().AddStream(cfg, opts...)
+	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
+		return j.JetStreamContext.AddStream(cfg, opts...)
 	})
 }
 
 func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
-	ctx, cancel := j.opaqueContext()
-	defer cancel()
-	if j.retained != nil {
-		cfg = copiedStreamConfig(cfg)
-	}
-	return namedCall(j, ctx, func() (streamCreateOutcome, error) {
+	return namedCall(j, context.Background(), func() (streamCreateOutcome, error) {
 		if j.bucketCreateWait != 0 {
 			return requestStreamCreate(j.conn, j.bucketCreateWait, cfg)
 		}
-		return createStream(j.requests(), cfg)
+		return createStream(j.JetStreamContext, cfg)
 	})
 }
 
 func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	if j.retained != nil {
-		cfg = copiedStreamConfig(cfg)
-	}
-	return namedCall(j, ctx, func() (*nats.StreamInfo, error) {
-		return j.requests().UpdateStream(cfg, opts...)
+	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
+		return j.JetStreamContext.UpdateStream(cfg, opts...)
 	})
 }
 
 func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	if j.retained != nil {
-		return namedCall(j, ctx, func() (T, error) { return read(opts...) })
-	}
+	ctx := requestContext(opts)
 	if ctx.Done() != nil && ctx.Err() == nil {
-		opts = copiedOptions(opts)
+		opts = slices.Clone(opts)
+		for i, opt := range opts {
+			if req, ok := opt.(*nats.StreamInfoRequest); ok && req != nil {
+				request := *req
+				opts[i] = &request
+			}
+		}
 	}
 	return namedCall(j, ctx, func() (T, error) {
 		value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
@@ -291,152 +242,91 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-		return j.requests().StreamInfo(stream, opts...)
+		return j.JetStreamContext.StreamInfo(stream, opts...)
 	})
 }
 
 func (j namedRequests) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (string, error) {
-		return j.requests().StreamNameBySubject(subject, opts...)
+		return j.JetStreamContext.StreamNameBySubject(subject, opts...)
 	})
 }
 
 func (j namedRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
-	return namedRead(j, opts, j.requests().AccountInfo)
+	return namedRead(j, opts, j.JetStreamContext.AccountInfo)
 }
 
 func (j namedRequests) PurgeStream(stream string, opts ...nats.JSOpt) error {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	_, err := namedCall(j, ctx, func() (struct{}, error) {
-		return struct{}{}, j.requests().PurgeStream(stream, opts...)
+	_, err := namedCall(j, requestContext(opts), func() (struct{}, error) {
+		return struct{}{}, j.JetStreamContext.PurgeStream(stream, opts...)
 	})
 	return err
 }
 
 func (j namedRequests) DeleteStream(stream string, opts ...nats.JSOpt) error {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	_, err := namedCall(j, ctx, func() (struct{}, error) {
-		return struct{}{}, j.requests().DeleteStream(stream, opts...)
+	_, err := namedCall(j, requestContext(opts), func() (struct{}, error) {
+		return struct{}{}, j.JetStreamContext.DeleteStream(stream, opts...)
 	})
 	return err
 }
 
 func (j namedRequests) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return j.requests().GetLastMsg(stream, subject, opts...)
+		return j.JetStreamContext.GetLastMsg(stream, subject, opts...)
 	})
 }
 
 func (j namedRequests) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	if j.retained != nil {
-		cfg = copiedConsumerConfig(cfg)
-	}
-	return namedCall(j, ctx, func() (*nats.ConsumerInfo, error) {
-		return j.requests().AddConsumer(stream, cfg, opts...)
+	return namedCall(j, requestContext(opts), func() (*nats.ConsumerInfo, error) {
+		return j.JetStreamContext.AddConsumer(stream, cfg, opts...)
 	})
 }
 
 func (j namedRequests) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	if j.retained != nil {
-		cfg = copiedConsumerConfig(cfg)
-	}
-	return namedCall(j, ctx, func() (*nats.ConsumerInfo, error) {
-		return j.requests().UpdateConsumer(stream, cfg, opts...)
+	return namedCall(j, requestContext(opts), func() (*nats.ConsumerInfo, error) {
+		return j.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
 	})
 }
 
 func (j namedRequests) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-		return j.requests().ConsumerInfo(stream, consumer, opts...)
+		return j.JetStreamContext.ConsumerInfo(stream, consumer, opts...)
 	})
 }
 
 func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	_, err := namedCall(j, ctx, func() (struct{}, error) {
-		return struct{}{}, j.requests().DeleteConsumer(stream, consumer, opts...)
+	_, err := namedCall(j, requestContext(opts), func() (struct{}, error) {
+		return struct{}{}, j.JetStreamContext.DeleteConsumer(stream, consumer, opts...)
 	})
 	return err
 }
 
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
-	ctx, cancel := j.opaqueContext()
-	defer cancel()
-	kv, err := namedCall(j, ctx, func() (nats.KeyValue, error) {
-		return j.requests().KeyValue(bucket)
+	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
+		return j.JetStreamContext.KeyValue(bucket)
 	})
-	return j.retainKeyValue(kv), err
 }
 
 func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
-	ctx, cancel := j.opaqueContext()
-	defer cancel()
-	if j.retained != nil {
-		cfg = copiedKeyValueConfig(cfg)
-	}
-	kv, err := namedCall(j, ctx, func() (nats.KeyValue, error) {
-		return j.requests().CreateKeyValue(cfg)
+	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
+		return j.JetStreamContext.CreateKeyValue(cfg)
 	})
-	return j.retainKeyValue(kv), err
 }
 
 func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
-	if j.retained == nil {
-		sub, err := j.JetStreamContext.Subscribe(subject, handler, opts...)
-		return sub, namedWith(j, err, opts)
-	}
-	return j.subscribeUntil(opts, func(opts []nats.SubOpt) (*nats.Subscription, error) {
-		return j.requests().Subscribe(subject, handler, opts...)
-	})
-}
-
-func (j namedRequests) PullSubscribe(subject, durable string, opts ...nats.SubOpt) (*nats.Subscription, error) {
-	if j.retained == nil {
-		return j.JetStreamContext.PullSubscribe(subject, durable, opts...)
-	}
-	return j.subscribeUntil(opts, func(opts []nats.SubOpt) (*nats.Subscription, error) {
-		return j.requests().PullSubscribe(subject, durable, opts...)
-	})
-}
-
-func (j namedRequests) DeleteKeyValue(bucket string) error {
-	if j.retained == nil {
-		return j.JetStreamContext.DeleteKeyValue(bucket)
-	}
-	ctx, cancel := j.opaqueContext()
-	defer cancel()
-	_, err := namedCall(j, ctx, func() (struct{}, error) {
-		return struct{}{}, j.requests().DeleteKeyValue(bucket)
-	})
-	return err
+	sub, err := j.JetStreamContext.Subscribe(subject, handler, opts...)
+	return sub, namedWith(j, err, opts)
 }
 
 func (j namedRequests) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
-	ctx, opts, cancel := publishOptions(j, opts)
-	defer cancel()
-	if j.retained != nil {
-		data = slices.Clone(data)
-	}
-	return namedCall(j, ctx, func() (*nats.PubAck, error) {
-		return j.requests().Publish(subject, data, opts...)
+	return namedCall(j, requestContext(opts), func() (*nats.PubAck, error) {
+		return j.JetStreamContext.Publish(subject, data, opts...)
 	})
 }
 
 func (j namedRequests) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
-	ctx, opts, cancel := publishOptions(j, opts)
-	defer cancel()
-	if j.retained != nil {
-		msg = copiedMessage(msg)
-	}
-	return namedCall(j, ctx, func() (*nats.PubAck, error) {
-		return j.requests().PublishMsg(msg, opts...)
+	return namedCall(j, requestContext(opts), func() (*nats.PubAck, error) {
+		return j.JetStreamContext.PublishMsg(msg, opts...)
 	})
 }
 
@@ -546,18 +436,6 @@ func connecting(conn *nats.Conn) bool {
 
 func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return j.requests().GetMsg(stream, seq, opts...)
+		return j.JetStreamContext.GetMsg(stream, seq, opts...)
 	})
-}
-
-func (j namedRequests) DeleteMsg(stream string, seq uint64, opts ...nats.JSOpt) error {
-	if j.retained == nil {
-		return j.JetStreamContext.DeleteMsg(stream, seq, opts...)
-	}
-	ctx, opts, cancel := namedOptions(j, opts)
-	defer cancel()
-	_, err := namedCall(j, ctx, func() (struct{}, error) {
-		return struct{}{}, j.requests().DeleteMsg(stream, seq, opts...)
-	})
-	return err
 }

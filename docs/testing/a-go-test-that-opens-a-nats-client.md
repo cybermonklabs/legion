@@ -46,19 +46,24 @@ For requests about a stream or consumer just deleted on a cluster, follow [A req
 
 A connection on which a test opens a registry, a bus handle or a watcher's `Rewatch` belongs to a bus client.
 `bustest.HeldClient` supplies that client, as it does for kvwatch's tests' `bucket`.
-The fixture holds the client's product clock until the shared give-up (`bustest.MovedAtTheGiveUp`).
-`bustest.Answered` supplies the test's absolute wall-clock give-up as the client's fallback and start deadline.
-An operation with no policy of its own uses that fallback even while the product clock is held.
-An explicit operation span or end keeps its own policy; a row testing a deployed default clears the fallback with `bus.WithFallbackWaitUntil(clock.Deadline{})`.
-A legacy JetStream fixture handle takes `bustest.JetStream(t, conn)`, whose covered calls and returned key-value handles retain the same give-up across invocations.
-Raw `testnats.MaxWait(t)` and `testnats.RequestTimeout(t)` are relative per-call spans, not retained deadlines.
-A successful subscription or watcher keeps its caller's lifetime after its setup guard ends.
-Under `go test -timeout 0`, the fixture fallback is explicitly unbounded; it adds no expiry, while an explicit operation policy still applies.
-An already-entered native operation can continue after a bounded caller returns, until its reply or connection close.
-The [fixture guide](the-fixtures-a-test-takes-rather-than-copies.md) defines the retained-handle coverage and the separate publish and acknowledgement policies.
+The deadlines the bus arms itself for a bucket call (`bus.RequestTimeout`) run on the clock of the client that owns the connection.
+They run on the wall clock for a connection no client owns, such as a raw `testnats.Connect` connection.
+The fixture holds the client's clock until the shared give-up (`bustest.MovedAtTheGiveUp`).
+The client's requests and start wait until that give-up (`bustest.Answered`).
+A request whose context names no deadline on a bucket's jetstream handle, such as a write's acknowledgement or a read of a key, waits until that give-up too, not nats.go's own five seconds on the wall clock (`bus.WithJetStreamDefaultTimeout`, which `bustest.Held` sets and no deployed client sets).
+A handle opened with a wait of its own (`bus.OpenKeyValueWaiting`) waits that wait instead: the known-session store's handle waits the store's serve wait, `knownBucketServeWait`'s 10 s on nats.go's wall clock unless the test sets `session.WithKnownSessionServeWait`, as the session package's `openKnownOn` does.
+So a test on a held client needs no deadline of its own on such a call, except through such a handle whose wait it left alone; under `go test -timeout 0` the call keeps nats.go's five seconds, or the handle's own wait.
+A call whose own code bounds a context with no deadline on the wall clock, such as `kvchunk.PurgeMarkers`' `bus.RequestTimeout`, still takes the test's deadline (`testwait.Context(t)`).
+
+When the test command has a deadline (a nonzero `go test -timeout`), a watch's consumer create is held to that request wait on the client's clock.
+The wait ends the create alone, not the watcher it built (`bus.KeyValue.WatchKeys`).
+In this bounded mode, no create a test needs answered ends at nats.go's own five seconds on the wall clock.
+Under `go test -timeout 0`, `GiveUpAt` has no bound, so `bustest.Answered` supplies no `WithRequestWait`.
+`bustest.HeldClient` adds none, and `bus.KeyValue.watchWithin` then holds the create to the handle's own wait (`bus.OpenKeyValueWaiting`, the known-session store's serve wait), or calls create unchanged on a handle with none.
+In this unbounded mode, such a handle's consumer create retains nats.go's five-second machine-clock fallback.
 
 A client whose server the test stops and starts, or a cluster's client, keeps the wall clock.
-Its bucket reads wait until the give-up too (`bustest.Answered`).
+Its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).
 A test that ends what runs on the connection closes the client (`bustest.Close`).
 The client dials another connection in place of one closed under it.
 A connection closed before its first use, or one that only nats.go's own calls use, needs no owner.
@@ -70,8 +75,3 @@ So a test makes the send it waits for soon after its freeze, in the same test bo
 
 The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe.
 That connection needs no bus client, but one that can dial a socket or leave the bubble still does.
-
-The bus's native JetStream Bubble fixtures run each selected leaf in a fresh copy of their test binary.
-This keeps the server's process-global access-time worker and nats.go's timer pool inside one Bubble lifetime.
-The parent joins the child under its existing give-up, and the child keeps the inherited synthetic budget, effective CPU selection and cancellation behavior.
-Successful completion follows native cleanup and Bubble exit; terminating a child does not count as cleanup.
