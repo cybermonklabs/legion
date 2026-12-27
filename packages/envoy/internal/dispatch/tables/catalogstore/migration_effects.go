@@ -14,6 +14,8 @@ import (
 // MigrationEffects describes the direct SQL of a function or DO body.
 type MigrationEffects struct {
 	Writes, Calls, Objects, Locks []string
+	// ChangesRow says that a trigger function changes the row that the trigger's table stores.
+	ChangesRow bool
 }
 
 // ReadMigrationEffects includes constant SQL on paths an empty database does not take.
@@ -77,5 +79,25 @@ func ReadMigrationEffects(stmt *pg.Node, source string) (MigrationEffects, error
 		return MigrationEffects{}, err
 	}
 	locks, err := MigrationRowLocks(stmt, source)
-	return MigrationEffects{Writes: slices.Sorted(maps.Keys(writes)), Calls: slices.Sorted(maps.Keys(calls)), Objects: slices.Sorted(maps.Keys(objects)), Locks: locks}, err
+	if err != nil {
+		return MigrationEffects{}, err
+	}
+	changesRow, err := changesTriggerRow(stmt, source)
+	return MigrationEffects{Writes: slices.Sorted(maps.Keys(writes)), Calls: slices.Sorted(maps.Keys(calls)), Objects: slices.Sorted(maps.Keys(objects)), Locks: locks, ChangesRow: changesRow}, err
+}
+
+func changesTriggerRow(stmt *pg.Node, source string) (bool, error) {
+	function := stmt.GetCreateFunctionStmt()
+	names := function.GetReturnType().GetNames()
+	if len(names) == 0 || names[len(names)-1].GetString_().GetSval() != "trigger" {
+		return false, nil
+	}
+	if language, _, _ := sqltree.FunctionBody(function); language != "plpgsql" {
+		return false, nil
+	}
+	tree, err := sqltree.ParsePLpgSQLFunction(source)
+	if err != nil {
+		return false, err
+	}
+	return sqltree.ChangesNewRow(tree), nil
 }

@@ -3,8 +3,6 @@ package catalogstore
 import (
 	"context"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // MigrationObject is a user object whose ownership a migration can change.
@@ -44,35 +42,23 @@ func ReadMigrationObjects(ctx context.Context, db DB) ([]MigrationObject, error)
 	return collect[MigrationObject](rows, err, "migration objects")
 }
 
-// MigrationExpression identifies an installed expression and its executable dependencies.
-type MigrationExpression struct {
-	Key, Label, Definition string
-	Functions              []uint32
-	Sequences              []string
+// MigrationUse is one stored use of a public function or sequence: a default, a constraint, an index,
+// a policy, a view, a trigger, an argument default or any other object that PostgreSQL ties to it.
+type MigrationUse struct {
+	Key, User string
+	Function  uint32
+	Sequence  string
 }
 
-// ReadMigrationExpressions reads stored expressions, not the text of migration files.
-func ReadMigrationExpressions(ctx context.Context, db DB) ([]MigrationExpression, error) {
-	rows, err := db.Query(ctx, `with expressions(class, oid, label, definition) as (
-		select a.tableoid, a.oid, format('default/generated column %s.%I', a.adrelid::regclass, att.attname), pg_get_expr(a.adbin, a.adrelid)
-		from pg_attrdef a join pg_attribute att on att.attrelid = a.adrelid and att.attnum = a.adnum join pg_class c on c.oid = a.adrelid where c.relnamespace = 'public'::regnamespace
-		union all select k.tableoid, k.oid, format('check %s.%I', k.conrelid::regclass, k.conname), pg_get_constraintdef(k.oid)
-		from pg_constraint k join pg_class c on c.oid = k.conrelid where k.contype = 'c' and c.relnamespace = 'public'::regnamespace
-		union all select c.tableoid, c.oid, format('index %I', c.relname), pg_get_indexdef(c.oid)
-		from pg_class c join pg_index i on i.indexrelid = c.oid where c.relnamespace = 'public'::regnamespace and (i.indexprs is not null or i.indpred is not null)
-		union all select p.tableoid, p.oid, format('policy %s.%I', p.polrelid::regclass, p.polname), coalesce(pg_get_expr(p.polqual,p.polrelid),'') || '/' || coalesce(pg_get_expr(p.polwithcheck,p.polrelid),'')
-		from pg_policy p join pg_class c on c.oid = p.polrelid where c.relnamespace = 'public'::regnamespace
-		union all select r.tableoid, r.oid, format('view %I', c.relname), pg_get_viewdef(c.oid)
-		from pg_rewrite r join pg_class c on c.oid = r.ev_class where c.relnamespace = 'public'::regnamespace and c.relkind in ('v','m') and r.rulename = '_RETURN'
-		union all select t.tableoid, t.oid, format('trigger when %s.%I', t.tgrelid::regclass,t.tgname), pg_get_triggerdef(t.oid)
-		from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgqual is not null
-	)
-	select format('%s/%s', e.class,e.oid), e.label, e.definition,
-		array(select distinct d.refobjid from pg_depend d where d.classid=e.class and d.objid=e.oid and d.refclassid='pg_proc'::regclass order by d.refobjid),
-		array(select distinct c.relname::text from pg_depend d join pg_class c on c.oid=d.refobjid and c.relkind='S' where d.classid=e.class and d.objid=e.oid and d.refclassid='pg_class'::regclass order by c.relname::text)
-	from expressions e order by e.class,e.oid`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[MigrationExpression])
+// ReadMigrationUses reads the uses that PostgreSQL records, so a kind of object that this package
+// does not know is read too.
+func ReadMigrationUses(ctx context.Context, db DB) ([]MigrationUse, error) {
+	rows, err := db.Query(ctx, `select distinct format('%s/%s/%s/%s', d.classid, d.objid, d.objsubid, d.refobjid),
+			pg_describe_object(d.classid, d.objid, d.objsubid), coalesce(p.oid, 0::oid), coalesce(c.relname, '')::text
+		from pg_depend d
+		left join pg_proc p on d.refclassid = 'pg_proc'::regclass and p.oid = d.refobjid and p.pronamespace = 'public'::regnamespace
+		left join pg_class c on d.refclassid = 'pg_class'::regclass and c.oid = d.refobjid and c.relnamespace = 'public'::regnamespace and c.relkind = 'S'
+		where d.deptype = 'n' and (p.oid is not null or c.oid is not null)
+		order by 2, 1`)
+	return collect[MigrationUse](rows, err, "stored uses")
 }

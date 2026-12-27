@@ -11,10 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const checkBound = 55 * time.Second
+const (
+	ownerCheckBound = 55 * time.Second
+	comparisonBound = 10 * time.Minute
+)
 
 func schemaSnapshot(root, postgres string, stdout, stderr io.Writer) int {
-	ctx, cancel := context.WithTimeout(context.Background(), checkBound)
+	ctx, cancel := context.WithTimeout(context.Background(), comparisonBound)
 	defer cancel()
 	snapshot, err := func() (contractstore.Snapshot, error) {
 		set, err := loadHead(root, migrationDir)
@@ -44,7 +47,11 @@ func schemaSnapshot(root, postgres string, stdout, stderr io.Writer) int {
 func checkAdded(ctx context.Context, base *changeBase, head, added []pgmigrate.Migration, owners *ownership, postgres string, contractions bool, log io.Writer) (contractstore.Report, []string, error) {
 	began := time.Now()
 	report := contractstore.Report{Migrations: []contractstore.MigrationChanges{}}
-	ctx, cancel := context.WithTimeout(ctx, checkBound)
+	bound := ownerCheckBound
+	if contractions {
+		bound = comparisonBound
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	files, err := base.read(migrationDir)
 	if err != nil {

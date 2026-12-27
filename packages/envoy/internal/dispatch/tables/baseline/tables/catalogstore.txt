@@ -1,0 +1,3 @@
+dynamic func WalkMigrationBody sites=1 writes=
+dynamic func migrationExecute sites=1 writes=
+dynamic func plpgSQLVisitor.dynamic sites=1 writes=

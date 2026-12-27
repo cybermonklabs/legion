@@ -12,7 +12,10 @@ exports_files(
 )
 
 exports_files(
-    ["dispatch-contract.sh"],
+    [
+        "dispatch-contract.sh",
+        "report-status.sh",
+    ],
     visibility = ["//packages/envoy:__pkg__"],
 )
 
@@ -64,6 +67,7 @@ tool_harness_test(
     data = [
         "change-base-archive.sh",
         "dispatch-contract.sh",
+        "report-status.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["tar"],

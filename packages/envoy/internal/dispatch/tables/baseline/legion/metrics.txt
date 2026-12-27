@@ -1,11 +1,15 @@
+dynamic decl askTurnsStatement sites=1 writes=
+dynamic decl scopeWalk sites=1 writes=
 dynamic func Population.readAskTurns sites=1 writes=
 dynamic func Population.readFilings sites=1 writes=
 dynamic func Population.readIssueRows sites=1 writes=
 dynamic func TreeLinksOf sites=1 writes=
+dynamic func issueProbe sites=1 writes=
 import package . sites=2 writes=
+place decl askTurnsStatement sites=1 writes=
 place decl newestObservationStatement sites=1 writes=
 place decl scopeLinksStatement sites=1 writes=
-place decl scopeWalk sites=2 writes=
+place decl scopeWalk sites=3 writes=
 place decl treeStep sites=1 writes=
 place func Population.readAskTurns sites=1 writes=
 place func Population.readFiled sites=1 writes=
@@ -19,4 +23,5 @@ place func Population.readObservations sites=1 writes=
 place func Population.readStatusMarks sites=1 writes=
 place func ProjectTreeLinks sites=1 writes=
 place func TreeLinksOf sites=1 writes=
+place func issueProbe sites=1 writes=
 place func readObservationsSince sites=2 writes=

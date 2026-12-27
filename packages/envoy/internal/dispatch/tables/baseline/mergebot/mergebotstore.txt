@@ -1,3 +1,4 @@
+dynamic decl stagingSelectPrefix sites=1 writes=
 dynamic func Store.stagingLeft sites=1 writes=
 dynamic func Store.stagings sites=1 writes=
 dynamic func readStagingCooldown sites=1 writes=

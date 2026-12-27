@@ -162,6 +162,9 @@ Run them with `bazel test --config=ci //packages/envoy/internal/dispatch/tables/
 
 SQL statements and calls that execute SQL belong in the file owner's store packages (`store` or `...store`).
 A store may write only its module's tables, and each call's SQL must be readable as a constant.
+A constant that opens a statement and holds only a part of it, such as the template of a `fmt.Sprintf` or `"select id from issues where " + clause`, is unreadable SQL of the function that holds it, whichever function runs it.
+The lint does not see SQL that is joined from parts of which none opens a statement, such as a `where` clause that a caller gives to a listed function.
+It leaves out the texts of `internal/dispatch/telemetry`, whose statements go to ClickHouse.
 A package explicitly named in a table record's `readers` may hold read-only SQL for that table.
 `github.com/jackc/pgx/v5` imports belong in store packages, except in the `platform` module.
 Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, with schema-function writes in `_functions.txt`.
@@ -202,10 +205,20 @@ Only a run of a pull request below the base's pull request cutoff may omit the o
 Files the base already holds at or above the version cutoff also need an owner.
 `//packages/envoy:edited_migrations` runs added files with owner lines as their owners' login roles against a private PostgreSQL 18 schema.
 An owner may read and reference another owner's table and install its own trigger on it, but may not change another owner's objects.
-The check also reads deferred SQL in function bodies and expressions, refuses `CREATE RULE` and every `CASCADE` drop, and checks each new object's recorded owner.
-It refuses `ALTER DEFAULT PRIVILEGES`, `DROP OWNED` and `REASSIGN OWNED` too: they act on every object of the login that runs them, and a server runs every owner's migrations with one login.
+
+| In a migration of one owner | Statements |
+| --- | --- |
+| Refused on another owner's object | a change, a drop, a rename, a comment or a grant; a write, a row lock or a strong table lock; a call of a function that writes; a drop, a disable or a replacement of that owner's trigger on its table |
+| Refused in the file's own trigger on another owner's table | a `before` trigger that changes the row: an assignment to `new`, or a returned row other than `new` or `old` |
+| Refused as a stored use | a default, a check, a view, an argument default or any other stored expression that calls a function that writes another owner's table, or that uses another owner's sequence |
+| Refused everywhere | a `cascade` in a drop, `create rule`, `create procedure` and `create aggregate`; `alter default privileges`, `drop owned` and `reassign owned`, which act on every object of the login that runs them, where a server runs every owner's migrations with one login |
+| Passes | a read, a foreign key, a view and the file's own trigger on another owner's table; every change of a trigger on the file's own table; a setting of the login; `analyze` |
+
+Each other statement runs with only its owner's rights, so PostgreSQL refuses it on another owner's object.
+A `before` trigger that returns `null` or `old` can still keep another owner's row from being stored; the check does not see that.
+The check also reads deferred SQL in function bodies, and checks each new object's recorded owner.
 The command loads the base through `pgmigrate.PlanRun` and `ExecBaseline`, then assigns objects using `tables/records` and `tables/owners`.
-Catalog expression dependencies and deferred-body reads check paths an empty database does not execute.
+The uses that PostgreSQL records in its catalog and the reads of function bodies check paths an empty database does not execute.
 With no added file, the command starts no database.
 
 `edited-migrations --contractions` prints the base and head schemas and each added file's contractions as JSON.
@@ -220,7 +233,8 @@ A contraction of a table or column added after the pinned previous release (unle
 `//packages/envoy:contract_migrations` refuses any contraction still used by operational SQL, views or functions of the pinned previous release or the change base.
 A write of `cmd/dispatch-seed` that marks a finished fill is no such use.
 Its build actions generate typed execution summaries and independent coverage from each historical tree with that tree's module dependencies.
-The comparison consumes those declared artifacts without compiling either tree again.
+The comparison is a build action too, so CI's cache holds its result and a slow machine does not stop it; the test prints its report and fails by its exit status.
+It consumes those declared artifacts without compiling either tree again.
 The pinned release's summary changes only with the pin, the reader and the Go toolchain, so CI's cache holds it.
 The base's summary is built only where the change adds a migration; without one there is no contraction, and nothing reads it.
 The Go reader takes every program of this module that opens the store, and finds them itself in each tree.
@@ -230,7 +244,8 @@ Missing or mismatched source, build, dependency, driver or coverage inputs refus
 Historical source archives retain symbolic-link text and the canonical target bytes at their original paths.
 A protected link must resolve wholly inside that archive; missing targets, cycles and unsupported file types refuse the comparison.
 Migration aliases are refused rather than silently omitted.
-Every other source of both trees, but one that only such a test-database program holds, is searched for the name that goes away, in any case, in quotes and inside a longer name: scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
+Every other source of both trees is searched, but for one that only such a test-database program holds, and for Go that no program which opens Dispatch's database reaches and that names no PostgreSQL client.
+The search takes the name that goes away in any case, in quotes and inside a longer name, in scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
 The search leaves out the comments of programs and scripts, the names of files and targets in a build file or an image, the schema and its records, history, and a source that only tests reach.
 A test's directory does not prove that alone: a script that a workflow, a deployment or a document outside the tests starts counts wherever it stands, except in a `testdata` directory, which Go keeps for tests and the search leaves out.
 It also leaves out a few sources by their path, each with its reason in `tables/contractstore/search.go`: the evaluations and measurements that work on a database that they make or copy, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.

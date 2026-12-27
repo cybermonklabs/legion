@@ -1,3 +1,6 @@
+dynamic decl fallbackRecordWrites sites=1 writes=
+dynamic decl mentionDeliveryQuery sites=1 writes=
+dynamic decl nextAdoptableAttemptSQL sites=1 writes=
 dynamic func Outbox.adoptAttempt sites=1 writes=
 dynamic func Outbox.loadDuePassIntents sites=1 writes=
 dynamic func Outbox.nextIntentPass sites=1 writes=
@@ -21,8 +24,11 @@ place decl fallbackClaimQuery sites=1 writes=comment_fallback_copies
 place decl fallbackEventsQuery sites=1 writes=
 place decl fallbackRecordAnswer sites=1 writes=
 place decl fallbackRecordQuery sites=1 writes=comment_fallback_copies
+place decl fallbackRecordWrites sites=1 writes=
 place decl fallbackWithdrawnQuery sites=1 writes=
+place decl mentionDeliveryQuery sites=1 writes=
 place decl mentionFallbackHoldsQuery sites=1 writes=
+place decl nextAdoptableAttemptSQL sites=1 writes=
 place decl readBatchSQL sites=1 writes=
 place decl undeliveredWindowsQuery sites=1 writes=
 place func Outbox.adoptAttempt sites=1 writes=

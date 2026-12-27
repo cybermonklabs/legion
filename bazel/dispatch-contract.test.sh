@@ -50,4 +50,17 @@ check "an archive that cannot be read is refused" \
 check "the pinned release is always summarized" \
   "$(is "$(summarize release base/files.tar pinned - "$revision" -)" "release summary")"
 
-summary "dispatch-contract.sh"
+reported() {
+  local code=0
+  printf 'the comparison\n' >log
+  printf '%s' "$1" >status
+  bash "$script_dir/report-status.sh" log status >report 2>&1 || code=$?
+  printf '%s %s' "$code" "$(head -1 report)"
+}
+
+check "a comparison that passed passes and prints its log" "$(is "$(reported $'0\n')" "0 the comparison")"
+check "a refusal fails with its status" "$(is "$(reported $'1\n')" "1 the comparison")"
+check "an empty status fails" "$(is "$(reported '')" "1 the comparison")"
+check "a status that is no number fails" "$(is "$(reported $'ok\n')" "2 the comparison")"
+
+summary "dispatch-contract.sh and report-status.sh"

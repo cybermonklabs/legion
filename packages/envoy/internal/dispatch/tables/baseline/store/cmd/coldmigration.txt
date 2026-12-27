@@ -1,5 +1,9 @@
 dynamic func admin sites=1 writes=
 dynamic func adminRow sites=1 writes=
+dynamic func createEmptyDatabase sites=1 writes=
+dynamic func dropDatabase sites=1 writes=
 place func admin sites=1 writes=
 place func adminRow sites=1 writes=
 place func blocksOf sites=3 writes=
+place func createEmptyDatabase sites=1 writes=
+place func dropDatabase sites=1 writes=

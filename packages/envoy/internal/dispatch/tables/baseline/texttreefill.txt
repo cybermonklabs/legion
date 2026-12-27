@@ -1,5 +1,6 @@
 dynamic func readSource sites=1 writes=
 dynamic func rowsLeft sites=1 writes=
+dynamic func withTreeStatements sites=1 writes=
 import package . sites=1 writes=
 place decl recordUnknownBuildsQuery sites=1 writes=text_tree_builds
 place decl retainBoundQuery sites=1 writes=
@@ -11,4 +12,4 @@ place func readSource sites=1 writes=
 place func recordUnknownBuilds sites=1 writes=text_tree_builds
 place func retain sites=2 writes=text_tree_rebuild
 place func rowsLeft sites=1 writes=
-place func withTreeStatements sites=1 writes=
+place func withTreeStatements sites=2 writes=

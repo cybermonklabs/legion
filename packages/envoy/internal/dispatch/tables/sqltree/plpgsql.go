@@ -52,6 +52,67 @@ func DecodePLpgSQLFunction(encoded []byte) (map[string]any, error) {
 	return tree[0].Function, nil
 }
 
+var unchangedRow = regexp.MustCompile(`(?i)^[\s(]*(?:new|old|null|coalesce\s*\(\s*(?:new|old)\s*,\s*(?:new|old)\s*\))[\s)]*$`)
+
+// ChangesNewRow reports whether a PL/pgSQL trigger function makes its new row, or a field of it, the
+// target of an assignment, an INTO, a loop or GET DIAGNOSTICS, or returns a row of its own.
+func ChangesNewRow(function map[string]any) bool {
+	row, trigger := function["new_varno"].(float64)
+	if !trigger {
+		return false
+	}
+	datums, _ := function["datums"].([]any)
+	inNewRow := func(number float64) bool {
+		for range datums {
+			if number == row || number < 0 || int(number) >= len(datums) {
+				break
+			}
+			datum, _ := datums[int(number)].(map[string]any)
+			field, _ := datum["PLpgSQL_recfield"].(map[string]any)
+			parent, held := field["recparentno"].(float64)
+			if !held {
+				break
+			}
+			number = parent
+		}
+		return number == row
+	}
+	var changes func(node any, target bool) bool
+	changes = func(node any, target bool) bool {
+		switch value := node.(type) {
+		case []any:
+			for _, item := range value {
+				if changes(item, target) {
+					return true
+				}
+			}
+		case map[string]any:
+			for key, item := range value {
+				if number, plain := item.(float64); plain {
+					if (key == "varno" || key == "target" || target && key == "dno") && inNewRow(number) {
+						return true
+					}
+					continue
+				}
+				if key == "PLpgSQL_stmt_return" {
+					statement, _ := item.(map[string]any)
+					wrapped, _ := statement["expr"].(map[string]any)
+					expression, _ := wrapped["PLpgSQL_expr"].(map[string]any)
+					if query, _ := expression["query"].(string); !unchangedRow.MatchString(query) {
+						return true
+					}
+					continue
+				}
+				if changes(item, target || key == "target" || key == "var") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return changes(function["action"], false)
+}
+
 // AssignmentParts splits a PL/pgSQL assignment so both expressions can be parsed.
 func AssignmentParts(sql string) (left, right string, err error) {
 	scan, err := pgquery.Scan(sql)

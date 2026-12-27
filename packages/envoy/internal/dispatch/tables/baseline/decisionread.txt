@@ -1,8 +1,12 @@
+dynamic decl nodesRead sites=1 writes=
 dynamic func readFacts sites=1 writes=
 dynamic func readLinks sites=1 writes=
 dynamic func readNodes sites=1 writes=
+dynamic func versionEventRead sites=1 writes=
 import package . sites=1 writes=
+place decl nodesRead sites=1 writes=
 place func markStale sites=1 writes=
 place func readFacts sites=1 writes=
 place func readLinks sites=1 writes=
 place func readNodes sites=1 writes=
+place func versionEventRead sites=1 writes=

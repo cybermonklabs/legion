@@ -1,7 +1,9 @@
+dynamic decl claimEvent sites=1 writes=
 dynamic func Claim sites=1 writes=
 dynamic func readStoredRuns sites=1 writes=
 import package . sites=4 writes=
 place decl askingRows sites=1 writes=
+place decl claimEvent sites=1 writes=
 place decl groupRows sites=1 writes=
 place decl headRows sites=1 writes=
 place decl insertEvent sites=1 writes=merge_group_cancel_events

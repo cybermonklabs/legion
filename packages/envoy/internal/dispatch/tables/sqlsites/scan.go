@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-const envoyDir = "packages/envoy"
+const (
+	envoyDir      = "packages/envoy"
+	clickHouseDir = envoyDir + "/internal/dispatch/telemetry"
+)
 
 const (
 	placeRule   = "place"
@@ -218,6 +221,7 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 		return d
 	}
 	visit := func(pos token.Pos, d *sqlDetails) { result.SQLSites++; s.check(fset, file, holder, pos, d, result) }
+	judgedOpen := 0
 	var inspect func(ast.Node) bool
 	inspect = func(node ast.Node) bool {
 		if node == nil {
@@ -226,7 +230,7 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 		if call, ok := node.(*ast.CallExpr); ok {
 			if arg, ok := watchedCall(info, call); ok && arg.Index < len(call.Args) {
 				expr := call.Args[arg.Index]
-				var consumed ast.Expr
+				var consumed, open ast.Expr
 				switch arg.Kind {
 				case PreparedNameArgument, PreparedStatementArgument:
 					consumed = expr
@@ -244,6 +248,7 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 						consumed = expr
 						visit(call.Pos(), parse(text))
 					} else {
+						open = expr
 						visit(call.Pos(), &sqlDetails{unreadable: "SQL argument is not a compile-time string constant"})
 					}
 				}
@@ -251,7 +256,13 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 					ast.Inspect(sel.X, inspect)
 				}
 				for _, other := range call.Args {
-					if other != consumed {
+					switch other {
+					case consumed:
+					case open:
+						judgedOpen++
+						ast.Inspect(other, inspect)
+						judgedOpen--
+					default:
 						ast.Inspect(other, inspect)
 					}
 				}
@@ -268,9 +279,11 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 		}
 		if expr, ok := node.(ast.Expr); ok {
 			if text, ok := constantText(info, expr); ok {
-				if standaloneKeyword.MatchString(text) {
+				if file.dir != clickHouseDir && standaloneKeyword.MatchString(text) {
 					if d := parse(text); d.standalone {
 						visit(expr.Pos(), d)
+					} else if judgedOpen == 0 && d.parseErr != nil && opensStatement(text) {
+						visit(expr.Pos(), &sqlDetails{firstTable: s.firstTable(text), firstOffset: -1, unreadable: "the text holds only a part of its statement"})
 					}
 				}
 				return false
@@ -279,6 +292,15 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 		return true
 	}
 	ast.Inspect(root, inspect)
+}
+
+func (s *Scanner) firstTable(text string) string {
+	for _, match := range relationName.FindAllStringSubmatch(text, -1) {
+		if name := strings.ToLower(match[1]); s.set.Records[name].Owner != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 func (s *Scanner) store(owner string) string {

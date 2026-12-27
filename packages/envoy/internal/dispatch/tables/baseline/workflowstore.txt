@@ -1,4 +1,6 @@
 dynamic func IssueRunsRevision sites=1 writes=
 dynamic func IssuesPlans sites=1 writes=
 dynamic func ProjectPlans sites=1 writes=
-dynamic func readSteps sites=1 writes=
+dynamic func issueTuplesOf sites=1 writes=
+dynamic func nodeTuples sites=1 writes=
+dynamic func readSteps sites=2 writes=

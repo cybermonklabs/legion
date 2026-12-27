@@ -21,7 +21,10 @@ go_library(
 go_test(
     name = "sqltree_test",
     size = "small",  # keep
-    srcs = ["uses_test.go"],
+    srcs = [
+        "plpgsql_test.go",
+        "uses_test.go",
+    ],
     embed = [":sqltree"],
     deps = ["@com_github_wasilibs_go_pgquery//:go-pgquery"],
 )

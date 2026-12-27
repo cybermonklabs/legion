@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -103,9 +104,17 @@ func (o *ownership) checkEffects(state *schemaState, effect catalogstore.Migrati
 
 func refusedShape(node *pg.Node) error {
 	return sqltree.Walk(node.ProtoReflect(), func(message protoreflect.Message) error {
-		switch message.Interface().(type) {
+		switch n := message.Interface().(type) {
 		case *pg.RuleStmt:
 			return errors.New("create rule is not allowed")
+		case *pg.CreateFunctionStmt:
+			if n.IsProcedure {
+				return errors.New("create procedure is not allowed: write a function, whose owner and writes this check reads")
+			}
+		case *pg.DefineStmt:
+			if n.Kind == pg.ObjectType_OBJECT_AGGREGATE {
+				return errors.New("create aggregate is not allowed: write a function, whose owner and writes this check reads")
+			}
 		case *pg.AlterDefaultPrivilegesStmt, *pg.DropOwnedStmt, *pg.ReassignOwnedStmt:
 			return errors.New("the statement acts on every object of the login that runs it, and a server runs the migrations of all owners with one login: name each object")
 		}
@@ -190,23 +199,45 @@ func (o *ownership) fullRights(ctx context.Context, db queryer, state *schemaSta
 	return true, nil
 }
 
-type installedTrigger struct{ table, function, version string }
+const beforeEachRow int16 = 1 | 2
+
+type installedTrigger struct {
+	table, function, version string
+	functionOID              uint32
+	beforeRow                bool
+}
 
 func readTriggers(ctx context.Context, db queryer) (map[string]installedTrigger, error) {
-	rows, err := db.Query(ctx, `select format('trigger %I on table %I', t.tgname, c.relname), c.relname, p.proname, t.xmin::text
+	rows, err := db.Query(ctx, `select format('trigger %I on table %I', t.tgname, c.relname), c.relname, p.proname, t.xmin::text, p.oid, t.tgtype & $1 = $1
 		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
-		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal`)
+		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal`, beforeEachRow)
 	if err != nil {
 		return nil, err
 	}
 	triggers := map[string]installedTrigger{}
 	var key string
 	var trigger installedTrigger
-	_, err = pgx.ForEachRow(rows, []any{&key, &trigger.table, &trigger.function, &trigger.version}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&key, &trigger.table, &trigger.function, &trigger.version, &trigger.functionOID, &trigger.beforeRow}, func() error {
 		triggers[key] = trigger
 		return nil
 	})
 	return triggers, err
+}
+
+func (o *ownership) foreignRowChanges(state *schemaState, triggers map[string]installedTrigger) map[string]string {
+	changes := map[string]string{}
+	for key, trigger := range triggers {
+		if !trigger.beforeRow || !state.effects[trigger.functionOID].ChangesRow {
+			continue
+		}
+		function := state.functions[trigger.functionOID]
+		stored, writer := o.objectOwner(state.byName["table/"+trigger.table]), o.objectOwner(function)
+		if stored != writer {
+			changes[key+"\n"+function.Definition] = fmt.Sprintf("%s: function %s of owner %s changes the row that table %s of owner %s stores; a trigger on another owner's table may only read the row",
+				key, trigger.function, writer, trigger.table, stored)
+		}
+	}
+	return changes
 }
 
 var refusedObject = regexp.MustCompile(`(?:for|of) (table|view|materialized view|sequence|function|type|domain|index|relation) "?([\w.]+)"?`)
@@ -261,18 +292,19 @@ func (s *scratchServer) runAs(ctx context.Context, o *ownership, m pgmigrate.Mig
 	for _, object := range state.objects {
 		objects[object.Key()] = true
 	}
-	installed, err := catalogstore.ReadMigrationExpressions(ctx, s.super)
+	installed, err := catalogstore.ReadMigrationUses(ctx, s.super)
 	if err != nil {
 		return err
 	}
-	expressions := map[string]string{}
-	for _, expression := range installed {
-		expressions[expression.Key] = expression.Definition
+	uses := map[string]bool{}
+	for _, use := range installed {
+		uses[use.Key] = true
 	}
 	triggers, err := readTriggers(ctx, s.super)
 	if err != nil {
 		return err
 	}
+	rowChanges := o.foreignRowChanges(state, triggers)
 	checkAfter := func(db queryer) error {
 		var path string
 		if err := db.QueryRow(ctx, `select pg_catalog.set_config(name, reset_val, false) from pg_catalog.pg_settings where name = 'search_path'`).Scan(&path); err != nil {
@@ -292,6 +324,12 @@ func (s *scratchServer) runAs(ctx context.Context, o *ownership, m pgmigrate.Mig
 		if err != nil {
 			return err
 		}
+		added := o.foreignRowChanges(state, after)
+		for _, key := range slices.Sorted(maps.Keys(added)) {
+			if rowChanges[key] == "" {
+				return errors.New(added[key])
+			}
+		}
 		for _, object := range state.objects {
 			if objects[object.Key()] {
 				continue
@@ -304,25 +342,21 @@ func (s *scratchServer) runAs(ctx context.Context, o *ownership, m pgmigrate.Mig
 				return fmt.Errorf("new %s %s belongs to owner %s, not %s", object.Kind, object.Name, actual, owner)
 			}
 		}
-		installed, err := catalogstore.ReadMigrationExpressions(ctx, db)
+		installed, err := catalogstore.ReadMigrationUses(ctx, db)
 		if err != nil {
 			return err
 		}
-		for _, expression := range installed {
-			if expressions[expression.Key] == expression.Definition {
+		for _, use := range installed {
+			if uses[use.Key] {
 				continue
 			}
-			for _, sequence := range expression.Sequences {
-				if actual := o.objectOwner(state.byName["sequence/"+sequence]); actual != owner {
-					return fmt.Errorf("%s uses sequence %s of owner %s", expression.Label, sequence, actual)
+			if use.Sequence != "" {
+				if actual := o.objectOwner(state.byName["sequence/"+use.Sequence]); actual != owner {
+					return fmt.Errorf("%s uses sequence %s of owner %s", use.User, use.Sequence, actual)
 				}
-			}
-			for _, function := range expression.Functions {
-				if _, ours := state.functions[function]; !ours {
-					continue
-				}
-				if err := o.checkFunction(state, function, owner, nil, map[uint32]bool{}); err != nil {
-					return fmt.Errorf("%s: %w", expression.Label, err)
+			} else if function, ours := state.functions[use.Function]; ours {
+				if err := o.checkFunction(state, use.Function, owner, o.listed[function.Name], map[uint32]bool{}); err != nil {
+					return fmt.Errorf("%s: %w", use.User, err)
 				}
 			}
 		}

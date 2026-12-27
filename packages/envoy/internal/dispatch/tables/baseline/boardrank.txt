@@ -1,8 +1,10 @@
+dynamic decl neighbourStatement sites=1 writes=
 dynamic func adjacent sites=1 writes=
 dynamic func neighbour sites=1 writes=
 import package . sites=3 writes=
 place decl gapStatement sites=1 writes=
 place decl lastStatement sites=1 writes=
+place decl neighbourStatement sites=1 writes=
 place decl nextStatement sites=1 writes=
 place decl previousStatement sites=1 writes=
 place decl runStatement sites=1 writes=

@@ -24,7 +24,7 @@ func scannerSet(t *testing.T) *tables.Set {
 		".dispatch/architecture/dispatch-alpha.md":    {Data: []byte("---\ntitle: Alpha\nparent: dispatch-server\npaths:\n  - packages/envoy/alphastore\n  - packages/envoy/pairstore\n---\n")},
 		".dispatch/architecture/dispatch-beta.md":     {Data: []byte("---\ntitle: Beta\nparent: dispatch-server\npaths:\n  - packages/envoy/pairstore/beta.go\n---\n")},
 		".dispatch/architecture/dispatch-api.md":      {Data: []byte("---\ntitle: API\nparent: dispatch-server\npaths:\n  - packages/envoy/api\n  - packages/envoy/audit\n  - packages/envoy/otheraudit\n---\n")},
-		".dispatch/architecture/dispatch-platform.md": {Data: []byte("---\ntitle: Platform\nparent: dispatch-server\npaths:\n  - packages/envoy/platform\n---\n")},
+		".dispatch/architecture/dispatch-platform.md": {Data: []byte("---\ntitle: Platform\nparent: dispatch-server\npaths:\n  - packages/envoy/platform\n  - packages/envoy/internal/dispatch/telemetry\n---\n")},
 		"packages/envoy/alphastore/pkg.go":            {Data: []byte("package alphastore")},
 		"packages/envoy/pairstore/alpha.go":           {Data: []byte("package pairstore")},
 	}
@@ -113,12 +113,29 @@ func TestScanSQLSites(t *testing.T) {
 		{"prepared execution method value", "alphastore", "store.go", `import "github.com/jackc/pgx/v5/pgconn";func New(c *pgconn.PgConn){_ = c.ExecPrepared}`, nil},
 		{"wire SQL", "api", "api.go", `import "context";import "github.com/jackc/pgx/v5/pgxpool";func New(ctx context.Context,p *pgxpool.Conn,sql string){p.Conn().PgConn().Exec(ctx,sql)}`, []string{"import", "place", "dynamic"}},
 		{"ordinary prose not SQL", "api", "api.go", `func New(){_="could not select an issue";_="select from where"}`, nil},
+		{"template for a helper", "api", "api.go", `func New(ids string){run(format("select id from entries where id in (%s)",ids))};func run(string){};func format(string,...any)string{return ""}`, []string{"place", "dynamic"}},
+		{"template of a write", "alphastore", "store.go", `func New(ids string){run(format("delete from entry_log where id in (%s) returning id",ids))};func run(string){};func format(string,...any)string{return ""}`, []string{"dynamic"}},
+		{"template with an open table", "alphastore", "store.go", `func New(table string){run(format("update %s set n=%d",table,1))};func run(string){};func format(string,...any)string{return ""}`, []string{"dynamic"}},
+		{"template with an open clause", "alphastore", "store.go", `func New(where string){run(format("select e.id from entries e %s order by e.id",where))};func run(string){};func format(string,...any)string{return ""}`, []string{"dynamic"}},
+		{"named hole", "alphastore", "store.go", `func New(id string){run(fill("select id from entries where id = {id} limit 1","{id}",id))};func run(string){};func fill(string,string,string)string{return ""}`, []string{"dynamic"}},
+		{"text with an open end", "api", "api.go", `func New(where string){run("select id from entries where "+where)};func run(string){}`, []string{"place", "dynamic"}},
+		{"open column list", "alphastore", "store.go", `func New(columns string){run("select id, "+columns+" from entries")};func run(string){}`, []string{"dynamic"}},
+		{"open common table", "alphastore", "store.go", `func New(rows string){run("with picked as ("+rows+") select * from picked")};func run(string){}`, []string{"dynamic"}},
+		{"open text literal", "alphastore", "store.go", `func New(id string){run("select id from entries where id = '"+id+"'")};func run(string){}`, []string{"dynamic"}},
+		{"open drop", "alphastore", "store.go", `func New(table string){run("drop table "+table)};func run(string){}`, []string{"dynamic"}},
+		{"open end in a watched call counts once", "alphastore", "store.go", `import "context";type runner interface{Exec(context.Context,string,...any)error};func New(ctx context.Context,r runner,where string){r.Exec(ctx,"select id from entries where "+where)}`, []string{"dynamic"}},
+		{"whole statement in an open watched call", "alphastore", "store.go", `import "context";type runner interface{Exec(context.Context,string,...any)error};func New(ctx context.Context,r runner,more string){r.Exec(ctx,"delete from entry_log;"+more)}`, []string{"dynamic", "owner"}},
+		{"lock for a helper", "api", "api.go", `func New(){run("lock table entries in share mode")};func run(string){}`, []string{"place"}},
+		{"do block for a helper", "alphastore", "store.go", `func New(){run("do $$ begin delete from entry_log; end $$")};func run(string){}`, []string{"dynamic"}},
+		{"error formats not SQL", "api", "api.go", `func New(){_="insert into %s: %w";_="copy the rows: %w";_="delete from %s where id = %d: %w"}`, nil},
+		{"open prose not SQL", "api", "api.go", `func New(){_="Select each leg's tests from the graph, ";_="with --store, print one line";_="update the set of issues";_="select at most %d, got %d";_="lock it";_="ALTER SEQUENCE";_="Copy the revision from "}`, nil},
+		{"SQL of the ClickHouse package", "internal/dispatch/telemetry", "reads.go", `func New(from, where string){_="SELECT project, minutes FROM "+from+" WHERE "+where;_="SELECT version FROM events.versions"}`, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			dir := "packages/envoy/" + test.dir
 			name := filepath.Join(root, dir, test.file)
-			file, err := parser.ParseFile(fset, name, "package "+test.dir+";"+test.source, parser.SkipObjectResolution)
+			file, err := parser.ParseFile(fset, name, "package "+filepath.Base(test.dir)+";"+test.source, parser.SkipObjectResolution)
 			if err != nil {
 				t.Fatal(err)
 			}

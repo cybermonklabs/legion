@@ -1,4 +1,4 @@
-"""Revision-bound operational SQL summaries built offline before the contraction comparison."""
+"""Revision-bound operational SQL summaries built offline, and the contraction comparison that reads them."""
 
 load("//packages/envoy/scripts:defs.bzl", "DispatchReleaseSourceInfo")
 
@@ -8,6 +8,9 @@ def _repository_path(file):
 
 def _resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 7168}
+
+def _comparison_resources(_os, _inputs_size):
+    return {"cpu": 4, "memory": 5632}
 
 def _generate(ctx, mode, archive, proxy, state, revision, migrations, inputs):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
@@ -65,6 +68,48 @@ def _release_impl(ctx):
         [file for file in source.files.to_list() if file != source.install],
     )
 
+def _state(target):
+    state = target[DefaultInfo].files.to_list()
+    if len(state) != 1:
+        fail("%s must hold one change_base state file" % target.label)
+    return state[0]
+
+def _comparison_impl(ctx):
+    report = ctx.actions.declare_file(ctx.label.name + ".log")
+    status = ctx.actions.declare_file(ctx.label.name + ".status")
+    args = ctx.actions.args()
+    args.add_all([report, status, ctx.executable.check])
+    args.add("--edited-migrations", ctx.executable.edited_migrations)
+    args.add("--postgres", ctx.file.postgres)
+    args.add("--migrations-base", _state(ctx.attr.migrations_base))
+    args.add("--contract-base", _state(ctx.attr.base))
+    args.add("--pinned-source", ctx.file.previous_source)
+    args.add("--pinned-revision", ctx.attr.previous_commit)
+    for role, summary in [("base", ctx.file.base_summary), ("pinned", ctx.file.previous_summary)]:
+        for part in ["summary", "coverage", "binding"]:
+            args.add("--%s-%s" % (role, part), "%s/%s.json" % (summary.path, part))
+    ctx.actions.run_shell(
+        command = 'report=$1 status=$2; shift 2; code=0; "$@" > "$report" 2>&1 || code=$?; printf "%s\\n" "$code" > "$status"',
+        arguments = [args],
+        inputs = depset(
+            [ctx.file.base_summary, ctx.file.previous_summary, ctx.file.previous_source, ctx.file.postgres] + ctx.files.checkout + ctx.files.postgres_tree,
+            transitive = [
+                files
+                for base in [ctx.attr.base, ctx.attr.migrations_base]
+                for files in [base[DefaultInfo].files, base[DefaultInfo].default_runfiles.files]
+            ],
+        ),
+        tools = [ctx.attr.check[DefaultInfo].files_to_run, ctx.attr.edited_migrations[DefaultInfo].files_to_run],
+        outputs = [report, status],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"block-network": "1"},
+        mnemonic = "DispatchContractComparison",
+        progress_message = "Comparing the added contractions with the historical SQL for %{label}",
+        resource_set = _comparison_resources,
+    )
+    files = depset([report, status])
+    return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
+
 _COMMON = {
     "generator": attr.label(mandatory = True, executable = True, cfg = "exec"),
     "gotags": attr.string_list(doc = "The historical production build's Go tags."),
@@ -90,4 +135,22 @@ dispatch_contract_release_summary = rule(
     }),
     toolchains = ["@rules_go//go:toolchain"],
     doc = "Operational execution summaries of the pinned release, built offline with its source and dependency inputs.",
+)
+
+dispatch_contract_comparison = rule(
+    implementation = _comparison_impl,
+    attrs = {
+        "base": attr.label(mandatory = True, doc = "Revision-bound change_base archive of all protected source inputs."),
+        "base_summary": attr.label(mandatory = True, allow_single_file = True),
+        "check": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "contractcheck."),
+        "checkout": attr.label_list(mandatory = True, allow_files = True, doc = "The head's files that edited-migrations reads by their path from the repository root."),
+        "edited_migrations": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "migrations_base": attr.label(mandatory = True, doc = "The change_base of the migration directories."),
+        "postgres": attr.label(mandatory = True, allow_single_file = True, doc = "PostgreSQL 18's bin/postgres."),
+        "postgres_tree": attr.label(mandatory = True, allow_files = True),
+        "previous_commit": attr.string(mandatory = True),
+        "previous_source": attr.label(mandatory = True, allow_single_file = True),
+        "previous_summary": attr.label(mandatory = True, allow_single_file = True),
+    },
+    doc = "contractcheck's output (.log) and exit status (.status). The comparison is an action, so its result is cached and no test limit stops it on a slow machine; a sh_test of //bazel:report-status.sh passes or fails by the status.",
 )

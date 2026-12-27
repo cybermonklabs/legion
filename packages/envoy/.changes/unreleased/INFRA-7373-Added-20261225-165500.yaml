@@ -5,8 +5,8 @@ body: |-
   function effects, and each schema function, view, free sequence and type has one owner.
   Generate a missing record with `go run ./internal/dispatch/tables/cmd/tables -new -migrate -dsn
   "$DISPATCH_TEST_DATABASE_URL"` from packages/envoy, then fill its owner and hand-written fields.
-  A small CI test refuses new SQL outside its owner's stores, unreadable SQL calls and writes to
-  another owner's table. Existing sites stay on an exact list that only shrinks, with a cutoff
+  A small CI test refuses new SQL outside its owner's stores, unreadable SQL calls, SQL built
+  from a template or an open text, and writes to another owner's table. Existing sites stay on an exact list that only shrinks, with a cutoff
   for pull requests already open when the rule starts. Added migrations run as their owner's
   PostgreSQL role, including deferred SQL paths. Cascading drops are refused; cascading
   foreign-key actions remain allowed. A contraction names a released schema contract and
@@ -14,7 +14,8 @@ body: |-
   assignment targets and whole-row reads, plus a previous-release boot, read and write test.
   Historical SQL execution summaries and independent coverage bind to each build's original
   sources and dependencies. Every other source of both trees is searched for the name that goes
-  away. An open table name, a statement that no source writes, a missing execution and a changed
+  away, except Go that no program which opens Dispatch's database reaches and that names no
+  PostgreSQL client. An open table name, a statement that no source writes, a missing execution and a changed
   artifact identity refuse the contraction instead of appearing unused.
   Historical archives retain the full comparison-base source tree, executable modes and
   symbolic-link text, bind links to their in-tree canonical targets, retain aliased operational
