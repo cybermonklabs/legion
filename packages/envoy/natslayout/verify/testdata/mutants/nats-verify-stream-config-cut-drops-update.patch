@@ -1,0 +1,15 @@
+# nats-verify-stream-config-cut-drops-update: stream-config-cut takes only the creates from the cut writer sets, so a listener set that still holds the notification stream's or a bucket's STREAM.UPDATE passes.
+# package: ./natslayout/verify/
+# must fail: TestTheContainmentStepRefusesTodaysListenerGrant
+# must fail: TestTheVerifierRefuses/listener-bucket-update-kept
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -805,7 +805,7 @@
+ 	}
+ 	var forbidden []string
+ 	for _, s := range streams {
+-		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s, jsAPI+"STREAM.UPDATE."+s)
++		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s)
+ 	}
+ 	forbidden = append(forbidden,
+ 		jsAPI+"STREAM.CREATE."+topology.CIEventsStream,
