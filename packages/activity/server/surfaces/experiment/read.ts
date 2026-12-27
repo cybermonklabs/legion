@@ -296,6 +296,9 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
     );
+    notes.push(
+      "A session counts in an experiment only once the store has its session record, which can arrive hours after its cost and tool calls. Until then, the newest hours count its cost and tool time with the other sessions on the host."
+    );
     if (unpriced > 0)
       notes.push(
         `${unpriced.toLocaleString("en-US")} model calls had no price, and the cost leaves them out.`

@@ -284,9 +284,9 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                 in the same hours
               </p>
               <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
-                They belong to no experiment, for example a controller and its helpers, which work
-                outside an experiment's workspace. Every experiment on these hosts shares them.
-                Their most tool time:{" "}
+                They belong to no experiment: for example a controller and its helpers, which work
+                outside an experiment's workspace, or a session whose record the store does not have
+                yet. Every experiment on these hosts shares them. Their most tool time:{" "}
                 {experiment.others.tools
                   .map((tool) => `${tool.class} ${hours(tool.ms)}`)
                   .join(", ")}
