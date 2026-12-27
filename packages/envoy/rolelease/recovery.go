@@ -813,7 +813,7 @@ func (r *recovery) decideRecord(record recoveredRecord) (*RecoveryStep, error) {
 	case d == nil && r.received(state, *original):
 		return r.keepIndex(&record)
 	case d == nil:
-		d = &SendDecision{Reason: NoticeLost, Nonce: newNonce(), ReadState: ReadUnknown}
+		d = &SendDecision{Reason: NoticeLost, Origin: LossRecovery, Nonce: newNonce(), ReadState: ReadUnknown}
 	}
 	digest, idHash, err := sendIdentity(s)
 	if err != nil {
@@ -914,8 +914,6 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 		d = *s.Decision
 	case s.State == SendSettled:
 		return nil, nil
-	case s.State == SendEnded:
-		d.Reason = NoticeLost
 	case expired != nil && original != nil && (expired.covers == 0 || expired.covers == original.Sequence):
 		d.Reason = NoticeExpired
 	case letter != nil:
@@ -932,6 +930,12 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 		d.Reason = NoticeExpired
 	default:
 		return nil, nil
+	}
+	if d.Reason == NoticeLost && d.Origin == "" {
+		d.Origin = LossRecovery
+		if s.State == SendAccepting {
+			d.Origin = LossOldRecord
+		}
 	}
 	if d.Reason == NoticeRefused {
 		facts := RefusalFacts{}

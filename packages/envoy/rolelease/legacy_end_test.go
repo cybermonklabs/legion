@@ -74,7 +74,7 @@ func (w *s3World) nlNotify(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	batch, err := w.impl.discharge(key, read, marker, stored)
+	batch, err := w.impl.discharge(key, read, nlLeaseRead(w), marker, stored)
 	if err != nil {
 		return err
 	}
@@ -242,8 +242,8 @@ func nlEndMeetsALease(impl s3Impl) error {
 		if err != nil {
 			return err
 		}
-		_, unmarked := w.impl.discharge(key, read, told, told)
-		next, err := rolelease.DecideOwed(nlLeaseRead(w), ended, rolelease.PrefixScan{}, s3MailboxStream)
+		_, unmarked := w.impl.discharge(key, read, bare, told, told)
+		next, err := rolelease.DecideOwed(nlLeaseRead(w), key, read, rolelease.PrefixScan{}, s3MailboxStream)
 		if err != nil {
 			return err
 		}
@@ -257,6 +257,112 @@ func nlEndMeetsALease(impl s3Impl) error {
 			s3Expect(errors.Is(unmarked, rolelease.ErrRecordState), "a discharge with no lost marker answers %v, want %v", unmarked, rolelease.ErrRecordState),
 			s3Expect(reflect.DeepEqual(*held, slot), "the lease's slot holds %+v, want the record's %+v", held.Notice, slot.Notice))
 	})
+}
+
+func nlOwed(ctx context.Context, w *s3World) (string, error) {
+	key := s3Key(1)
+	w.exec.always = rolelease.ExecutionNoResponders
+	if err := w.openAction(ctx, key, "pub-1", rolelease.ActionKeep, rolelease.CallerSession); err != nil {
+		return key, err
+	}
+	synctest.Sleep(rolelease.OldRecordAge)
+	return key, w.nlEnd(ctx, key, rolelease.ActionRead{Complete: true, CapturedAt: time.Now()})
+}
+
+func nlRotatesAPreemptedNotice(impl s3Impl) error {
+	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		key, err := nlOwed(ctx, w)
+		if err != nil {
+			return err
+		}
+		ended, read, _ := w.record(key)
+		first := ended.Decision.Nonce
+		taken := rolelease.NewPublish(rolelease.WriteSenderNotice, "notifications.session.ses_other", rolelease.NoticeMsgID("pub-1", first), nil, []byte(`{}`))
+		if _, err := w.notes.Publish(ctx, taken); err != nil {
+			return err
+		}
+		if err := w.nlNotify(ctx, key); !errors.Is(err, rolelease.ErrRecordState) {
+			return fmt.Errorf("the discharge on another message under the notice's id answers %v", err)
+		}
+		batch, err := w.impl.owedNonce(key, read, nlLeaseRead(w), first)
+		if err != nil {
+			return err
+		}
+		if err := w.applyOptional(ctx, batch); err != nil {
+			return err
+		}
+		repeated, err := w.impl.owedNonce(key, w.entry(key), nlLeaseRead(w), first)
+		if err != nil || repeated != nil {
+			return fmt.Errorf("a second replacement of the replaced nonce writes %+v, %v", repeated, err)
+		}
+		if err := w.nlNotify(ctx, key); err != nil {
+			return err
+		}
+		done, _, _ := w.record(key)
+		return s3Check(
+			s3Expect(!done.Decision.Owed && done.Decision.Nonce != first, "the loss is owed %t under the nonce %s, want it told under a new one", done.Decision.Owed, done.Decision.Nonce),
+			s3Expect(len(w.notes.Stored()) == 2, "the notice stream holds %+v, want the other message and one notice", w.notes.Stored()))
+	})
+}
+
+func nlOneOfLeaseAndDischargeWins(impl s3Impl) error {
+	var errs []error
+	for _, first := range []string{"lease", "discharge"} {
+		errs = append(errs, s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+			key, err := nlOwed(ctx, w)
+			if err != nil {
+				return err
+			}
+			record, read, _ := w.record(key)
+			bare := nlLeaseRead(w)
+			slot, err := rolelease.NoticeSlot(record, s3MailboxStream)
+			if err != nil {
+				return err
+			}
+			gap, err := rolelease.GapMarker(recRole, recProject, *slot.Notice)
+			if err == nil {
+				gap, err = rolelease.BindRoleGapPredecessor(gap, 0)
+			}
+			if err != nil {
+				return err
+			}
+			marker, err := nlPublish(ctx, w.mailbox, gap)
+			if err != nil {
+				return err
+			}
+			publish, err := rolelease.SenderNotice(slot, s2NoticeTopic, nil, []byte(`{}`))
+			if err != nil {
+				return err
+			}
+			notice, err := nlPublish(ctx, w.notes, publish)
+			if err != nil {
+				return err
+			}
+			value, err := rolelease.EncodeLease(s2Lease(true))
+			if err != nil {
+				return err
+			}
+			w.leases.Put(bare.Key, value)
+			install, err := rolelease.DecideOwed(nlLeaseRead(w), key, read, rolelease.PrefixScan{}, s3MailboxStream)
+			if err != nil {
+				return err
+			}
+			discharge, err := w.impl.discharge(key, read, bare, marker, notice)
+			if err != nil {
+				return err
+			}
+			winner, loser := install.Write, discharge
+			if first == "discharge" {
+				winner, loser = loser, winner
+			}
+			won, lost := w.applyOptional(ctx, winner), w.applyOptional(ctx, loser)
+			_, leased := w.impl.discharge(key, w.entry(key), nlLeaseRead(w), marker, notice)
+			return s3Check(won,
+				s3Expect(errors.Is(lost, rolelease.ErrConditionFailed), "after the %s won, the other write answers %v, want %v", first, lost, rolelease.ErrConditionFailed),
+				s3Expect(first == "discharge" || errors.Is(leased, rolelease.ErrRecordState), "a discharge of a decision that the lease's slot holds answers %v, want %v", leased, rolelease.ErrRecordState))
+		}))
+	}
+	return errors.Join(errs...)
 }
 
 func nlSettlesOnEvidence(impl s3Impl) error {
@@ -548,7 +654,7 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 			}
 		})
 	}
-	noNotice := rewrite(func(r *rolelease.SendRecord) { r.Decision = nil })
+	noNotice := rewrite(func(r *rolelease.SendRecord) { r.Decision.Owed = false })
 	converted := rewrite(func(r *rolelease.SendRecord) { r.Converted = r.Answer != nil })
 	recRunRows(t, real, []recRow[s3Impl]{
 		{"end", func(impl s3Impl) error {
@@ -558,6 +664,8 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 				nlEndsOnce(impl, rolelease.ActionForward, rolelease.CallerDaemon, false))
 		}},
 		{"end-beside-a-lease", nlEndMeetsALease},
+		{"preempted-notice", nlRotatesAPreemptedNotice},
+		{"first-use-lease-races-the-discharge", nlOneOfLeaseAndDischargeWins},
 		{"settle", nlSettlesOnEvidence},
 		{"wake", nlWakesOnce},
 		{"outcome", nlKeepsItsOutcome},
@@ -571,6 +679,18 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 		{"end-beside-the-move", "end-beside-a-lease", s3With(real, func(i *s3Impl) {
 			i.endAction = func(key string, read rolelease.Entry, lease rolelease.LeaseRead, found rolelease.ActionRead, forward *rolelease.ForwardRead, now time.Time) (*rolelease.Batch, error) {
 				return rolelease.EndAction(key, read, rolelease.LeaseRead{Key: lease.Key, Absent: true}, found, forward, now)
+			}
+		})},
+		{"keep-the-preempted-nonce", "preempted-notice", s3With(real, func(i *s3Impl) {
+			i.owedNonce = func(string, rolelease.Entry, rolelease.LeaseRead, string) (*rolelease.Batch, error) { return nil, nil }
+		})},
+		{"discharge-on-the-record-as-it-stands", "first-use-lease-races-the-discharge", s3With(real, func(i *s3Impl) {
+			i.discharge = func(key string, read rolelease.Entry, lease rolelease.LeaseRead, marker, notice rolelease.MailboxCopy) (*rolelease.Batch, error) {
+				batch, err := rolelease.DischargeNotice(key, read, rolelease.LeaseRead{Key: lease.Key, Absent: true}, marker, notice)
+				if batch != nil {
+					batch.Ops[0].Revision++
+				}
+				return batch, err
 			}
 		})},
 		{"end-without-owing-the-notice", "end", s3With(real, func(i *s3Impl) {
@@ -590,7 +710,7 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 				if err != nil {
 					return rolelease.Batch{}, err
 				}
-				record.Send.Decision = nil
+				record.Send.Decision.Owed = false
 				if read.Value, err = rolelease.EncodeAdmissionRecord(key, record); err != nil {
 					return rolelease.Batch{}, err
 				}
@@ -598,7 +718,7 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 			}
 		})},
 		{"discharge-under-a-fresh-nonce", "end", s3With(real, func(i *s3Impl) {
-			i.discharge = func(key string, read rolelease.Entry, _, _ rolelease.MailboxCopy) (*rolelease.Batch, error) {
+			i.discharge = func(key string, read rolelease.Entry, _ rolelease.LeaseRead, _, _ rolelease.MailboxCopy) (*rolelease.Batch, error) {
 				record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
 				if err != nil {
 					return nil, err

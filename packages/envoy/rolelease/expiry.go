@@ -25,22 +25,20 @@ func ExpiryDeadline(c MailboxCopy, record *SendRecord) time.Time {
 	return c.StoredAt.Add(ExpiryWindow)
 }
 
-// ExpiryOutcome is the outcome of an expiry decision or of a record loss decision.
+// ExpiryOutcome is the outcome of an expiry decision.
 type ExpiryOutcome string
 
-// The expiry outcomes. Decided commits the floor and the pending notice, or a loss's notice.
-// NotDue is a copy before its deadline; SlotBusy a project whose pending slot holds another
-// decision, which is drained first; CompleteFirst a copy whose admission record is still
-// accepting; Settled a copy already decided; LossPending a record whose lost notice the slot
-// already holds, so its record end follows; Owed a copy whose record holds an owed decision, which
-// DecideOwed finishes. None of these writes.
+// The expiry outcomes. Decided commits the floor and the pending notice. NotDue is a copy before
+// its deadline; SlotBusy a project whose pending slot holds another decision, which is drained
+// first; CompleteFirst a copy whose admission record is still accepting; Settled a copy already
+// decided; Owed a copy whose record holds an owed decision, which DecideOwed finishes. None of
+// these writes.
 const (
 	ExpiryDecided       ExpiryOutcome = "decided"
 	ExpiryNotDue        ExpiryOutcome = "not_due"
 	ExpirySlotBusy      ExpiryOutcome = "slot_busy"
 	ExpiryCompleteFirst ExpiryOutcome = "complete_first"
 	ExpirySettled       ExpiryOutcome = "settled"
-	ExpiryLossPending   ExpiryOutcome = "loss_pending"
 	ExpiryOwed          ExpiryOutcome = "owed"
 	ExpiryNoLease       ExpiryOutcome = "no_lease"
 	ExpiryUnavailable   ExpiryOutcome = "unavailable"
@@ -134,67 +132,6 @@ func DecideExpiry(read LeaseRead, c MailboxCopy, record SendRecord, now time.Tim
 	state.Pending = &PendingSlot{Notice: &notice}
 	next := a.clone()
 	next.Projects[project] = state
-	lease := r.with(next)
-	value, err := EncodeLease(lease)
-	if err != nil {
-		return ExpiryDecision{}, err
-	}
-	write := NewBatch(LeaseBucket, kinds, UpdateOp(r.Key, value, r.Revision))
-	return ExpiryDecision{Outcome: ExpiryDecided, Write: &write, Lease: &lease, Notice: &notice}, nil
-}
-
-// DecideRecordLoss decides the lost notice of record, an open SEND record that stored no copy and
-// that its caller ends by the old-record rule: a canonical record that DecidePass ends, or an open
-// legacy action that a move's case 5 ends. The notice goes through the project's pending slot as
-// an expiry's does, so the project keeps one pending notice at a time: a slot that holds another
-// decision answers SlotBusy. Otherwise one compare-and-set on the revision read installs a lost
-// notice that names no sequence: the record's publication id, the reason lost, unknown read
-// state, a random 128-bit nonce and streamID, the identity of the current mailbox history that
-// holds its lost marker. The record ends only after the install, and NextNoticeStep sends no
-// notice while the record is open; a slot that already holds the record's lost notice answers
-// LossPending, so the end follows after a crash.
-func DecideRecordLoss(read LeaseRead, record SendRecord, streamID string) (ExpiryDecision, error) {
-	if !isStreamID(streamID) {
-		return ExpiryDecision{}, fmt.Errorf("%w: %q is no stream identity", ErrInvalidRequest, streamID)
-	}
-	if record.State != SendAccepting && !openAction(record) {
-		return ExpiryDecision{}, fmt.Errorf("%w: the record is %s, not open", ErrRecordState, record.State)
-	}
-	r, gate, err := read.gate()
-	if err != nil {
-		return ExpiryDecision{}, err
-	}
-	switch gate {
-	case MutationNoLease:
-		return ExpiryDecision{Outcome: ExpiryNoLease}, nil
-	case MutationUnavailable:
-		return ExpiryDecision{Outcome: ExpiryUnavailable}, nil
-	}
-	current := r.Lease
-	if record.Role != current.Role {
-		return ExpiryDecision{}, fmt.Errorf("%w: the record of %q is of role %q, not %q", ErrInvalidRequest, record.PublicationID, record.Role, current.Role)
-	}
-	a := current.Active
-	state, held := a.Projects[record.Project]
-	if p := state.Pending; p != nil {
-		if n := p.Notice; n != nil && n.Sequence == 0 && n.Reason == NoticeLost && n.PublicationID == record.PublicationID {
-			return ExpiryDecision{Outcome: ExpiryLossPending, Lease: &current, Notice: n}, nil
-		}
-		return ExpiryDecision{Outcome: ExpirySlotBusy, Lease: &current}, nil
-	}
-	digest, idHash, err := sendIdentity(record)
-	if err != nil {
-		return ExpiryDecision{}, err
-	}
-	notice := PendingNotice{PublicationID: record.PublicationID, Digest: digest, IDHash: idHash, Reason: NoticeLost, ReadState: ReadUnknown, Nonce: newNonce(), EvidenceStreamID: streamID}
-	kinds := []WriteKind{WritePendingSlot}
-	if !held {
-		state = ProjectState{StreamID: streamID}
-		kinds = append(kinds, WriteLeaseGrowth)
-	}
-	state.Pending = &PendingSlot{Notice: &notice}
-	next := a.clone()
-	next.Projects[record.Project] = state
 	lease := r.with(next)
 	value, err := EncodeLease(lease)
 	if err != nil {
@@ -500,8 +437,11 @@ func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecis
 				return nil, err
 			}
 		}
-		if held := send.Decision; held != nil && held.Evidence != nil {
-			decision.Evidence = held.Evidence
+		if held := send.Decision; held != nil {
+			decision.Origin = held.Origin
+			if held.Evidence != nil {
+				decision.Evidence = held.Evidence
+			}
 		}
 		send.Decision = &decision
 		if op, err = sendOp(key, decided.Read.Revision, send); err != nil {

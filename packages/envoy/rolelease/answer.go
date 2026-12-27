@@ -51,7 +51,9 @@ type RetryDecision struct {
 // starts the role's move while firstUseMoves is true and the role has no lease. An accepting record
 // is completed from its copy first, and answers unavailable only while that completion waits. A
 // stored or settled record answers its selected answer and holder when it holds one, and stored
-// otherwise; a refused or ended record answers its refusal. The first authorized outcome decision
+// otherwise; a refused or ended record answers its refusal, apart from a record that a recovery
+// ended, which answers unavailable with PendingRetryAfterMS and anchors nothing while the loss is
+// owed, since its notice may not be stored yet. The first authorized outcome decision
 // returns RetryPersistAnswer with no outcome; its conditional write must commit before the caller
 // reads and decides again. That commit issues the logical answer even if the physical reply waits
 // or is lost. Later attempts reuse the winning anchor. A CONTROL record refuses the SEND.
@@ -103,6 +105,8 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 			return outcome(SendSituation{Condition: SendCondition(send.Answer.Outcome), Holder: send.Answer.Holder})
 		}
 		return outcome(SendSituation{Condition: ConditionStored})
+	case send.State == SendEnded && send.Decision.Origin == LossRecovery && send.Decision.Owed:
+		return answer(SendSituation{Condition: ConditionPending})
 	}
 	return outcome(SendSituation{Condition: ConditionRefused, Reason: send.Answer.Reason, Holder: send.Answer.Holder})
 }

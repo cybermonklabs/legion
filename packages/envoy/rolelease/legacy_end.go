@@ -37,8 +37,7 @@ func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forwar
 	if !openAction(record) {
 		return nil, nil
 	}
-	held, err := lease.Record()
-	if err != nil {
+	if err := unleased(record, lease); err != nil {
 		return nil, err
 	}
 	digest, err := RecordDigest(record)
@@ -47,8 +46,6 @@ func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forwar
 	}
 	own, other := actionCopies(*record.Action, digest.String(), found.Copies)
 	switch {
-	case held.State != RecordAbsent:
-		return nil, fmt.Errorf("%w: role %s has a lease, and its move decides the action", ErrRecordState, record.Role)
 	case now.Sub(record.CreatedAt) < OldRecordAge:
 		return nil, fmt.Errorf("%w: the record is younger than %v", ErrRecordState, OldRecordAge)
 	case !found.Complete || found.CapturedAt.Before(LegacyActionDeadline(record.CreatedAt)):
@@ -57,9 +54,25 @@ func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forwar
 		return nil, fmt.Errorf("%w: the action settles on what the read found", ErrActionUnread)
 	}
 	ended := record
-	ended.State, ended.Answer = SendEnded, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
-	ended.Decision = &SendDecision{Reason: NoticeLost, Nonce: newNonce(), ReadState: ReadUnknown, Owed: true}
+	ended.endLost(LossOldRecord)
 	return terminalBatch(key, read.Revision, record, ended, forward, nil)
+}
+
+func unleased(record SendRecord, lease LeaseRead) error {
+	info, err := keyOf(KindLease, lease.Key)
+	if err != nil {
+		return err
+	}
+	held, err := lease.Record()
+	switch {
+	case err != nil:
+		return err
+	case info.Role != record.Role:
+		return fmt.Errorf("%w: the lease read %s is not of role %s", ErrInvalidRequest, lease.Key, record.Role)
+	case held.State != RecordAbsent:
+		return fmt.Errorf("%w: role %s has a lease, which takes over the record", ErrRecordState, record.Role)
+	}
+	return nil
 }
 
 // NoticeSlot returns the pending decision that record owes, for a record whose role has no lease to
@@ -73,20 +86,42 @@ func NoticeSlot(record SendRecord, streamID string) (PendingSlot, error) {
 	return owedSlot(record, streamID)
 }
 
+func readOwed(key string, read Entry, lease LeaseRead) (SendRecord, bool, error) {
+	record, err := readSend(key, read)
+	if err != nil || record.Decision == nil || !record.Decision.Owed {
+		return record, false, err
+	}
+	return record, true, unleased(record, lease)
+}
+
+// ReplaceOwedNonce draws a new nonce for the decision that the record at key owes, for a role that
+// lease confirms has no lease, where another message pre-empted the notice id of nonce. It is
+// ReplacePendingNonce for a decision that no slot holds. A record that owes nothing, or whose
+// decision has another nonce by now, changes nothing (nil).
+func ReplaceOwedNonce(key string, read Entry, lease LeaseRead, nonce string) (*Batch, error) {
+	record, owed, err := readOwed(key, read, lease)
+	if err != nil || !owed || record.Decision.Nonce != nonce {
+		return nil, err
+	}
+	replaced := *record.Decision
+	replaced.Nonce = newNonce()
+	record.Decision = &replaced
+	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
+	return &batch, err
+}
+
 // DischargeNotice takes the owed loss of a legacy action that EndAction ended off its record, once
 // both messages of NoticeSlot's decision are stored: marker, its lost marker on the role mailbox,
-// which the record keeps as the loss's evidence, and notice, its sender notice. Where the role
-// takes a lease first, DecideOwed finishes the decision under the same ids instead, and only one of
-// the two writes lands. A record that owes nothing changes nothing (nil).
-func DischargeNotice(key string, read Entry, marker, notice MailboxCopy) (*Batch, error) {
-	record, err := readSend(key, read)
-	if err != nil {
+// which the record keeps as the loss's evidence, and notice, its sender notice. lease confirms that
+// the role has no lease. Where it takes one first, DecideOwed finishes the decision under the same
+// ids instead. Both writes are conditioned on the record's revision, so only one of them lands. A
+// record that owes nothing changes nothing (nil).
+func DischargeNotice(key string, read Entry, lease LeaseRead, marker, notice MailboxCopy) (*Batch, error) {
+	record, owed, err := readOwed(key, read, lease)
+	if err != nil || !owed {
 		return nil, err
 	}
 	d := record.Decision
-	if d == nil || !d.Owed {
-		return nil, nil
-	}
 	digest, err := RecordDigest(record)
 	if err != nil {
 		return nil, err

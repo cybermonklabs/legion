@@ -46,19 +46,19 @@ func rcCommitLoss(ctx context.Context, w *rcWorld) (s2Msg, error) {
 	if err != nil {
 		return m, err
 	}
-	d, err := rolelease.DecideRecordLoss(w.read(), record, s3MailboxStream)
-	if err != nil {
-		return m, err
-	}
-	if err := w.apply(ctx, d.Write); err != nil {
-		return m, err
-	}
 	batch, err := w.impl.endOld(m.key, read, time.Now())
 	if err != nil {
 		return m, err
 	}
+	if err := w.apply(ctx, batch); err != nil {
+		return m, err
+	}
+	d, err := rolelease.DecideOwed(w.read(), m.key, w.entry(m.key), rolelease.PrefixScan{}, s3MailboxStream)
+	if err != nil {
+		return m, err
+	}
 	m.copy.Digest, err = rolelease.RecordDigest(record)
-	return m, errors.Join(err, w.apply(ctx, batch))
+	return m, errors.Join(err, w.apply(ctx, d.Write))
 }
 
 // rcFinish stores the decision's marker under its first nonce, pre-empts that nonce, and drains the
@@ -820,13 +820,13 @@ func rcOwedFaults() []recFault[rcImpl] {
 		return step, nil
 	})
 	behindNothing := rcReal().with(func(i *rcImpl) {
-		i.owed = func(read rolelease.LeaseRead, record rolelease.SendRecord, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error) {
-			d, err := rolelease.DecideOwed(read, record, scan, streamID)
+		i.owed = func(read rolelease.LeaseRead, key string, entry rolelease.Entry, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error) {
+			d, err := rolelease.DecideOwed(read, key, entry, scan, streamID)
 			if err != nil || d.Step != rolelease.OwedScan {
 				return d, err
 			}
 			d.Scan.Next = d.Scan.Target
-			return rolelease.DecideOwed(read, record, d.Scan, streamID)
+			return rolelease.DecideOwed(read, key, entry, d.Scan, streamID)
 		}
 	})
 	otherDigest := rcReal().with(func(i *rcImpl) {
