@@ -412,7 +412,7 @@ def diagnostic_path(relative):
         or (
             parts[0] == "test.outputs_manifest"
             or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs_manifest", parts[0])
-        ) and len(parts) == 2 and parts[1] in {"MANIFEST", "ANNOTATIONS"}
+        ) and len(parts) == 2 and parts[1] in {"MANIFEST", "ANNOTATIONS", "ANNOTATIONS.pb"}
     )
 
 
@@ -515,6 +515,7 @@ def retain_bound_diagnostics(output, logs, labels, results, errors):
                 if not (
                     name in {
                         "test.outputs", "test.outputs_manifest",
+                        "test.outputs_manifest__ANNOTATIONS", "test.outputs_manifest__ANNOTATIONS.pb",
                         "test.outputs_manifest__MANIFEST", "test.outputs__outputs.zip",
                     }
                     or name.startswith(("test.outputs/", "test.outputs_manifest/"))

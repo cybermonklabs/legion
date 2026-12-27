@@ -186,21 +186,25 @@ class LoopbackDsnTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="loopback-dsn-test-") as temporary:
             invalid = Path(temporary) / "not-a-library"
             invalid.write_text("not a shared library")
-            for selected in ("", "libpq.so.5", str(invalid), str(invalid.with_name("missing"))):
+            unnamed, unloadable = "must name an existing absolute libpq file", "does not load as libpq"
+            for selected, reason in (
+                ("", unnamed), ("libpq.so.5", unnamed), (str(invalid), unloadable),
+                (str(invalid.with_name("missing")), unnamed),
+            ):
                 with self.subTest(selected=selected):
                     answer, = self.imported(
                         [{"operation": "library", "no_discovery": True}],
                         environment=dict(self.environment, LOOPBACK_LIBPQ=selected),
                     )
                     self.assertIn("refusal", answer)
-                    self.assertIn("LOOPBACK_LIBPQ", answer["refusal"])
+                    self.assertIn(reason, answer["refusal"])
 
     def test_malformed_connection_values_stay_out_of_helper_errors(self):
         marker = "SYNTHETIC_CONNECTION_MARKER"
         helper = DIRECTORY / "delivery-intents-db.py"
-        for dsn, status in (
-            (f"host=127.0.0.1password={marker} dbname=x", 1),
-            (f"host=127.0.0.1 sslmode=disablepassword={marker} dbname=x", 2),
+        for dsn, status, reason in (
+            (f"host=127.0.0.1password={marker} dbname=x", 1, b"connection input refused"),
+            (f"host=127.0.0.1 sslmode=disablepassword={marker} dbname=x", 2, b""),
         ):
             with self.subTest(status=status):
                 result = subprocess.run(
@@ -211,6 +215,7 @@ class LoopbackDsnTest(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, status)
+                self.assertIn(reason, result.stderr)
                 self.assertNotIn(marker.encode(), result.stdout + result.stderr)
 
     def test_passfile_warnings_do_not_echo_connection_settings(self):
@@ -254,11 +259,11 @@ class LoopbackDsnTest(unittest.TestCase):
 
     def test_service_presence_refuses_empty_and_encoded(self):
         self.refusals([
-            ("keyword empty", f"host=localhost service='' password={CANARY}", "service"),
-            ("URI empty", f"postgres://u:{CANARY}@localhost/db?service=", "service"),
-            ("encoded key empty", f"postgres://u:{CANARY}@localhost/db?%73ervice=", "service"),
-            ("encoded key and value", f"postgres://localhost/db?%73ervice={ENCODED_CANARY}", "service"),
-            ("keyword value", f"host=localhost service={CANARY}", "service"),
+            ("keyword empty", f"host=localhost service='' password={CANARY}", "must carry no service"),
+            ("URI empty", f"postgres://u:{CANARY}@localhost/db?service=", "must carry no service"),
+            ("encoded key empty", f"postgres://u:{CANARY}@localhost/db?%73ervice=", "must carry no service"),
+            ("encoded key and value", f"postgres://localhost/db?%73ervice={ENCODED_CANARY}", "must carry no service"),
+            ("keyword value", f"host=localhost service={CANARY}", "must carry no service"),
         ])
 
     def test_sslpassword_is_opt_in_and_presence_based(self):
@@ -321,15 +326,15 @@ class LoopbackDsnTest(unittest.TestCase):
 
     def test_refusals_do_not_echo_decoded_dsn_values(self):
         self.refusals([
-            ("rejected host", f"postgres://u:p@{CANARY}/db", "host"),
-            ("decoded host", f"postgres://localhost/db?%68ost={ENCODED_CANARY}", "host"),
-            ("hostaddr", f"host=localhost hostaddr={CANARY}", "hostaddr"),
-            ("decoded hostaddr", f"postgres://localhost/db?%68ostaddr={ENCODED_CANARY}", "hostaddr"),
-            ("host list", f"host=localhost,{CANARY}", "host"),
-            ("decoded host list", f"postgres://localhost/db?host=localhost%2C{ENCODED_CANARY}", "host"),
-            ("malformed userinfo", f"postgres://u:p@{CANARY}@localhost/db", "host"),
-            ("question in userinfo", f"postgres://localhost?x:p@{CANARY}/db", "host"),
-            ("missing host", f"user={CANARY} dbname=db", "host"),
+            ("rejected host", f"postgres://u:p@{CANARY}/db", "must name 127.0.0.1"),
+            ("decoded host", f"postgres://localhost/db?%68ost={ENCODED_CANARY}", "must name 127.0.0.1"),
+            ("hostaddr", f"host=localhost hostaddr={CANARY}", "must carry no hostaddr"),
+            ("decoded hostaddr", f"postgres://localhost/db?%68ostaddr={ENCODED_CANARY}", "must carry no hostaddr"),
+            ("host list", f"host=localhost,{CANARY}", "must name one host"),
+            ("decoded host list", f"postgres://localhost/db?host=localhost%2C{ENCODED_CANARY}", "must name one host"),
+            ("malformed userinfo", f"postgres://u:p@{CANARY}@localhost/db", "must name 127.0.0.1"),
+            ("question in userinfo", f"postgres://localhost?x:p@{CANARY}/db", "must name 127.0.0.1"),
+            ("missing host", f"user={CANARY} dbname=db", "names no host"),
         ])
 
     def test_unparseable_and_control_character_refusals_are_private(self):
@@ -342,7 +347,10 @@ class LoopbackDsnTest(unittest.TestCase):
             rows.append((label, f"host=localhost password='{CANARY}{control}'", "print"))
         for keyword in ("host", "hostaddr", "service"):
             for control in ("%0A", "%1B", "%FF"):
-                rows.append((f"decoded {keyword} {control}", f"postgres://localhost/db?{keyword}={ENCODED_CANARY}{control}", keyword))
+                rows.append((
+                    f"decoded {keyword} {control}", f"postgres://localhost/db?{keyword}={ENCODED_CANARY}{control}",
+                    f"gives {keyword} a character that does not print",
+                ))
         self.refusals(rows)
 
     def test_dbname_refuses_unprintable_decoded_keywords(self):
@@ -352,7 +360,7 @@ class LoopbackDsnTest(unittest.TestCase):
                 result = self.cli(dsn)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "localhost\n", ""))
             with self.subTest(keyword=keyword, surface="dbname"):
-                self.assert_refusal(self.cli(dsn, "--dbname", "owned"), keyword)
+                self.assert_refusal(self.cli(dsn, "--dbname", "owned"), f"gives {keyword} a character that does not print")
 
     def test_option_is_not_consumed_as_a_database_name_or_dsn(self):
         dsn = f"postgres://u:{CANARY}@localhost/db?application_name=--reject-sslpassword"

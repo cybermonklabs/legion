@@ -23,6 +23,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -583,37 +584,6 @@ describe("safe_url", () => {
       leaked: false,
     });
   });
-});
-
-test("label-texts.sh keys changed bytes and deletion with an object-id-only Git index", () => {
-  const label = freshDir("ids-tree-key");
-  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
-  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
-  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
-  writeFileSync(path.join(label, "tracked.txt"), "first\n");
-  const result = bash(
-    [
-      "set -euo pipefail",
-      'cd "$1"',
-      "git init -q -b main",
-      `git update-index --add --info-only tracked.txt ${entry}`,
-      `git update-ref HEAD "$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' "$(git write-tree --missing-ok)")"`,
-      `key() { bash ${entry} key "$1"; }`,
-      'git rev-parse HEAD; key "$1"',
-      'echo second >tracked.txt; key "$1"',
-      'echo third >tracked.txt; key "$1"',
-      'echo second >tracked.txt; key "$1"',
-      'rm tracked.txt; key "$1"',
-    ].join("\n"),
-    [label]
-  );
-  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-  const [head, clean, second, third, again, gone] = result.stdout.trimEnd().split("\n");
-  expect(clean).toBe(head);
-  for (const changed of [second, third, again, gone])
-    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
-  expect(again).toBe(second);
-  expect(new Set([second, third, gone]).size).toBe(3);
 });
 
 test("label-texts.sh keys a retargeted or dangling tracked symlink by its link text", () => {
@@ -1195,8 +1165,10 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
   });
 });
 
-test("label-texts.sh keys a changed tree whose index holds object ids alone, with no blob written, by the change's own contents", () => {
+test("label-texts.sh keys a changed tree whose index holds object ids alone, with no blob written, by the change's own contents", async () => {
   const label = freshDir("ids-tree-key");
+  const bin = freshDir("ids-tree-key-bin");
+  symlinkSync(await gitBinary(bin), path.join(bin, "git"));
   const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");
   mkdirSync(scripts, { recursive: true });
   cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(scripts, "label-texts.sh"));
@@ -1216,7 +1188,10 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
       'rm tracked.txt; key "$1"',
     ].join("\n"),
     [label],
-    versionControlEnvironment(freshDir("ids-tree-key-home"))
+    {
+      ...versionControlEnvironment(freshDir("ids-tree-key-home")),
+      PATH: `${bin}:${callerPath}`,
+    }
   );
   expect({ code: keys.code, stderr: keys.stderr }).toEqual({ code: 0, stderr: "" });
   const [head, clean, second, third, again, gone] = keys.stdout.trimEnd().split("\n");
@@ -1401,30 +1376,32 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
     const password = fixtureSecret("pw");
     const passphrase = fixtureSecret("phrase");
-    for (const [category, url] of [
-      ["non-loopback host", `postgres://u:${password}@db.example:5432/postgres`],
-      ["userinfo host ambiguity", `postgres://localhost?x:${password}@evil.example:5432/postgres`],
+    const notLoopback = "must name 127.0.0.1, localhost or ::1";
+    const holdsPassphrase = "holds an sslpassword parameter";
+    for (const [url, refusal] of [
+      [`postgres://u:${password}@db.example:5432/postgres`, notLoopback],
+      [`postgres://localhost?x:${password}@evil.example:5432/postgres`, notLoopback],
       [
-        "keyword connection string",
         `host=127.0.0.1 port=5432 user=u password=${password} dbname=postgres`,
+        "is not a postgres:// or postgresql:// URL",
       ],
       [
-        "raw sslpassword",
         `postgres://u:${password}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${passphrase}`,
+        holdsPassphrase,
       ],
       [
-        "encoded sslpassword",
         `postgresql://u:${password}@localhost:5432/postgres?%73slpassword=${passphrase}&sslmode=require`,
+        holdsPassphrase,
       ],
-      ["malformed database path", `postgres://u@127.0.0.1:5432/post@${password}`],
+      [`postgres://u@127.0.0.1:5432/post@${password}`, "is a URL pg-url.sh refuses"],
       [
-        "unprintable decoded option",
         `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
+        "gives application_name a character that does not print",
       ],
-    ]) {
+    ] as const) {
       const result = up(url);
-      expect({ category, failed: result.code !== 0 }).toEqual({ category, failed: true });
-      expect(result.stderr).toContain("SKILL_SCENARIOS_POSTGRES_URL");
+      expect({ url, code: result.code }).toEqual({ url, code: 1 });
+      expect(result.stderr).toContain(`SKILL_SCENARIOS_POSTGRES_URL ${refusal}`);
       expect(result.psqlRan).toBe(false);
       expect(result.written).toEqual([]);
       expect(result.stderr).not.toContain(password);

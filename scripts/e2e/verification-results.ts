@@ -358,7 +358,11 @@ async function seedRepositories(
       [repo]: {
         actions: "read",
         branch_commits: {
-          main: [commits.comparedOnMain, commits.mainHead, commits.comparedLandingMerge],
+          main: [
+            commits.comparedOnMain,
+            commits.mainHead,
+            commits.comparedLandingMerge,
+          ],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },
@@ -1383,6 +1387,8 @@ async function deliveryRow(number: number): Promise<Json> {
   return JSON.parse(raw) as Json;
 }
 
+const MERGED_ENVELOPE_PATH = "delivery merged-envelope completePullRequest";
+
 async function deliveryProof(
   number: number,
   pull: FakePullRequest,
@@ -1415,14 +1421,12 @@ async function deliveryProof(
       );
     }
   };
-  await observe("delivery merged-envelope completePullRequest", async () => {
+  await observe(MERGED_ENVELOPE_PATH, async () => {
     await deliverProof(number, merged, `proof-${number}-merge`, "closed");
-    note(`merge #${number} has its pull_request_head effect`);
     await awaitSQL(
       `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
       (value) => value === "1"
     );
-    note(`merge #${number} has its pull_request effect`);
     await assertDelivery();
   });
   for (const path of [
@@ -1543,7 +1547,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
       const failure = `${path}: ${error instanceof Error ? error.message : error}`;
       note(`failed path ${failure}`);
       failures.push(failure);
-      if (path === "delivery merged-envelope completePullRequest") {
+      if (path === MERGED_ENVELOPE_PATH) {
         for (const snapshot of [
           async () => {
             note(

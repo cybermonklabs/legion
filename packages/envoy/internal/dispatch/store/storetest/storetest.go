@@ -90,7 +90,6 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"maps"
 	"net"
 	"net/url"
@@ -180,10 +179,7 @@ func Open(t testing.TB) *store.Store {
 // its pool before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
 	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
-		began := observeTemplateBoundary(ctx, "migration", "entry", time.Time{}, nil)
-		err := database.Migrate(ctx)
-		observeTemplateBoundary(ctx, "migration", "complete", began, err)
-		return err
+		return database.Migrate(ctx)
 	}); err != nil {
 		return err
 	}
@@ -934,51 +930,8 @@ func makeFrom(key string, migrate func(databaseURL string) error, end time.Time,
 // makeBuilt and Run, which Run leaves on the server.
 func makeOpen(end time.Time, bounded bool) (string, error) {
 	entry := templateEntry(openKey)
-	entry.once.Do(func() {
-		ctx := context.Background()
-		began := observeTemplateBoundary(ctx, "template", "entry", time.Time{}, nil)
-		entry.name, entry.err = resolveOpen(end, bounded)
-		observeTemplateBoundary(ctx, "template", "complete", began, entry.err)
-	})
+	entry.once.Do(func() { entry.name, entry.err = resolveOpen(end, bounded) })
 	return entry.name, entry.err
-}
-
-func observeTemplateBoundary(ctx context.Context, stage, event string, began time.Time, err error) time.Time {
-	end, bounded := testwait.MainGiveUpAt()
-	if !bounded {
-		return time.Time{}
-	}
-	now := time.Now()
-	var elapsed time.Duration
-	if !began.IsZero() {
-		elapsed = now.Sub(began)
-	}
-	outcome := "pending"
-	if event == "complete" {
-		outcome = "ok"
-		if err != nil {
-			outcome = "error"
-		}
-	}
-	contextState := "ok"
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		contextState = "deadline_exceeded"
-	} else if errors.Is(ctx.Err(), context.Canceled) {
-		contextState = "canceled"
-	} else if ctx.Err() != nil {
-		contextState = "error"
-	}
-	contextEnd, contextBounded := ctx.Deadline()
-	var contextRemaining time.Duration
-	if contextBounded {
-		contextRemaining = contextEnd.Sub(now)
-	}
-	slog.Info("storetest: test template boundary",
-		"template", "open", "stage", stage, "event", event, "elapsed", elapsed, "outcome", outcome,
-		"give_up_at", end, "give_up_remaining", end.Sub(now),
-		"context_error", contextState, "context_deadline_set", contextBounded,
-		"context_deadline", contextEnd, "context_remaining", contextRemaining)
-	return now
 }
 
 // makeFilled answers filled's template, made where no caller has made it yet (makeTemplate), as a

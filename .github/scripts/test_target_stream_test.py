@@ -48,26 +48,31 @@ class TestTargetProof(TestTargetFixture):
             failed_finish = json.loads(json.dumps(duplicate_finish))
             failed_finish["finished"]["exitCode"]["code"] = 3
             decoder_depth = b'{"message":' + b"[" * 100_000 + b"0" + b"]" * 100_000 + b"}\n"
+            incomplete = "BEP has no successful, complete buildFinished stream"
+            mismatched = "BEP buildFinished identity and finished payload must match"
+            repeated = "duplicate BEP buildFinished event"
+            too_deep = "BEP event exceeds the JSON decoder nesting limit"
             variants = (
-                ("missing-last-message", no_last, b""),
-                ("missing-finish", events[:-1], b""),
-                ("finish-without-exit", no_exit, b""),
-                ("truncated-json-after-finish", events, b'{"unfinished":'),
-                ("finish-under-progress-id", wrong_finish_id, b""),
-                ("unmatched-finish-id", [*events[:-1], unmatched_finish_id, events[-1]], b""),
-                ("duplicate-finish", [*events[:-1], duplicate_finish, events[-1]], b""),
-                ("failed-then-successful-finish", [*events[:-1], failed_finish, events[-1]], b""),
-                ("decoder-depth-before-finish", events[:-1], decoder_depth),
-                ("decoder-depth-after-finish", events, decoder_depth),
+                ("missing-last-message", no_last, b"", incomplete),
+                ("missing-finish", events[:-1], b"", incomplete),
+                ("finish-without-exit", no_exit, b"", incomplete),
+                ("truncated-json-after-finish", events, b'{"unfinished":', "incomplete or malformed BEP: Expecting value"),
+                ("finish-under-progress-id", wrong_finish_id, b"", mismatched),
+                ("unmatched-finish-id", [*events[:-1], unmatched_finish_id, events[-1]], b"", mismatched),
+                ("duplicate-finish", [*events[:-1], duplicate_finish, events[-1]], b"", repeated),
+                ("failed-then-successful-finish", [*events[:-1], failed_finish, events[-1]], b"", repeated),
+                ("decoder-depth-before-finish", events[:-1], decoder_depth, too_deep),
+                ("decoder-depth-after-finish", events, decoder_depth, too_deep),
             )
-            for name, prefix, suffix in variants:
+            for name, prefix, suffix, reason in variants:
                 with self.subTest(evidence=mode, name=name):
                     self.save_events(prefix)
                     if suffix:
                         with (self.output / "bep.json").open("ab") as stream:
                             stream.write(suffix)
                     self.collect(succeeds=False, command=self.command_line if suffix is decoder_depth else None)
-                    self.assert_refusal(files)
+                    proof = self.assert_refusal(files)
+                    self.assertTrue(any(reason in error for error in proof["errors"]), proof["errors"])
 
     def test_orderly_failed_client_retains_attempt_status_without_case_certification(self):
         for mode in ("target-exit", "go-cases"):
@@ -252,16 +257,22 @@ class TestTargetProof(TestTargetFixture):
             "run": 1, "shard": 1, "attempt": 1,
             "configuration": {"id": "39d7b5f6c77898927df1f1859d886de196962a3e77935ff358e35ec581382aeb"},
         }
-        expected = {
+        contents = {
             "test.outputs/outputs.zip": b"PK\x03\x04not an archive to extract\x00\xff",
             "test.outputs_manifest/MANIFEST": b"nested/stderr.log\t25\ttext/plain\n",
+            "test.outputs_manifest/ANNOTATIONS": b"annotation text\n",
+            "test.outputs_manifest/ANNOTATIONS.pb": b"\x0a\x03key\x00",
         }
         for names, emitted in (
             (("test.outputs", "test.outputs_manifest"), False),
             (("test.outputs/outputs.zip", "test.outputs_manifest/MANIFEST"), False),
-            (("test.outputs__outputs.zip", "test.outputs_manifest__MANIFEST"), True),
+            ((
+                "test.outputs__outputs.zip", "test.outputs_manifest__MANIFEST",
+                "test.outputs_manifest__ANNOTATIONS", "test.outputs_manifest__ANNOTATIONS.pb",
+            ), True),
         ):
             with self.subTest(names=names):
+                expected = dict(list(contents.items())[:len(names)])
                 label = native_identity["label"] if emitted else LABEL
                 events, report = self.fixture(label=label)
                 if emitted:
@@ -290,7 +301,7 @@ class TestTargetProof(TestTargetFixture):
                 }])
                 self.assertEqual(proof["diagnostic_errors"], [])
                 self.assertEqual(proof["unverified_reports"], [])
-                self.assertEqual(len(proof["diagnostics"]), 2)
+                self.assertEqual(len(proof["diagnostics"]), len(names))
                 prefix = report.relative_to(self.root / "testlogs").as_posix() + "/"
                 self.assertCountEqual([item["source"] for item in proof["diagnostics"]],
                                       [prefix + relative for relative in expected])
@@ -388,18 +399,19 @@ class TestTargetProof(TestTargetFixture):
         (outputs / "file-link.log").symlink_to(secret)
         (outputs / "directory-link").symlink_to(outside, target_is_directory=True)
         (outputs / "not-regular").mkdir()
+        unsafe, nonlocal_source = "unsafe diagnostic source", "missing or nonlocal diagnostic"
         variants = (
-            ("file-link", "test.outputs/file-link.log", (outputs / "file-link.log").as_uri()),
-            ("directory-link", "test.outputs/directory-link/secret.log", (outputs / "directory-link" / "secret.log").as_uri()),
-            ("unrequested", "test.outputs/secret.log", (unrequested / "secret.log").as_uri()),
-            ("traversal", "test.outputs/secret.log", report.as_uri() + "/test.outputs/../../other_test/test.outputs/secret.log"),
-            ("encoded-traversal", "test.outputs/secret.log", report.as_uri() + "/test.outputs/%2e%2e/%2e%2e/other_test/test.outputs/secret.log"),
-            ("external", "test.outputs/secret.log", "https://example.invalid/test.outputs/secret.log"),
-            ("missing", "test.outputs/missing.log", (outputs / "missing.log").as_uri()),
-            ("not-regular", "test.outputs/not-regular", (outputs / "not-regular").as_uri()),
-            ("name-traversal", "test.outputs/../secret.log", (outputs / "missing.log").as_uri()),
+            ("file-link", "test.outputs/file-link.log", (outputs / "file-link.log").as_uri(), unsafe),
+            ("directory-link", "test.outputs/directory-link/secret.log", (outputs / "directory-link" / "secret.log").as_uri(), unsafe),
+            ("unrequested", "test.outputs/secret.log", (unrequested / "secret.log").as_uri(), "is not in the subpath of"),
+            ("traversal", "test.outputs/secret.log", report.as_uri() + "/test.outputs/../../other_test/test.outputs/secret.log", nonlocal_source),
+            ("encoded-traversal", "test.outputs/secret.log", report.as_uri() + "/test.outputs/%2e%2e/%2e%2e/other_test/test.outputs/secret.log", nonlocal_source),
+            ("external", "test.outputs/secret.log", "https://example.invalid/test.outputs/secret.log", nonlocal_source),
+            ("missing", "test.outputs/missing.log", (outputs / "missing.log").as_uri(), "No such file or directory"),
+            ("not-regular", "test.outputs/not-regular", (outputs / "not-regular").as_uri(), "diagnostic source is not a regular file"),
+            ("name-traversal", "test.outputs/../secret.log", (outputs / "missing.log").as_uri(), "unsafe diagnostic name"),
         )
-        for name, output_name, uri in variants:
+        for name, output_name, uri, reason in variants:
             with self.subTest(name=name):
                 changed = json.loads(json.dumps(events))
                 changed[1]["testResult"]["testActionOutput"].extend([
@@ -412,7 +424,8 @@ class TestTargetProof(TestTargetFixture):
                 self.assertEqual(proof["errors"], [])
                 self.assertEqual(proof["cases"], {LABEL: 2})
                 self.assertEqual(proof["diagnostics"], [])
-                self.assertTrue(proof["diagnostic_errors"])
+                self.assertEqual(len(proof["diagnostic_errors"]), 1, proof["diagnostic_errors"])
+                self.assertIn(reason, proof["diagnostic_errors"][0])
 
     def test_bound_diagnostic_collisions_refuse_before_reading_or_overwriting(self):
         events, report = self.fixture()
@@ -568,7 +581,13 @@ class TestTargetProof(TestTargetFixture):
             "example/proof_test/test.xml", "example/proof_test/test.log",
             "example/proof_test/test.outputs/nested/safe.log",
         })
-        self.assertTrue(proof["diagnostic_errors"])
+        self.assertCountEqual(
+            [error.partition(": /")[0] for error in proof["diagnostic_errors"]],
+            [
+                f"{LABEL}: cannot retain diagnostic directory symlink",
+                f"{LABEL}: cannot retain {safe.parent / 'file-link.log'}: unsafe diagnostic source",
+            ],
+        )
         item = next(item for item in proof["unverified_reports"] if item["source"].endswith("safe.log"))
         self.assertEqual((self.output / item["report"]).read_bytes(), b"safe fallback\n")
         self.assertEqual(item["identity"], {"label": LABEL})

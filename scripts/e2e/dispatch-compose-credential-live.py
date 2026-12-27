@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 import collections
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -115,7 +114,6 @@ class ContainerLogs:
         self.lines = collections.deque(maxlen=384)
         self.sequence = 0
         self.events = {}
-        self.pg_ready = 0
         self.no_credential = 0
         self.refusals = collections.deque(maxlen=16)
         self.process = subprocess.Popen(
@@ -136,8 +134,6 @@ class ContainerLogs:
             with self.lock:
                 self.sequence += 1
                 self.lines.append(line)
-                if "database system is ready to accept connections" in line:
-                    self.pg_ready += 1
                 for key, pattern in (
                     ("issuer_url", r"issuer listening url=(http://\S+)"),
                     ("nats_address", r"Listening for client connections on (\S+:\d+)"),
@@ -177,10 +173,6 @@ class ContainerLogs:
     def mark(self):
         with self.lock:
             return self.sequence
-
-    def pg_is_ready(self):
-        with self.lock:
-            return self.pg_ready >= 2
 
     def refusal_after(self, mark):
         with self.lock:
@@ -227,8 +219,8 @@ class CredentialProof:
         self.broker = None
         self.nats = None
         self.issuer = None
-        self.secrets = [secrets.token_hex(24), secrets.token_hex(24)]
-        self.password, self.agent_token = self.secrets
+        self.agent_token = secrets.token_hex(24)
+        self.secrets = [self.agent_token]
         self.run_id = secrets.token_hex(8)
         self.owner_label = "dev.legion.dispatch-credential-proof"
         self.owner_marker = secrets.token_hex(24)
@@ -362,14 +354,11 @@ class CredentialProof:
         return name
 
     def create(self, role, image, *arguments, command=()):
-        return self.create_container(role, image, arguments, command, memory="512m")
-
-    def create_container(self, role, image, arguments, command, *, memory):
         name = self.register_container(role)
         result = self.docker(
             "creating " + role, "create", "--name", name, "--pull", "never",
             "--label", self.owner_label + "=" + self.owner_marker,
-            "--cpus", "2", "--memory", memory, *arguments, image, *command,
+            "--cpus", "2", "--memory", "512m", *arguments, image, *command,
         )
         identity = result.stdout.strip()
         require(re.fullmatch(r"[0-9a-f]{64}", identity), "Docker returned no immutable container identity")
@@ -474,9 +463,8 @@ class CredentialProof:
     def prepare(self):
         self.record("driver-start", {"elapsed_seconds": round(time.monotonic() - self.started, 3)})
         self.dispatch_image = os.environ.get("LEGION_TEST_DISPATCH_IMAGE", "")
-        self.pg_image = os.environ.get("LEGION_TEST_PG_IMAGE", "")
         self.busybox_image = os.environ.get("LEGION_TEST_BUSYBOX_IMAGE", "")
-        require(all((self.dispatch_image, self.pg_image, self.busybox_image)), "Bazel must supply all three declared image tags")
+        require(self.dispatch_image and self.busybox_image, "Bazel must supply both declared image tags")
         require(shutil.which("docker") and shutil.which("bash"), "the keyed platform must supply Docker and Bash")
         self.compose_binary = self.runfile(os.environ.get("DOCKER_COMPOSE_2_40_3", ""))
         self.binary_directory = self.runfile(os.environ.get("LEGION_CALLOUT_BIN", ""))
@@ -488,6 +476,8 @@ class CredentialProof:
         self.run("checking pinned Compose", [self.compose_binary, "version", "--short"])
         self.port_low, self.port_high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
         require(0 < self.port_low <= self.port_high < 65536, "the host local-port range is unusable")
+        self.database_server = self.address(os.environ.get("LEGION_TEST_PG_DSN", ""))
+        self.database_address = self.database_server.netloc.rpartition("@")[2]
         self.listen_host, self.port = self.choose_dispatch_address()
         self.dispatch_url = "http://" + self.listen_host + ":" + str(self.port)
         self.image_file.write_text(json.dumps({
@@ -498,79 +488,33 @@ class CredentialProof:
         }), encoding="utf-8")
         self.create_volume(self.nats_volume)
         self.create_volume(self.dispatch_volume)
-        self.start_postgres()
+        self.create_databases()
         self.start_issuer()
         self.start_nats()
-        self.wait_postgres()
         self.start_broker()
         self.stage_tokens()
         self.record("readiness", {
-            "postgres": True, "issuer": self.issuer_url, "nats": self.nats_url,
+            "postgres": self.database_address, "issuer": self.issuer_url, "nats": self.nats_url,
             "broker": self.broker_url, "auth_service_answering": True,
             "dispatch_address": self.listen_host + ":" + str(self.port),
         })
 
-    def start_postgres(self):
-        env_file = self.write_private("postgres.env", "POSTGRES_PASSWORD=" + self.password + "\n")
-        self.postgres = self.create_container("postgres", self.pg_image, [
-            "--shm-size", "1g", "--tmpfs", "/var/lib/postgresql:rw",
-            "--env-file", env_file,
-        ], [
-            "postgres", "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch",
-            "-c", "pg_textsearch.compress_segments=off", "-c", "max_prepared_transactions=10",
-        ], memory="2g")
-        self.start(self.postgres)
-
-    def postgres_address(self):
-        identity = self.container_ids.get(self.postgres)
-        require(identity is not None, "PostgreSQL has no confirmed container identity")
-        owned = self.owned_resources("container", self.inspect_resources("container", [identity]))
-        require(len(owned) == 1 and owned[0]["Id"] == identity, "PostgreSQL's confirmed container is not owned")
-        host = owned[0].get("HostConfig", {})
-        network = owned[0].get("NetworkSettings", {})
-        require(host.get("NetworkMode") in ("default", "bridge"), "PostgreSQL is not on the default Docker bridge")
-        require(
-            not host.get("PortBindings") and not host.get("PublishAllPorts")
-            and not any((network.get("Ports") or {}).values()),
-            "PostgreSQL published a host port",
+    def create_databases(self):
+        server = self.database_server
+        login = server._replace(netloc=server.username + "@" + self.database_address)
+        broker_database = "dcc_broker_" + self.run_id
+        dispatch_database = "dcc_dispatch_" + self.run_id
+        self.run(
+            "creating run-owned databases",
+            ["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", login.geturl(),
+             "-c", 'CREATE DATABASE "' + broker_database + '"',
+             "-c", 'CREATE DATABASE "' + dispatch_database + '"'],
+            environment=self.environment | {"PGPASSWORD": urllib.parse.unquote(server.password)},
         )
-        value = network.get("Networks", {}).get("bridge", {}).get("IPAddress")
-        require(isinstance(value, str), "owned PostgreSQL reported no valid bridge IPv4 address")
-        try:
-            address = ipaddress.IPv4Address(value)
-        except (ipaddress.AddressValueError, TypeError):
-            raise ProofFailure("owned PostgreSQL reported no valid bridge IPv4 address") from None
-        require(
-            not (address.is_loopback or address.is_unspecified or address.is_multicast or address.is_reserved),
-            "owned PostgreSQL reported no usable bridge IPv4 address",
-        )
-        return str(address) + ":5432"
-
-    def wait_postgres(self):
-        endpoint = self.postgres_address()
-        self.until("PostgreSQL's final initialization server", self.logs[self.postgres].pg_is_ready, containers=[self.postgres])
-        self.until("PostgreSQL select 1", self.postgres_answers, containers=[self.postgres])
-        self.broker_database = "dcc_broker_" + self.run_id
-        self.dispatch_database = "dcc_dispatch_" + self.run_id
-        self.docker(
-            "creating run-owned databases", "exec", self.container_ids[self.postgres], "psql", "-Xq",
-            "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres",
-            "-c", 'CREATE DATABASE "' + self.broker_database + '"',
-            "-c", 'CREATE DATABASE "' + self.dispatch_database + '"',
-        )
-        base = "postgres://postgres:" + self.password + "@" + endpoint + "/"
-        self.broker_dsn = base + self.broker_database + "?sslmode=disable"
+        self.broker_dsn = server._replace(path="/" + broker_database).geturl()
         self.dollar_marker = "credential-proof$DCC_LITERAL"
-        query = urllib.parse.urlencode({"sslmode": "disable", "application_name": self.dollar_marker}, safe="$")
-        self.dispatch_dsn = base + self.dispatch_database + "?" + query
-
-    def postgres_answers(self):
-        result = self.docker(
-            "probing PostgreSQL", "exec", self.container_ids[self.postgres], "psql", "-XAtq",
-            "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c", "select 1",
-            check=False, cap=1,
-        )
-        return result.returncode == 0 and result.stdout.strip() == "1"
+        query = server.query + "&" + urllib.parse.urlencode({"application_name": self.dollar_marker}, safe="$")
+        self.dispatch_dsn = server._replace(path="/" + dispatch_database, query=query).geturl()
 
     def start_issuer(self):
         account = "system:serviceaccount:example-ns:example-dispatch"
@@ -786,7 +730,7 @@ class CredentialProof:
             return None
         return self.until(
             "Dispatch HTTP and NATS health (" + name + ")", ready,
-            containers=[container, self.broker, self.nats, self.issuer, self.postgres],
+            containers=[container, self.broker, self.nats, self.issuer],
         )
 
     def check_runtime(self, container, rendered, name, token_present):

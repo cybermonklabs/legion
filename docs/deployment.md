@@ -1130,8 +1130,8 @@ Missing, incompatible, aborted, incomplete, remote, reused or unrequested result
 Only after every label, declared attempt, run, shard and report passes validation does the collector publish case counts and mode-appropriate completeness.
 Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
 Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
-Requested targets' regular files under `test.outputs`, and Bazel's output archive and manifest, are copied as bytes and never extracted.
-The BEP names `test.outputs__outputs.zip` and `test.outputs_manifest__MANIFEST`, along with shorthand and slash-prefixed forms, use that same confined diagnostic-copy path.
+Requested targets' regular files under `test.outputs`, and Bazel's output archive, manifest and annotations, are copied as bytes and never extracted.
+The BEP names `test.outputs__outputs.zip`, `test.outputs_manifest__MANIFEST`, `test.outputs_manifest__ANNOTATIONS` and `test.outputs_manifest__ANNOTATIONS.pb`, along with shorthand and slash-prefixed forms, use that same confined diagnostic-copy path.
 `diagnostics` records each retained path, byte count, SHA-256 and only the configuration, run, shard and attempt identity actually observed.
 An interrupted stream uses the confined requested-target fallback, without inventing missing identity.
 All diagnostic files remain `UNVERIFIED`; `diagnostic_errors` reports missing, unsafe, conflicting or unreadable files separately from the evidence verdict.
@@ -1150,10 +1150,8 @@ A configured provider query selects that producer's internal `GoArchive.direct` 
 Choosing `go-cases` does not establish provenance by itself.
 Required named-case inventories remain the tested targets' responsibility; this command does not invent an expected inventory for an arbitrary target.
 
-The collector fixture target, `//:test_target_test`, calls the helper's unchanged
-`main()` in-process for ordinary input tables, with separate argv and captured streams.
-It keeps child processes for the actual CLI lifecycle, leading-dash input,
-decoder-depth, audit-hook, memory-limit and timeout checks.
+The collector's fixture tests call the helper's `main()` in-process for ordinary input tables, with separate argv and captured streams.
+They keep child processes where a case needs one: `//:test_target_test` for the CLI lifecycle, leading-dash input, memory-limit and timeout cases, and `//:test_target_stream_test` for the decoder-depth and audit-hook cases.
 
 ## What a pane's Dispatch credential is
 

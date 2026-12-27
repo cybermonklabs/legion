@@ -298,7 +298,10 @@ def manual_uri_cases(work, environment, binaries):
         cwd=work,
         env=environment | {"LEGION_TEST_PG_DSN": "postgres://synthetic:private-canary@remote.invalid/base"},
     )
-    check(result.returncode == 2, "manual entry: a remote host is refused before stack or build")
+    check(
+        result.returncode == 2 and b"LEGION_TEST_PG_DSN or DATABASE_URL: must name 127.0.0.1" in result.stderr,
+        "manual entry: a remote host is refused before stack or build",
+    )
     check(b"private-canary" not in result.stdout + result.stderr, "manual entry: the refusal prints no password")
 
 
@@ -410,7 +413,7 @@ with tempfile.TemporaryDirectory(
         cwd=work,
         env=settings | {"database_url": rows[0][1]},
     )
-    check(result.returncode != 0, "the writer refuses a directory as its output file")
+    check(result.returncode != 0 and b"Is a directory" in result.stderr, "the writer refuses a directory as its output file")
     check(rows[0][1].encode() not in result.stdout + result.stderr, "that refusal prints no DATABASE_URL")
 
     result = invoke(

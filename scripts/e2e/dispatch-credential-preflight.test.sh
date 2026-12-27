@@ -71,23 +71,25 @@ else:
 ctypes.CDLL(library)
 
 refusals = (
-    ("query-host", f"{safe}&host={marker}.invalid", "host"),
-    ("empty-service", f"{safe}&service=", "service"),
+    ("query-host", f"{safe}&host={marker}.invalid", "must name 127.0.0.1"),
+    ("empty-service", f"{safe}&service=", "must carry no service"),
     ("empty-sslpassword", f"{safe}&sslpassword=", "sslpassword"),
     ("encoded-sslpassword", f"{safe}&%73slpassword={marker}", "sslpassword"),
-    ("remote-host", unsafe, "host"),
-    ("hostaddr", f"{safe}&hostaddr=192.0.2.9", "hostaddr"),
-    ("service", f"{safe}&service={marker}", "service"),
-    ("host-list", f"{safe}&host=127.0.0.1,{marker}.invalid", "host"),
+    ("remote-host", unsafe, "must name 127.0.0.1"),
+    ("hostaddr", f"{safe}&hostaddr=192.0.2.9", "must carry no hostaddr"),
+    ("service", f"{safe}&service={marker}", "must carry no service"),
+    ("host-list", f"{safe}&host=127.0.0.1,{marker}.invalid", "must name one host"),
 )
+keyword_string = f"host=127.0.0.1 port=5999 user=tester password={marker} dbname=postgres"
 option_origins = ("option", "option-equals")
 environment_origins = ("LEGION_TEST_PG_DSN", "DATABASE_URL")
+inputs = {"option": "--database-url", "option-equals": "--database-url"} | {name: name for name in environment_origins}
 precedence = (
-    ("option-overrides-unsafe-environment", ["--database-url", safe], unsafe, "control"),
-    ("last-option-wins", ["--database-url", unsafe, "--database-url=" + safe], safe, "control"),
-    ("empty-last-option-falls-back-to-safe-environment", ["--database-url", unsafe, "--database-url="], safe, "control"),
-    ("empty-last-option-falls-back-to-unsafe-environment", ["--database-url", safe, "--database-url="], unsafe, "refusal"),
-    ("safe-environment-does-not-hide-unsafe-option", ["--database-url", unsafe], safe, "refusal"),
+    ("option-overrides-unsafe-environment", ["--database-url", safe], unsafe, None),
+    ("last-option-wins", ["--database-url", unsafe, "--database-url=" + safe], safe, None),
+    ("empty-last-option-falls-back-to-safe-environment", ["--database-url", unsafe, "--database-url="], safe, None),
+    ("empty-last-option-falls-back-to-unsafe-environment", ["--database-url", safe, "--database-url="], unsafe, "LEGION_TEST_PG_DSN"),
+    ("safe-environment-does-not-hide-unsafe-option", ["--database-url", unsafe], safe, "option"),
 )
 
 
@@ -240,7 +242,7 @@ exit 79
             errors.append("libpq not read with PGHOSTADDR, PGSERVICE and PGSERVICEFILE cleared")
         return errors
 
-    def refusal_errors(observation, reason):
+    def refusal_errors(observation, reason, origin="LEGION_TEST_PG_DSN"):
         errors = []
         if observation["status"] != 2:
             errors.append(f"exit={observation['status']}, want=2")
@@ -248,8 +250,13 @@ exit 79
             errors.append("forbidden=" + ",".join(observation["observed"]))
         if observation["created"]:
             errors.append("created=" + ",".join(observation["created"]))
-        if reason.encode() not in observation["output"]:
-            errors.append("the refusal names no " + reason)
+        refused = [line for line in scrubbed(observation["output"]).splitlines() if reason in line]
+        if not refused:
+            errors.append("no refusal says " + reason)
+        elif not any(inputs[origin] in line for line in refused):
+            errors.append("the refusal names no " + inputs[origin])
+        if b"ADMIN_URL" in observation["output"]:
+            errors.append("the refusal names ADMIN_URL, which no caller sets")
         if b"Traceback" in observation["output"]:
             errors.append("Python traceback")
         return common(observation, errors)
@@ -293,19 +300,22 @@ exit 79
                 if origin == "LEGION_TEST_PG_DSN":
                     continue
                 name, dsn, reason = refusals[at]
-                report(f"{entry} {origin} {name}", refusal_errors(run(entry, dsn, origin=origin), reason))
+                report(f"{entry} {origin} {name}", refusal_errors(run(entry, dsn, origin=origin), reason, origin))
             for name, dsn, reason in refusals:
                 report(f"{entry} LEGION_TEST_PG_DSN {name}", refusal_errors(run(entry, dsn), reason))
+            if entry == "dev-stack":
+                report(f"{entry} LEGION_TEST_PG_DSN keyword-string",
+                       refusal_errors(run(entry, keyword_string), "postgres://<user>@<host>:<port>/<database>"))
             for origin in origins:
                 report(f"{entry} {origin} loopback control", control_errors(entry, run(entry, safe, origin=origin)))
             if entry not in option_entries:
                 continue
-            for label, args, fallback, kind in precedence:
+            for label, args, fallback, refused_origin in precedence:
                 observation = run(entry, safe, args=args, fallback=fallback)
-                if kind == "control":
+                if refused_origin is None:
                     report(f"{entry} {label}", control_errors(entry, observation))
                 else:
-                    report(f"{entry} {label}", refusal_errors(observation, "host"))
+                    report(f"{entry} {label}", refusal_errors(observation, "must name 127.0.0.1", refused_origin))
     else:
         for entry, relative in entries.items():
             for mutation in ("guard-removed", "opt-in-removed"):
@@ -323,7 +333,7 @@ exit 79
                            [f"the mutation changed {count} guards, not one"])
                     continue
                 path.write_text(changed)
-                dsn, reason = (unsafe, "host") if mutation == "guard-removed" else (f"{safe}&sslpassword=", "sslpassword")
+                dsn, reason = (unsafe, "must name 127.0.0.1") if mutation == "guard-removed" else (f"{safe}&sslpassword=", "sslpassword")
                 observation = run(entry, dsn, tree=tree)
                 errors = refusal_errors(observation, reason)
                 if errors and controlled[entry] in observation["observed"]:

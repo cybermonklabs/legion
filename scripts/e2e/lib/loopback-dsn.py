@@ -35,8 +35,8 @@ prints it. libpq must read DATABASE as the database, the same host as the DSN na
 other keyword as the DSN sets it. Every value reaches that string as libpq decoded it, so this
 mode also refuses a value that holds a character that does not print: a newline in a password is
 a line break in a string the caller writes into a file, and a byte that is no UTF-8 text is a
-surrogate (U+DCFF for the byte 0xFF) that no file can carry back to psql. A refusal names the
-database, the host, and every keyword libpq does not read back as the DSN sets it.
+surrogate (U+DCFF for the byte 0xFF) that no file can carry back to psql. A refusal of the rebuilt
+string names DATABASE and every keyword libpq does not read back as the DSN sets it.
 
 libpq's own parser reads the DSN (PQconninfoParse, through ctypes), because a shell pattern and
 libpq disagree about which text is the host:
@@ -239,7 +239,7 @@ def rewritten(dsn, what, database):
     """Return the connection string that names database on the host dsn names, or raise the
     Refusal it earns. libpq reads the string back: the check is libpq's answer, not the rebuild.
     """
-    host, read = host_and_keywords(dsn, what)
+    _, read = host_and_keywords(dsn, what)
     for keyword in sorted(read):
         if unprintable_character(read[keyword]) is not None:
             raise Refusal(
@@ -253,7 +253,7 @@ def rewritten(dsn, what, database):
     lost = sorted(keyword for keyword in want if got.get(keyword) != want[keyword])
     if lost:
         raise Refusal(
-            f"cannot be rewritten to name the database {shown(database)} on the host {host}:"
+            f"cannot be rewritten to name the database {shown(database)}:"
             f" the rewritten connection string loses what the DSN sets for {', '.join(lost)}"
         )
     return string

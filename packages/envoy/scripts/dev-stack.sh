@@ -36,9 +36,10 @@ Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callou
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
 drives them with. The Postgres URL is this one option, else LEGION_TEST_PG_DSN, else
-DATABASE_URL; this run creates and drops two databases of its own on that server. Prefer either
-variable to the option for a URL that holds a password: a process's arguments are in the process
-list for any user of the machine to read, and its environment is not.
+DATABASE_URL, and it must name this machine's loopback: 127.0.0.1, localhost or ::1. This run
+creates and drops two databases of its own on that server. Prefer either variable to the option
+for a URL that holds a password: a process's arguments are in the process list for any user of the
+machine to read, and its environment is not.
 
 With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, agent-secrets,
 agent-secrets-helper, natsd, natsprobe and fixturebuckets in <dir> in place of building them, and
@@ -196,11 +197,12 @@ EOF
   exit 2
 fi
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+url_inputs="--database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
 db_host=''
 require_loopback_env db_host ADMIN_URL "this run creates and drops databases there" --reject-sslpassword ||
-  { printf 'dev-stack: %s\n' "$db_host" >&2; exit 2; }
+  { printf 'dev-stack: %s: %s\n' "$url_inputs" "${db_host#ADMIN_URL }" >&2; exit 2; }
 if ! [[ "$ADMIN_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
-  echo "dev-stack: the Postgres URL must be postgres://<user>@<host>:<port>/<database>" >&2
+  echo "dev-stack: $url_inputs: must be postgres://<user>@<host>:<port>/<database>" >&2
   exit 2
 fi
 POSTGRES_SERVER="${BASH_REMATCH[1]}"

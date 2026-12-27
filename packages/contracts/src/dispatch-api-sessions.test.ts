@@ -42,7 +42,7 @@ const projectionCases: readonly {
   { name: "empty error", value: { ...noAnswerResponse, error: "" }, cause: "no_responder" },
   {
     name: "extra fields",
-    value: { ...noAnswerResponse, cause: "timeout", status: 200, future: { kept: true } },
+    value: { ...noAnswerResponse, cause: "timeout", future: { kept: true } },
     cause: "timeout",
   },
   {
@@ -99,11 +99,6 @@ const projectionCases: readonly {
   { name: "boolean", value: false, cause: undefined },
   { name: "empty object", value: {}, cause: undefined },
   { name: "array", value: [], cause: undefined },
-  {
-    name: "array containing a response",
-    value: [noAnswerResponse],
-    cause: undefined,
-  },
   {
     name: "array with attached response fields",
     value: Object.assign([], noAnswerResponse),

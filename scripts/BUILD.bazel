@@ -89,6 +89,7 @@ tool_harness_test(
     size = "small",
     src = "e2e/epoch-gate-two-daemons.sh",
     data = [
+        "//bazel/postgres:legion_schema",
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -100,6 +101,7 @@ tool_harness_test(
     env = {
         "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        "LEGION_EPOCH_SCHEMA": "$(rlocationpath //bazel/postgres:legion_schema)",
     },
     services = ["postgres"],
     tools = [
@@ -208,20 +210,22 @@ tool_harness_test(
         "LEGION_HARNESS_READONLY_RUNFILES": "yes",
         "LEGION_TEST_BUSYBOX_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
         "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:smoke_image_built_load"),
-        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
     },
     images = [
         "//bazel/images:ci_busybox",
-        "//bazel/images:ci_pgvector_textsearch",
         "//packages/envoy:smoke_image_built_load",
     ],
+    services = ["postgres"],
     shard_count = 1,
     tags = [
         "cpu:4",
         "requires-docker",
         "x86_64",
     ],
-    tools = ["docker_compose_2_40_3"],
+    tools = [
+        "docker_compose_2_40_3",
+        "postgresql",
+    ],
 )
 
 # keep

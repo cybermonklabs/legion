@@ -12,11 +12,10 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 ```
 
 This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
-It starts its own PostgreSQL, real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
-PostgreSQL initializes while the independent issuer and NATS start; its readiness and SQL checks still precede the broker start.
-PostgreSQL uses Docker's default bridge and fixed container port 5432 without publishing a host port.
-The proof inspects its confirmed run-owned container ID and validates that container's bridge IPv4 address before constructing the database URLs.
-The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network.
+Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
+The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range, then creates the broker's and Dispatch's databases there with the declared `psql`, passing the password in `PGPASSWORD`.
+It starts its own real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
+The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network, where they reach that PostgreSQL server on the loopback.
 The test uses the production entrypoint, image user and read-only token-directory bind.
 A staging helper copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
 The token directory holds only `token`, mode 0644, with mode 0755 on the directory and mode 0700 on its parent.
@@ -52,10 +51,13 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
   bash scripts/e2e/dispatch-compose-credential.sh
 ```
 
-The PostgreSQL server must provide `vector` and `btree_gin` for Dispatch's migrations, and preload `pg_textsearch` in `shared_preload_libraries` so that Dispatch ranks search by BM25.
+Dispatch's migrations need `vector` and `btree_gin`.
+`pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
+Where the database already holds the extension and the server does not preload it, Dispatch refuses to start.
+A new database copies `template1`, so it can already hold the extension.
 Set `pg_textsearch.compress_segments=off` for version 1.5.1: its compressed posting reader can read beyond a segment and fail reads or vacuum ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0).
 `packages/envoy/scripts/dev-postgres.sh` starts this configuration and prints its URL.
-These are proof prerequisites, not changes to production database settings.
+These settings are the proof server's, not changes to production databases.
 
 The proof creates and drops its own Compose Dispatch database; dev-stack creates and drops two more.
 Its DSN must name one loopback host.
@@ -105,6 +107,6 @@ It also executes the manual entry through URI construction to check that unrelat
 Independent verification removes dollar escaping or either limit in temporary copies and requires the render check to fail; the label does not run those mutations itself.
 `compose_nats_token_test` checks the unchanged production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
 The ownership label exercises the live driver's acquisition and cleanup methods through a controlled Docker transport, with actual staging-directory operations on private scratch storage.
-It checks collisions, partial starts, post-acquisition inspection failures, staging-helper state, marker and symlink refusal, name replacement and the owned PostgreSQL bridge endpoint.
+It checks collisions, partial starts, post-acquisition inspection failures, staging-helper state, marker and symlink refusal, name replacement, the `psql` call that creates the databases, and the refusal of a remote database host.
 It does not prove live credential admission or real Docker collision behavior.
 None of these smaller labels substitutes for the live admitted/unset pair.

@@ -3,7 +3,6 @@ import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@play
 import { devSignInError, devSignInPath, reusableSessionCookie } from "./api";
 import { harnessSignIn } from "./harness-signin";
 import { measured } from "./measure";
-import { scrollOperation } from "./review-routes";
 import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
 
 export async function signIn(context: BrowserContext, login: string): Promise<void> {
@@ -29,8 +28,8 @@ export async function asUser(
   login: string,
   options: BrowserContextOptions = {}
 ): Promise<BrowserContext> {
-  const context = await scrollOperation("new-context", () => browser.newContext(options));
-  await scrollOperation("sign-in", () => signIn(context, login));
+  const context = await browser.newContext(options);
+  await signIn(context, login);
   return context;
 }
 
@@ -38,25 +37,23 @@ export async function withAlice(
   browser: Browser,
   check: (page: Page) => Promise<void>
 ): Promise<void> {
-  await scrollOperation("with-alice", async () => {
-    const alice = await asUser(browser, "alice");
-    let failed = false;
-    let failure: unknown;
-    try {
-      await check(await scrollOperation("new-page", () => alice.newPage()));
-    } catch (error) {
-      failed = true;
-      failure = error;
-    }
-    let closeFailure: unknown;
-    try {
-      await scrollOperation(failed ? "close-after-error" : "close", () => alice.close());
-    } catch (error) {
-      closeFailure = error;
-    }
-    if (failed) throw failure;
-    if (closeFailure !== undefined) throw closeFailure;
-  });
+  const alice = await asUser(browser, "alice");
+  let failed = false;
+  let failure: unknown;
+  try {
+    await check(await alice.newPage());
+  } catch (error) {
+    failed = true;
+    failure = error;
+  }
+  let closeFailure: unknown;
+  try {
+    await alice.close();
+  } catch (error) {
+    closeFailure = error;
+  }
+  if (failed) throw failure;
+  if (closeFailure !== undefined) throw closeFailure;
 }
 
 export async function asPlainHttpUser(browser: Browser, login: string): Promise<BrowserContext> {

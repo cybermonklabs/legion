@@ -20,7 +20,9 @@ export DISPATCH_PREVIOUS_BUILD="$dir"
 export DISPATCH_E2E_PG_BIN="$PGBIN"
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
 export DISPATCH_E2E_WEB_DIST_B="$dir/web"
-python3 -IS - "${DISPATCH_E2E_CHROMIUM_NETLINK:?the built-input adapter must supply its Chromium network shim}" <<'PY'
+unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
+export DISPATCH_E2E_CHROMIUM_NETLINK="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK:?the target must declare its Chromium network shim}"
+python3 -IS - "$DISPATCH_E2E_CHROMIUM_NETLINK" <<'PY'
 import ctypes
 import errno
 import socket

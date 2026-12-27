@@ -389,11 +389,10 @@ stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
 stack starts from a copy of one template cluster. When the run names its server
-in `DISPATCH_E2E_SERVER_BIN` and every process runs that binary, the template first
-takes that server's `migrate` (`e2e/migrate-database.sh`), even when B serves another
-web build, so each stack starts with a migrated database. A two-process run with
-`DISPATCH_E2E_BINARY_B`, or an IAP pair, migrates at each server's boot instead.
-Either way the server runs with
+in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
+server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
+migrated database instead of migrating its own; a run with Dispatch B of another
+build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -509,10 +508,8 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-Bazel builds the library their Chromium preloads (`:e2e_chromium_netlink.so`) once, for these targets and the cross-build targets below.
+Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
 `//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
-The 21 dashboard targets use the recorded multiprocess weights to distribute whole test groups.
-Each target keeps its own stack and the 60-second short-test bound.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -565,9 +562,6 @@ The committed-answer case attaches a timeline and final screenshot, and observes
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
 The proxy sends every `/_test/` request to both processes and answers with A's, so a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
 `e2e/ordinary-edits-checked.multiprocess.e2e.ts` checks two concurrent body-row deletions both through test hooks and through document sockets. Its socket row restarts both processes, then on each reads the yjs-state store (which holds the merge though it is outside the schema) and the API text, so it reads the merge that stays applied without a separate build of main.
-Each kind in the manifest's readable-kind union has its own ordinary-edit row, including `plain`.
-Each row keeps that kind's complete two-context edit, socket and storage lifetime, including the creatability probes and paragraph/block action assertions.
-The automatic database reset, creation of the `ORDINARY` project and proxy reset run before every kind.
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
@@ -622,11 +616,9 @@ loads in parallel, imports the built contracts without transforming them again, 
 normal preflight against that target's stack. The launcher stops the stack on exit. Runs outside
 Bazel start from an empty database instead.
 
-The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B, served by this tree's server.
-The four targets select rows through the shard reporter, which derives placement units from the actual Playwright suite modes.
-The retention describe retains its existing hooks and grouping mode.
-The walk opens the search bar's answer card, which needs the stand-in answer model that `DISPATCH_E2E_MODELS=fake` turns on.
-To supply B's web app outside Bazel:
+The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
+served by this tree's server. The walk opens the search bar's answer card, which needs the stand-in
+answer model that `DISPATCH_E2E_MODELS=fake` turns on. To supply B's web app outside Bazel:
 
 ```bash
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
@@ -643,15 +635,6 @@ Outside Bazel, where the pair lacks a witness in either direction, the retention
 witnesses both ways. The tool prints the pair's verdict and builds candidate release tags from newest
 to oldest with `build-dispatch-build.sh`. Its last line is the selected build directory, or empty
 when the supplied pair already qualifies.
-
-Both direct walks and outgoing retained-tab walks select interactions from the page's actual dist, including R when retention rows run.
-The Search visit queries `two builds`, waits for the scripted answer to finish and dismisses Search; when the page dist emits no GoingCard, it requires the seeded issue's search hit instead.
-Those walks require the isolated harness with `DISPATCH_E2E_MODELS=fake`; the native two-build targets set it.
-When the page dist emits DeliveryPage, the walk opens the June 1–2, 2024 window, requires the timeline heading and chart canvas, then clicks List and checks both seeded PR identities and titles.
-The current page instead must redirect `/delivery` to Inbox.
-The manual interaction inventory supplements the unchanged requirement that every emitted JavaScript and CSS file answer 200.
-When a visit fails, its primary error is retained before visibility diagnostics, including when an after-step changes which initial locators remain visible.
-A failed visibility diagnostic is retained alongside that error rather than replacing it.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -759,10 +742,6 @@ Bazel stores the Playwright report and traces in the target's `test.outputs`, no
 The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.
 The three stub engine targets write the same files through `e2e/stub-browser-run.sh`. They start no Dispatch or PostgreSQL server.
-
-The Chromium and Firefox scroll-box route sweeps emit `SCROLL-BOUNDARY` records for seed, context, sign-in, page, viewport, navigation, readiness, sweep and close operations.
-Each record names only the engine, width, route group, fixed route name and operation, with entry or completion and elapsed milliseconds.
-An entry without completion identifies an unfinished operation; it establishes no cause or passing assertion.
 
 ### Served browser component records
 
@@ -1995,12 +1974,11 @@ grip writes the id it moves into the drag: `priorities`' one drag row, which dra
 priorities table by its grip and reads the order back.
 The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
 Chromium and WebKit make no stop of a box that holds a control, so these rows read each
-such box's stop: `scroll-box-names` sweeps every scanned page by its computed style
-in two alternating route groups at each width, retaining a control-holding box check in each group.
-Its other rows sweep an issue's own words at both widths and walk the Tab stops over a wide table,
-code block and Mermaid preview in a document and in a node's words, a wide code block in an ask
-footer, and a handoff's data in the issue's history ("a handoff whose data runs past its box makes
-no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
+such box's stop: `scroll-box-names`' three rows, the sweep that finds every box that
+scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
+block and Mermaid preview in a document and in a node's words and a wide code block in an ask
+footer, and the Tab walk over a handoff's data in the issue's history ("a handoff whose data
+runs past its box makes no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
 ("the issues table box makes no unnamed Tab stop"), `board.e2e.ts` ("a board lane box that
 draws no card is a Tab stop with a name"), `nav.e2e.ts` ("the sidebar navigation box makes no
 unnamed Tab stop"),
@@ -2330,19 +2308,14 @@ The setup hook checks the stacks before any row (e2e/global-setup.ts). It normal
 and the teardown hook stops them (e2e/global-teardown.ts). The Bazel cross-build launcher owns
 its stack; the hook checks that stack but does not manage its lifetime. A stub-only run and a
 run that reuses servers start no stack. A deployed run starts only its local fake services.
-Before any of that, the hook prepares the library every Chromium preloads (`projects` below).
-Bazel commands that use the built-input adapter take the shared library
-`//packages/dispatch:e2e_chromium_netlink.so` from the registered Linux C toolchain through
-`e2e/tools/dispatch-browser-built-inputs.sh --chromium-netlink <runfile>`.
-The adapter requires the runfile, sets `DISPATCH_E2E_CHROMIUM_NETLINK` and clears inherited
-`DISPATCH_E2E_CHROMIUM_NETLINK_OWNED`, so setup invokes no compiler and teardown leaves the
-caller-owned file in place. A missing runfile refuses before the wrapped command starts.
-A run without a supplied library, including a stub-only Bazel command that bypasses the
-adapter, still builds it with `CC` or `cc` in its own private temporary directory and removes
-it at teardown; a machine without that compiler fails there.
-A caller-supplied `DISPATCH_E2E_CHROMIUM_NETLINK` is checked for readability instead.
-The non-Bazel path of `e2e/visual-run.sh` builds the library on the host, since its pinned
-Playwright image has no `cc`, and mounts it into the container read-only.
+Before any of that, in every run, it builds the library every Chromium preloads (`projects`
+below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
+which this user alone reads and no other run names; the teardown removes it. A machine without
+`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
+builds and removes nothing, and stops there only if it cannot read that file:
+`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
+`cc`, and mounts it into the container read-only, and `e2e/multiprocess-run.sh` names the one
+Bazel built.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the

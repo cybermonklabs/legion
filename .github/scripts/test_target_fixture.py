@@ -1,5 +1,5 @@
 from contextlib import redirect_stderr, redirect_stdout
-import runpy
+import importlib.util
 import io
 import json
 import os
@@ -9,12 +9,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest.mock import patch
 
 
 HELPER = Path(__file__).with_name("test-target.py")
-HELPER_MAIN = runpy.run_path(str(HELPER))["main"]
+HELPER_SPEC = importlib.util.spec_from_file_location("test_target", HELPER)
+TEST_TARGET = importlib.util.module_from_spec(HELPER_SPEC)
+HELPER_SPEC.loader.exec_module(TEST_TARGET)
 LABEL = "//example:proof_test"
 XML = '<testsuite tests="2" failures="0" errors="0"><testcase name="first"/><testcase name="second"/></testsuite>'
 SKIPPED_UNITTEST_LOG = (
@@ -97,9 +100,12 @@ class TestTargetFixture(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
             try:
-                sys.exit(HELPER_MAIN())
+                returncode = TEST_TARGET.main()
             except SystemExit as error:
                 returncode = error.code if isinstance(error.code, int) else 0 if error.code is None else 1
+            except Exception:
+                traceback.print_exc()
+                returncode = 1
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
     def command_line(self, *args, succeeds=True, memory_limit=None, timeout=None, forbidden_reads=()):

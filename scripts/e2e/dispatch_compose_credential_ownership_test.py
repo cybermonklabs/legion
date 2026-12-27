@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
@@ -24,7 +25,8 @@ class DockerTransport:
         self.containers = {}
         self.volumes = {}
         self.sequence = 0
-        self.fail_create = set()
+        self.queries = []
+        self.fail_psql = False
         self.uncertain_create = set()
         self.uncertain_volume = set()
         self.fail_start = set()
@@ -45,11 +47,7 @@ class DockerTransport:
         value = {
             "Id": format(self.sequence, "064x"), "Name": "/" + name,
             "Config": {"Labels": labels or {}}, "State": {"Running": False, "ExitCode": 0},
-            "RestartCount": 0, "HostConfig": {
-                "NanoCpus": 2_000_000_000, "Memory": 536_870_912, "ShmSize": 67_108_864,
-                "NetworkMode": "default", "PortBindings": {}, "PublishAllPorts": False,
-            },
-            "NetworkSettings": {"Networks": {"bridge": {"IPAddress": "172.18.0.2"}}, "Ports": {"5432/tcp": None}},
+            "RestartCount": 0, "HostConfig": {"NanoCpus": 2_000_000_000, "Memory": 536_870_912},
         }
         self.containers[name] = value
         return value
@@ -75,6 +73,9 @@ class DockerTransport:
             return self.docker(arguments[1:])
         if arguments[0] == str(self.root / "compose"):
             return self.compose(arguments[1:])
+        if arguments[0] == "psql":
+            self.queries.append((arguments, kwargs["env"]))
+            return self.result(arguments, 2 if self.fail_psql else 0, stderr="psql: error: Connection refused\n" if self.fail_psql else "")
         return REAL_RUN(arguments, **kwargs)
 
     def docker(self, arguments):
@@ -84,16 +85,9 @@ class DockerTransport:
             return self.result(arguments, stdout="test-daemon\n")
         if operation == "create":
             name = arguments[arguments.index("--name") + 1]
-            if name in self.containers or name in self.fail_create:
+            if name in self.containers:
                 return self.result(arguments, 1, stderr="container name is already in use\n")
             value = self.container(name, self.labels(arguments))
-            host = value["HostConfig"]
-            if "--network" in arguments:
-                host["NetworkMode"] = arguments[arguments.index("--network") + 1]
-            if arguments[arguments.index("--memory") + 1] == "2g":
-                host["Memory"] = 2_147_483_648
-            if "--shm-size" in arguments:
-                host["ShmSize"] = 1_073_741_824
             if name in self.uncertain_create:
                 raise subprocess.TimeoutExpired(arguments, 1)
             return self.result(arguments, stdout=value["Id"] + "\n")
@@ -176,8 +170,6 @@ class DockerTransport:
             if not container["State"]["Running"]:
                 return self.result(arguments, 1, stderr="container is not running\n")
             command = arguments[2:]
-            if command[0] == "psql":
-                return self.result(arguments, stdout="1\n" if command[-1] == "select 1" else "")
             if command[:2] == ["/bin/sh", "-c"]:
                 shell = command[2]
                 if self.fail_children and "nats-token" in shell:
@@ -205,9 +197,10 @@ class DockerTransport:
         if arguments == ["version", "--short"]:
             return self.result(arguments, stdout="2.40.3\n")
         if "config" in arguments:
+            settings = dict(line.split("=", 1) for line in Path(arguments[arguments.index("--env-file") + 1]).read_text().splitlines())
             return self.result(arguments, stdout=json.dumps({"services": {"dispatch": {
                 "image": "dispatch-fixture", "network_mode": "host",
-                "volumes": [{"type": "bind", "source": self.proof.token_directory,
+                "volumes": [{"type": "bind", "source": settings.get("DISPATCH_NATS_TOKEN_DIR") or "/dev/null",
                              "target": "/run/dispatch-nats", "read_only": True,
                              "bind": {"create_host_path": False}}],
             }}}))
@@ -237,10 +230,12 @@ class CredentialOwnershipTest(unittest.TestCase):
         (self.root / "docker").chmod(0o700)
         (self.root / "compose").touch()
         self.addCleanup(mock.patch.stopall)
+        port = Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0]
+        self.server_url = "postgres://postgres:ci@127.0.0.1:" + port + "/postgres?sslmode=disable"
         mock.patch.dict(os.environ, {
             "TEST_TMPDIR": str(self.root), "TEST_SRCDIR": str(self.root),
             "TEST_UNDECLARED_OUTPUTS_DIR": str(self.root / "outputs"),
-            "LEGION_TEST_DISPATCH_IMAGE": "dispatch-fixture", "LEGION_TEST_PG_IMAGE": "postgres-fixture",
+            "LEGION_TEST_DISPATCH_IMAGE": "dispatch-fixture", "LEGION_TEST_PG_DSN": self.server_url,
             "LEGION_TEST_BUSYBOX_IMAGE": "busybox-fixture", "LEGION_CALLOUT_BIN": str(self.root),
             "DOCKER_COMPOSE_2_40_3": str(self.root / "compose"),
             "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
@@ -265,21 +260,26 @@ class CredentialOwnershipTest(unittest.TestCase):
             self.cleaned = True
             self.proof.cleanup()
 
-    def prepare_until_postgres(self):
-        name = self.proof.project + "-postgres"
-        self.backend.fail_create.add(name)
-        with self.assertRaises(LIVE.ProofFailure):
+    @contextmanager
+    def refused(self, reason):
+        with self.assertRaises(LIVE.ProofFailure) as raised:
+            yield
+        self.assertEqual(str(raised.exception), reason)
+
+    def prepare_until_databases(self):
+        self.backend.fail_psql = True
+        with self.refused("creating run-owned databases exited with status 2"):
             self.proof.prepare()
 
     def configure_compose(self):
-        self.prepare_until_postgres()
+        self.prepare_until_databases()
         self.proof.dispatch_dsn = "postgres://postgres:synthetic@127.0.0.1:5432/dispatch"
         self.proof.nats_url = "nats://127.0.0.1:4222"
 
     def test_conflicting_container_survives_cleanup(self):
         name = self.proof.project + "-collision"
         foreign = self.backend.container(name, {"foreign": "sentinel"})
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("creating collision exited with status 1"):
             self.proof.create("collision", "fixture")
         self.cleanup()
         self.assertIs(self.backend.containers.get(name), foreign)
@@ -288,19 +288,20 @@ class CredentialOwnershipTest(unittest.TestCase):
         name = self.proof.nats_volume
         foreign = {"Name": name, "Labels": {"foreign": "sentinel"}}
         self.backend.volumes[name] = foreign
-        self.prepare_until_postgres()
+        with self.refused("the requested volume belongs to another run"):
+            self.proof.prepare()
         self.cleanup()
         self.assertIs(self.backend.volumes.get(name), foreign)
 
     def test_acquired_volumes_are_removed(self):
-        self.prepare_until_postgres()
+        self.prepare_until_databases()
         self.assertIn(self.proof.nats_volume, self.backend.volumes)
         self.cleanup()
         self.assertEqual(self.backend.volumes, {})
 
     def test_uncertain_volume_acquisition_reconciles_marker(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("creating a run-owned volume exceeded the remaining budget"):
             self.proof.prepare()
         self.assertIn(self.proof.nats_volume, self.backend.volumes)
         self.cleanup()
@@ -308,7 +309,7 @@ class CredentialOwnershipTest(unittest.TestCase):
 
     def test_unavailable_uncertain_volume_ownership_preserves_volume(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("creating a run-owned volume exceeded the remaining budget"):
             self.proof.prepare()
         self.backend.fail_inspect = True
         self.cleanup()
@@ -319,7 +320,7 @@ class CredentialOwnershipTest(unittest.TestCase):
         name = self.proof.create("start-failure", "fixture")
         identity = self.backend.containers[name]["Id"]
         self.backend.fail_start.add(name)
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("start-failure failed to start"):
             self.proof.start(name)
         self.cleanup()
         self.assertNotIn(name, self.backend.containers)
@@ -328,7 +329,7 @@ class CredentialOwnershipTest(unittest.TestCase):
     def test_acquired_container_failed_copy_is_removed(self):
         self.backend.fail_copy = True
         name = self.proof.project + "-copy-failure"
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("copying fixture exited with status 1"):
             self.proof.helper("copy-failure", "fixture", [])
         self.cleanup()
         self.assertNotIn(name, self.backend.containers)
@@ -397,7 +398,7 @@ class CredentialOwnershipTest(unittest.TestCase):
     def test_uncertain_container_acquisition_reconciles_marker(self):
         name = self.proof.project + "-uncertain"
         self.backend.uncertain_create.add(name)
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("creating uncertain exceeded the remaining budget"):
             self.proof.create("uncertain", "fixture")
         identity = self.backend.containers[name]["Id"]
         self.cleanup()
@@ -407,7 +408,7 @@ class CredentialOwnershipTest(unittest.TestCase):
     def test_unavailable_uncertain_ownership_preserves_container(self):
         name = self.proof.project + "-uncertain"
         self.backend.uncertain_create.add(name)
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("creating uncertain exceeded the remaining budget"):
             self.proof.create("uncertain", "fixture")
         self.backend.fail_inspect = True
         self.cleanup()
@@ -419,14 +420,14 @@ class CredentialOwnershipTest(unittest.TestCase):
         parent.mkdir()
         sentinel = parent / "foreign-sentinel"
         sentinel.write_text("foreign", encoding="utf-8")
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("acquiring the daemon staging parent exited with status 1"):
             self.proof.stage_tokens()
         self.cleanup()
         self.assertEqual(sentinel.read_text(), "foreign")
 
     def test_acquired_stage_failed_children_is_removed(self):
         self.backend.fail_children = True
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("creating run-owned daemon staging children exited with status 1"):
             self.proof.stage_tokens()
         self.assertTrue(Path(self.proof.stage_path).is_dir())
         self.cleanup()
@@ -434,7 +435,7 @@ class CredentialOwnershipTest(unittest.TestCase):
 
     def test_acquired_stage_failed_copy_is_removed(self):
         self.backend.fail_copy = True
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("copying an issuer token out exited with status 1"):
             self.proof.stage_tokens()
         self.assertTrue(Path(self.proof.stage_path).is_dir())
         self.cleanup()
@@ -442,7 +443,7 @@ class CredentialOwnershipTest(unittest.TestCase):
 
     def test_uncertain_stage_acquisition_reconciles_marker(self):
         self.backend.uncertain_stage = True
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("acquiring the daemon staging parent exceeded the remaining budget"):
             self.proof.stage_tokens()
         self.cleanup()
         self.assertFalse(Path(self.proof.stage_path).exists())
@@ -545,7 +546,7 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.configure_compose()
         name = self.proof.project + "-dispatch-1"
         foreign = self.backend.container(name, {"com.docker.compose.project": self.proof.project})
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("the Compose container name already exists"):
             self.proof.start_dispatch("admitted", self.proof.token_directory)
         self.cleanup()
         self.assertIs(self.backend.containers.get(name), foreign)
@@ -554,7 +555,7 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.configure_compose()
         self.backend.fail_compose = True
         name = self.proof.project + "-dispatch-1"
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("Compose Dispatch failed to start (admitted)"):
             self.proof.start_dispatch("admitted", self.proof.token_directory)
         identity = self.backend.containers[name]["Id"]
         self.cleanup()
@@ -566,7 +567,7 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.configure_compose()
         self.backend.uncertain_compose = True
         name = self.proof.project + "-dispatch-1"
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("starting production Compose Dispatch exceeded the remaining budget"):
             self.proof.start_dispatch("admitted", self.proof.token_directory)
         identity = self.backend.containers[name]["Id"]
         self.cleanup()
@@ -589,7 +590,7 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.configure_compose()
         self.backend.uncertain_compose = True
         name = self.proof.project + "-dispatch-1"
-        with self.assertRaises(LIVE.ProofFailure):
+        with self.refused("starting production Compose Dispatch exceeded the remaining budget"):
             self.proof.start_dispatch("admitted", self.proof.token_directory)
         self.backend.fail_inspect = True
         self.cleanup()
@@ -605,7 +606,7 @@ class CredentialOwnershipTest(unittest.TestCase):
         first_id = self.backend.containers[first]["Id"]
         self.proof.stop_dispatch("admitted")
         self.assertNotIn(first, self.backend.containers)
-        second, _ = self.proof.start_dispatch("unset-directory", self.proof.token_directory)
+        second, _ = self.proof.start_dispatch("unset-directory", "")
         second_id = self.backend.containers[second]["Id"]
         self.cleanup()
         self.assertNotEqual(first_id, second_id)
@@ -613,109 +614,30 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.assertIn(second_id, self.backend.removed_containers)
         self.assertIs(self.backend.containers.get(foreign_name), foreign)
 
-    def start_postgres(self):
-        self.proof.pg_image = "postgres-fixture"
-        self.proof.start_postgres()
-        self.proof.logs[self.proof.postgres].pg_ready = 2
-        return self.backend.containers[self.proof.postgres]
-
-    def test_postgres_uses_current_owned_bridge_address_without_publication(self):
-        postgres = self.start_postgres()
-        postgres["NetworkSettings"]["Networks"]["bridge"]["IPAddress"] = "172.18.0.9"
-        self.proof.wait_postgres()
-        broker = LIVE.urllib.parse.urlsplit(self.proof.broker_dsn)
-        dispatch = LIVE.urllib.parse.urlsplit(self.proof.dispatch_dsn)
-        for parsed in (broker, dispatch):
-            self.assertEqual((parsed.hostname, parsed.port), ("172.18.0.9", 5432))
-            self.assertEqual(parsed.password, self.proof.password)
-        self.assertEqual(broker.path, "/dcc_broker_" + self.proof.run_id)
-        self.assertEqual(dispatch.path, "/dcc_dispatch_" + self.proof.run_id)
+    def test_databases_are_created_with_the_password_only_in_the_environment(self):
+        self.prepare_until_databases()
+        self.backend.fail_psql = False
+        self.proof.create_databases()
+        arguments, environment = self.backend.queries[-1]
+        broker, dispatch = ("dcc_" + owner + "_" + self.proof.run_id for owner in ("broker", "dispatch"))
         self.assertEqual(
-            LIVE.urllib.parse.parse_qs(dispatch.query)["application_name"],
-            ["credential-proof$DCC_LITERAL"],
+            [value for option, value in zip(arguments, arguments[1:]) if option == "-c"],
+            ['CREATE DATABASE "' + broker + '"', 'CREATE DATABASE "' + dispatch + '"'],
         )
-        create = next(command for command in self.backend.commands if command[0] == "create")
-        self.assertFalse({"-p", "--publish", "-P", "--publish-all"} & set(create))
-        self.assertEqual(create[create.index("--cpus") + 1], "2")
-        self.assertEqual(create[create.index("--memory") + 1], "2g")
-        self.assertEqual(create[create.index("--shm-size") + 1], "1g")
+        self.assertIn(self.server_url.replace(":ci@", "@"), arguments)
+        self.assertFalse([argument for argument in arguments if argument == "ci" or ":ci@" in argument])
+        self.assertEqual(environment["PGPASSWORD"], "ci")
+        self.assertEqual(self.proof.broker_dsn, self.server_url.replace("/postgres?", "/" + broker + "?"))
         self.assertEqual(
-            Path(create[create.index("--env-file") + 1]).read_text(),
-            "POSTGRES_PASSWORD=" + self.proof.password + "\n",
+            self.proof.dispatch_dsn,
+            self.server_url.replace("/postgres?", "/" + dispatch + "?") + "&application_name=credential-proof$DCC_LITERAL",
         )
-        self.assertEqual(create[-7:], [
-            "postgres", "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch",
-            "-c", "pg_textsearch.compress_segments=off", "-c", "max_prepared_transactions=10",
-        ])
-        identity = self.proof.container_ids[self.proof.postgres]
-        self.assertIn(["inspect", "--type", "container", identity], self.backend.commands)
-        self.assertFalse(any(command[0] == "port" for command in self.backend.commands))
-        queries = [command[-4:] for command in self.backend.commands if command[:3] == ["exec", identity, "psql"] and "CREATE DATABASE" in " ".join(command)]
-        self.assertEqual(queries, [[
-            "-c", 'CREATE DATABASE "dcc_broker_' + self.proof.run_id + '"',
-            "-c", 'CREATE DATABASE "dcc_dispatch_' + self.proof.run_id + '"',
-        ]])
-        self.proof.port_low, self.proof.port_high = 32768, 60999
-        with self.assertRaises(LIVE.ProofFailure):
-            self.proof.address("172.18.0.9:5432")
-        self.cleanup()
-        self.assertEqual(self.proof.cleanup_errors, [])
 
-    def test_invalid_postgres_topology_prevents_broker_start(self):
-        postgres = self.start_postgres()
-        original = json.dumps(postgres)
-        cases = [
-            ("missing bridge", lambda value: value["NetworkSettings"].update(Networks={})),
-            ("empty address", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="")),
-            ("missing address", lambda value: value["NetworkSettings"]["Networks"]["bridge"].pop("IPAddress")),
-            ("numeric address", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress=2_886_729_730)),
-            ("hostname", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="postgres.example")),
-            ("short IPv4", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="172.18.1")),
-            ("IPv6", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="::1")),
-            ("unspecified", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="0.0.0.0")),
-            ("loopback", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="127.0.0.1")),
-            ("multicast", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="224.0.0.1")),
-            ("reserved", lambda value: value["NetworkSettings"]["Networks"]["bridge"].update(IPAddress="255.255.255.255")),
-            ("host network", lambda value: value["HostConfig"].update(NetworkMode="host")),
-            ("foreign label", lambda value: value["Config"].update(Labels={"foreign": "sentinel"})),
-            ("published binding", lambda value: value["HostConfig"].update(PortBindings={"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "40000"}]})),
-            ("publish all", lambda value: value["HostConfig"].update(PublishAllPorts=True)),
-            ("effective publication", lambda value: value["NetworkSettings"].update(Ports={"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "40000"}]})),
-        ]
-        for name, change in cases:
-            with self.subTest(name=name):
-                postgres.clear()
-                postgres.update(json.loads(original))
-                change(postgres)
-                with mock.patch.object(self.proof, "start_postgres"), \
-                        mock.patch.object(self.proof, "start_issuer"), \
-                        mock.patch.object(self.proof, "start_nats"), \
-                        mock.patch.object(self.proof, "start_broker") as broker, \
-                        mock.patch.object(self.proof, "stage_tokens") as stage:
-                    with self.assertRaises(LIVE.ProofFailure):
-                        self.proof.prepare()
-                    broker.assert_not_called()
-                    stage.assert_not_called()
-                self.assertFalse(hasattr(self.proof, "dispatch_dsn"))
-        postgres.clear()
-        postgres.update(json.loads(original))
-
-    def test_postgres_name_replacement_cannot_supply_database_endpoint(self):
-        self.start_postgres()
-        name = self.proof.postgres
-        replacement = self.backend.container(name, {"foreign": "sentinel"})
-        with self.assertRaises(LIVE.ProofFailure):
-            self.proof.wait_postgres()
-        self.assertFalse(hasattr(self.proof, "broker_dsn"))
-        self.cleanup()
-        self.assertIs(self.backend.containers.get(name), replacement)
-
-    def test_postgres_endpoint_requires_confirmed_identity(self):
-        self.start_postgres()
-        del self.proof.container_ids[self.proof.postgres]
-        with self.assertRaises(LIVE.ProofFailure):
-            self.proof.wait_postgres()
-        self.assertFalse(hasattr(self.proof, "broker_dsn"))
+    def test_remote_database_host_is_refused_before_any_database_is_created(self):
+        with mock.patch.dict(os.environ, LEGION_TEST_PG_DSN=self.server_url.replace("127.0.0.1", "db.example")):
+            with self.refused("a fixture reported no allowed loopback TCP address"):
+                self.proof.prepare()
+        self.assertEqual(self.backend.queries, [])
 
 
 if __name__ == "__main__":
