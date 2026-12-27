@@ -15,7 +15,11 @@ body: |-
   cannot attribute is counted in
   `envoy_dispatch_ci_intake_gap_unproved_total{durable, reason}` with
   `envoy_dispatch_ci_intake_gap_unproved_open{durable, reason}`, with the causes
-  `unattributed_delivery_jump` and `consumer_filter_not_the_whole_stream`.
+  `unattributed_delivery_jump` and `consumer_filter_not_the_whole_stream`. When
+  the copy durable is replaced, the lane also records a loss range it did not
+  prove, from the sequence after the last fetched copy to the stream's last
+  sequence; loss recovery reads it once it has left the stream, and only the
+  receipts whose copies were never applied.
 time: 2026-12-25T19:53:43Z
 custom:
   Issue: INFRA-10005

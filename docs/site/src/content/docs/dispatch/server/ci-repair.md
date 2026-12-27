@@ -23,6 +23,11 @@ A jump the process cannot attribute, because the deliveries before it went to an
 It is counted instead, with its cause (see Logs and metrics).
 Each proved range is a gap row of its own: merged into another open row it would name sequences the durable delivered.
 
+A replaced consumer counts from its own start, so it proves nothing about a copy that left the stream before its first delivery.
+When the intake sees a new consumer, it records a `consumer_recreated` gap row and a loss range that the durable did not prove: from the sequence after the last copy it fetched to the stream's last sequence at that watch.
+The repair reads that range only once the stream's first sequence has passed its end, and then reads only the receipts whose copies were never applied.
+A copy the new consumer delivers and applies is not read, so the range can be wider than the copies truly lost without costing a read for each sequence in it.
+
 The stream's first retained sequence proves nothing here: a replica reports its own retention, and a copy can leave the middle of the stream.
 Neither does elapsed time: a lane that was behind longer than the copies' age limit records no gap while its durable delivered every copy.
 

@@ -633,15 +633,17 @@ type durableGapRow struct {
 	proved      bool
 }
 
-// TestAReplacedConsumersGapHoldsEveryCopyItCannotProve pins the stated limit of a consumer
+// TestAReplacedConsumersGapHoldsEveryCopyItCannotProve pins what the lane records for a consumer
 // replacement: a replacement counts from its own start, so it cannot prove a copy that left the
-// stream before its first delivery. The lane records the replacement as one row that is not
+// stream before its first delivery. The lane records the replacement as one gap row that is not
 // durable-proved, whose sequence pair is a one-sequence marker and whose bounds gap_from..gap_to
-// run from the last applied copy's publish time to the watch that saw the new consumer. That row
-// is wider than the copies truly lost, and must hold the publish time of each one; a copy the new
-// consumer does prove lost still gets its own exact row. Mutants: the row ends at the new
-// consumer's creation time (misses the copy lost after it; fails); the row starts at that
-// creation time (misses the copy lost before it; fails).
+// run from the last applied copy's publish time to the watch that saw the new consumer, and as a
+// loss range from the sequence after the last fetched copy to the stream's last sequence at that
+// watch. Both are wider than the copies truly lost and must hold each one, the row by its publish
+// time and the range by its sequence; a copy the new consumer does prove lost still gets its own
+// exact row. Mutants: the row ends at the new consumer's creation time (misses the copy lost after
+// it; fails); the row starts at that creation time (misses the copy lost before it; fails); the
+// loss range ends at the row's marker (misses the copy lost after the replacement; fails).
 func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
@@ -690,6 +692,12 @@ func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
 		})
 		if !held {
 			t.Errorf("lost copy %d, published at %v, is outside every gap row %+v", seq, at, rows)
+		}
+	}
+	ranges := r.ranges("ci_loss_recovery")
+	for seq := range lost {
+		if !slices.ContainsFunc(ranges, func(g durableGapRange) bool { return g.first <= int64(seq) && int64(seq) <= g.last }) {
+			t.Errorf("lost copy %d is outside every loss range %v, so the repair never reads it", seq, ranges)
 		}
 	}
 }
