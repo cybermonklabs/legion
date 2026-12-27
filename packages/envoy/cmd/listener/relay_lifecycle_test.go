@@ -50,14 +50,16 @@ func TestRelayLifecycleWaitArmsKeepCancellationOffSemanticTime(t *testing.T) {
 		testwait.Receive(t, "the parent to cancel the unbounded arm", ctx.Done())
 		cancel()
 	}
-	ctx, cancel := listenerRelaySocketCheckContext("")()
-	defer cancel()
-	deadline, ok := ctx.Deadline()
-	if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 10*time.Second {
-		t.Fatalf("the unset socket check deadline = %s, bounded %t", deadline, ok)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		start := time.Now()
+		ctx, cancel := listenerRelaySocketCheckContext("")()
+		defer cancel()
+		if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(start.Add(10*time.Second)) {
+			t.Fatalf("the unset socket check deadline = %s, bounded %t; want %s", deadline, ok, start.Add(10*time.Second))
+		}
+	})
 	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	ctx, cancel = listenerRelaySocketCheckContext(past)()
+	ctx, cancel := listenerRelaySocketCheckContext(past)()
 	defer cancel()
 	testwait.Receive(t, "the explicit real deadline", ctx.Done())
 	if ctx.Err() != context.DeadlineExceeded {

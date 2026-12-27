@@ -185,6 +185,12 @@ func newObservedSocketRig(t *testing.T) *observedSocketRig {
 	checkContext := testwait.Context(t)
 	sockets.relaySocketCheckEvery = time.Second
 	sockets.checkContext = func() (context.Context, context.CancelFunc) { return context.WithCancel(checkContext) }
+	giveUp := untilGiveUp(t)
+	sockets.upgrader.HandshakeTimeout = giveUp
+	sockets.pongFloor = giveUp
+	sockets.writeWait = giveUp
+	sockets.closeGrace = giveUp
+	sockets.flushWait = giveUp
 	mux := http.NewServeMux()
 	mux.Handle(relaySocketPattern, relaySocketRoute(sockets))
 	server := httptest.NewServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: sockets.logger}, mux))
@@ -373,8 +379,22 @@ func TestObservationSocketCompletionIncludesTheSubscriptionVerdict(t *testing.T)
 	conn, arm := rig.open(t, "ses_observed_subscription")
 	client := startRelaySocketClient(t, conn)
 	client.sub(1, bus.DeliverSubject(arm.SessionID))
-	client.ping()
-	testwait.Receive(t, "the socket to finish its real subscription", client.pongs)
+	rig.sockets.mu.Lock()
+	var socket *relaySocket
+	for open := range rig.sockets.open[arm.SessionID] {
+		socket = open
+	}
+	rig.sockets.mu.Unlock()
+	if socket == nil {
+		t.Fatal("the admitted socket is absent")
+	}
+	testwait.Until(t, "the socket to finish its real subscription", func() (bool, bool) {
+		socket.subsMu.Lock()
+		defer socket.subsMu.Unlock()
+		sub := socket.subs[1]
+		valid := sub != nil && sub.IsValid()
+		return valid, valid
+	})
 	natsClient.Close()
 	rig.control.AdvanceNamed(t, "token-lifecycle", time.Second)
 	rig.control.AdvanceNamed(t, "socket-check", time.Second)
