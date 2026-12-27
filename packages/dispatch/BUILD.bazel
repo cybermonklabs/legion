@@ -1668,6 +1668,28 @@ genrule(
     ],
 )
 
+genrule(
+    name = "layout_postgres_template_wal1",
+    srcs = [
+        ":web_dist",
+        "//packages/envoy:dispatch_e2e_binaries",
+    ],
+    outs = ["layout-postgres-wal1.tar"],
+    cmd = " ".join([
+        "bash $(location e2e/build-layout-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
+        '"$(location :web_dist)"',
+        '"$@"',
+        '1',
+    ]),
+    tools = [
+        "e2e/build-layout-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+)
+
 _LAYOUT_DATA = _BUILT_DATA + [
     "e2e/layout-shard-run.sh",
     ":e2e_harness_data",
@@ -1732,6 +1754,46 @@ _LAYOUT_SHARDS = 26
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
     for shard in [5]
+]
+
+[
+    bun_script_test(
+        name = "e2e_layout_load_%s" % name,
+        size = "medium",
+        command = _BUILT + [
+            "e2e/layout-shard-run.sh",
+            "--shard=3/%d" % _LAYOUT_SHARDS,
+            "--project=chromium-layout",
+        ],
+        data = _LAYOUT_DATA + [":layout_postgres_template_wal1"],
+        deadline = 299,
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :%s)" % template,
+            "LAYOUT_LOAD": load,
+            "LAYOUT_ROOT": root,
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "browser",
+            "cpu:8",
+            "e2e-lane:layout",
+            "e2e-shard:3",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for name, template, load, root in [
+        ("none", "layout_postgres_template", "0", "/tmp"),
+        ("16", "layout_postgres_template", "16", "/tmp"),
+        ("64", "layout_postgres_template", "64", "/tmp"),
+        ("256", "layout_postgres_template", "256", "/tmp"),
+        ("64_wal1", "layout_postgres_template_wal1", "64", "/tmp"),
+        ("64_memory", "layout_postgres_template", "64", "/dev/shm"),
+        ("256_wal1", "layout_postgres_template_wal1", "256", "/tmp"),
+        ("256_memory", "layout_postgres_template", "256", "/dev/shm"),
+    ]
 ]
 
 test_suite(

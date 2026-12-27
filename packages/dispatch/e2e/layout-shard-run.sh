@@ -9,8 +9,31 @@ leg=layout-shard-${BASH_REMATCH[1]}
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel did not set the test outputs directory}
 export DISPATCH_E2E_PG_BIN=${PGBIN:?Bazel did not supply PostgreSQL}
 export DISPATCH_E2E_KEEP_LOGS=1
-scratch=$(mktemp -d /tmp/dispatch-layout.XXXXXXXX)
-trap 'rm -rf -- "${scratch:?}"' EXIT
+scratch=$(mktemp -d "${LAYOUT_ROOT:-/tmp}/dispatch-layout.XXXXXXXX")
+load=$(mktemp -d /tmp/dispatch-load.XXXXXXXX)
+trap 'kill "${loader:-0}" 2>/dev/null; rm -rf -- "${scratch:?}" "${load:?}"' EXIT
+df -h /tmp /dev/shm >&2 || true
+if ((${LAYOUT_LOAD:-0} > 0)); then
+  UV_THREADPOOL_SIZE=$LAYOUT_LOAD node -e '
+    const { open } = require("node:fs/promises");
+    const [, dir, count] = process.argv;
+    const page = Buffer.alloc(4096, 1);
+    let done = 0;
+    const write = async (n) => {
+      for (let i = 0; ; i++) {
+        const file = await open(`${dir}/${n}-${i % 200}`, "w");
+        await file.write(page);
+        await file.sync();
+        await file.close();
+        done += 1;
+      }
+    };
+    for (let n = 0; n < Number(count); n++) write(n);
+    setInterval(() => { process.stderr.write(`LOAD ${(Date.now() / 1000).toFixed(1)} ${done / 5} synced files a second\n`); done = 0; }, 5000);
+  ' "$load" "$LAYOUT_LOAD" &
+  loader=$!
+  sleep 5
+fi
 export TMPDIR=$scratch
 export DISPATCH_E2E_LEG_NAME=$leg
 export DISPATCH_E2E_LAYOUT_SHARD=1
@@ -34,6 +57,8 @@ status=0
 env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=5 \
   --reporter="$reporters" --output="$out/test-results" "$@" || status=$?
 disk after
+du -sm "$scratch" "$load" >&2 || true
+df -m /dev/shm >&2 || true
 printf '%s\n' "$((SECONDS - start))" > "$DISPATCH_E2E_LEG_ROWS_DIR/$leg.seconds"
 for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do
   [[ -d "$log" ]] || continue
