@@ -128,7 +128,6 @@ The current `legion` states its own contract on every operator request.
 A CLI that already uses the claim words but sends no contract header must be upgraded before this daemon: otherwise `claims retry --failed` receives stored `failed` and selects no claim.
 Until that CLI is upgraded, retry a claim explicitly with `legion claims retry --claim <token>`.
 Clients from before the claim words continue to receive their original representation.
-The generic state fallback, API floor and full current schemas do not change.
 
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.

@@ -10,7 +10,7 @@
 --     end if;
 --   end loop;
 -- end $$;
--- delete from schema_version where version = 20261226095200;
+-- delete from schema_version where version = 20261227115931;
 -- commit;
 do $$
 declare

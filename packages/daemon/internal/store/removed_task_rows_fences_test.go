@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const removedTaskRowsFencesVersion = 20261226095200
+const removedTaskRowsFencesVersion = 20261227115931
 
 var removedTaskArchives = []string{"daemon_task_writes_removed", "task_branch_rows_removed"}
 

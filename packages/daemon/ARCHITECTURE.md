@@ -82,7 +82,7 @@ A fact passes through one pipeline:
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
   Operator claim answers use only the caller's stated contract; an unstated or invalid contract receives the pre-claim-words shape because older `legion claims` clients stated none and decode strictly.
-  The current CLI states its own contract, and the full current schema stays unchanged.
+  The current CLI states its own contract.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
@@ -181,7 +181,7 @@ A fact passes through one pipeline:
 ### The pure cores and their runner
 
 - `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import no other package of this repository but the commit-id form (`packages/envoy/commitid`), so tests can exercise each step as a function of its state and event.
-  `commitid` is a pure leaf, with no clock, I/O or state, and it is the one definition of a commit id every check of Legion reads, so the core reads it rather than keep a copy.
+  `commitid` is a pure leaf, with no clock, I/O or state, so the core reads it rather than keep a copy.
   Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event under its subject's lock, commits the next state with the effects in one transaction and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
