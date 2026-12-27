@@ -109,8 +109,8 @@ func (s *Store) List(ctx context.Context, key string) ([]specsource.SpecSource, 
 	return sources, nil
 }
 
-// Put names repo a spec source of the project on branch, or moves the one it is there. The caller
-// publishes the event it answers.
+// Put names repo a spec source of the project on branch, or moves it to branch where it is one. The
+// caller publishes the event it answers.
 func (s *Store) Put(ctx context.Context, key, repo, branch string, actor model.Actor) (specsource.SpecSource, model.Event, error) {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
