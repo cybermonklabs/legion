@@ -32,7 +32,7 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. Each release family has its own queue and keeps pending runs. GitHub validates skipped jobs
+# 4. Versioned publishers share the production queue. GitHub validates skipped jobs
 #    in reusable workflows, so every call to the shared workflow needs the same permission and
 #    cache ceiling. Each call forwards only its family's secrets, and each signer keeps its own scope.
 #
@@ -168,7 +168,7 @@ AWS_PROVIDER = Path(".github/workflows/aws-provider.yaml")
 TEST_IMAGES = "publish_test_images"
 PRODUCTION = "github.event_name == 'push'"
 RELEASE_CONCURRENCY = (
-    "${{ " + PRODUCTION + " && format('release-production-{0}', inputs.family) || "
+    "${{ " + PRODUCTION + " && (inputs.family == 'worker' && 'release-production' || format('release-production-{0}', inputs.family)) || "
     "format('release-test-{0}-{1}', github.run_id, inputs.family) }}"
 )
 NATS_PUBLISH = "nats_publish"
@@ -1068,12 +1068,16 @@ def check_production() -> None:
     }.items():
         if path not in loaded:
             continue
-        doc, _ = loaded[path]
+        doc, jobs = loaded[path]
         if set(triggers_of(doc)) != events:
             problem(path, doc.lines.get("on", 1),
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
-        if path in (LISTENER, INFRA, WORKER) and "concurrency" in doc:
-            problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
+        if path in signer_families:
+            if "concurrency" in doc:
+                problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
+            for name, job in jobs.items():
+                if isinstance(job, Mapping) and "concurrency" in job and name != TEST_IMAGES:
+                    problem(path, job.lines["concurrency"], f"signer job '{name}' must not take another queue slot")
         if call_secrets.get(path):
             on = doc.get("on", doc.get(True))
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
@@ -1153,7 +1157,13 @@ def check_production() -> None:
             if not names and "secrets" in job:
                 problem(path, job.lines["secrets"], f"job '{name}' must pass no release secrets")
             scopes = publishing_scopes | ({"actions": "read"} if target in (ORDERED, LISTENER) else {})
-            if uses != f"./{target}" or "concurrency" in job or job.get("permissions") != scopes:
+            if path == ORDERED and target in (LISTENER, INFRA):
+                if job.get("concurrency") != {"group": "release-production", "cancel-in-progress": False, "queue": "max"}:
+                    problem(path, job.lines.get("concurrency", job.lines["uses"]),
+                            f"job '{name}' must enter the production queue before publishing and retain pending releases")
+            elif "concurrency" in job:
+                problem(path, job.lines["concurrency"], f"job '{name}' must not take another queue slot")
+            if uses != f"./{target}" or job.get("permissions") != scopes:
                 rule = ("call the ordered workflow" if target == ORDERED
                         else "call the signer from its production workflow")
                 problem(path, job.lines.get("uses", 1),

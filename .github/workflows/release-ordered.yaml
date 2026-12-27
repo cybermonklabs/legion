@@ -14,7 +14,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'push' && format('release-production-{0}', inputs.family) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
+  group: ${{ github.event_name == 'push' && (inputs.family == 'worker' && 'release-production' || format('release-production-{0}', inputs.family)) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
   cancel-in-progress: false
   queue: max
 
@@ -134,7 +134,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Check the release source after acquiring the production lock
+      - name: Check the release source after entering the family queue
         id: source
         env:
           FAMILY: ${{ inputs.family }}
@@ -760,6 +760,10 @@ jobs:
     if: >-
       always() && !cancelled() && github.event_name == 'push' && inputs.family == 'listener' &&
       needs.envoy_archive_build.result == 'success'
+    concurrency: &publish_queue
+      group: release-production
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -780,6 +784,7 @@ jobs:
     if: >-
       always() && !cancelled() && github.event_name == 'push' && inputs.family == 'infra' &&
       needs.infra_build.result == 'success' && needs.infra_build.outputs.version != ''
+    concurrency: *publish_queue
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write

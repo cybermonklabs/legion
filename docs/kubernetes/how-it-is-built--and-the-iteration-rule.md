@@ -50,8 +50,11 @@ inside the namespace it runs as root, so it does not prove a launch as the built
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Retry only the newest push-triggered production release with `gh run rerun <run-id> --failed`.
-`release-ordered.yaml` keeps a separate queue for version assignment, versioned artifacts and publication for each release family.
-After acquiring its queue slot, a release rejects sources outside `main` and sources older than a reserved tag in its own family.
+`release-ordered.yaml` assigns versions and builds artifacts in separate queues for the worker, Listener and infrastructure.
+The worker holds `release-production` from version planning through publication.
+The Listener and infrastructure enter that same queue only to publish.
+NATS publishes its commit tag independently.
+Each publisher rechecks its source against `main` and its family's reserved tags after entering the production queue.
 Each planner compares inputs with the last published release, so an admitted run includes changes from skipped or cancelled predecessors.
 
 The build has no prerequisites outside this repository.

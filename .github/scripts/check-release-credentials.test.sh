@@ -220,7 +220,7 @@ on:
         required: false
 permissions: {}
 concurrency:
-  group: ${{ github.event_name == 'push' && format('release-production-{0}', inputs.family) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
+  group: ${{ github.event_name == 'push' && (inputs.family == 'worker' && 'release-production' || format('release-production-{0}', inputs.family)) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
   cancel-in-progress: false
   queue: max
 jobs:
@@ -385,6 +385,7 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
   envoy_publish:
     if: github.event_name == 'push' && inputs.family == 'listener'
+    concurrency: {group: release-production, cancel-in-progress: false, queue: max}
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -397,6 +398,7 @@ jobs:
       attestations: write
   infra_publish:
     if: github.event_name == 'push' && inputs.family == 'infra'
+    concurrency: {group: release-production, cancel-in-progress: false, queue: max}
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -1141,6 +1143,36 @@ for group in production manual; do
   check "rejects sharing the $group queue across families" "$(is "$status" 1)"
   check "requires family in the $group queue key" "$(contains "$out" "$queue_diagnostic")"
 done
+
+root=$(fixture queue-split-worker-cutover)
+mutate "$root/$ORDERED" "(inputs.family == 'worker' && 'release-production' || format('release-production-{0}', inputs.family))" "format('release-production-{0}', inputs.family)"
+run_check "$root"
+check "refuses allowing worker releases to bypass the existing production queue" "$(is "$status" 1)"
+check "reports the unsafe worker cutover key" "$(contains "$out" "$queue_diagnostic")"
+
+publisher_queue='    concurrency: {group: release-production, cancel-in-progress: false, queue: max}'
+for signer in listener infra; do
+  root=$(fixture "queue-missing-$signer")
+  call="    uses: ./.github/workflows/release-envoy-$signer.yaml"
+  mutate "$root/$ORDERED" "$publisher_queue"$'\n'"$call" "$call"
+  run_check "$root"
+  check "rejects a $signer publisher that can overlap an earlier release" "$(is "$status" 1)"
+done
+
+root=$(fixture queue-worker-nested)
+mutate "$root/$ORDERED" $'  publish:\n' $'  publish:\n'"$publisher_queue"$'\n'
+run_check "$root"
+check "rejects a worker that waits for its own queue" "$(is "$status" 1)"
+
+root=$(fixture queue-nested-signer)
+mutate "$root/$INFRA" $'  publish:\n' $'  publish:\n'"$publisher_queue"$'\n'
+run_check "$root"
+check "rejects a signer that waits for its caller's queue" "$(is "$status" 1)"
+
+root=$(fixture queue-nats)
+mutate "$root/$RELEASE" $'  nats_publish:\n' $'  nats_publish:\n'"$publisher_queue"$'\n'
+run_check "$root"
+check "rejects serializing NATS with versioned releases" "$(is "$status" 1)"
 
 root=$(fixture ordered-native-trigger)
 mutate "$root/$ORDERED" $'  workflow_call:\n' $'  push:\n    branches: [main]\n  workflow_call:\n'
