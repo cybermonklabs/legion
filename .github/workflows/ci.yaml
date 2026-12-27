@@ -374,41 +374,49 @@ jobs:
       - name: Locate Bazel test reports
         run: |
           set -euo pipefail
-          info=$("${BAZEL:-bazel}" info --config=ci bazel-testlogs local_resources)
+          # This policy makes Bazel log the resolved resource options for this info command.
+          # It runs no actions. The build and test commands do not receive the policy.
+          host_resource=legion_ci_host_ram_$$
+          policy='flag_policies { flag_name: "local_resources" use_default {} }'
+          if ! info=$("${BAZEL:-bazel}" "--invocation_policy=$policy" info --config=ci \
+            "--local_resources=$host_resource=HOST_RAM" bazel-testlogs server_log); then
+            "${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB'
+            exit 0
+          fi
           testlogs=
-          detected_ram=
+          server_log=
           while IFS= read -r line; do
             case "$line" in
               'bazel-testlogs: '*) testlogs=${line#*: } ;;
-              'local_resources: RAM='*) detected_ram=${line#*=}; detected_ram=${detected_ram%%MB,*} ;;
+              'server_log: '*) server_log=${line#*: } ;;
             esac
           done <<< "$info"
           printf '%s\n' "${testlogs:?Bazel did not report the testlogs path}" > "$RUNNER_TEMP/testlogs-path"
 
-          # Bazel info truncates fractional MiB, but the HOST_RAM converter rounds up.
-          host_ram=UNKNOWN
-          if pages=$(getconf _PHYS_PAGES) && page_size=$(getconf PAGE_SIZE) &&
-            [[ $pages =~ ^[1-9][0-9]*$ && $page_size =~ ^[1-9][0-9]*$ ]]; then
-            host_bytes=$((pages * page_size))
-            # The JVM can report the cgroup's limit instead of the machine's memory.
-            if read -r cgroup < /proc/self/cgroup && [[ $cgroup == '0::/' ]] &&
-              read -r limit < /sys/fs/cgroup/memory.max && [[ $limit =~ ^[1-9][0-9]*$ ]] &&
-              (( limit < host_bytes )); then
-              host_bytes=$limit
-            fi
-            if [[ $detected_ram == "$((host_bytes / 1048576))" ]]; then
-              host_ram=$(((host_bytes + 1048575) / 1048576))
-            fi
+          # Read only the resource list for this command, not the rest of the server log.
+          # Bazel takes the last memory assignment if more than one is present.
+          if [[ ! -r $server_log ]] || ! awk -v host_key="$host_resource" '
+            /InvocationPolicyEnforcer\.applyUseDefaultOperation\] / &&
+              index($0, "flag \047local_resources\047") && index($0, host_key "=") {
+              if (!sub(/^.*overriding original value \047\[/, "") || !sub(/\]\047 from .*$/, "")) next
+              count = split($0, resources, /, /)
+              host = budget = "UNKNOWN"
+              for (i = 1; i <= count; i++) {
+                split(resources[i], pair, "=")
+                if (pair[2] !~ /^[0-9]+(\.[0-9]+)?$/) continue
+                if (pair[1] == host_key) host = pair[2]
+                if (pair[1] == "memory") budget = pair[2]
+              }
+              found = 1
+            }
+            END {
+              if (!found) exit 1
+              printf "Bazel HOST_RAM=%s MiB; local memory budget=%s MiB\n", host, budget
+            }
+          ' "$server_log"; then
+            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB'
           fi
-          memory_setting=$(awk '$1 == "build:ci" && $2 ~ /^--local_resources=memory=/ {print $2}' .bazelrc)
-          budget=UNKNOWN
-          if [[ $memory_setting == '--local_resources=memory=HOST_RAM*0.5' && $host_ram != UNKNOWN ]]; then
-            budget="$((host_ram / 2)).$((host_ram % 2 * 5))"
-          elif [[ $memory_setting =~ ^--local_resources=memory=([0-9]+)$ ]]; then
-            budget=${BASH_REMATCH[1]}
-          fi
-          printf 'Bazel HOST_RAM=%s MiB (info RAM=%s MiB); local memory budget=%s MiB\n' \
-            "$host_ram" "${detected_ram:-UNKNOWN}" "$budget"
 
       - name: Start isolated test Docker
         id: test-docker
