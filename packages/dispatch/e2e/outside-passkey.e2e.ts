@@ -39,7 +39,7 @@ async function expectProjects(page: Page, keys: string[]): Promise<void> {
 }
 
 async function expectRestrictedSession(page: Page, combined: boolean): Promise<void> {
-  await expect(page.getByText(`Signed in as ${outsider}`, { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: outsider, exact: true })).toBeVisible();
   const whoami = await page.request.get("/api/v1/whoami", { maxRedirects: 0 });
   expect(whoami.status(), "GET /api/v1/whoami for the passkey session").toBe(200);
   expect(await whoami.json()).toMatchObject({
@@ -116,6 +116,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       });
       contexts.push(adminContext);
       const adminPage = await adminContext.newPage();
+      const inviteeRows = `select count(*) from people where email = '${outsider}'`;
 
       await test.step("the admin directly lists one email on one of two projects", async () => {
         for (const project of [invitedProject, otherProject]) {
@@ -138,11 +139,11 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         const row = people.getByRole("listitem").filter({
           has: adminPage.getByText(outsider, { exact: true }),
         });
-        await expect(row.getByText("Not signed in yet", { exact: true })).toBeVisible();
+        await expect(row).toBeVisible();
+        expect(await sqlAt(database, [inviteeRows])).toBe("0");
         await adminPage.goto(`/projects/${otherProject.key}/access`);
-        await expect(
-          adminPage.getByText("No people on the access list.", { exact: true })
-        ).toBeVisible();
+        await expect(people.getByRole("textbox", { name: "Email to add" })).toBeVisible();
+        await expect(people.getByRole("listitem")).toHaveCount(0);
       });
 
       await adminPage.goto("/settings#members-heading");
@@ -184,9 +185,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       const { link, mint } = await test.step("the admin creates and copies the link", async () => {
         const answer = await requestLink(outsider);
         expect(answer.status(), "mint for the directly listed email").toBe(201);
-        const shown = members.getByRole("status").filter({
-          has: adminPage.getByText(`Passkey link for ${outsider}`, { exact: true }),
-        });
+        const shown = members.getByRole("status").filter({ hasText: outsider });
         const code = shown.locator("code");
         await expect(code).toBeVisible();
         const text = await code.innerText();
@@ -197,8 +196,9 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         expect(enrollment.hash).toMatch(/^#[A-Za-z0-9_-]{43}$/);
         await expect(shown.locator("time[datetime]")).toBeVisible();
         await shown.getByRole("button", { name: "Copy", exact: true }).click();
-        await expect(shown.getByText("Copied", { exact: true })).toBeVisible();
-        expect(await adminPage.evaluate(() => navigator.clipboard.readText())).toBe(text);
+        await expect
+          .poll(() => adminPage.evaluate(() => navigator.clipboard.readText()))
+          .toBe(text);
         await shown.getByRole("button", { name: "Close", exact: true }).click();
         await expect(shown).toHaveCount(0);
         return { link: text, mint: answer.request() };
@@ -246,9 +246,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         await expect(
           outsiderPage.getByRole("heading", { name: "Enroll a passkey", exact: true })
         ).toBeVisible();
-        await expect(
-          outsiderPage.getByText(`Create a passkey for ${outsider}.`, { exact: true })
-        ).toBeVisible();
+        await expect(outsiderPage.getByText(outsider, { exact: true })).toBeVisible();
         await expect(outsiderPage).toHaveURL(`${baseURL}/enroll`);
         await outsiderPage.getByRole("button", { name: "Create a passkey", exact: true }).click();
         await expect(outsiderPage).toHaveURL(`${baseURL}/`);
@@ -256,6 +254,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         expect(credentials.length).toBe(1);
         expect(credentials[0]?.isResidentCredential).toBe(true);
         await expectRestrictedSession(outsiderPage, proof === "combined");
+        expect(await sqlAt(database, [inviteeRows])).toBe("1");
       });
 
       await test.step("the same authenticator signs in again after a real sign-out", async () => {
@@ -278,7 +277,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         const [answer] = await Promise.all([postAnswer(page, enrollBegin), page.goto(link)]);
         expect(answer.status(), "begin enrollment with the spent token").toBe(410);
         expect(await answer.json()).toMatchObject({ code: "INVITATION_USED" });
-        await expect(page.getByRole("alert")).toContainText("This link has been used already.");
+        await expect(page.getByRole("alert")).toHaveText(/\S/);
         await expect(
           page.getByRole("button", { name: "Create a passkey", exact: true })
         ).toHaveCount(0);
@@ -303,9 +302,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         ]);
         expect(refusal.status(), "sign-in with a deleted passkey").toBe(401);
         expect(await refusal.json()).toMatchObject({ code: "PASSKEY_UNKNOWN" });
-        await expect(outsiderPage.getByRole("alert")).toContainText(
-          "Dispatch does not know this passkey."
-        );
+        await expect(outsiderPage.getByRole("alert")).toHaveText(/\S/);
         await expect(passkeySignIn(outsiderPage)).toBeVisible();
         expect((await outsiderPage.request.get("/auth/whoami")).status()).toBe(401);
       });

@@ -311,8 +311,58 @@ func TestAPasskeyLinkStopsOnceTheEmailIsNoLongerInvited(t *testing.T) {
 					http.StatusBadRequest, "CEREMONY_EXPIRED")
 				h.requireNothingEnrolled(t, email, link)
 			})
+			t.Run("relisting_does_not_restore_a_link_or_a_started_enrollment", func(t *testing.T) {
+				h := newPasskeyHarness(t)
+				const email = "relisted@outside.example"
+				invitation.invite(t, h, email)
+				link := h.makeLink(t, email, passkeyOrigin)
+				begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
+				invitation.withdraw(t, h, email)
+				h.createProject(t, "OTHER", passkeyAdmin)
+				h.invite(t, "OTHER", email)
+				t.Run("begin", func(t *testing.T) {
+					answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, "/auth/passkey/register/begin",
+						enrollmentBody(t, link), nil, "", "")
+					requirePasskeyRefusal(t, answer, http.StatusForbidden, "INVITATION_NOT_LISTED")
+				})
+				t.Run("finish", func(t *testing.T) {
+					device := newVirtualAuthenticator(t, passkeyHost(passkeyOrigin), passkeyOrigin)
+					answer := finishPasskey(t, h.process, passkeyOrigin, "register", device.register(t, begin.body), ceremony)
+					requirePasskeyRefusal(t, answer, http.StatusForbidden, "INVITATION_NOT_LISTED")
+				})
+				h.requireNothingEnrolled(t, email, link)
+				if rows := h.count(t, "people", email); rows != 0 {
+					t.Fatalf("the rejected link left %d people rows", rows)
+				}
+				_, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+				h.requireMember(t, session, email, "restricted")
+			})
+			t.Run("a_second_listing_keeps_the_link_usable", func(t *testing.T) {
+				h := newPasskeyHarness(t)
+				const email = "listed-twice@outside.example"
+				invitation.invite(t, h, email)
+				link := h.makeLink(t, email, passkeyOrigin)
+				h.createProject(t, "OTHER", passkeyAdmin)
+				h.invite(t, "OTHER", email)
+				invitation.withdraw(t, h, email)
+				_, session := h.enroll(t, email, link, passkeyOrigin)
+				h.requireMember(t, session, email, "restricted")
+			})
 		})
 	}
+	t.Run("transferring_the_last_owned_project_ends_the_link", func(t *testing.T) {
+		h := newPasskeyHarness(t)
+		const email = "former-owner@outside.example"
+		h.exec(t, `insert into people (email) values ($1)`, email)
+		h.createProject(t, "OWNED", email)
+		link := h.makeLink(t, email, passkeyOrigin)
+		h.write(t, http.MethodPut, "/api/v2/projects/OWNED/access", map[string]string{"owner": passkeyAdmin}, http.StatusOK)
+		h.invite(t, "OWNED", email)
+		answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, "/auth/passkey/register/begin",
+			enrollmentBody(t, link), nil, "", "")
+		requirePasskeyRefusal(t, answer, http.StatusForbidden, "INVITATION_NOT_LISTED")
+		h.requireNothingEnrolled(t, email, link)
+	})
 }
 
 func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
@@ -333,7 +383,7 @@ func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
 		ClientID: ciphertoken.ExchangeClientID, Thumbprint: agent.JKT(),
 		ValidFor: new(int64(5)),
 	})
-	refused := append(h.refusedAdminCallers(t), passkeyRefusedCaller{
+	refused := append(h.refusedAdminCallers(t, "INVITED"), passkeyRefusedCaller{
 		name: "a_project-scoped_token", status: http.StatusForbidden,
 		send: func(t *testing.T, method, path string) httpAnswer {
 			t.Helper()

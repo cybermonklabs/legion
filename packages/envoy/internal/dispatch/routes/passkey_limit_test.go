@@ -101,24 +101,24 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 		past(t, "the eleventh register begin from one address at once", send(registerBegin, address))
 	})
 
+	chooseCookie := func(t *testing.T, address string) *http.Cookie {
+		t.Helper()
+		answer := send(loginBegin, address)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("begin before the finish: HTTP %d, want 200", answer.Code)
+		}
+		for _, cookie := range answer.Result().Cookies() {
+			if cookie.Name == passkeyCeremonyCookieName(false) {
+				return cookie
+			}
+		}
+		t.Fatal("begin did not issue a ceremony cookie")
+		return nil
+	}
 	t.Run("finishes_have_a_separate_bound_before_the_challenge_write", func(t *testing.T) {
 		const address = "198.51.100.10:40001"
 		const loginFinish = "/auth/passkey/login/finish"
-		chooseCookie := func(address string) *http.Cookie {
-			t.Helper()
-			answer := send(loginBegin, address)
-			if answer.Code != http.StatusOK {
-				t.Fatalf("begin before the finish: HTTP %d, want 200", answer.Code)
-			}
-			for _, cookie := range answer.Result().Cookies() {
-				if cookie.Name == passkeyCeremonyCookieName(false) {
-					return cookie
-				}
-			}
-			t.Fatal("begin did not issue a ceremony cookie")
-			return nil
-		}
-		cookie := chooseCookie(address)
+		cookie := chooseCookie(t, address)
 		for range 9 {
 			within(t, "begin before the finish", send(loginBegin, address))
 		}
@@ -131,7 +131,7 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), count).Scan(&before); err != nil || before != 1 {
 			t.Fatalf("the repeated finish left %d used challenges (error %v), want one", before, err)
 		}
-		fresh := chooseCookie("198.51.100.11:40001")
+		fresh := chooseCookie(t, "198.51.100.11:40001")
 		past(t, "the eleventh finish", send(loginFinish, address, fresh))
 		if err := database.Pool.QueryRow(t.Context(), count).Scan(&after); err != nil || after != before {
 			t.Fatalf("the refused finish left %d used challenges (error %v), want %d", after, err, before)
@@ -145,5 +145,44 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 		}
 		past(t, "the eleventh register finish", send(registerFinish, address))
 		past(t, "login finish from the same address", send("/auth/passkey/login/finish", address))
+	})
+	t.Run("a_full_address_table_never_bypasses_the_finish_limit", func(t *testing.T) {
+		r := newRouter(ctx)
+		for n := range passkeyAddresses {
+			if !r.passkeyFinishes.allow("192.0."+strconv.Itoa(n/256)+"."+strconv.Itoa(n%256), held) {
+				t.Fatalf("refused address %d before the table filled", n)
+			}
+		}
+		const address = "198.51.100.13:40001"
+		cookie := chooseCookie(t, address)
+		finish := r.limitPasskeyRequests(r.passkeyFinishes, r.passkeyLoginFinish)
+		request := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, passkeyLimitOrigin+"/auth/passkey/login/finish", strings.NewReader("{}"))
+			req.RemoteAddr = address
+			req.AddCookie(cookie)
+			answer := httptest.NewRecorder()
+			finish(answer, req)
+			return answer
+		}
+		count := func() int {
+			t.Helper()
+			var n int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from passkey_ceremonies`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		before := count()
+		for range 11 {
+			past(t, "an untracked address at capacity", request())
+		}
+		if count() != before {
+			t.Fatal("a refused finish consumed its challenge")
+		}
+		held = held.Add(passkeyAddressIdle)
+		within(t, "a finish after idle addresses expire", request())
+		if count() != before+1 {
+			t.Fatal("the admitted finish did not consume the same challenge")
+		}
 	})
 }

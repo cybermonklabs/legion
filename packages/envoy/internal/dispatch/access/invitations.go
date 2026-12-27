@@ -16,6 +16,19 @@ type InvitationReadError struct{ Err error }
 func (e *InvitationReadError) Error() string { return e.Err.Error() }
 func (e *InvitationReadError) Unwrap() error { return e.Err }
 
+// A new listing must not revive a link from an earlier invitation. Keep its refusal distinct
+// from an unknown token, including for a ceremony that started before the withdrawal.
+func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
+	if err := store.LockPasskeyLinks(ctx, tx, email); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update passkey_links set withdrawn = true
+		where email = $1 and used_at is null and not withdrawn and not `+PersonDirectlyListedSQL("$1"), email); err != nil {
+		return fmt.Errorf("withdraw unused enrollment links: %w", err)
+	}
+	return nil
+}
+
 // PrepareInvitedMember rechecks direct listing and settles the first passkey sign-in under the
 // person row's lock. The caller must roll back when listing is absent. Later sign-ins keep the kind.
 func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, error) {

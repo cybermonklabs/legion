@@ -62,8 +62,8 @@ type KeptToken struct {
 // most IdentityCacheTTL from the read that produced it, so repeated requests and socket checks on
 // one credential run no identity statement while it stands. It holds three kinds of entry:
 //
-//   - a sign-in cookie's, by login: the session generation the database holds and, for a server
-//     that confirms membership, a confirmation that stands at least as long as the entry;
+//   - a non-passkey session's generation by login and, where membership is checked,
+//     a confirmation that stands at least as long as the entry;
 //   - a person's record, by login: that Identity-Aware Proxy or header identity recorded them
 //     (auth.PeopleStore.Record), so Record runs once for each entry;
 //   - a personal token's, by the SHA-256 of the token (KeptToken), with an index from the token's

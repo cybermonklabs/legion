@@ -10,7 +10,8 @@ create table passkey_links (
   made_by text not null check (made_by <> ''),
   made_at timestamptz not null default now(),
   expires_at timestamptz not null check (expires_at > made_at),
-  used_at timestamptz
+  used_at timestamptz,
+  withdrawn boolean not null default false
 );
 
 create index passkey_links_email on passkey_links (email) where used_at is null;

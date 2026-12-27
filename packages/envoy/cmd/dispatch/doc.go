@@ -659,8 +659,8 @@
 //     lock that the priority_members and issue_resolved boot fills' batches take
 //     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
-//     person's passkey links, which a new link holds while it replaces their unused links
-//     (MakeLinkTx), and their passkey account, which each write of the account holds to its
+//     person's passkey links, held through replacement or withdrawal of the last invitation
+//     (LockPasskeyLinks), and their passkey account, which each write of the account holds to its
 //     commit (lockPasskeyAccountTx); and a GitHub GraphQL lane's slot, a session-level lock on the
 //     lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows

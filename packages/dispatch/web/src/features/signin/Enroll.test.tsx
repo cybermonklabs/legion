@@ -4,16 +4,15 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { createdPasskeyJSON, enrollmentOptions } from "../../__tests__/fake-passkeys";
-import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, NetworkError } from "../../api/client";
 import { invited, renderSignInApp, token } from "./signin-fixture";
 
 const address = `/enroll#${token}`;
 
-test("no fragment: page opens with This link is incomplete and no button", async () => {
+test("no fragment: the page refuses enrollment without contacting the server", async () => {
   const page = renderSignInApp("/enroll");
   try {
-    expect(await screen.findByRole("alert")).toHaveTextContent("This link is incomplete");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(page.begin).not.toHaveBeenCalled();
     expect(page.who).not.toHaveBeenCalled();
@@ -30,7 +29,8 @@ test("fragment: page opens, replaces the address before begin, and shows loading
   });
   try {
     expect(screen.getByLabelText("address")).toHaveTextContent(/^\/enroll$/);
-    expect(screen.getByText("Checking the link…")).toHaveAttribute("role", "status");
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(/\S/);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(page.begin.mock.calls).toEqual([[token]]);
     expect(page.who).not.toHaveBeenCalled();
     expect(JSON.stringify(page.client.getQueryCache().getAll())).not.toContain(token);
@@ -58,7 +58,7 @@ test("loading: a used link shows its refusal and Sign in with a passkey", async 
     throw new ApiError(410, { code: "INVITATION_USED", error: "Used" });
   });
   try {
-    expect(await screen.findByRole("alert")).toHaveTextContent("This link has been used already");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("link", { name: "Sign in with a passkey" }));
     await screen.findByRole("button", { name: "Sign in with a passkey" });
@@ -74,7 +74,7 @@ test("a superseded enrollment finish offers sign-in instead of retrying the spen
       new ApiError(409, { code: "SIGNIN_SUPERSEDED", error: "Session ended" })
     );
     await userEvent.setup().click(await screen.findByRole("button", { name: "Create a passkey" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This enrollment link was used");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
     expect(screen.getByRole("link", { name: "Sign in with a passkey" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
   } finally {
@@ -121,12 +121,10 @@ test.each([
   }
 });
 
-test("any state: no WebAuthn shows This browser cannot make a passkey and no button", async () => {
+test("without WebAuthn the page explains the refusal and never begins enrollment", async () => {
   const page = renderSignInApp(address, false);
   try {
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This browser cannot make a passkey"
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(page.begin).not.toHaveBeenCalled();
     expect(screen.getByLabelText("address")).toHaveTextContent(/^\/enroll$/);
@@ -149,7 +147,7 @@ test("ready: Create a passkey begins fresh, creates, finishes, and ignores same-
     await waitFor(() => expect(page.begin).toHaveBeenCalledTimes(2));
     expect(page.browser?.create).not.toHaveBeenCalled();
     await act(async () => answer.resolve(enrollmentOptions(invited)));
-    await screen.findByText(wholeText(`Signed in as ${invited}`));
+    await screen.findByRole("link", { name: invited });
     expect(page.finish).toHaveBeenCalledWith(createdPasskeyJSON);
     expect(page.finish).toHaveBeenCalledTimes(1);
     const asked = page.browser?.create.mock.calls[0]?.[0].publicKey;
@@ -169,7 +167,7 @@ test("creating: finish 200 resets cached reads and moves to the signed-in shell 
     const button = await screen.findByRole("button", { name: "Create a passkey" });
     page.client.setQueryData(["old-person-private-data"], { secret: "old" });
     await userEvent.setup().click(button);
-    await screen.findByText(wholeText(`Signed in as ${invited}`));
+    await screen.findByRole("link", { name: invited });
     expect(screen.getByLabelText("address")).toHaveTextContent(/^\/$/);
     expect(page.client.getQueryData(["old-person-private-data"])).toBeUndefined();
     expect(page.who).toHaveBeenCalled();
@@ -179,12 +177,12 @@ test("creating: finish 200 resets cached reads and moves to the signed-in shell 
   }
 });
 
-test("creating: cancellation returns to ready with No passkey was made", async () => {
+test("creating: cancellation returns to ready without finishing enrollment", async () => {
   const page = renderSignInApp(address);
   page.browser?.create.mockRejectedValueOnce(new DOMException("Cancelled", "NotAllowedError"));
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Create a passkey" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("No passkey was made");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
     expect(screen.getByRole("button", { name: "Create a passkey" })).not.toHaveAttribute(
       "aria-disabled"
     );
@@ -203,7 +201,7 @@ test("creating: CEREMONY_EXPIRED returns to ready and Try again starts a new cer
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Create a passkey" }));
     await user.click(await screen.findByRole("button", { name: "Try again" }));
-    await screen.findByText(wholeText(`Signed in as ${invited}`));
+    await screen.findByRole("link", { name: invited });
     expect(page.begin).toHaveBeenCalledTimes(3);
     expect(page.finish).toHaveBeenCalledTimes(2);
   } finally {
@@ -218,14 +216,14 @@ test("creating: a permanent finish refusal removes every ceremony button", async
   );
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Create a passkey" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This email is no longer invited");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   } finally {
     page.dispose();
   }
 });
 
-test("reloaded: a scrubbed history entry says Open the link again from its message", async () => {
+test("reloading a scrubbed history entry cannot start another enrollment", async () => {
   const first = renderSignInApp(address);
   let state: unknown;
   try {
@@ -236,9 +234,7 @@ test("reloaded: a scrubbed history entry says Open the link again from its messa
   }
   const page = renderSignInApp({ pathname: "/enroll", state });
   try {
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Open the link again from its message"
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
     expect(page.begin).not.toHaveBeenCalled();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   } finally {

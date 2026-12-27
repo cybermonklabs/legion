@@ -85,13 +85,6 @@ func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 	}
 	var answer passkeyLinkAnswer
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		invited, err := access.Listed(ctx, tx, email)
-		if err != nil {
-			return err
-		}
-		if !invited {
-			return errorf(apicode.PasskeyLinkNotInvited, "%s", identity.ErrNotInvited)
-		}
 		token, hash, err := identity.NewLinkToken()
 		if err != nil {
 			return err
@@ -99,6 +92,13 @@ func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 		_, expiresAt, err := store.MakeLinkTx(ctx, tx, hash, email, madeBy)
 		if err != nil {
 			return err
+		}
+		invited, err := access.Listed(ctx, tx, email)
+		if err != nil {
+			return err
+		}
+		if !invited {
+			return errorf(apicode.PasskeyLinkNotInvited, "%s", identity.ErrNotInvited)
 		}
 		answer = passkeyLinkAnswer{Link: s.deps.Origins.Canonical() + "/enroll#" + token, ExpiresAt: expiresAt}
 		return nil

@@ -17,7 +17,7 @@ const refusals: Partial<Record<PasskeyRefusal, CeremonyRefusal>> = {
     signIn: true,
   },
   INVITATION_EXPIRED: { message: `This link has lapsed. ${newLink}`, retry: false },
-  INVITATION_NOT_LISTED: { message: "This email is no longer invited.", retry: false },
+  INVITATION_NOT_LISTED: { message: `This invitation has ended. ${newLink}`, retry: false },
   PASSKEY_MEMBER_OWNS: {
     message: "Transfer the projects or access groups you own before enrolling a passkey.",
     retry: false,

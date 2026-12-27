@@ -280,7 +280,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		invited(t, h, email)
 		_, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
 		generation := h.generation(t, email)
-		for _, caller := range h.refusedAdminCallers(t) {
+		for _, caller := range h.refusedAdminCallers(t, "INVITED") {
 			t.Run(caller.name, func(t *testing.T) {
 				answer := caller.send(t, http.MethodDelete, passkeysPath(email))
 				requirePasskeyStatus(t, answer, caller.status, caller.code)
@@ -320,6 +320,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 
 	t.Run("the_sessions_it_signed_in_end_at_once", func(t *testing.T) {
+		dispatchSlots.reserve(t, 2)
 		h := newPasskeyHarness(t)
 		const email = "ended@outside.example"
 		invited(t, h, email)
@@ -328,7 +329,15 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		h.requireMember(t, enrolled, email, "restricted")
 		h.requireMember(t, signedIn, email, "restricted")
 		generation := h.generation(t, email)
+		other := startPasskeyProcess(t, h.database, h.issuer, "example.com", nil)
+		if who := readPasskeyWhoami(t, other, passkeyOrigin, signedIn); who.Login != email {
+			t.Fatalf("the second process identified %q before deletion, want %q", who.Login, email)
+		}
 		h.write(t, http.MethodDelete, passkeysPath(email), nil, http.StatusNoContent)
+		for _, session := range []*http.Cookie{enrolled, signedIn} {
+			answer := passkeyRequest(t, other, passkeyOrigin, http.MethodGet, "/auth/whoami", "", session, "", "")
+			requirePasskeyStatus(t, answer, http.StatusUnauthorized, "NO_IDENTITY")
+		}
 		h.requireSessionEnded(t, enrolled)
 		h.requireSessionEnded(t, signedIn)
 		if got, confirmed := h.generation(t, email), h.confirmedAt(t, email); got != generation+1 || confirmed != "" {

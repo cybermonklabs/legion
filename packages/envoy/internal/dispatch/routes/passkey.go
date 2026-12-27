@@ -150,7 +150,7 @@ func (r *router) passkeySignedIn(w http.ResponseWriter, req *http.Request, email
 		writeCodeError(w, http.StatusConflict, "the passkey sign-in ended meanwhile; start again", "SIGNIN_SUPERSEDED")
 		return
 	}
-	w.Header().Add("Set-Cookie", auth.IssueSessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
+	w.Header().Add("Set-Cookie", auth.IssuePasskeySessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	api.WriteJSON(w, http.StatusOK, map[string]string{"login": email})
@@ -216,6 +216,7 @@ var passkeyRefusals = []struct {
 	{store.ErrInvitationUnknown, "INVITATION_UNKNOWN", http.StatusNotFound},
 	{store.ErrInvitationUsed, "INVITATION_USED", http.StatusGone},
 	{store.ErrInvitationExpired, "INVITATION_EXPIRED", http.StatusGone},
+	{store.ErrInvitationWithdrawn, "INVITATION_NOT_LISTED", http.StatusForbidden},
 	{store.ErrEnrollmentSuperseded, codeCeremonyExpired, http.StatusBadRequest},
 	{identity.ErrWorkspaceAddress, "WORKSPACE_ADDRESS", http.StatusForbidden},
 	{identity.ErrInvitationsUnreadable, apicode.MembershipUnreadable.V1Name(), apicode.MembershipUnreadable.V1Status()},

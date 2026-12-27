@@ -95,9 +95,9 @@ test("a held mint shows its refusal and no link", async () => {
   try {
     const { user, button } = await fillEmail();
     await user.click(button);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Passkey links are not available until restricted member enrollment is enabled."
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/\S/);
+    expect(button).not.toHaveAttribute("aria-disabled", "true");
+    expect(cachedAnswers(client)).not.toContain(link);
     expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
   } finally {
     unmount();

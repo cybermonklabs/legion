@@ -18,6 +18,7 @@ var (
 	ErrInvitationUnknown    = errors.New("no invitation has this token")
 	ErrInvitationUsed       = errors.New("the invitation was used")
 	ErrInvitationExpired    = errors.New("the invitation has expired")
+	ErrInvitationWithdrawn  = errors.New("the invitation for this link was withdrawn")
 	ErrEnrollmentSuperseded = errors.New("another enrollment of this address finished first")
 	ErrPasskeyUnknown       = errors.New("no passkey has this credential")
 	ErrPasskeySignCount     = errors.New("the passkey's signature counter did not advance")
@@ -29,9 +30,10 @@ const PasskeyLinkLifetime = 7 * 24 * time.Hour
 
 // PasskeyLink is a link's state, judged by the database's clock. It holds no token.
 type PasskeyLink struct {
-	Email   string
-	Used    bool
-	Expired bool
+	Email     string
+	Used      bool
+	Expired   bool
+	Withdrawn bool
 }
 
 // Refusal is nil for a link that still enrolls. A used link stays used after its expiry.
@@ -39,6 +41,8 @@ func (link PasskeyLink) Refusal() error {
 	switch {
 	case link.Used:
 		return ErrInvitationUsed
+	case link.Withdrawn:
+		return ErrInvitationWithdrawn
 	case link.Expired:
 		return ErrInvitationExpired
 	default:
@@ -129,13 +133,22 @@ func (p *PgPasskeys) UseCeremony(ctx context.Context, ceremony UsedCeremony) err
 	return nil
 }
 
+// LockPasskeyLinks serializes replacement and withdrawal for a canonical login, even
+// before its first link exists. Check the listing in a separate statement after the lock.
+func LockPasskeyLinks(ctx context.Context, tx pgx.Tx, login string) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey links:' || $1, 0))`, login); err != nil {
+		return fmt.Errorf("lock the person's enrollment links: %w", err)
+	}
+	return nil
+}
+
 // MakeLinkTx replaces every unused link of email and returns the new link's database-clock
 // timestamps. tokenHash is the SHA-256 of 32 random bytes; the token itself is never stored.
-// The caller has checked the admin's authority and the email's invitation and Workspace rule.
+// The caller must recheck the invitation before committing the transaction.
 func MakeLinkTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte, email, madeBy string) (madeAt, expiresAt time.Time, err error) {
 	login := fold.Login(email)
-	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey links:' || $1, 0))`, login); err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("lock the person's enrollment links: %w", err)
+	if err := LockPasskeyLinks(ctx, tx, login); err != nil {
+		return time.Time{}, time.Time{}, err
 	}
 	if _, err := tx.Exec(ctx, `delete from passkey_links where email = $1 and used_at is null`, login); err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("end the person's earlier links: %w", err)
@@ -156,8 +169,8 @@ func (p *PgPasskeys) Link(ctx context.Context, tokenHash [32]byte) (PasskeyLink,
 
 func readPasskeyLink(ctx context.Context, q Queryer, tokenHash [32]byte, lock string) (PasskeyLink, error) {
 	var link PasskeyLink
-	err := q.QueryRow(ctx, `select email, used_at is not null, expires_at <= now()
-		from passkey_links where token_sha256 = $1 `+lock, tokenHash[:]).Scan(&link.Email, &link.Used, &link.Expired)
+	err := q.QueryRow(ctx, `select email, used_at is not null, expires_at <= now(), withdrawn
+		from passkey_links where token_sha256 = $1 `+lock, tokenHash[:]).Scan(&link.Email, &link.Used, &link.Expired, &link.Withdrawn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PasskeyLink{}, ErrInvitationUnknown
 	}

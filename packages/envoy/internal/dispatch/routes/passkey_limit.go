@@ -44,7 +44,7 @@ func (l *passkeyLimiter) allow(address string, now time.Time) bool {
 			l.swept = now
 		}
 		if len(l.byAddress) >= passkeyAddresses {
-			return true
+			return false
 		}
 		bucket = &passkeyBucket{limiter: rate.NewLimiter(passkeyRequestsPerAddress, passkeyAddressBurst)}
 		l.byAddress[address] = bucket

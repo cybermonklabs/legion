@@ -489,11 +489,13 @@ type passkeyRefusedCaller struct {
 	code   string
 }
 
-func (h *passkeyHarness) refusedAdminCallers(t *testing.T) []passkeyRefusedCaller {
+func (h *passkeyHarness) refusedAdminCallers(t *testing.T, project string) []passkeyRefusedCaller {
 	t.Helper()
 	member := signInWithGoogle(t, h.process, h.issuer, "member@example.com", "example.com")
 	owner := signInWithGoogle(t, h.process, h.issuer, "owner@example.com", "example.com")
 	h.createProject(t, "OWNED", "owner@example.com")
+	inviter := signInWithGoogle(t, h.process, h.issuer, "inviter@example.com", "example.com")
+	h.write(t, http.MethodPut, "/api/v2/projects/"+project+"/access", map[string]string{"owner": "inviter@example.com"}, http.StatusOK)
 	personOnly := h.mintToken(t, h.admin, "person without approve", []string{"person"}, nil)
 	as := func(session *http.Cookie, bearer string) func(*testing.T, string, string) httpAnswer {
 		return func(t *testing.T, method, path string) httpAnswer {
@@ -505,6 +507,7 @@ func (h *passkeyHarness) refusedAdminCallers(t *testing.T) []passkeyRefusedCalle
 		{name: "no_credential", send: as(nil, ""), status: http.StatusUnauthorized, code: "NO_IDENTITY"},
 		{name: "a_member", send: as(member, ""), status: http.StatusForbidden, code: "ADMIN_REQUIRED"},
 		{name: "a_project_s_owner", send: as(owner, ""), status: http.StatusForbidden, code: "ADMIN_REQUIRED"},
+		{name: "the_inviting_project_s_owner", send: as(inviter, ""), status: http.StatusForbidden, code: "ADMIN_REQUIRED"},
 		{name: "a_token_without_approve", send: as(nil, personOnly.Token), status: http.StatusForbidden, code: "OAUTH_SCOPE_REQUIRED"},
 	}
 }
