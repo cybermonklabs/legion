@@ -187,7 +187,8 @@ func (r *Recovery) owning() uint64 { return max(r.Through, r.reached) + 1 }
 // the rebuild has passed Through: the one the recovered checkpoint holds where no later restore
 // replaced it, the recovery's own decision where a restore is owed otherwise, and nil where none
 // is. The arm stores it before StartRebuild and keeps it in each commit until the rebuild has
-// ended, each with the last source the rebuild has settled as its progress.
+// ended, each with the last settled source the commit's stored state covers as its progress,
+// after which a new owner resumes.
 func (r *Recovery) OpenRebuild() *listenerwire.FanoutOpenRebuild { return r.open }
 
 // BelowFirst reports whether ENVOY_NOTIFICATIONS no longer holds its first source, and the

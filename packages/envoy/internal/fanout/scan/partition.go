@@ -1285,11 +1285,13 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // a source past the rebuild's start: before that the checkpoint the recovery stored stands
 // (store.CopyWriter.StoreOpenRebuild), from which a recovery takes again the restored mailbox
 // stream's copies of that source as stored. Until the rebuild ends each commit carries the rebuild
-// the recovery decided (store.Recovery.OpenRebuild) with the last source the rebuild has settled as
-// its progress, which a recovery resumes after even where the commit names the source an owner had
-// reached in place, and the first commit after the rebuild carries none. Each commit names the
-// lowest source a held session holds back (lowestHeld), and none once no hold stands; a change of
-// that pair alone is committed too, so the batch that ends a hold on a quiet stream rewrites it.
+// the recovery decided (store.Recovery.OpenRebuild) with its progress, which a recovery resumes
+// after: the last source the rebuild has settled that the state the commit stores covers, so during
+// a rebuild in place no later than the kept source mapped to the rebuild's stream
+// (listenerwire.RecoveryChain.Map), and none where the chain does not link the two. The first
+// commit after the rebuild carries none. Each commit names the lowest source a held session
+// holds back (lowestHeld), and none once no hold stands; a change of that pair alone is committed
+// too, so the batch that ends a hold on a quiet stream rewrites it.
 // Each commit covers the newest write of the partition in ENVOY_MAILBOXES under the identity it
 // names (store.CopyWriter.NewestWrite), from the activation's on, which starts at the newer of the
 // recovered checkpoint's coverage under that identity and the term's mailbox-fence version, and,
@@ -1314,8 +1316,13 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	var open *listenerwire.FanoutOpenRebuild
 	if p.rec != nil && p.rec.OpenRebuild() != nil {
 		decided := *p.rec.OpenRebuild()
-		if p.settled > decided.After {
-			progress := p.settled
+		decided.Progress = nil
+		progress, recorded := p.settled, true
+		if k := p.kept; k != nil {
+			covered, linked := p.rec.Chain.Map(k.source, k.through)
+			progress, recorded = min(progress, covered), linked
+		}
+		if recorded && progress > decided.After {
 			decided.Progress = &progress
 		}
 		open = &decided

@@ -462,12 +462,12 @@ type FanoutOpenRebuild struct {
 	// it waits, and stores rebuild_complete in each mailbox registered at through only once it has
 	// passed through. An owner that recovers the partition before through is stored reads it again.
 	Through *uint64 `json:"through,omitempty"`
-	// The last source under stream_id that the rebuild has settled, every copy and marker of it and of
-	// each source before it stored, as the owner's last commit during the rebuild names it; absent
-	// before any. A commit during a rebuild in place names the source the owner had reached, which may
-	// lie above the rebuild's own reach, so an owner that recovers the partition resumes the rebuild
-	// after the later of after and progress, never after the checkpoint's position, and owes no gap
-	// marker once progress is above after.
+	// The last settled source under stream_id that the checkpoint's stored state covers, after which a
+	// new owner resumes, every copy and marker of it and of each source before it stored, as the
+	// owner's last commit during the rebuild names it; absent before any. A commit during a rebuild in
+	// place names the source the owner had reached, which may lie above the rebuild's own reach, so an
+	// owner that recovers the partition resumes the rebuild after the later of after and progress,
+	// never after the checkpoint's position, and owes no gap marker once progress is above after.
 	Progress *uint64 `json:"progress,omitempty"`
 	// When the restore boundary's wait began, on the clock of the owner that read the recovery: the
 	// time of the recovery read that decided this rebuild, or, where this rebuild replaced an open

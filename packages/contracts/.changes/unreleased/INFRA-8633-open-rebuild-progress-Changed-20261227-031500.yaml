@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `open_rebuild.progress` of a fan-out checkpoint now names the last settled source that the
+  checkpoint's stored state covers, after which a new owner resumes the rebuild, not the last
+  source the rebuild has settled.
+time: 2026-12-27T03:15:00Z
+custom:
+  Issue: INFRA-8633
