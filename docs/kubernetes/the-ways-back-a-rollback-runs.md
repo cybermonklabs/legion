@@ -1,8 +1,11 @@
 # The ways back a rollback runs
 
-A store migration has no down file: what undoes it at a rollback is its way back, which an operator runs.
+The SQL that undoes a store migration is its way back, which an operator runs.
 Each migration's way back is written once, in its own file under `packages/daemon/internal/store/migrations`, as the last paragraph of its header: the SQL to run, each line behind `--` and one space, its last line ending with `;`.
 A header whose last paragraph says the migration "carries no way back" supplies no required rollback SQL.
+Files ending in `.rollback.sql` contain only the commented way back of a version applied by another release.
+A file ending in `.retained.rollback.sql` also declares that this release can keep that version when it is already recorded. For example, the GitHub intake migration can keep the emergency version `20261225192954` and its table.
+Neither file is a forward migration; a fresh store never records an archived version. Only top-level `.up.sql` files can run forward, and the change-base check applies to every one.
 Its earlier prose can still describe optional manual cleanup.
 The command below does not print that optional cleanup as a way back.
 A rollback past such a migration can still cost something, such as a restore of the database from a backup, or rest on another migration's way back that undoes it, and its header's paragraphs are the one place where that is written, so read the header of each migration the command prints as carrying no way back too; many older headers say only that the migration carries no way back.
@@ -22,7 +25,7 @@ A refusal whose page says to keep the current release, as an unresolved replacem
 The deployment's restore procedure gives the steps, which no rollback has run yet; a restore must start within 7 days of its restore point, the transaction logs the instance keeps (`TransactionLogRetentionDays` in `packages/envoy/infra/gcp/dispatch_cloud.go`), and loses every write made after that point and what the procedure lists beside it.
 
 **Which ways back.**
-A rollback runs the way back of each migration that the store recorded (`schema_version`) and that the target release's `packages/daemon/internal/store/migrations` does not hold.
+A rollback runs the way back of each recorded migration (`schema_version`) that the target release does not have as a top-level `.up.sql` or `.retained.rollback.sql` file under `packages/daemon/internal/store/migrations`.
 A version does not say which release added a migration: one that landed late can stand below the migrations of an earlier release, so compare the two sets, never the versions alone.
 
 **In what order.**
@@ -34,21 +37,47 @@ Run it from the root of a checkout of the release the rollback leaves, with `<ta
 
 ```sh
 (
-  held=$(git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations |
-    sed -n 's|.*/0*\([1-9][0-9]*\)_[^/]*\.up\.sql$|\1|p')
+  versions() {
+    sed -nE 's!^(.*/)?0*([1-9][0-9]*)_[^/]*\.(up|rollback)\.sql$!\2!p'
+  }
+  require_unique_versions() (
+    duplicates=$(printf '%s\n' "$1" | sort | uniq -d)
+    [ -z "$duplicates" ] || {
+      printf 'more than one migration of %s has version %s\n' "$2" "$duplicates" >&2
+      exit 1
+    }
+  )
+  target=$(git ls-tree --name-only <tag>:packages/daemon/internal/store/migrations) || exit 1
+  require_unique_versions "$(printf '%s\n' "$target" | versions)" 'the target' || exit 1
+  held=$(printf '%s\n' "$target" | sed -nE 's!^0*([1-9][0-9]*)_[^/]*\.(up|retained\.rollback)\.sql$!\1!p')
   [ -n "$held" ] || { echo "<tag> holds no store migration" >&2; exit 1; }
   recorded=$(PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -A -t -v ON_ERROR_STOP=1 \
     -c 'select version from schema_version order by applied_at desc, version desc') || exit 1
-  files=$(git ls-files 'packages/daemon/internal/store/migrations/*.up.sql')
-  printf '%s\n' "$recorded" | grep -vxF "$held" | while read -r version; do
-    file=$(printf '%s\n' "$files" | grep -E "/0*${version}_[^/]*\.up\.sql$") ||
-      { echo "no migration of this checkout has version $version" >&2; exit 1; }
-    awk -v name="$(basename "$file" .up.sql)" '
-      !/^--/ { exit }
+  files=$(git ls-files ':(glob)packages/daemon/internal/store/migrations/*.up.sql' \
+    ':(glob)packages/daemon/internal/store/migrations/*.rollback.sql') || exit 1
+  known=$(printf '%s\n' "$files" | versions)
+  require_unique_versions "$known" 'this checkout' || exit 1
+  [ -n "$recorded" ] || exit 0
+  if missing=$(printf '%s\n' "$recorded" | grep -vxF "$known"); then
+    printf '%s\n' "$missing" | while IFS= read -r version; do
+      printf 'no migration of this checkout has version %s\n' "$version"
+    done >&2
+    exit 1
+  fi
+  printf '%s\n' "$recorded" | grep -vxF "$held" | while IFS= read -r version; do
+    file=$(printf '%s\n' "$files" | grep -E "/0*${version}_[^/]*\.(up|rollback)\.sql$") || exit 1
+    name=${file##*/}
+    name=${name%.sql}
+    kind=${name##*.}
+    name=${name%.*}
+    if [ "$kind" = rollback ]; then name=${name%.retained}; fi
+    awk -v name="$name" -v kind="$kind" '
+      !/^--/ { invalid = (kind == "rollback"); exit }
       { line = substr($0, 3) }
       line ~ /^[ \t]*$/ { n = 0; next }
       { sub(/^ /, "", line); block[++n] = line }
       END {
+        if (invalid) { print name ": rollback-only file must contain only comments" > "/dev/stderr"; exit 1 }
         if (n && block[n] ~ /;[ \t]*$/) { print "-- " name; for (i = 1; i <= n; i++) print block[i]; print ""; exit }
         for (i = 1; i <= n; i++) text = text " " block[i]
         gsub(/[ \t]+/, " ", text)
@@ -61,7 +90,9 @@ Run it from the root of a checkout of the release the rollback leaves, with `<ta
 
 For each such migration, in that order, it prints a line `-- <migration>` and then the migration's way back as the last paragraph of its header holds it, or the one line `-- <migration> carries no way back`, and a blank line after each.
 It reads the store and runs nothing.
-It refuses with `<tag> holds no store migration` where `<tag>` names no release, and it stops with `no migration of this checkout has version <version>` where the store recorded a migration that the checkout does not hold: the store ran a newer release, so check out that one.
+It refuses a target with no store migrations or repeated version numbers in either checkout.
+It also refuses any recorded version the departing checkout does not know, even when the target holds that version.
+Do not run any partial output after a refusal.
 
 **How to run them.**
 

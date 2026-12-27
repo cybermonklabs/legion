@@ -26,9 +26,9 @@ body: |-
   `role_config_files` entry or from an arm's `config_files` whose experiment names no `roles`, as
   the `memory` block's does (`legion probe-image` prints `"<role>" is not a Legion role`), so
   under `runtime: kubernetes` the boot's probe fails while that image is the configured one. An
-  issue pod keeps the worker image it was built on until its idle release, or until a raise of
-  the floor above the contract it was built under; stopping the issue (a move to `backlog`) ends
-  its pod at once. So pin this release's worker image first, and add the first `roles` entry once
+  issue pod keeps the worker image it was built on until the pod is next made or until a raise of
+  the floor above the contract it was built under. So pin this release's worker image first, and
+  add the first `roles` entry once
   the daemon's log names no issue pod that runs another image than the configured one (`runs
   image <image>, the configured image is <image>`).
 time: 2026-12-01T07:37:54Z

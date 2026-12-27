@@ -10,7 +10,7 @@ import (
 
 func TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone(t *testing.T) {
 	t.Parallel()
-	all, err := All()
+	all, err := RollbackInventory()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
@@ -28,6 +28,35 @@ func TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone(t *testing.T) {
 			"each header with its way back, or with a paragraph that says the migration %s and why:\n%s",
 			len(missing), len(all), noWayBack, strings.Join(missing, "\n"))
 	}
+}
+
+func TestTheEmergencyBaseOutcomesWayBackIsNotAForwardMigration(t *testing.T) {
+	t.Parallel()
+	const emergencyVersion = 20261225192954
+	forward, err := All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range forward {
+		if migration.Version == emergencyVersion {
+			t.Fatal("the ordinary daemon could run the published emergency migration as a forward migration")
+		}
+	}
+	block, err := WayBack(emergencyVersion)
+	if err != nil || !strings.Contains(block, "order by target.position") ||
+		!strings.Contains(block, "delete from schema_version where version = 20261225192954;") {
+		t.Fatalf("the emergency migration's way back = %q, %v; want its ordered payload restoration and ledger cleanup", block, err)
+	}
+	rollback, err := RollbackInventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range rollback {
+		if migration.Version == emergencyVersion && migration.RetainsHistoricalVersion() {
+			return
+		}
+	}
+	t.Fatal("the ordinary release does not declare that it retains an already-applied emergency version")
 }
 
 func TestAWayBackIsTheLastParagraphOfItsHeader(t *testing.T) {

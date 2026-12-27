@@ -19,7 +19,7 @@ Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows p
 The pods run the worker image of the checkout's own commit, since the image's `legion` runs each
 pod's `workspace-init`:
 Set `LEGION_E2E_IMAGE` to the image by digest or leave it unset to use [the registry lookup](./lib/kind-sandbox.md#libkind-sandboxsh).
-If the image is absent, dispatch `worker-image-build.yaml` on a ref at that commit.
+If the image is absent, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 The driver's `legion.yaml` reserves little for the pods (`sharedCloneLiveResources`,
 `internal/daemon/shared_clone_kind_test.go`), so two issue pods and the repository cache fit on one
 node of a hosted runner.

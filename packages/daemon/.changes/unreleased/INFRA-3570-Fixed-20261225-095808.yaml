@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The daemon loads `legion.yaml` when a hook names `testing-testing` or `reviewing-reviewing`.
+  These hooks count a tester or reviewer that runs again at the same step on an existing task with
+  no implementation step before it.
+time: 2026-12-25T09:58:08Z
+custom:
+    Issue: INFRA-3570

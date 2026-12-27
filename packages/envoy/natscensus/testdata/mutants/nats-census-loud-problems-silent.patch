@@ -1,0 +1,16 @@
+# nats-census-loud-problems-silent: an account list that a server answered twice or that an undeclared server answered refuses the census as ErrServerSilent too, as if a server had only been slow.
+# package: ./natscensus/
+# must fail: TestADoubleAnswerRefusesAsNoSilentServer
+# must fail: TestAnUndeclaredServerRefuses
+# must fail: TestAnExtraServersAnswerDoesNotStandInForAMissingOne
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -245,7 +245,7 @@
+ 		}
+ 		passes[name] = pass{id: a.Server.ID, accounts: accounts}
+ 	}
+-	loud := len(problems) > 0
++	loud := false
+ 	for _, server := range r.o.Servers {
+ 		p, ok := passes[server]
+ 		switch {

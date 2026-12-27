@@ -392,8 +392,7 @@ func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCo
 
 	payload := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
 	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
-	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
-	held := heldMessage{issue: issue, token: token, role: role, what: "the review message of LEGION-208",
+	held := heldMessage{token: token, role: role, what: "the review message of LEGION-208",
 		message: payload.Body, attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
 	return heldReviewMessage{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
@@ -436,8 +435,20 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	if err := h.attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
 	}
-	if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != h.held.message {
+	_, delivered := h.publisher.snapshot()
+	if len(delivered) != 1 {
 		t.Fatalf("delivered %+v, want the message once", delivered)
+	}
+	guidance, found := strings.CutPrefix(delivered[0].message, h.held.message)
+	if !found {
+		t.Fatalf("delivered %q, want it to begin with the held message %q", delivered[0].message, h.held.message)
+	}
+	if role == claim.RoleReviewer {
+		if !strings.Contains(guidance, "`legion review-read`") || strings.Contains(guidance, "sha-1") || strings.Contains(guidance, "sha-2") {
+			t.Fatalf("held reviewer guidance = %q, want instructions to read the recorded head without a saved head", guidance)
+		}
+	} else if guidance != "" {
+		t.Fatalf("the plan role received built-in reviewer guidance: %q", guidance)
 	}
 	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))

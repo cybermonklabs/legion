@@ -13,13 +13,19 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-//go:embed *.up.sql
+//go:embed *.up.sql *.rollback.sql
 var files embed.FS
 
 type Migration struct {
 	Version int
 	Name    string
 	SQL     string
+}
+
+// RetainsHistoricalVersion says the release can keep this version when it
+// is already recorded; it does not require or apply the version.
+func (m Migration) RetainsHistoricalVersion() bool {
+	return strings.HasSuffix(m.Name, ".retained.rollback.sql")
 }
 
 func All() ([]Migration, error) {
@@ -41,11 +47,26 @@ var ErrNoWayBack = errors.New("the migration carries no way back")
 const noWayBack = "carries no way back"
 
 func WayBack(version int) (string, error) {
-	all, err := All()
+	all, err := RollbackInventory()
 	if err != nil {
 		return "", err
 	}
 	return wayBack(all, version)
+}
+
+// RollbackInventory includes versions from other releases whose ways back
+// this release can run. Only All supplies SQL to the forward migrator.
+func RollbackInventory() ([]Migration, error) {
+	all, err := All()
+	if err != nil {
+		return nil, err
+	}
+	archived, err := readMigrations(files, ".rollback.sql")
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, archived...)
+	return all, sortVersions(all)
 }
 
 func wayBack(all []Migration, version int) (string, error) {
@@ -117,28 +138,15 @@ func Load(fsys fs.FS) ([]Migration, error) {
 }
 
 func load(fsys fs.FS, check func(map[int]string) error) ([]Migration, error) {
-	names, err := fs.Glob(fsys, "*.up.sql")
+	all, err := readMigrations(fsys, ".up.sql")
 	if err != nil {
-		return nil, fmt.Errorf("list migrations: %w", err)
+		return nil, err
 	}
-	all := make([]Migration, 0, len(names))
-	for _, name := range names {
-		version, err := versionOf(name)
-		if err != nil {
-			return nil, err
-		}
-		sql, err := fs.ReadFile(fsys, name)
-		if err != nil {
-			return nil, fmt.Errorf("read migration %s: %w", name, err)
-		}
-		all = append(all, Migration{Version: version, Name: name, SQL: string(sql)})
+	if err := sortVersions(all); err != nil {
+		return nil, err
 	}
-	slices.SortFunc(all, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
 	versions := make(map[int]string, len(all))
-	for i, migration := range all {
-		if i > 0 && migration.Version == all[i-1].Version {
-			return nil, fmt.Errorf("migrations %s and %s share version %d", all[i-1].Name, migration.Name, migration.Version)
-		}
+	for _, migration := range all {
 		versions[migration.Version] = migration.Name
 	}
 	if err := check(versions); err != nil {
@@ -147,14 +155,51 @@ func load(fsys fs.FS, check func(map[int]string) error) ([]Migration, error) {
 	return all, nil
 }
 
-func versionOf(name string) (int, error) {
-	stem, ok := strings.CutSuffix(name, ".up.sql")
+func readMigrations(fsys fs.FS, suffix string) ([]Migration, error) {
+	names, err := fs.Glob(fsys, "*"+suffix)
+	if err != nil {
+		return nil, fmt.Errorf("list migrations: %w", err)
+	}
+	all := make([]Migration, 0, len(names))
+	for _, name := range names {
+		version, err := versionOf(name, suffix)
+		if err != nil {
+			return nil, err
+		}
+		sql, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil, fmt.Errorf("read migration %s: %w", name, err)
+		}
+		if suffix == ".rollback.sql" {
+			for line := range strings.SplitSeq(strings.TrimSpace(string(sql)), "\n") {
+				if !strings.HasPrefix(line, "--") {
+					return nil, fmt.Errorf("rollback-only migration %s contains SQL outside its comment block", name)
+				}
+			}
+		}
+		all = append(all, Migration{Version: version, Name: name, SQL: string(sql)})
+	}
+	return all, nil
+}
+
+func sortVersions(all []Migration) error {
+	slices.SortFunc(all, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
+	for i := 1; i < len(all); i++ {
+		if all[i].Version == all[i-1].Version {
+			return fmt.Errorf("migrations %s and %s share version %d", all[i-1].Name, all[i].Name, all[i].Version)
+		}
+	}
+	return nil
+}
+
+func versionOf(name, suffix string) (int, error) {
+	stem, ok := strings.CutSuffix(name, suffix)
 	if !ok {
-		return 0, fmt.Errorf("migration %q does not end in .up.sql", name)
+		return 0, fmt.Errorf("migration %q does not end in %s", name, suffix)
 	}
 	digits, _, ok := strings.Cut(stem, "_")
 	if !ok {
-		return 0, fmt.Errorf("migration %q is not named <version>_<slug>.up.sql", name)
+		return 0, fmt.Errorf("migration %q is not named <version>_<slug>%s", name, suffix)
 	}
 	version, err := strconv.Atoi(digits)
 	if err != nil || version < 1 {
