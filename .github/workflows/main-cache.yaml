@@ -632,7 +632,13 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          # Job control, so that each bazel command is a process group this step can end as a whole:
+          # with a trap set, bash runs the command in a subshell of its own rather than replacing it.
+          set -m
           target=//packages/envoy/internal/cistore:cistore_test
+          # The job's own Bazel, as "Build and test" takes it.
+          bazel() { command "${BAZEL:-bazel}" "$@"; }
+          child=
           # The step cannot fail the job, so a failure of its own shows in the summary alone. Each bazel
           # command waits in the background, so that a cancelled or timed-out step reports as well:
           # the runner signals this shell alone, and bash runs no handler while a foreground child runs.
@@ -641,31 +647,46 @@ jobs:
             trap - EXIT INT TERM
             if (( status != 0 )); then
               printf 'The report of the test keys of %s failed (exit code %d); it changed no result of this job.\n' \
-                "$target" "$status" | tee -a "$GITHUB_STEP_SUMMARY"
+                "$target" "$status" | tee -a "$GITHUB_STEP_SUMMARY" || true
             fi
+            # A step that ends early leaves no bazel of its own behind, writing to the cache the job
+            # is about to drain.
+            [[ -z $child ]] || kill -TERM -- "-$child" 2>/dev/null || true
             exit "$status"
           }
-          trap report_failure EXIT INT TERM
+          trap report_failure EXIT
+          # A signal between the waits would otherwise report the status of the last command, which is 0:
+          # these name the status the runner's cancel and its step limit give, so the line is written.
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           if ! grep -qE "\"id\":\{\"testResult\":\{\"label\":\"$target(_shard_[0-9]+)?\"" "$BEP_DIR/bep.json" 2>/dev/null; then
             echo "$target did not run in this job, so it has no test keys to report." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # The build the test ran in is known by its options, so the cquery takes those of bazel test, less
-          # the ones that name targets or output files.
-          mapfile -t options < <(jq -r 'select(.optionsParsed) | .optionsParsed.explicitCmdLine[]
-            | select(test("^--(target_pattern_file|build_event_json_file|execution_log_compact_file)=") | not)' "$BEP_DIR/bep.json")
+          # the ones that name targets or output files. jq writes a file of its own, so that a failure of
+          # jq fails the step instead of leaving the options empty.
+          option_lines="$RUNNER_TEMP/testkeys-options"
+          jq -r 'select(.optionsParsed) | .optionsParsed.explicitCmdLine[]
+            | select(test("^--(target_pattern_file|build_event_json_file|execution_log_compact_file)=") | not)' \
+            "$BEP_DIR/bep.json" > "$option_lines"
+          mapfile -t options < "$option_lines"
           cquery="$RUNNER_TEMP/testkeys-cquery.json"
           bazel --noblock_for_lock cquery "${options[@]}" --transitions=lite --notool_deps --noimplicit_deps \
             --noproto:default_values --noproto:locations --noproto:rule_inputs_and_outputs --output=jsonproto \
             "kind(rule, deps($target))" > "$cquery" &
-          wait "$!"
+          child=$!
+          wait "$child"
+          child=
           store="$RUNNER_TEMP/testkeys-store"
           if [[ -f "$RUNNER_TEMP/bazel-remote.pid" ]]; then
             store=http://127.0.0.1:9093
           fi
           bazel --noblock_for_lock run --config=ci //tools/testkeys -- ci -target "$target" -bep "$BEP_DIR/bep.json" \
             -reports "$BEP_DIR" -bazel-cquery "$cquery" -commit "$TESTED_SHA" -store "$store" &
-          wait "$!"
+          child=$!
+          wait "$child"
+          child=
 
       - name: Save Bazel repository cache on main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'

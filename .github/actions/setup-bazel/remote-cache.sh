@@ -291,7 +291,10 @@ pending_uploads() {
     index($0, "S3 DOWNLOAD ") {
       split(after("S3 DOWNLOAD "), field, " ")
       key = object(field[2])
-      if (key != "" && field[3] == "OK") complete[key] = 1
+      # A download says the bucket holds that content under that key, which a write of the same
+      # content needs no upload for. An action cache entry keeps its key when its content changes,
+      # as a pass record does on each run, so its download says nothing about a later write of it.
+      if (key ~ /^cas:/ && field[3] == "OK") complete[key] = 1
       next
     }
     index($0, "too many uploads queued") { dropped++ }
