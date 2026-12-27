@@ -221,7 +221,6 @@
 ["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300
 ["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300
 ["TestEveryDenialNamesItsDestination"]	300
-["TestFallbackPassSettlesAMalformedControllerSessionWithoutRetry"]	300
 ["TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay"]	300
 ["TestIssueSubjectsPublishTheSameStoredEventToBothFilters"]	300
 ["TestIssueSubjectsRetryOnlyTheDeniedProjectSubject"]	300
@@ -305,4 +304,3 @@
 ["TestTwoUnpinnedRoleMentionsHoldTheirCopiesAsBefore"]	300
 ["TestWriteRecipientSelectionDoesNotSettleOrKeepMentions"]	300
 ["TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify"]	300
-["TestWriteRecipientSelectionReadsArchitectScopeOncePerPass"]	300
