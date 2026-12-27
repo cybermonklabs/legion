@@ -487,10 +487,16 @@ _NATIVE_PARTS = [
         "%saccess " % _NATIVE_RETENTION,
     ),
     (
+        "service_retention_lane",
+        "service",
+        ["native-roles-retention"],
+        "%srole " % _NATIVE_RETENTION,
+    ),
+    (
         "service_retention",
         "service",
         ["native-roles-retention"],
-        "^(?!%s(9(, position above the tail)?[)]|(10|14), |access ))" % _NATIVE_RETENTION[1:],
+        "^(?!%s(9(, position above the tail)?[)]|(10|14), |access |role ))" % _NATIVE_RETENTION[1:],
     ),
     (
         "service_access_change",
