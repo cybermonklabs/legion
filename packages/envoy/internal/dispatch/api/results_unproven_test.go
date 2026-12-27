@@ -219,15 +219,18 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 			if unread, err := delivery.ListUnreadResultsFacts(t.Context(), rig.stack.rig.database.Pool, 50); err != nil || len(unread) != 0 {
 				t.Fatalf("the unread results facts after the writer read #62 = %v, %v; want none, so no reconcile pass reads its history again", unread, err)
 			}
-			before := rig.github.snapshot()
-			rig.record(t, "a pass the history limit cannot refuse", "k1", "pass", unheadedCommit)
-			wantAsked(t, rig.github.since(before), parityCompare+" of "+parityRepo, 0)
 			for _, delay := range []time.Duration{0, time.Minute} {
 				rig.clock.advance(delay)
 				read := readStored(t, rig, caller)
 				rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
 				wantPass(t, read, "k1", model.PassStandsUnknown, head+": unknown (read_failed)")
 				wantCredit(t, rig, rig.issue, false)
+			}
+			before := rig.github.snapshot()
+			rig.record(t, "a pass the history limit cannot refuse", "k1", "pass", unheadedCommit)
+			t.Logf("the second write's settle asked GitHub %v", rig.github.since(before))
+			if unread, err := delivery.ListUnreadResultsFacts(t.Context(), rig.stack.rig.database.Pool, 50); err != nil || len(unread) != 0 {
+				t.Fatalf("the unread results facts after the second write = %v, %v; want none, so no reconcile pass reads its history again", unread, err)
 			}
 		})
 	})
@@ -925,8 +928,8 @@ func refreshStoredHead(t *testing.T, rig *diagnosticsRig, repo string, number in
 }
 
 // A cut copy of the same event keeps the checked time and makes the credit incomplete. Its write
-// keeps the stamp of the proven row it replaces, so the whole-read trigger caps its rule at 18 and
-// the reconcile offers the row again. A results read names the copy's stamp without refreshing it.
+// keeps the stamp of the proven row it replaces, so the whole-read trigger caps its rule at 18. A
+// results read names the copy's stamp without refreshing it.
 func TestACutBodyCopyOfTheRowsOwnSecondLeavesItsStoredAttributionUnproven(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)

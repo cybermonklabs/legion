@@ -73,8 +73,11 @@ func (f *ResultsFacts) settleWith(
 		return outcome, nil
 	}
 	readCtx := ctx
+	if delivery.ReadIDOf(ctx) == "" {
+		readCtx = delivery.WithReadID(ctx, policy.FailedBy)
+	}
 	if policy.Permit != nil {
-		readCtx = githubapp.WithRESTRequestPermit(ctx, policy.Permit)
+		readCtx = githubapp.WithRESTRequestPermit(readCtx, policy.Permit)
 	}
 	tried := map[delivery.MissingFact]bool{}
 	left := func() (untried []missedFact, complete bool, err error) {
