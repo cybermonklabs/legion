@@ -241,8 +241,8 @@ The rule reads the commands in a document too, so describe an open command there
 A parameter that a Go statement casts to `regclass` is such a name too, so its value must be a constant that the reader can follow or a name read from the catalog.
 The query that a parameter gives to `ts_stat` must be a constant that the reader can follow.
 A statement from a setting or a command that no source writes, such as a plan that a deployment's variable holds, refuses every contraction.
-So does a restore of an archive to a database that no source names, or with a list of entries that no source writes.
-A whole statement or file that a person passes to a script as an argument is saved external SQL.
+So does a restore of an archive to a database that a setting or a command gives and no source writes, or with such a list of entries.
+A whole statement, file or database that a person passes to a script as an argument is the person's own, and refuses nothing.
 A bare key of a JavaScript object counts as a written table name, because a program can list the keys.
 A column also needs every whole row of its table (`select *`, `to_jsonb(t)`, an insert with no column list) gone.
 A Go program that does not import the store, does not name `DATABASE_URL` and runs no PostgreSQL client works on another product's database, and so does `psql "$BROKER_DATABASE_URL"`.
