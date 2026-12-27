@@ -247,9 +247,9 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // their own writes. Each runs no changes, one in twenty changes and one in two changes, each
 // for every reader and for a reader who may see few. Positive-change crossing cases exercise
 // both a retained crowd and a changed crowd. Equal-version ordinary-message exchanges preserve
-// the cumulative changed-owner and version counts at both change steps. Each pair of readers
-// copies a completed all-reader mutation of the same scenario template; that mutation applies
-// every preceding change transition up to the case's rate in order (cutReadsApplyMutations),
+// the cumulative changed-owner and version counts at both change steps. With no changes, each
+// pair of readers copies the scenario's template. Otherwise it copies a completed all-reader
+// mutation that applies every change rate up to and including its own (cutReadsApplyMutations),
 // without replaying earlier cases' few-reader visibility writes. The few reader applies its own
 // visibility transition, preserving visible-owner and visible-version totals while keeping the
 // crowd visible. Each reader's copy, pools and servers close with its case because PostgreSQL
@@ -893,13 +893,12 @@ func (c cutReadsCase) label() string {
 
 func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T, c cutReadsCase)) {
 	t.Helper()
-	cutReadsSchedule(t, database, nil, func(c cutReadsCase) bool {
+	cutReadsSchedule(t, database, nil, func(c cutReadsCase) {
 		t.Run(c.name(), func(t *testing.T) { run(t, c) })
-		return true
 	})
 }
 
-func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohort, visit func(c cutReadsCase) bool) {
+func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohort, visit func(c cutReadsCase)) {
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
 		cutReadsApplyRate(t, database, every, cohort)
@@ -913,9 +912,7 @@ func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohor
 			if cohort != nil {
 				cohort.holds(t, database, every)
 			}
-			if !visit(c) {
-				return
-			}
+			visit(c)
 			if c.few {
 				cutReadsFewItems(t, database, false)
 			}

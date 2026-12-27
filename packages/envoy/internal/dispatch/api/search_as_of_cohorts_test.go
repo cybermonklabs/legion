@@ -64,7 +64,7 @@ func TestCutCrowdCohortsPreserveCumulativeMutationAndVisibilityCounts(t *testing
 				if cohort.versions != 3 {
 					t.Fatalf("crowd %s has %d historical versions, want 3 among owners with one, two and three", crowd, cohort.versions)
 				}
-				cutReadsSchedule(t, database, cohort, func(c cutReadsCase) bool {
+				cutReadsSchedule(t, database, cohort, func(c cutReadsCase) {
 					if !c.few {
 						cohort.keepVisible(t, database, false)
 					}
@@ -76,7 +76,6 @@ func TestCutCrowdCohortsPreserveCumulativeMutationAndVisibilityCounts(t *testing
 					if rows != 23 || owners != 9 {
 						t.Fatalf("cohort has %d versions of %d owners, want 23 versions of 9 owners", rows, owners)
 					}
-					return true
 				})
 			})
 		}
