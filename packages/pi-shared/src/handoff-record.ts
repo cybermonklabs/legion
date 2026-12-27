@@ -63,7 +63,7 @@ export const pathJj: JjRunner = async (args, cwd) => {
   }
 };
 
-export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
+export function paneHandoffReport(env: NodeJS.ProcessEnv, jj: JjRunner = pathJj): HandoffReporter {
   return (issue, role, report) =>
     findHandoffReport({
       phase: issue.phase,
@@ -72,6 +72,7 @@ export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
+      jj,
       ...(report === undefined ? {} : { report }),
     });
 }

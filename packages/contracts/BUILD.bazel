@@ -177,6 +177,11 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/codex-phase/hook-context.json",
+        "fixtures/codex-phase/observed-wait-7",
+        "fixtures/codex-phase/relay-consumption.json",
+        "fixtures/codex-phase/relay-consumption-zero.json",
+        "fixtures/codex-phase/wait-declaration-sequence",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -435,6 +440,18 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/codex-phase/hook-context.json",
+        "fixtures/codex-phase/observed-wait-7",
+        "fixtures/codex-phase/relay-consumption.json",
+        "fixtures/codex-phase/relay-consumption-zero.json",
+        "fixtures/codex-phase/wait-declaration-sequence",
+    ],
+    visibility = ["//packages/daemon/internal/codexbridge:__pkg__"],
 )
 
 # keep

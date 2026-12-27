@@ -1192,6 +1192,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
+      const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
       if (where === "spec") {
         const before = traffic.requests.length;
         const comments = scope.getByRole("tab", { exact: true, name: "Comments" });
@@ -1205,7 +1206,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
             .filter(({ method }) => method === "GET")
             .map(({ path }) => path),
           "reaching the margin reads every ask exactly once and no other data"
-        ).toEqual([`/api/v1/issues/${data.key}/asks?state=all`]);
+        ).toEqual([allAsks]);
       }
       const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
@@ -1224,8 +1225,14 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       traffic.reset();
       const sent = changePost(page, data.key);
       await button(card, "Send change").click();
-      await sent;
-      expect(getPaths(traffic)).toContain(text);
+      await expectNothingLater(page, traffic, async () => {
+        await sent;
+        expect(getPaths(traffic)).toContain(text);
+      });
+      expect(
+        traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
+        `${where}: sending Change sends no all-asks GETs`
+      ).toHaveLength(0);
     } finally {
       await page.close();
     }
