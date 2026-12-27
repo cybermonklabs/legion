@@ -78,8 +78,8 @@ import _ "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 			wantImporter: true,
 		},
 		{
-			name: "benchtime os reads remain forbidden",
-			file: "packages/envoy/internal/dispatch/benchtime/probe.go",
+			name: "nested testlimits os reads remain forbidden",
+			file: "packages/envoy/internal/dispatch/testlimits/nested/probe.go",
 			source: `package probe
 import env "os"
 import _ "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -93,8 +93,8 @@ func probe() {
 			reads: []string{"os.Getenv", "os.LookupEnv", "os.Environ", "os.ExpandEnv"},
 		},
 		{
-			name: "processestest syscall reads remain forbidden",
-			file: "packages/envoy/internal/dispatch/processes/processestest/probe.go",
+			name: "tests3 syscall reads remain forbidden",
+			file: "packages/envoy/internal/tests3/probe.go",
 			source: `package probe
 import system "syscall"
 func probe() {
@@ -106,7 +106,7 @@ func probe() {
 		},
 		{
 			name: "support dot imports remain forbidden",
-			file: "packages/envoy/internal/dispatch/benchtime/probe.go",
+			file: "packages/envoy/internal/dispatch/testlimits/nested/probe.go",
 			source: `package probe
 import . "os"
 func probe() { _ = Getenv("DISPATCH_TEST") }

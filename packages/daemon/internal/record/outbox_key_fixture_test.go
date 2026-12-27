@@ -32,7 +32,7 @@ func TestOutboxKeyAgreesWithTheSharedFixture(t *testing.T) {
 		if row.DaemonCreatedAtMicros != 0 {
 			wantTime = time.UnixMicro(row.DaemonCreatedAtMicros).UTC()
 		}
-		id, createdAt, ok := ParseOutboxKey(row.Key)
+		id, createdAt, _, ok := ParseOutboxKey(row.Key)
 		if want := row.DaemonRow > 0; ok != want || (ok && (id != row.DaemonRow || !createdAt.Equal(wantTime))) {
 			t.Errorf("%s: ParseOutboxKey(%q) = %d, %s, %v; want %d, %s, %v", row.Name, row.Key, id, createdAt, ok, row.DaemonRow, wantTime, want)
 		}
