@@ -17,8 +17,6 @@ import (
 
 const restoreProject = "LEGION"
 
-const upgradeRepairVersion = 20261227053450
-
 var restoreCaptureKeys = map[string]string{
 	"claims":                  "r.token",
 	"issue_releases":          "jsonb_build_array(r.project, r.issue)::text",
