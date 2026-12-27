@@ -39,9 +39,12 @@ type answer struct {
 	Absent []absent
 }
 
+// absent is a case the target does not run. OtherShard says that its shard is the reason, which the
+// binary's own listing as that shard confirms.
 type absent struct {
-	Name   string
-	Reason string
+	Name       string
+	Reason     string
+	OtherShard bool
 }
 
 type parsed struct {
@@ -220,18 +223,21 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 				return fmt.Errorf("ambiguous Go case %s", name)
 			}
 			seen[name] = true
+			reason := ""
 			switch {
 			case !inShard:
-				left = append(left, absent{name, fmt.Sprintf("it is in another shard: this target runs shard %d of %d", req.Shard, req.Shards)})
+				reason = fmt.Sprintf("it is in another shard: this target runs shard %d of %d", req.Shard, req.Shards)
 			case !eligible:
-				left = append(left, absent{name, fmt.Sprintf("the build constraint of %s is %q and this target runs the tests of the files tagged %q", file, p.constraint, req.ExactTag)})
+				reason = fmt.Sprintf("the build constraint of %s is %q and this target runs the tests of the files tagged %q", file, p.constraint, req.ExactTag)
 			case len(run) > 0 && !matches(run, name):
-				left = append(left, absent{name, fmt.Sprintf("-test.run %s does not match it", req.Run)})
+				reason = fmt.Sprintf("-test.run %s does not match it", req.Run)
 			case matches(skip, name):
-				left = append(left, absent{name, fmt.Sprintf("-test.skip %s matches it", req.Skip)})
+				reason = fmt.Sprintf("-test.skip %s matches it", req.Skip)
 			default:
 				found = append(found, name)
+				return nil
 			}
+			left = append(left, absent{Name: name, Reason: reason, OtherShard: !inShard})
 			return nil
 		}
 		for _, name := range p.tests {

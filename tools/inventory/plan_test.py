@@ -139,6 +139,18 @@ class BunCommandTests(unittest.TestCase):
         self.assertEqual(target["bun"]["directory"], "packages/contracts")
         self.assertEqual(target["bun"]["files"], ["packages/contracts/src/x.test.ts"])
 
+    def test_a_command_that_runs_no_tracked_file_is_unknown(self):
+        """No source then names a case of the target, and the plan is no whole one."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "packages/contracts").mkdir(parents=True)
+            (root / "packages/contracts/package.json").write_text(
+                json.dumps({"scripts": {"test": "bun test"}}))
+            document = plan.plan(self.graph(), ["packages/contracts/package.json"], root=root)
+        self.assertFalse(plan.complete(document))
+        line, = by_label(document)["//c:bun_test"]["unknown"]
+        self.assertIn("//c:bun_test: its Bun command runs no tracked file", line)
+
     def test_without_the_manifest_it_says_what_it_could_not_read(self):
         with TemporaryDirectory() as temp:
             document = plan.plan(self.graph(), ["packages/contracts/src/x.test.ts"],

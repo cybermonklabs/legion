@@ -299,7 +299,7 @@ def read_bep(path):
     """The build event file: its invocation id, commit, the options its own events record, how
     many words of its command line were read, each test result (label, run, shard, attempt,
     status, whether it was a cache hit and its test.xml URI), each test summary with the runs,
-    shards and attempts it counts, and `unread`, a line for each thing in it this reader could not
+    shards, attempts and results it counts, and `unread`, a line for each thing in it this reader could not
     judge. The options and the count of words are None where no event records a command line: a
     list of no option says nothing unless a reader knows how many words it is out of.
 
@@ -361,7 +361,8 @@ def read_bep(path):
                     summaries[label] = {
                         "status": payload["overallStatus"], "runs": payload.get("runCount"),
                         "shards": payload.get("shardCount") or 1,
-                        "attempts": payload.get("attemptCount")}
+                        "attempts": payload.get("attemptCount"),
+                        "results": payload.get("totalRunCount")}
             if "testResult" in ids:
                 identity = ids["testResult"]
                 label = _normalise_label(identity.get("label", ""))
@@ -573,37 +574,45 @@ def run_problems(bep_path, bep, testlogs):
 def _action_problems(label, attempts, summary):
     """What the events do not account for in the test actions of one target.
 
-    Bazel's summary of a target counts its run numbers, its shards and its attempts, so an action
-    that left no result of its own is missed by that count and by nothing in the reports. An
-    action that ended in no pass and no failure was stopped, whatever its report holds, and one
-    that failed with no failed case ended outside the tests its report names."""
-    if summary is None or type(summary["runs"]) is not int or type(summary["attempts"]) is not int:
-        yield (f"{label}: no event counts its runs, shards and attempts, so nothing says that a "
-               "result of each is here")
-    else:
-        shards = {}
-        for row in attempts:
-            shards.setdefault((row["run"], row["shard"]), set()).add(row["attempt"])
-        for run in range(1, summary["runs"] + 1):
-            for shard in range(1, summary["shards"] + 1):
-                if (run, shard) not in shards:
-                    yield (f"{label}: the events count {summary['runs']} runs of "
-                           f"{summary['shards']} shards and hold no result of run {run} shard "
-                           f"{shard}")
-        for (run, shard), numbers in sorted(shards.items()):
-            missing = sorted(set(range(1, max(numbers) + 1)) - numbers)
-            if missing:
-                yield (f"{label}: the events hold no result of the attempts {missing} of run "
-                       f"{run} shard {shard}")
-        if attempts and max(row["attempt"] for row in attempts) != summary["attempts"]:
-            yield (f"{label}: the events count {summary['attempts']} attempts and the last one "
-                   f"they hold is {max(row['attempt'] for row in attempts)}")
+    Bazel's summary of a target counts its run numbers, its shards, the attempts of the shard that
+    had the most, and its results, so an action that left no result of its own is missed by those
+    counts and by nothing in the reports. The count of results is the one that sees the last
+    attempt of one shard where another shard had as many."""
+    if summary is None or any(type(summary[count]) is not int
+                              for count in ("runs", "shards", "attempts", "results")):
+        yield (f"{label}: no event counts its runs, shards, attempts and results, so nothing says "
+               "that a result of each is here")
+        return
+    held = {}
+    for row in attempts:
+        held.setdefault((row["run"], row["shard"]), []).append(row["attempt"])
+    counted = {(run, shard) for run in range(1, summary["runs"] + 1)
+               for shard in range(1, summary["shards"] + 1)}
+    said = f"{label}: the events count {summary['runs']} runs of {summary['shards']} shards"
+    for run, shard in sorted(counted - set(held)):
+        yield f"{said} and hold no result of run {run} shard {shard}"
+    for run, shard in sorted(set(held) - counted):
+        yield f"{said} and hold a result of run {run} shard {shard}"
+    for (run, shard), numbers in sorted(held.items()):
+        if sorted(numbers) != list(range(1, len(numbers) + 1)):
+            yield (f"{label}: the events hold results of the attempts {sorted(numbers)} of run "
+                   f"{run} shard {shard}, which is not each attempt from the first one")
+    last = max((row["attempt"] for row in attempts), default=0)
+    if last != summary["attempts"]:
+        yield (f"{label}: the events count {summary['attempts']} attempts and the last one they "
+               f"hold is {last}")
+    if len(attempts) != summary["results"]:
+        yield (f"{label}: the events count {summary['results']} results of it and hold "
+               f"{len(attempts)}")
 
 
 def read_targets(bep, testlogs, bun_directories=None):
     """Each test target the events of a run name, read from its reports: `{label: (row, lines)}`,
     the row as the observations hold it and a line for each thing of it that is unread. `observe`
     reads the run it records with it, and `build` the run an inventory is made from.
+
+    An action that ended in no pass and no failure was stopped, whatever its report holds, and one
+    that failed with no failed case ended outside the tests its report names.
 
     A report is matched to a test action by the path the run wrote it to, and each result names
     that action. An action names its status and the writer of its report, Bazel or the test

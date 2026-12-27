@@ -156,6 +156,9 @@ def entry(graph, label, architecture, files, root, executables=None):
     if "bun" in runners:
         try:
             found["bun"] = bun_section(graph, label, files, root)
+            if not found["bun"]["files"]:
+                unknown.append(f"{label}: its Bun command runs no tracked file, so no source "
+                               "names a case of it")
         except (ValueError, KeyError, IndexError) as error:
             unknown.append(f"{label}: cannot read its Bun command: {error}")
     if found["runner"] == "target":

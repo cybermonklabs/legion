@@ -20,7 +20,7 @@ def inventory(conditional=False, restricted=(), evidence_run="reference-run-invo
     ]}
     if conditional:
         shard["tests"][0]["conditional"] = {
-            "runs_when": "needs DISPATCH_X", "configuration": ["DISPATCH_X"],
+            "runs_when": "needs DISPATCH_X", "configuration": ["DISPATCH_X"], "runs_in": [],
             "evidence": ["declared:s.sh:7"]}
     return {
         "schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete", "unknown": [],
@@ -40,8 +40,16 @@ def attempt(run=1, shard=1, number=1):
     return {"run": run, "shard": shard, "attempt": number}
 
 
-def target(label, tests, cached=False, runs=(1,)):
-    return {"label": label, "status": "PASSED", "cached": cached, "runs": list(runs),
+def action(run=1, shard=1, number=1, *, writer="test", status="PASSED"):
+    """One test action of a target, with the writer of its report and how the action ended."""
+    return {**attempt(run, shard, number), "status": status, "writer": writer}
+
+
+def target(label, tests, cached=False, actions=None):
+    """A target's row as `observe` writes it: one test action where none is given, and each
+    result naming the first."""
+    return {"label": label, "status": "PASSED", "cached": cached,
+            "actions": actions or [action()],
             "tests": [{"name": name, "result": result, "attempt": attempt()}
                       for name, result in tests]}
 
@@ -530,7 +538,7 @@ class TwoReferencesTests(unittest.TestCase):
 
 class DoubleResultTests(unittest.TestCase):
     """A result that is double or contradictory for one attempt is refused. Two attempts of one
-    shard are the retries of that test action, of which the last stands."""
+    shard are the retries of that test action, of which the last stands, whatever it reports."""
 
     def test_one_test_reported_twice_with_different_results_fails(self):
         observed = full()
@@ -552,19 +560,37 @@ class DoubleResultTests(unittest.TestCase):
 
     def test_a_retry_of_one_test_action_is_the_last_attempt(self):
         observed = full()
-        tests = observed["targets"][1]["tests"]
-        tests[:] = [{"name": "TestD", "result": "fail", "attempt": attempt(number=1)},
-                    {"name": "TestD", "result": "pass", "attempt": attempt(number=2)}]
+        observed["targets"][1].update(
+            actions=[action(number=1, status="FAILED"), action(number=2)],
+            tests=[{"name": "TestD", "result": "fail", "attempt": attempt(number=1)},
+                   {"name": "TestD", "result": "pass", "attempt": attempt(number=2)}])
         document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "pass")
         self.assertEqual(document["summary"]["failed"], 0)
+
+    def test_a_retry_that_ended_before_a_test_ended_nothing_of_it(self):
+        """The last attempt stands, and it reports nothing of TestC/sub1: the pass of the attempt
+        before it is no end of that test in this run."""
+        observed = full()
+        observed["targets"][0].update(
+            actions=[action(number=1, status="FAILED"), action(number=2, status="FAILED")],
+            tests=[{"name": "TestC", "result": "fail", "attempt": attempt(number=1)},
+                   {"name": "TestC/sub1", "result": "pass", "attempt": attempt(number=1)},
+                   {"name": "TestC", "result": "fail", "attempt": attempt(number=2)}])
+        document = compare.compare(inventory(), [observed], references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = document["findings"]
+        self.assertEqual(finding["kind"], "test-not-observed")
+        self.assertIn("TestC/sub1: in run 1: run 1 shard 1 attempt 1 reported it and the last "
+                      "attempt of the shard did not", finding["detail"])
 
     def test_two_shards_of_one_run_reporting_one_leaf_fail(self):
         """A leaf: a name the report shows no subtest of. No shard mapping gives one leaf to two
         shards, and `SharedParentTests` holds the one name that may come from several."""
         observed = full()
-        tests = observed["targets"][1]["tests"]
-        tests.append({"name": "TestD", "result": "pass", "attempt": attempt(shard=2)})
+        observed["targets"][1]["actions"].append(action(shard=2))
+        observed["targets"][1]["tests"].append(
+            {"name": "TestD", "result": "pass", "attempt": attempt(shard=2)})
         document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "fail")
         finding, = named(document, "double-result")
@@ -646,15 +672,17 @@ class SkippedNameTests(unittest.TestCase):
 
     def expecting(self, *, declared=True, runs_in=()):
         """The inventory of both targets of the pair: the one that skips TestD in this
-        configuration, and the one whose configuration runs it."""
+        configuration, and the one whose configuration runs it. A declaration is of a test of a
+        package, so both targets of the package carry it."""
         document = inventory()
-        if declared:
-            document["targets"][1]["tests"][0]["conditional"] = {
-                "runs_when": "needs DISPATCH_X", "configuration": ["DISPATCH_X"],
-                "runs_in": list(runs_in), "evidence": ["declared:s.sh:7"]}
         document["targets"].append(
             {"label": self.OTHER, "runner": "go", "status": "complete", "tests": [
                 {"name": "TestD", "kind": "top", "evidence": ["list", "run"]}]})
+        if declared:
+            for held in (document["targets"][1], document["targets"][-1]):
+                held["tests"][0]["conditional"] = {
+                    "runs_when": "needs DISPATCH_X", "configuration": ["DISPATCH_X"],
+                    "runs_in": list(runs_in), "evidence": ["declared:s.sh:7"]}
         return document
 
     def pair(self, document, *, here="skip", there="pass"):
@@ -759,7 +787,7 @@ class RunNumberTests(unittest.TestCase):
     every expected name: merged into one set, the run that left a test out is invisible."""
 
     def two_runs(self, *, in_the_second):
-        row = target("//p:api_part_test", [], runs=(1, 2))
+        row = target("//p:api_part_test", [], actions=[action(run=1), action(run=2)])
         row["tests"] = [{"name": "TestD", "result": "pass", "attempt": attempt(run=1)}]
         if in_the_second:
             row["tests"].append({"name": "TestD", "result": "pass", "attempt": attempt(run=2)})
@@ -777,16 +805,16 @@ class RunNumberTests(unittest.TestCase):
     def test_every_run_number_that_ended_it_passes(self):
         self.assertEqual(self.two_runs(in_the_second=True)["verdict"], "pass")
 
-    def test_a_run_that_does_not_say_which_run_numbers_it_had_is_named(self):
+    def test_a_run_that_does_not_say_which_test_actions_it_had_is_named(self):
         """A document that says nothing of its run numbers would hold the run to none of them."""
-        for held in (None, [], 1, ["1"]):
-            with self.subTest(runs=held):
+        for held in (None, [], 1, ["1"], [{**action(), "run": "1"}]):
+            with self.subTest(actions=held):
                 observed = full()
-                observed["targets"][1]["runs"] = held
+                observed["targets"][1]["actions"] = held
                 document = compare.compare(inventory(), [observed], references=[reference()])
                 self.assertEqual(document["verdict"], "incomplete")
                 self.assertTrue([row for row in named(document, "observation-unknown")
-                                 if "run numbers" in row["detail"]])
+                                 if "which test actions" in row["detail"]])
 
 
 class SharedParentTests(unittest.TestCase):
@@ -802,7 +830,7 @@ class SharedParentTests(unittest.TestCase):
         return document
 
     def reported(self, *, leaf_in_both):
-        row = target("//p:api_test_shard_7", [])
+        row = target("//p:api_test_shard_7", [], actions=[action(shard=1), action(shard=2)])
         row["tests"] = [
             {"name": "TestC", "result": "pass", "attempt": attempt(shard=1)},
             {"name": "TestC/sub1", "result": "pass", "attempt": attempt(shard=1)},
@@ -1206,21 +1234,20 @@ class ReportWriterTests(unittest.TestCase):
     another writer than the inventory's did not report the same thing, whatever names it holds.
     Each run is held to it, the reference as well as the run under test."""
 
-    def documents(self, inventory_writer, writers):
+    def documents(self, inventory_writer, *writers):
         held = inventory(evidence_run="reference-run-invocation")
         held["targets"] = [{"label": "//p:shell_test", "runner": "target", "status": "complete",
                             "writer": inventory_writer, "executable": "p/shell_test", "tests": [
                                 {"name": "p/shell_test", "kind": "target",
                                  "evidence": ["graph", "run"]}]}]
         rows = []
-        for names in writers:
-            row = target("//p:shell_test", [("p/shell_test", "pass")])
-            row["writers"] = names
-            rows.append(row)
+        for writer in writers:
+            rows.append(target("//p:shell_test", [("p/shell_test", "pass")],
+                               actions=[action(writer=writer)]))
         return held, rows
 
     def test_a_run_of_the_other_writer_is_a_finding(self):
-        held, (row,) = self.documents("bazel", [["test"]])
+        held, (row,) = self.documents("bazel", "test")
         document = compare.compare(held, [observations([row])],
                                    references=[observations([row], run="reference-run",
                                                             role="reference")])
@@ -1229,48 +1256,54 @@ class ReportWriterTests(unittest.TestCase):
                          {"observation-writer", "reference-writer"})
 
     def test_a_run_of_the_writer_the_inventory_names_passes(self):
-        held, (row,) = self.documents("bazel", [["bazel"]])
+        held, (row,) = self.documents("bazel", "bazel")
         document = compare.compare(held, [observations([row])],
                                    references=[observations([row], run="reference-run",
                                                             role="reference")])
         self.assertEqual(document["verdict"], "pass", document["findings"])
 
     def test_a_run_that_says_nothing_of_its_writer_is_a_finding(self):
-        held, (row,) = self.documents("bazel", [[]])
-        del row["writers"]
+        held, (row,) = self.documents("bazel", None)
         document = compare.compare(held, [observations([row])],
                                    references=[observations([row], run="reference-run",
                                                             role="reference")])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("observation-writer", kinds(document))
+        self.assertTrue([finding for finding in named(document, "observation-unknown")
+                         if "who wrote the report" in finding["detail"]])
 
     def failed_row(self, attempts):
         """The target's row in a run of these attempts, each a result Bazel wrote."""
-        _, (row,) = self.documents("bazel", [["bazel"]])
+        _, (row,) = self.documents("bazel", "bazel")
+        row["actions"] = [
+            action(number=number, writer="bazel",
+                   status="PASSED" if result == "pass" else "FAILED")
+            for number, result in enumerate(attempts, 1)]
         row["tests"] = [{"name": "p/shell_test", "result": result, "attempt": attempt(number=number)}
                         for number, result in enumerate(attempts, 1)]
         return row
 
     def judged(self, reference_attempts, observed_attempts):
-        held, _ = self.documents("bazel", [])
+        held, _ = self.documents("bazel")
         return compare.compare(
             held, [observations([self.failed_row(observed_attempts)])],
             references=[observations([self.failed_row(reference_attempts)], run="reference-run",
                                      role="reference")])
 
     def test_a_failure_bazel_wrote_is_no_complete_run(self):
-        document = self.judged(["pass"], ["fail"])
+        document = self.judged(["pass"], ["unfinished"])
         self.assertEqual(document["verdict"], "incomplete")
         self.assertEqual(kinds(document), {"test-unreported"})
         self.assertEqual((document["summary"]["ran"], document["summary"]["failed"]), (0, 0))
 
     def test_a_failure_bazel_wrote_is_no_baseline(self):
-        document = self.judged(["fail"], ["pass"])
+        document = self.judged(["unfinished"], ["pass"])
         self.assertEqual(document["verdict"], "incomplete")
-        self.assertEqual(kinds(document), {"reference-empty", "reference-uncovered"})
+        self.assertEqual(kinds(document), {"reference-empty", "reference-uncovered",
+                                           "test-not-in-reference"})
 
     def test_a_later_attempt_that_passed_stands_on_both_sides(self):
-        document = self.judged(["fail", "pass"], ["fail", "pass"])
+        document = self.judged(["unfinished", "pass"], ["unfinished", "pass"])
         self.assertEqual(document["verdict"], "pass", document["findings"])
 
 

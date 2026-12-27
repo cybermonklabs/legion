@@ -105,11 +105,12 @@ class Run:
         return self.view[label]
 
     def writers(self, label):
-        """Who wrote the reports that stand: the last attempt of each shard of each run number."""
+        """Who wrote the reports that stand: the last attempt of each shard of each run number. A
+        report that is unread has no writer, and `of` names it."""
         if label not in self.targets:
             return set()
         return {action["writer"] for shards in outcomes.standing(self.targets[label][0]).values()
-                for action in shards.values()}
+                for action in shards.values()} - {None}
 
 
 def _reported(found):
@@ -252,8 +253,8 @@ def _routes(label, what, binary, runner, unknown):
 
 
 def _census(label, census, declared, unknown):
-    """The top-level tests a target runs and, for each other test of its binary, the reason it does
-    not, both from the census of its sources.
+    """The top-level tests a target runs and, for each other test of its binary, the census's row
+    that gives the reason it does not, both from the census of its sources.
 
     The census applies the target's `-test.run`, its `-test.skip`, its shard and the build
     constraint its `--tagged` wrapper takes, and nothing here reads them a second time. The
@@ -263,7 +264,7 @@ def _census(label, census, declared, unknown):
         unknown.append(f"{label}: no static census of its sources")
         return list(declared or ()), {}
     names = census.get("Names") or []
-    absent = {row["Name"]: row["Reason"] for row in census.get("Absent") or ()}
+    absent = {row["Name"]: row for row in census.get("Absent") or ()}
     if declared is None:
         return [], absent
     unread = sorted(set(declared) - set(names) - set(absent))
@@ -279,19 +280,19 @@ def _census(label, census, declared, unknown):
     return [name for name in declared if name not in absent], absent
 
 
-def _shard(label, variant, own, census_absent, membership, unknown):
+def _shard(label, variant, declared, absent, membership, unknown):
     """Hold the census's shard to the membership measured by running the binary as that shard."""
     if membership is None:
         unknown.append(f"{label}: no measured shard membership was given, so its shard is only the "
                        "positional reading of the census")
         return
-    other_shard = {name for name, reason in census_absent.items() if "another shard" in reason}
-    extra = sorted(set(membership) & other_shard)
-    short = sorted(set(own) - set(membership))
-    if extra or short:
+    positional = {name for name in declared or ()
+                  if not absent.get(name, {}).get("OtherShard")}
+    if set(membership) != positional:
         unknown.append(f"{label}: the shard list disagrees with the positional reading of the "
                        f"census for shard {variant['Shard']} of {variant['Shards']} (only in the "
-                       f"list: {extra}; only in the census: {short})")
+                       f"list: {sorted(set(membership) - positional)}; only in the census: "
+                       f"{sorted(positional - set(membership))})")
 
 
 def _absent_reason(subtest, declared, absent, skipped, case_files):
@@ -300,7 +301,7 @@ def _absent_reason(subtest, declared, absent, skipped, case_files):
     if declared is not None and top not in declared:
         return "its test is not in the binary"
     if top in absent:
-        return f"its test does not run in this target: {absent[top]}"
+        return f"its test does not run in this target: {absent[top]['Reason']}"
     if top in skipped:
         return "its test skipped itself in the run"
     if subtest["File"] not in case_files:
@@ -343,7 +344,7 @@ def _go_target(target, *, census, answer, lists_dir, shard_lists_dir, run_lists_
             label, "shard membership",
             _read_optional(shard_lists_dir, f"{mangled}.txt", unknown),
             _read_optional(run_lists_dir, f"{mangled}.shard.txt", unknown), unknown)
-        _shard(label, variant, own, absent, membership, unknown)
+        _shard(label, variant, declared, absent, membership, unknown)
     own_set = set(own)
 
     found = run.of(label, unknown)
@@ -417,10 +418,6 @@ def _bun_target(target, *, bun_rows, run, skips, skips_path, hand):
         unknown.append(f"{label}: the plan gives no Bun command")
         out["status"] = target_status(out["tests"], unknown)
         return out
-    if not section["files"]:
-        unknown.append(f"{label}: its Bun command matches no tracked file, so no source names a "
-                       "case of it")
-
     found = run.of(label, unknown)
     if run.writers(label) == {"bazel"}:
         unknown.append(f"{label}: the test wrote no report, so the report is Bazel's one case and "
@@ -497,8 +494,9 @@ def _harness_target(target, *, run, skips, skips_path):
     elif writers == {"bazel"} and _in_state(found, outcomes.UNREPORTED):
         # Bazel writes one failed case whether a test of many cases was killed before it reported
         # them or a test of one case failed, and the two reports have one shape.
-        unknown.append(f"{label}: its test failed and wrote no report, so the report is Bazel's "
-                       "one failed case and nothing says which tests the target holds until an "
+        unended = ", ".join(sorted(_in_state(found, outcomes.UNREPORTED)))
+        unknown.append(f"{label}: its test failed and wrote no report, so {unended} is Bazel's own "
+                       "failed case and nothing says which tests the target holds until an "
                        "evidence run passes")
     elif writers == {"bazel"} and executable is None:
         out["writer"] = "bazel"
@@ -609,11 +607,13 @@ def build(plan_doc, *, census, cases, bun_rows, lists_dir, shard_lists_dir, run_
         except evidence.Incomplete as error:
             unknown.append(str(error))
     planned = plan_doc["targets"]
-    unknown.extend(label_collisions([target["label"] for target in planned], mapping))
+    labelled = [target["label"] for target in planned]
+    unknown.extend(label_collisions(labelled, mapping))
     cases_by_label = {answer["Label"]: answer for answer in cases}
     census_by_label = {}
+    known = set(labelled)
     for answer in census:
-        if answer.get("Label") in {target["label"] for target in planned}:
+        if answer.get("Label") in known:
             census_by_label[answer["Label"]] = answer
         else:
             unknown.append(f"the census answers for {answer.get('Label')}, which is no target of "

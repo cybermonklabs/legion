@@ -511,7 +511,6 @@ fi
 build_args=(
   build
   --plan "$plan"
-  --root "$PWD"
   --census "$out/census.jsonl"
   --cases "$out/cases.jsonl"
   --bun-rows "$out/bun-rows.json"

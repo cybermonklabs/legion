@@ -10,6 +10,7 @@ from unittest import mock
 from xml.sax.saxutils import quoteattr
 
 from inventory import build, evidence
+from inventory.testrun import GATHERED_WITH, Run, bazel_report, go_report
 
 
 def write(path, text):
@@ -17,38 +18,13 @@ def write(path, text):
     path.write_text(text)
 
 
-BAZEL_WROTE = """<?xml version="1.0" encoding="UTF-8"?>
-<testsuites>
-  <testsuite name="{name}" tests="1" failures="0" errors="0">
-    <testcase name="{name}" status="run" duration="0" time="0"></testcase>
-      <system-out>
-Generated test.log (if the file is not UTF-8, then this may be unreadable):
-<![CDATA[Executing tests from //p:shell_test
-]]>
-      </system-out>
-  </testsuite>
-</testsuites>
-"""
-
-# Bazel's report of a test that failed and wrote none, cut from two that real runs left: one of
+# Bazel's report of a test that failed and wrote none, as two real runs left it: one of
 # `//packages/dispatch:e2e_multiprocess_dashboard_12`, killed at its 60 seconds with 12 cases to
 # report, and one of `//bazel/go:check_go_work_sum`, which is one case and failed.
-BAZEL_FAILED = """<?xml version="1.0" encoding="UTF-8"?>
-<testsuites>
-  <testsuite name="{name}" tests="1" failures="0" errors="1">
-    <testcase name="{name}" status="run" duration="{seconds}" time="{seconds}"><error message="exited with error code {code}"></error></testcase>
-      <system-out>
-Generated test.log (if the file is not UTF-8, then this may be unreadable):
-<![CDATA[Executing tests from //p:shell_test
-]]>
-      </system-out>
-    </testsuite>
-</testsuites>
-"""
 DASHBOARD = "packages/dispatch/e2e_multiprocess_dashboard_12"
 WORK_SUM = "bazel/go/check_go_work_sum"
-TIMED_OUT = BAZEL_FAILED.format(name=DASHBOARD, seconds=60, code=142)
-ONE_CASE_FAILED = BAZEL_FAILED.format(name=WORK_SUM, seconds=32, code=1)
+TIMED_OUT = bazel_report(DASHBOARD, code=142, seconds=60)
+ONE_CASE_FAILED = bazel_report(WORK_SUM, code=1, seconds=32)
 
 TEST_WROTE = """<testsuites>
 	<testsuite errors="0" failures="0" skipped="0" tests="2" time="12.782" name="github.com/sjawhar/legion/daemon/internal/daemon.TestComposedWorkflowsLive" timestamp="2026-12-26T21:01:03.281Z">
@@ -57,14 +33,6 @@ TEST_WROTE = """<testsuites>
 	</testsuite>
 </testsuites>
 """
-
-
-def go_xml(cases):
-    body = ""
-    for name, result in cases:
-        inner = {"pass": "", "fail": "<failure/>", "skip": "<skipped/>"}[result]
-        body += f'<testcase name="{name}">{inner}</testcase>'
-    return f'<?xml version="1.0"?><testsuites><testsuite name="s">{body}</testsuite></testsuites>'
 
 
 BUN_XML = """<?xml version="1.0"?>
@@ -182,10 +150,15 @@ def subtest(name, test, file="p/a_test.go", line=1, path=None):
             "Path": path or name.split("/")[1:], "Ambiguous": False}
 
 
-def census_answer(label, names):
-    """One answer in the shape `bazel/casecap/census` writes. `CensusContractTests` holds this
-    shape to the producer's own output, so a fixture written here cannot outlive the contract."""
-    return {"Label": label, "Names": list(names)}
+def census_answer(label, names, *, filtered=DECLARED, other_shard=()):
+    """One answer in the shape `bazel/casecap/census` writes: the tests the target runs, and each
+    other test of its sources with the reason it does not, here a filter for those of `filtered`
+    and the shard for those of `other_shard`. `CensusContractTests` holds this shape to the
+    producer's own output, so a fixture written here cannot outlive the contract."""
+    return {"Label": label, "Names": list(names), "Absent": [
+        {"Name": name, "OtherShard": name in other_shard,
+         "Reason": "it is in another shard" if name in other_shard else "-test.run does not match it"}
+        for name in dict.fromkeys([*filtered, *other_shard]) if name not in names]}
 
 
 def run_real_census(root, requests):
@@ -207,22 +180,18 @@ def run_real_census(root, requests):
 
 def skip_row(test, name, environment=(), expression="", file="p/a_test.go", line=3):
     return {"Test": test, "Name": name, "File": file, "Line": line, "Expression": expression,
-            "Environment": list(environment), "EnvironmentExpressions": [], "Helper": ""}
+            "Environment": list(environment), "EnvironmentExpressions": []}
 
 
-def declared_row(test, import_path, runs_when, configuration=(), line=7):
+def declared_row(test, import_path, runs_when, configuration=(), line=7, runs_in=()):
     return {"test": test, "import_path": import_path, "runs_when": runs_when,
-            "configuration": list(configuration), "line": line}
-
-
-# What the gathering run of collect.sh parses: the CI configuration, uncached.
-GATHERED_WITH = ("--config=ci", "--cache_test_results=0", "--run_under=//bazel/sh:test_path_ci")
+            "configuration": list(configuration), "runs_in": list(runs_in), "line": line}
 
 
 class Scene:
-    """One run's gathered evidence, laid out as collect.sh lays it out: the lists, the reports,
-    and the invocation of the run that wrote them, which the inventory records as what its names
-    were derived from."""
+    """One run's gathered evidence, laid out as collect.sh lays it out: the lists, the events and
+    the reports of the run, and the invocation of the run that wrote them, which the inventory
+    records as what its names were derived from."""
 
     RUN = "gather-invocation"
 
@@ -232,23 +201,11 @@ class Scene:
         self.shard_lists = self.root / "shard-lists"
         self.run_lists = self.root / "run-lists"
         self.testlogs = self.root / "testlogs"
-        for directory in (self.lists, self.shard_lists, self.run_lists, self.testlogs):
+        for directory in (self.lists, self.shard_lists, self.run_lists):
             directory.mkdir()
-        write(self.testlogs / evidence.INVOCATION, self.RUN + "\n")
         self.bep = self.root / "bep.json"
-        self.events(GATHERED_WITH)
-
-    def events(self, words, invocation=RUN):
-        """The build event file of the gathering run, as Bazel writes it: the run's invocation
-        and the command line it parsed."""
-        write(self.bep, "".join(json.dumps(event) + "\n" for event in (
-            {"id": {"started": {}}, "started": {"uuid": invocation}},
-            {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": list(words)}},
-            {"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
-             "structuredCommandLine": {"commandLineLabel": "canonical", "sections": [
-                 {"sectionLabel": "command options", "optionList": {"option": [
-                     {"combinedForm": word} for word in words]}}]}},
-        )))
+        self.run = Run(self.RUN)
+        self.run.write(self.root)
 
     def list_of(self, label, names):
         write(self.lists / f"{evidence.mangle(label)}.txt", "\n".join(names) + "\n")
@@ -262,14 +219,10 @@ class Scene:
     def run_shard_of(self, label, names):
         write(self.run_lists / f"{evidence.mangle(label)}.shard.txt", "\n".join(names) + "\n")
 
-    def report(self, label, xml):
-        package, name = label[2:].split(":")
-        write(self.testlogs / package / name / "test.xml", xml)
-
-    def shard_report(self, label, number, shards, xml):
-        """The report of one shard, where Bazel's test-logs tree holds one for each."""
-        package, name = label[2:].split(":")
-        write(self.testlogs / package / name / f"shard_{number}_of_{shards}" / "test.xml", xml)
+    def report(self, label, xml, **action):
+        """One test action of the run and the report it left (`testrun.Run.add`)."""
+        self.run.add(label, xml, **action)
+        self.run.write(self.root)
 
     def build(self, plan_doc, *, census, cases, bun_rows=None, skips=None, skips_path="skips.sh",
               hand=(), commit="c0ffee", labels=None, unreadable=()):
@@ -278,7 +231,7 @@ class Scene:
         # WholeInventoryTests.
         plan_doc = {"restricted": [], "excluded": [], **plan_doc}
         return build.build(
-            plan_doc, root=self.root, census=list(census), cases=list(cases),
+            plan_doc, census=list(census), cases=list(cases),
             bun_rows=bun_rows or {}, lists_dir=self.lists, shard_lists_dir=self.shard_lists,
             run_lists_dir=self.run_lists, testlogs_dir=self.testlogs, skips=skips,
             skips_path=skips_path, hand=list(hand), commit=commit, labels=labels,
@@ -330,7 +283,7 @@ class LabelMapTests(unittest.TestCase):
             path = scene.root / "labels.tsv"
             write(path, "__p_a_test\t//p:a_test\n")
             scene.list_of("//p:a_test", ["TestA"])
-            scene.report("//p:a_test", go_xml([("TestA", "pass")]))
+            scene.report("//p:a_test", go_report([("TestA", "pass")]))
             document = scene.build(self.plan_of("//p:a_test"),
                                    census=[census_answer("//p:a_test", ["TestA"])],
                                    cases=[cases_answer("//p:a_test")], labels=str(path))
@@ -352,12 +305,12 @@ class PositiveControlTests(unittest.TestCase):
             scene.list_of("//p:api_test", DECLARED)
             scene.list_of("//p:api_part_test", DECLARED)
             scene.shard_of("//p:api_test", ["TestA", "TestC"])
-            scene.report("//p:api_test", go_xml([("TestC", "pass"), ("TestC/sub1", "pass")]))
-            scene.report("//p:api_part_test", go_xml([("TestD", "pass")]))
+            scene.report("//p:api_test", go_report([("TestC", "pass"), ("TestC/sub1", "pass")]))
+            scene.report("//p:api_part_test", go_report([("TestD", "pass")]))
             scene.report("//b:bun_test", BUN_XML)
             document = scene.build(
                 plan_doc,
-                census=[census_answer("//p:api_test", ["TestC"]),
+                census=[census_answer("//p:api_test", ["TestC"], other_shard=["TestB", "TestD"]),
                         census_answer("//p:api_part_test", ["TestD"])],
                 cases=[
                     cases_answer("//p:api_test", subtests=[
@@ -375,7 +328,7 @@ class PositiveControlTests(unittest.TestCase):
         self.assertEqual(tests_by_name(api)["TestC"]["evidence"], ["list", "run", "source"])
         self.assertEqual(tests_by_name(api)["TestC/sub1"]["evidence"], ["run", "source"])
         absent = {item["name"]: item["reason"] for item in api["absent"]}
-        self.assertIn("filtered out", absent["TestA/x"])
+        self.assertIn("-test.run does not match it", absent["TestA/x"])
         self.assertIn("another shard", absent["TestD/y"])
         part = targets_by_label(document)["//p:api_part_test"]
         self.assertEqual([t["name"] for t in part["tests"]], ["TestD"])
@@ -392,27 +345,145 @@ class ShardReadingTests(unittest.TestCase):
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
             scene.shard_of("//p:api_test", ["TestA", "TestD"])
-            scene.report("//p:api_test", go_xml([("TestA", "pass"), ("TestD", "pass")]))
-            document = scene.build(plan_doc, census=[census_answer("//p:api_test", ["TestA"])],
-                                   cases=[cases_answer("//p:api_test")])
+            scene.report("//p:api_test", go_report([("TestA", "pass"), ("TestD", "pass")]))
+            document = scene.build(plan_doc, cases=[cases_answer("//p:api_test")], census=[
+                census_answer("//p:api_test", ["TestA", "TestC"], other_shard=["TestB", "TestD"])])
         target = targets_by_label(document)["//p:api_test"]
         self.assertEqual(target["status"], "unknown")
-        self.assertTrue(any("disagrees with the positional" in line for line in target["unknown"]))
+        line, = [line for line in target["unknown"] if "disagrees with the positional" in line]
+        self.assertIn("only in the list: ['TestD']; only in the census: ['TestC']", line)
 
 
-class SelectorTests(unittest.TestCase):
-    def test_reads_the_real_shapes(self):
-        run = build._split_top("^(A|B)$", False)
-        self.assertTrue(build.selects("A", run, []))
-        self.assertFalse(build.selects("C", run, []))
-        window = build._split_top("^TestXidWindow.*$", False)
-        self.assertTrue(build.selects("TestXidWindowOpens", window, []))
-        child = build._split_top("^TestC/only$", False)
-        self.assertTrue(build.selects("TestC", child, []))
+class CensusSelectionTests(unittest.TestCase):
+    """The census's own reading of which tests of a binary a target runs, with its reason for each
+    of the others, by the producer itself. `build` reads neither filter, shard nor tag again."""
 
-    def test_a_skip_with_a_slash_does_not_skip_the_parent(self):
-        skip = build._split_top("^TestC/only$", True)
-        self.assertTrue(build.selects("TestC", [], skip))
+    REPO = Path(__file__).resolve().parents[2]
+    CENSUS = ["tools/inventory/cases/testdata/census/a_test.go"]
+    TAGGED = ["tools/inventory/cases/testdata/tagged/included_test.go",
+              "tools/inventory/cases/testdata/tagged/excluded_test.go"]
+
+    def answer(self, files=None, **named):
+        found, = run_real_census(self.REPO, [variant(Files=files or self.CENSUS, **named)])
+        return found["Names"], {row["Name"]: row for row in found["Absent"]}
+
+    def test_every_test_of_the_sources_is_run_or_has_its_reason(self):
+        everything, absent = self.answer()
+        self.assertEqual(absent, {})
+        self.assertIn("TestSkip", everything)
+        for named in ({"Run": "^(TestSkip|TestConst)$"}, {"Skip": "^TestSkip$"},
+                      {"Shard": 1, "Shards": 3}, {"Run": "^TestNone$"}):
+            with self.subTest(**named):
+                names, absent = self.answer(**named)
+                self.assertEqual(sorted([*names, *absent]), sorted(everything))
+                self.assertTrue(absent)
+                self.assertTrue(all(row["Reason"] for row in absent.values()))
+
+    def test_a_filter_is_read_as_go_reads_it(self):
+        """A filter of a subtest runs its parent, and a skip of a subtest leaves its parent."""
+        for named, expected in (({"Run": "^(TestSkip|TestConst)$"}, {"TestSkip", "TestConst"}),
+                                ({"Run": "^TestSub.*$"}, {"TestSubSkip"}),
+                                ({"Run": "^TestConst/only$"}, {"TestConst"})):
+            with self.subTest(**named):
+                self.assertEqual(set(self.answer(**named)[0]), expected)
+        self.assertIn("TestConst", self.answer(Skip="^TestConst/only$")[0])
+        self.assertNotIn("TestConst", self.answer(Skip="^TestConst$")[0])
+
+    def test_only_the_tests_of_another_shard_are_marked_so(self):
+        names, absent = self.answer(Skip="^TestNested$", Shard=0, Shards=2)
+        self.assertFalse(absent["TestNested"]["OtherShard"])
+        self.assertTrue(absent["TestConst"]["OtherShard"])
+        self.assertIn("TestComputed", names)
+
+    def test_a_tagged_target_runs_the_tests_of_the_files_with_its_tag(self):
+        """`wrapper.sh --tagged` runs the tests of the files that carry the tag, and the binary
+        lists every test it was compiled with."""
+        names, absent = self.answer(self.TAGGED, Tags=["special"], ExactTag="special")
+        self.assertEqual(names, ["TestExcluded"])
+        self.assertIn('"special"', absent["TestIncluded"]["Reason"])
+
+    def test_a_tagged_target_expects_what_it_runs_and_not_what_its_binary_lists(self):
+        label = "//p:tagged_test"
+        held = variant(Label=label, Files=self.TAGGED, Tags=["special"], ExactTag="special")
+        census = run_real_census(self.REPO, [held])
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of(label, ["TestExcluded", "TestIncluded"])
+            scene.report(label, go_report([("TestExcluded", "pass"), ("TestExcluded/y", "pass")]))
+            document = scene.build(
+                {"targets": [{"label": label, "runner": "go", "binary": BINARY, "variant": held,
+                              "unknown": []}]}, census=census,
+                cases=[cases_answer(label, files=self.TAGGED,
+                                    subtests=[subtest("TestExcluded/y", "TestExcluded"),
+                                              subtest("TestIncluded/x", "TestIncluded")])])
+        target, = document["targets"]
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(list(tests_by_name(target)), ["TestExcluded", "TestExcluded/y"])
+        self.assertEqual([row["name"] for row in target["absent"]], ["TestIncluded/x"])
+
+    def test_a_test_in_the_binary_or_the_census_alone_is_unknown(self):
+        for listed, census, said in (
+                (DECLARED, census_answer("//p:api_test", ["TestA", "TestB", "TestC"], filtered=()),
+                 "the binary declares ['TestD'] and the census of its sources holds none"),
+                (DECLARED[:3], census_answer("//p:api_test", DECLARED),
+                 "says that the target runs ['TestD'], which the binary does not declare")):
+            with self.subTest(said=said), TemporaryDirectory() as temp:
+                scene = Scene(temp)
+                scene.list_of("//p:api_test", listed)
+                scene.report("//p:api_test", go_report([(name, "pass") for name in listed]))
+                document = scene.build(
+                    {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                                  "variant": variant(), "unknown": []}]},
+                    census=[census], cases=[cases_answer("//p:api_test")])
+            target, = document["targets"]
+            line, = target["unknown"]
+            self.assertIn(said, line)
+            self.assertEqual(list(tests_by_name(target)), listed)
+
+
+class EvidenceRunTests(unittest.TestCase):
+    """The run the inventory is made from is held to the rule a run under test is held to. A test
+    it did not end can name subtests of its own when it runs, and no list holds them."""
+
+    def built(self, *reports, **action):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", DECLARED)
+            for number, report in enumerate(reports, 1):
+                scene.report("//p:api_test", report, run=number, runs=len(reports), **action)
+            document = scene.build(
+                {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                              "variant": variant(), "unknown": []}]},
+                census=[census_answer("//p:api_test", DECLARED)],
+                cases=[cases_answer("//p:api_test")])
+        return targets_by_label(document)["//p:api_test"]
+
+    def whole(self, **changed):
+        return go_report([(name, changed.get(name, "pass")) for name in DECLARED
+                          if changed.get(name, "pass") is not None])
+
+    def test_a_run_that_ended_every_test_is_complete(self):
+        for report in (self.whole(), self.whole(TestB="fail")):
+            target = self.built(report)
+            self.assertEqual(target["status"], "complete", target["unknown"])
+
+    def test_a_declared_test_the_run_did_not_end_leaves_the_target_unknown(self):
+        """The run died in TestC, so TestD never started: the report holds nothing of it."""
+        for state in ("unfinished", "panic"):
+            with self.subTest(state=state):
+                unknown = self.built(self.whole(TestC=state, TestD=None))["unknown"]
+                self.assertEqual(len(unknown), 2, unknown)
+                self.assertIn("TestC: run 1 of the evidence started", unknown[0])
+                self.assertIn("TestD: run 1 of the evidence reports no result of it", unknown[1])
+
+    def test_each_run_number_of_the_evidence_is_held_to_every_test(self):
+        line, = self.built(self.whole(), self.whole(TestB=None))["unknown"]
+        self.assertIn("TestB: run 2 of the evidence reports no result of it", line)
+
+    def test_an_action_that_was_stopped_leaves_the_target_unknown(self):
+        """The report names an end of every test, and the run was stopped all the same."""
+        line, = self.built(self.whole(), status="TIMEOUT")["unknown"]
+        self.assertIn("run 1 shard 1 attempt 1 ended TIMEOUT", line)
 
 
 class ComputedTests(unittest.TestCase):
@@ -422,7 +493,7 @@ class ComputedTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestC", "pass")]))
+            scene.report("//p:api_test", go_report([("TestC", "pass")]))
             document = scene.build(
                 plan_doc, census=[census_answer("//p:api_test", ["TestC"])],
                 cases=[cases_answer("//p:api_test", computed=[
@@ -444,11 +515,12 @@ class HandListTests(unittest.TestCase):
         return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
                              "variant": variant(Run="^TestC$"), "unknown": []}]}
 
-    def built(self, case):
+    def built(self, case, *reported):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestC", "pass")]))
+            scene.report("//p:api_test", go_report([("TestC", "pass"),
+                                                 *((name, "pass") for name in reported)]))
             return scene.build(
                 self.plan_doc(), census=[census_answer("//p:api_test", ["TestC"])],
                 cases=[cases_answer("//p:api_test")],
@@ -461,11 +533,20 @@ class HandListTests(unittest.TestCase):
         line, = [line for line in target["unknown"] if "TestGone" in line]
         self.assertIn("no test this target runs by its binary's own listing", line)
 
-    def test_a_row_of_a_subtest_of_a_listed_test_is_no_finding(self):
-        document = self.built("TestC/dynamic")
+    def test_a_row_of_a_subtest_the_run_ended_is_no_finding(self):
+        document = self.built("TestC/dynamic", "TestC/dynamic")
         target = targets_by_label(document)["//p:api_test"]
         self.assertEqual(target["unknown"], [])
+        self.assertEqual(tests_by_name(target)["TestC/dynamic"]["evidence"], ["run", "hand"])
+
+    def test_a_row_of_a_subtest_the_run_did_not_report_is_unknown(self):
+        """The row is an expected test, and an expected test the evidence run did not end leaves
+        its target UNKNOWN, whatever named it."""
+        document = self.built("TestC/dynamic")
+        target = targets_by_label(document)["//p:api_test"]
         self.assertEqual(tests_by_name(target)["TestC/dynamic"]["evidence"], ["hand"])
+        line, = target["unknown"]
+        self.assertIn("TestC/dynamic: run 1 of the evidence reports no result of it", line)
 
 
 class CasesAnswerTests(unittest.TestCase):
@@ -481,7 +562,7 @@ class CasesAnswerTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestC", "pass")]))
+            scene.report("//p:api_test", go_report([("TestC", "pass")]))
             document = scene.build(plan_doc, census=[census_answer("//p:api_test", ["TestC"])],
                                    cases=[answer])
         target = targets_by_label(document)["//p:api_test"]
@@ -501,7 +582,7 @@ class ListFileTests(unittest.TestCase):
             scene = Scene(temp)
             write(scene.lists / f"{evidence.mangle('//p:api_test')}.txt", "\n  \n")
             scene.run_list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestA", "pass")]))
+            scene.report("//p:api_test", go_report([("TestA", "pass")]))
             document = scene.build(plan_doc, census=[census_answer("//p:api_test", DECLARED)],
                                    cases=[cases_answer("//p:api_test")])
         target = targets_by_label(document)["//p:api_test"]
@@ -511,33 +592,60 @@ class ListFileTests(unittest.TestCase):
 
 
 class ConditionalTests(unittest.TestCase):
-    def _plan(self):
-        return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
-                             "variant": variant(Run="^TestC$"), "unknown": []}]}
+    """A test the evidence run skipped. Its declaration gives the configuration that runs it and
+    ends nothing: the target is complete only where the target the declaration names ended the
+    test in the same run, since the subtests of a test that never ran are in no list."""
 
-    def test_a_declared_skip_gives_the_configuration_and_does_not_fail(self):
-        skips = [declared_row("TestC", "github.com/sjawhar/legion/p", "needs DISPATCH_X set",
-                              ["DISPATCH_X"])]
+    OTHER = "//p:api_other_test"
+
+    def _plan(self, *labels):
+        return {"targets": [{"label": label, "runner": "go", "binary": BINARY,
+                             "variant": variant(Label=label, Run="^TestC$"), "unknown": []}
+                            for label in labels or ["//p:api_test"]]}
+
+    def declared(self, *, runs_in=(), other=None):
+        """The target of a run that skipped TestC, declared with these targets that run it, beside
+        the other target, whose own result of TestC is `other`."""
+        results = {"//p:api_test": "skip", **({self.OTHER: other} if other else {})}
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestC", "skip")]))
-            document = scene.build(self._plan(),
-                                   census=[census_answer("//p:api_test", ["TestC"])],
-                                   cases=[cases_answer("//p:api_test")],
-                                   skips=skips, skips_path="s.sh")
-        target = targets_by_label(document)["//p:api_test"]
-        self.assertEqual(target["status"], "complete")
+            for label, result in results.items():
+                scene.list_of(label, DECLARED)
+                scene.report(label, go_report([("TestC", result)]))
+            document = scene.build(
+                self._plan(*results),
+                census=[census_answer(label, ["TestC"]) for label in results],
+                cases=[cases_answer(label) for label in results], skips_path="s.sh",
+                skips=[declared_row("TestC", "github.com/sjawhar/legion/p",
+                                    "needs DISPATCH_X set", ["DISPATCH_X"], runs_in=runs_in)])
+        return targets_by_label(document)["//p:api_test"]
+
+    def test_a_declared_skip_gives_the_configuration_and_leaves_the_target_unknown(self):
+        target = self.declared()
         condition = tests_by_name(target)["TestC"]["conditional"]
         self.assertEqual(condition["configuration"], ["DISPATCH_X"])
         self.assertIn("run:skipped", condition["evidence"])
         self.assertIn("declared:s.sh:7", condition["evidence"])
+        line, = target["unknown"]
+        self.assertIn("TestC: run 1 of the evidence skipped it (it needs DISPATCH_X), and its "
+                      "declaration names no target that runs it", line)
+
+    def test_a_skip_the_named_target_ended_leaves_the_target_complete(self):
+        target = self.declared(runs_in=[self.OTHER], other="pass")
+        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(tests_by_name(target)["TestC"]["conditional"]["runs_in"], [self.OTHER])
+
+    def test_a_skip_the_named_target_did_not_end_leaves_the_target_unknown(self):
+        for other in ("skip", "panic", None):
+            with self.subTest(other=other):
+                line, = self.declared(runs_in=[self.OTHER], other=other)["unknown"]
+                self.assertIn(f"{self.OTHER}, which its declaration names, did not end it", line)
 
     def test_a_skip_with_no_configuration_is_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestC", "skip")]))
+            scene.report("//p:api_test", go_report([("TestC", "skip")]))
             document = scene.build(self._plan(),
                                    census=[census_answer("//p:api_test", ["TestC"])],
                                    cases=[cases_answer("//p:api_test")])
@@ -556,7 +664,7 @@ class UnknownTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestC", "pass")]))
+            scene.report("//p:api_test", go_report([("TestC", "pass")]))
             document = scene.build(plan_doc, census=[census_answer("//p:api_test", [])],
                                    cases=[cases_answer("//p:api_test")])
         target = targets_by_label(document)["//p:api_test"]
@@ -569,9 +677,9 @@ class UnknownTests(unittest.TestCase):
         """The binary's own listing names its tests, and only the run names their subtests."""
         plan_doc = {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
                                  "variant": variant(), "unknown": []}]}
-        for report, status in ((go_xml([(name, "pass") for name in DECLARED]), "complete"),
-                               (go_xml([(name, "fail") for name in DECLARED]), "complete"),
-                               (BAZEL_FAILED.format(name="p/api_test", seconds=60, code=142),
+        for report, status in ((go_report([(name, "pass") for name in DECLARED]), "complete"),
+                               (go_report([(name, "fail") for name in DECLARED]), "complete"),
+                               (bazel_report("p/api_test", code=142, seconds=60),
                                 "unknown")):
             with self.subTest(status=status), TemporaryDirectory() as temp:
                 scene = Scene(temp)
@@ -592,7 +700,7 @@ class UnknownTests(unittest.TestCase):
         self.assertEqual(build.target_status([{"name": "TestA"}], []), "complete")
 
     def test_an_inventory_with_no_target_is_unknown(self):
-        document = build.build({"targets": []}, root=Path("."), census=[], cases=[], bun_rows={},
+        document = build.build({"targets": []}, census=[], cases=[], bun_rows={},
                                lists_dir=None, shard_lists_dir=None, run_lists_dir=None,
                                testlogs_dir=None, skips=None, skips_path="s", hand=[], commit="c")
         self.assertEqual(document["status"], "unknown")
@@ -610,7 +718,7 @@ class CensusAttributionTests(unittest.TestCase):
     def scene_of(self, scene):
         for label, names in (("//p:one_test", ["TestA"]), ("//p:two_test", ["TestB"])):
             scene.list_of(label, names)
-            scene.report(label, go_xml([(names[0], "pass")]))
+            scene.report(label, go_report([(names[0], "pass")]))
 
     def test_answers_that_arrive_in_the_other_order_keep_their_own_target(self):
         with TemporaryDirectory() as temp:
@@ -652,9 +760,10 @@ class ShardMembershipTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestA", "pass"), ("TestC", "pass")]))
+            scene.report("//p:api_test", go_report([("TestA", "pass"), ("TestC", "pass")]))
             document = scene.build(self.plan_doc(),
-                                   census=[census_answer("//p:api_test", ["TestA", "TestC"])],
+                                   census=[census_answer("//p:api_test", ["TestA", "TestC"],
+                                                         other_shard=["TestB", "TestD"])],
                                    cases=[cases_answer("//p:api_test")])
         target = targets_by_label(document)["//p:api_test"]
         self.assertEqual(target["status"], "unknown")
@@ -666,9 +775,10 @@ class ShardMembershipTests(unittest.TestCase):
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
             scene.shard_of("//p:api_test", ["TestA", "TestC"])
-            scene.report("//p:api_test", go_xml([("TestA", "pass"), ("TestC", "pass")]))
+            scene.report("//p:api_test", go_report([("TestA", "pass"), ("TestC", "pass")]))
             document = scene.build(self.plan_doc(),
-                                   census=[census_answer("//p:api_test", ["TestA", "TestC"])],
+                                   census=[census_answer("//p:api_test", ["TestA", "TestC"],
+                                                         other_shard=["TestB", "TestD"])],
                                    cases=[cases_answer("//p:api_test")])
         target = targets_by_label(document)["//p:api_test"]
         self.assertEqual(target["unknown"], [])
@@ -686,7 +796,7 @@ class DeclaredRouteTests(unittest.TestCase):
                              "variant": variant(), "unknown": []}]}
 
     def build_with(self, scene, reported):
-        scene.report("//p:api_test", go_xml([(name, "pass") for name in reported]))
+        scene.report("//p:api_test", go_report([(name, "pass") for name in reported]))
         return scene.build(self.plan_doc(), census=[census_answer("//p:api_test", reported)],
                            cases=[cases_answer("//p:api_test")])
 
@@ -771,9 +881,9 @@ class ShardRouteTests(unittest.TestCase):
 
     def build_with(self, scene):
         scene.list_of("//p:api_test", DECLARED)
-        scene.report("//p:api_test", go_xml([(name, "pass") for name in self.MEMBERS]))
-        return scene.build(self.plan_doc(), census=[census_answer("//p:api_test", self.MEMBERS)],
-                           cases=[cases_answer("//p:api_test")])
+        scene.report("//p:api_test", go_report([(name, "pass") for name in self.MEMBERS]))
+        return scene.build(self.plan_doc(), cases=[cases_answer("//p:api_test")], census=[
+            census_answer("//p:api_test", self.MEMBERS, other_shard=["TestB", "TestD"])])
 
     def test_two_routes_that_agree_record_the_binary_route_and_its_confirmation(self):
         with TemporaryDirectory() as temp:
@@ -841,7 +951,7 @@ class DeclaredPackageTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of(label, DECLARED)
-            scene.report(label, go_xml([("TestC", "skip")]))
+            scene.report(label, go_report([("TestC", "skip")]))
             return scene.build(self.plan_of(label),
                                census=[census_answer(label, ["TestC"])],
                                cases=[cases_answer(label)], skips=rows, skips_path="s.sh")
@@ -863,15 +973,16 @@ class DeclaredPackageTests(unittest.TestCase):
             label = f"//packages/envoy/internal/dispatch/api:{name}"
             document = self.build_with(label, rows)
             target = targets_by_label(document)[label]
-            self.assertEqual(target["status"], "complete", target["unknown"])
             self.assertEqual(tests_by_name(target)["TestC"]["conditional"]["configuration"],
                              ["DISPATCH_X"])
+            self.assertFalse(any("no configuration" in line for line in target["unknown"]))
 
     def test_a_row_of_the_module_root_matches_its_own_package(self):
         document = self.build_with("//packages/envoy:envoy_test", [declared_row(
             "TestC", "github.com/sjawhar/envoy", "needs DISPATCH_X", ["DISPATCH_X"])])
         target = targets_by_label(document)["//packages/envoy:envoy_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
+        self.assertEqual(tests_by_name(target)["TestC"]["conditional"]["configuration"],
+                         ["DISPATCH_X"])
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -886,7 +997,7 @@ class ConfigurationTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml(list(report)))
+            scene.report("//p:api_test", go_report(list(report)))
             return scene.build(self.plan_doc(),
                                census=[census_answer("//p:api_test", ["TestC"])],
                                cases=[cases or cases_answer("//p:api_test")],
@@ -905,7 +1016,6 @@ class ConfigurationTests(unittest.TestCase):
             skip_row("TestC", "TestC", environment=["DISPATCH_X"],
                      expression='os.Getenv("DISPATCH_X") == ""')]))
         target = targets_by_label(document)["//p:api_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
         condition = tests_by_name(target)["TestC"]["conditional"]
         self.assertEqual(condition["configuration"], ["DISPATCH_X"])
         self.assertIn("source:p/a_test.go:3", condition["evidence"])
@@ -915,15 +1025,14 @@ class ConfigurationTests(unittest.TestCase):
         document = self.build_with(skips=[declared_row(
             "TestC", "github.com/sjawhar/legion/p", reason)])
         target = targets_by_label(document)["//p:api_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
         condition = tests_by_name(target)["TestC"]["conditional"]
         self.assertEqual(condition["configuration"], [reason])
         self.assertEqual(condition["runs_when"], reason)
 
 
 class SubtestSkipTests(unittest.TestCase):
-    """A subtest the run reported as skipped is judged as a top-level test is: its configuration
-    from the sources, else UNKNOWN naming it."""
+    """A subtest the run reported as skipped is judged as a top-level test is: it is UNKNOWN and
+    named, with its configuration where the sources give one."""
 
     def plan_doc(self):
         return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
@@ -933,7 +1042,7 @@ class SubtestSkipTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([("TestC", "pass"), ("TestC/sub", "skip")]))
+            scene.report("//p:api_test", go_report([("TestC", "pass"), ("TestC/sub", "skip")]))
             return scene.build(
                 self.plan_doc(), census=[census_answer("//p:api_test", ["TestC"])],
                 cases=[cases_answer("//p:api_test",
@@ -944,7 +1053,6 @@ class SubtestSkipTests(unittest.TestCase):
         document = self.build_with([skip_row("TestC", "TestC/sub", environment=["DISPATCH_X"],
                                              expression='os.Getenv("DISPATCH_X") == ""')])
         target = targets_by_label(document)["//p:api_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
         self.assertNotIn("conditional", tests_by_name(target)["TestC"])
         self.assertEqual(tests_by_name(target)["TestC/sub"]["conditional"]["configuration"],
                          ["DISPATCH_X"])
@@ -979,7 +1087,6 @@ class BunConditionalTests(unittest.TestCase):
         document = self.build_with([declared_row('["b/x.test.ts","adds"]', "b",
                                                  "needs CONTRACTS_SERVER", ["CONTRACTS_SERVER"])])
         target = targets_by_label(document)["//b:bun_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
         condition = tests_by_name(target)['["b/x.test.ts","adds"]']["conditional"]
         self.assertEqual(condition["configuration"], ["CONTRACTS_SERVER"])
         self.assertIn("declared:s.sh:7", condition["evidence"])
@@ -1052,7 +1159,8 @@ class BunComputedNameTests(unittest.TestCase):
         row, = [test for test in target["tests"] if test["name"] == literal]
         self.assertEqual(row["evidence"], ["source"])
         self.assertEqual([entry["site"] for entry in target["computed"]], [COMPUTED_SOURCE])
-        self.assertEqual(target["status"], "complete")
+        line, = target["unknown"]
+        self.assertIn(f"{literal}: run 1 of the evidence reports no result of it", line)
 
     def test_a_file_the_scan_gave_no_row_for_is_unknown(self):
         """A source that was never read is not the same ignorance as a computed name: nothing
@@ -1158,7 +1266,7 @@ class HarnessTargetTests(unittest.TestCase):
     def test_the_case_of_bazels_own_report_is_the_file_bazel_ran(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.report("//p:shell_test", BAZEL_WROTE.format(name="p/shell_test"))
+            scene.report("//p:shell_test", bazel_report("p/shell_test"))
             target = self.built(scene)
         self.assertEqual(target["status"], "complete", target["unknown"])
         self.assertEqual(target["writer"], "bazel")
@@ -1170,7 +1278,7 @@ class HarnessTargetTests(unittest.TestCase):
         name is no report of the file Bazel runs for this target."""
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.report("//p:shell_test", BAZEL_WROTE.format(name="p/other_test"))
+            scene.report("//p:shell_test", bazel_report("p/other_test"))
             target = self.built(scene)
         self.assertEqual(target["status"], "unknown")
         self.assertTrue(any("name its cases differently" in line for line in target["unknown"]),
@@ -1179,7 +1287,7 @@ class HarnessTargetTests(unittest.TestCase):
     def test_a_harness_target_whose_file_nothing_names_is_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.report("//p:shell_test", BAZEL_WROTE.format(name="p/shell_test"))
+            scene.report("//p:shell_test", bazel_report("p/shell_test"))
             target = self.built(scene, executable=None)
         self.assertEqual(target["status"], "unknown")
         self.assertEqual(target["tests"], [])
@@ -1202,8 +1310,7 @@ class HarnessTargetTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             for number in (1, 2):
-                scene.shard_report("//p:shell_test", number, 2, BAZEL_WROTE.format(
-                    name=f"p/shell_test_shard_{number}/2"))
+                scene.report("//p:shell_test", shard=number, shards=2, xml=bazel_report(f"p/shell_test_shard_{number}/2"))
             target = self.built(scene, shards=2)
         self.assertEqual(target["status"], "complete", target["unknown"])
         self.assertEqual([test["name"] for test in target["tests"]],
@@ -1212,8 +1319,7 @@ class HarnessTargetTests(unittest.TestCase):
     def test_a_shard_whose_report_is_missing_is_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.shard_report("//p:shell_test", 1, 2, BAZEL_WROTE.format(
-                name="p/shell_test_shard_1/2"))
+            scene.report("//p:shell_test", shard=1, shards=2, xml=bazel_report("p/shell_test_shard_1/2"))
             target = self.built(scene, shards=2)
         self.assertEqual(target["status"], "unknown")
         self.assertTrue(any("p/shell_test_shard_2/2" in line for line in target["unknown"]),
@@ -1222,9 +1328,8 @@ class HarnessTargetTests(unittest.TestCase):
     def test_reports_of_two_writers_in_one_tree_are_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.shard_report("//p:shell_test", 1, 2, BAZEL_WROTE.format(
-                name="p/shell_test_shard_1/2"))
-            scene.shard_report("//p:shell_test", 2, 2, TEST_WROTE)
+            scene.report("//p:shell_test", shard=1, shards=2, xml=bazel_report("p/shell_test_shard_1/2"))
+            scene.report("//p:shell_test", shard=2, shards=2, xml=TEST_WROTE)
             target = self.built(scene, shards=2)
         self.assertEqual(target["status"], "unknown")
         self.assertTrue(any("the test wrote others" in line for line in target["unknown"]),
@@ -1246,10 +1351,8 @@ class HarnessTargetTests(unittest.TestCase):
     def test_a_shard_that_ended_before_its_report_leaves_the_target_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.shard_report("//p:shell_test", 1, 2, BAZEL_WROTE.format(
-                name="p/shell_test_shard_1/2"))
-            scene.shard_report("//p:shell_test", 2, 2, BAZEL_FAILED.format(
-                name="p/shell_test_shard_2/2", seconds=60, code=142))
+            scene.report("//p:shell_test", shard=1, shards=2, xml=bazel_report("p/shell_test_shard_1/2"))
+            scene.report("//p:shell_test", shard=2, shards=2, xml=bazel_report("p/shell_test_shard_2/2", code=142, seconds=60))
             target = self.built(scene, shards=2)
         self.assertEqual(target["status"], "unknown")
         self.assertTrue(any("wrote no report" in line for line in target["unknown"]),
@@ -1258,8 +1361,8 @@ class HarnessTargetTests(unittest.TestCase):
     def test_a_later_attempt_that_passed_names_the_case(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.report("//p:shell_test", BAZEL_WROTE.format(name=WORK_SUM))
-            write(scene.testlogs / "p/shell_test/test_attempts/attempt_1.xml", ONE_CASE_FAILED)
+            scene.report("//p:shell_test", ONE_CASE_FAILED, attempt=1, attempts=2)
+            scene.report("//p:shell_test", bazel_report(WORK_SUM), attempt=2, attempts=2)
             target = self.built(scene, executable=WORK_SUM)
         self.assertEqual(target["status"], "complete", target["unknown"])
         self.assertEqual([test["name"] for test in target["tests"]], [WORK_SUM])
@@ -1277,7 +1380,6 @@ class HarnessTargetTests(unittest.TestCase):
                 self.plan_doc(), census=[], cases=[],
                 skips=evidence.read_declared_skips(scene.root / "skips.sh"))
         target = targets_by_label(document)["//p:shell_test"]
-        self.assertEqual(target["status"], "complete", target["unknown"])
         self.assertEqual(tests_by_name(target)[name]["conditional"]["configuration"],
                          ["DISPATCH_X"])
 
@@ -1328,7 +1430,7 @@ class CensusContractTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", ["TestSkip"])
-            scene.report("//p:api_test", go_xml([("TestSkip", "pass")]))
+            scene.report("//p:api_test", go_report([("TestSkip", "pass")]))
             document = scene.build(plan_doc, census=[real],
                                    cases=[cases_answer("//p:api_test", files=self.FILES)])
         target, = document["targets"]
@@ -1345,9 +1447,15 @@ class WholeInventoryTests(unittest.TestCase):
         return {"targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
                              "variant": variant(), "unknown": []}], **named}
 
-    def built(self, scene, plan_doc, **named):
+    def reported(self, scene):
         scene.list_of("//p:api_test", DECLARED)
-        scene.report("//p:api_test", go_xml([(name, "pass") for name in DECLARED]))
+        scene.report("//p:api_test", go_report([(name, "pass") for name in DECLARED]))
+
+    def built(self, scene, plan_doc, **named):
+        self.reported(scene)
+        return self.build_with(scene, plan_doc, **named)
+
+    def build_with(self, scene, plan_doc, **named):
         return scene.build(plan_doc, census=[census_answer("//p:api_test", DECLARED)],
                            cases=[cases_answer("//p:api_test")], **named)
 
@@ -1363,9 +1471,9 @@ class WholeInventoryTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([(name, "pass") for name in DECLARED]))
+            scene.report("//p:api_test", go_report([(name, "pass") for name in DECLARED]))
             document = build.build(
-                self.plan_doc(excluded=[]), root=scene.root,
+                self.plan_doc(excluded=[]),
                 census=[census_answer("//p:api_test", DECLARED)],
                 cases=[cases_answer("//p:api_test")], bun_rows={}, lists_dir=scene.lists,
                 shard_lists_dir=scene.shard_lists, run_lists_dir=scene.run_lists,
@@ -1382,9 +1490,9 @@ class WholeInventoryTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             scene.list_of("//p:api_test", DECLARED)
-            scene.report("//p:api_test", go_xml([(name, "pass") for name in DECLARED]))
+            scene.report("//p:api_test", go_report([(name, "pass") for name in DECLARED]))
             document = build.build(
-                self.plan_doc(restricted=[]), root=scene.root,
+                self.plan_doc(restricted=[]),
                 census=[census_answer("//p:api_test", DECLARED)],
                 cases=[cases_answer("//p:api_test")], bun_rows={}, lists_dir=scene.lists,
                 shard_lists_dir=scene.shard_lists, run_lists_dir=scene.run_lists,
@@ -1429,7 +1537,7 @@ class WholeInventoryTests(unittest.TestCase):
         else would notice."""
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            scene.events([*GATHERED_WITH, "--test_arg=-test.run=^TestA$"])
+            scene.run.words = (*GATHERED_WITH, "--test_arg=-test.run=^TestA$")
             document = self.built(scene, self.plan_doc(restricted=[]))
         self.assertEqual(document["status"], "unknown")
         self.assertTrue(any("-test.run" in line for line in document["unknown"]),
@@ -1438,8 +1546,13 @@ class WholeInventoryTests(unittest.TestCase):
     def test_a_tree_of_reports_that_names_another_run_is_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
-            write(scene.testlogs / evidence.INVOCATION, "another-run\n")
-            document = self.built(scene, self.plan_doc(restricted=[]))
+            write(scene.root / "another/testlogs" / evidence.INVOCATION, "another-run\n")
+            self.reported(scene)
+            for path in (scene.testlogs / "p").rglob("test.xml"):
+                write(scene.root / "another/testlogs" / path.relative_to(scene.testlogs),
+                      path.read_text())
+            scene.testlogs = scene.root / "another/testlogs"
+            document = self.build_with(scene, self.plan_doc(restricted=[]))
         self.assertEqual(document["status"], "unknown")
         self.assertTrue(any("was written by the run another-run" in line
                             for line in document["unknown"]), document["unknown"])
