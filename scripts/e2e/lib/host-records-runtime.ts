@@ -4,7 +4,6 @@ import {
   appendFileSync,
   createReadStream,
   createWriteStream,
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
