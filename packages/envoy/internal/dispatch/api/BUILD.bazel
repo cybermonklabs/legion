@@ -275,11 +275,11 @@ ISSUE_SURFACE_GROUPS = {
         "TestProjectScopedIssueCreateJudgesItsBodyBeforeItsTargets",
     ],
     "api_issue_external_import_test": [
-        "TestALinkInOtherCapitalsIsJudgedAlikeForAHiddenAndAVisibleHolder",
+        "TestALinkInOtherCapitalsIsTakenFromAHiddenAndAVisibleHolder",
         "TestExistingExternalImportKeepsHiddenAncestorInheritanceWithoutCreating",
         "TestExternalImportCollisionKeepsItsRedactedDecision",
         "TestExternalImportCreatesOnlyUnheldReferences",
-        "TestExternalImportNamesAVisibleHolderAndAnswersOneThatWinsTheRace",
+        "TestExternalImportNamesAVisibleHolderAndOneThatWinsTheRace",
         "TestExternalLinkHeldByAHiddenIssueIsRefusedWithoutNamingIt",
     ],
     "api_issue_parent_inheritance_test": [
