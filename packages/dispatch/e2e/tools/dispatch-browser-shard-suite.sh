@@ -79,12 +79,8 @@ if [ "$stack" = real ]; then
 fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
 had_runner_temp=0
-if [ -n "${RUNNER_TEMP:-}" ]; then
-  had_runner_temp=1
-  RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/s.XXXXXX")
-else
-  RUNNER_TEMP=$(mktemp -d "${TMPDIR:-/tmp}/s.XXXXXX")
-fi
+[ -z "${RUNNER_TEMP:-}" ] || had_runner_temp=1
+RUNNER_TEMP=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/s.XXXXXX")
 export RUNNER_TEMP
 work=$RUNNER_TEMP
 report=$RUNNER_TEMP/leg-report

@@ -53,17 +53,15 @@ const {
 } = process.env
 const packageRoot = source ?? resolve(import.meta.dir, "..")
 const tmux = hostTool("tmux") ?? "tmux"
-const work = temporaryDirectory("codex-shared", {
+const workPrefix = "codex-shared"
+const longestHomeLabel = "own-daemon"
+const codexHomeIn = (base: string) => join(base, "c")
+const controlSocketOf = (codexHome: string) =>
+  join(codexHome, "app-server-control", "app-server-control.sock")
+const work = temporaryDirectory(workPrefix, {
   root: socketRoot("the real Codex app server's control socket", (root) =>
     socketPathRefusal(
-      join(
-        root,
-        "codex-shared-XXXXXXXX",
-        "own-daemon",
-        "c",
-        "app-server-control",
-        "app-server-control.sock",
-      ),
+      controlSocketOf(codexHomeIn(join(root, `${workPrefix}-XXXXXXXX`, longestHomeLabel))),
     ),
   ),
 })
@@ -360,7 +358,7 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   }
   const base = join(work, label)
   const home = join(base, "home")
-  const codexHome = join(base, "c")
+  const codexHome = codexHomeIn(base)
   const cwd = join(base, "work")
   const temp = join(base, "tmp")
   const config = join(home, ".config", "legion")
@@ -526,7 +524,7 @@ async function daemon(home: Home) {
       LOG_FORMAT: "json",
     },
   })
-  const path = join(home.codexHome, "app-server-control", "app-server-control.sock")
+  const path = controlSocketOf(home.codexHome)
   const route = `/${crypto.randomUUID()}`
   const server = createServer((_request, response) => response.writeHead(404).end())
   server.on("upgrade", (request, downstream, head) => {

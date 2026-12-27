@@ -93,6 +93,17 @@ if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
 fi
 shift
 
+supplied_tmpdir=${TMPDIR:-/tmp}
+tmp_root=$supplied_tmpdir
+while [[ $tmp_root == */ && $tmp_root != / ]]; do
+  tmp_root=${tmp_root%/}
+done
+if [[ $tmp_root != /* ]] || ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXXXXX"); then
+  printf 'runner.sh: TMPDIR must name an absolute directory this user can write: %s\n' "$supplied_tmpdir" >&2
+  exit 2
+fi
+trap 'rm -rf -- "$run_tmpdir"' EXIT
+
 checkout_root() {
   local pins
   pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
@@ -206,23 +217,6 @@ fi
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
-tmp_root=${TMPDIR:-}
-if [ -z "$tmp_root" ]; then
-  tmp_root=/tmp
-else
-  while [[ $tmp_root == */ && $tmp_root != / ]]; do
-    tmp_root=${tmp_root%/}
-  done
-  if [[ $tmp_root != /* ]] || [ ! -d "$tmp_root" ] || [ ! -w "$tmp_root" ] || [ ! -x "$tmp_root" ]; then
-    printf 'runner.sh: TMPDIR must be an absolute existing writable directory: %s\n' "$TMPDIR" >&2
-    exit 2
-  fi
-fi
-if ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXXXXX"); then
-  printf 'runner.sh: could not create private temporary directory under TMPDIR: %s\n' "${TMPDIR:-/tmp}" >&2
-  exit 2
-fi
-trap 'rm -rf -- "$run_tmpdir"' EXIT
 TMPDIR=$run_tmpdir
 export TMPDIR
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"

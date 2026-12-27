@@ -12,9 +12,6 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   call it at the test file's module scope, or in the body of a `describe`, never inside a test body.
   It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called.
   The `afterAll` waits for the removal, so the directory is gone before the `bun test` process ends: nothing runs at that end to wait for a removal still running, and a Bazel target with `tmpdir_left_empty` lists the process's `TMPDIR` as soon as it exits and fails on what is there (`bazel/bun/runner.sh`).
-  `bazel/bun/runner.sh` creates that private `TMPDIR` directory under the caller's supplied `TMPDIR` when set, falling back to `/tmp` only when `TMPDIR` is unset or empty.
-  A non-empty `TMPDIR` that is not an absolute existing writable directory stops the runner with exit 2 before running the command.
-  The runner removes only its own private child directory on exit and leaves the supplied root intact.
   A directory per test is `temporaryDirectories(prefix)`, registered in those same two places, which returns a maker that makes a directory at each call and removes every one of them in its `afterEach`.
   At the end of the scope it was registered in, the maker fails that scope when one of its directories exists again after its `afterEach` removed it, or was made after that `afterEach` began, naming the file and line of each call that made it, through the row's own line when a helper of the test file made it, and what it holds, and removes it.
   A write that lands only after the scope has ended is left for the target's `tmpdir_left_empty` check, which names no row.
@@ -42,6 +39,10 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   tmpfs charges a page for each file that holds data, so a suite that removes files it has read holds less.
   Both remove a tree a test left read-only:
   the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
+
+- `bazel/bun/runner.sh` gives each command a private `TMPDIR`, made under the caller's `TMPDIR` when that is set and not empty, and under `/tmp` otherwise.
+  A non-empty `TMPDIR` that does not name an absolute directory the runner can make a directory in stops the runner with exit 2, before it copies the runfiles or runs the command.
+  The runner removes only its private directory on exit, and leaves the caller's directory as it found it.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
@@ -99,7 +100,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   A suite's socket stands in for one such a program serves or dials, so the rule holds for every socket.
   Take the root from `socketRoot(what, refusal)` (`@legion/test-fixtures/socket-root`): it answers `tmpdir()` when the suite's longest socket path fits under a directory made there, and `/tmp` otherwise, which it says once on stderr; `refusal` measures that path, `mkdtemp`'s six random characters included, and `socketPathRefusal(path)` is the refusal for a socket with no bound of its own.
   A directory per test is `temporaryDirectories(prefix, { root })`, which names it `<prefix>-XXXXXX` (`packages/claude-envoy/tests/legion-inbox.test.ts`, `packages/pi-envoy/extensions/tmux-place-omp.test.ts`).
-  `temporaryTmpdir` takes no `root`, and `temporaryDirectory`'s name holds eight random characters where the refusal counts `mkdtemp`'s six, so a socket goes under neither.
+  `temporaryTmpdir` takes no `root`, so a socket does not go under it.
+  `temporaryDirectory`'s name holds eight random characters, not `mkdtemp`'s six, so its refusal counts eight (`packages/claude-envoy/tests/codex-shared-real.test.ts`).
   claude-envoy's mod socket has a smaller bound, 100 bytes (`MOD_SOCKET_PATH_MAX_BYTES`): take its base from `modSocketScratch(prefix)` (`packages/claude-envoy/tests/mod-socket-scratch.ts`), or `modSocketScratch(prefix, "HOME")` for a home whose `.claude` holds it, which measures it with the product's own `resolveModSocketPath`, and read the session's socket through `sessionModSocket`, whose error carries the reason a session has none.
   `modSocketScratch` is an exception to the first rule, an `mkdtemp` its caller removes, because suites call it from a shared server start (`reopen-server.ts`) and from a `beforeAll` (`mod.test.ts`), where a maker of `temporaryDirectories`, made at a test file's own module scope and never called from a `beforeAll`, cannot serve.
   Before you call such a suite done, run it under a `TMPDIR` of about 100 bytes, which leaves no socket path under a directory made there inside 107 bytes, so the suite runs on `socketRoot`'s fallback to `/tmp`.

@@ -21,8 +21,6 @@ case ${1:-} in
     scratch=${TMPDIR:?the Bun runner must supply a short private temporary directory}/s
     keep_scratch=false
     trap 'rm -f -- "$scratch" || :; if [[ $keep_scratch == false ]]; then rm -rf -- "${real_scratch:?}" || :; fi' EXIT
-    # The runner removes its TMPDIR on exit, so a kept scratch lives in TEST_TMPDIR; the short
-    # link keeps PostgreSQL's Unix socket paths within their length limit.
     ln -s -- "$real_scratch" "$scratch"
     export TMPDIR="$scratch" DISPATCH_E2E_KEEP_LOGS=1
     log=$worker_logs/dispatch.log
