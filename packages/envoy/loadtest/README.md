@@ -18,10 +18,10 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: `main` runs the subcommand its first argument names, and its `usage` text lists every subcommand with what it does (`loadgen` with no argument prints it) |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `seed-lists`, `seed-issue-lists`, `seed-tokens`, `probe`, `roster-front`, `accesslog`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `route-cost`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key; a request goes as a person (the identity header), a person's own agent token, or the stack's shared bearer (`who`); `callForm` sends an issue-list form's request through a client of its own that adds no `Accept-Encoding` and decodes nothing, and reads the body to its last byte; `callRawWithHeaders` carries a conditional read's `If-None-Match` and User-Agent (Conditional reads, below) |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
-| `seedfinish.go` | `loadgen seed-finish`: the steps after the seed, in this order: the wait for the outbox; the wait for the block-index backfill; with `-url`, the wait for meaning search to embed the seed; the wait for each fill of `seedFills` to record itself done; the delete of the seed's idempotency keys (`request_keys`); `vacuum analyze`; the commit-time trigger. The backfill wait, each fill's wait and the delete are skipped on a database without their tables. `stack.sh seed` and `cluster.sh seed` run it without `-url`, and `vm/vm.sh seed` runs it with `-url` |
+| `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `seedlists.go` | `loadgen seed-lists`: the list seed of [INFRA-7293](dispatch://INFRA-7293) (`listseed.Seed` at c-limits' sizes) by SQL, its stored roster made stale, then the people's agent tokens, which `seedtokens.go` mints (The ten-times corpus and the list seed, below) |
 | `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or `Tenfold` with `-profile tenfold`) by SQL, `issue-list-corpus.json`, and the counts it reads back; for `Tenfold`, the restricted reader, who sees one small project alone, and the private project, which `person-7` alone is listed on and the people's tokens do not see (The issue list's corpus, below) |
 | `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` runs |
@@ -37,7 +37,7 @@ same step before and after its change, and compares the two rows.
 | `seed_polls_check.go` | Its waits for Dispatch's settlement of the block asks and the copied_from tuples, and its read-back of every fixture class before it writes `polls-seed.json` |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. |
 | `loopseed_write.go` | `loadgen loop-seed-write`: that plan sent through Dispatch's API — the project, one issue per proposal, its part documents in order, the requirement threads anchored on their own quote rows with their replies and resolves, and each live proposal's review pages and review index. Every created object is recorded in `public.loadtest_loop_ids` the moment it exists, so a second run of the same plan writes exactly the objects that map lacks; a refusal is counted by route and error code and the run goes on. |
-| `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check (`loopCheckLines`), then a summary line. The documents past a cap must be 0; every other expected number comes from the plan file, so a rehearsal checks against its own totals. |
+| `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
 | `loopseed_export.go` | `loadgen loop-seed-export`: `loopseed.seed.json`, which `loadgen run -loop-seed` reads — per proposal its issue key, its part documents with the last marked, its spare quote rows, its review pages and index, a capped sample of its open and resolved thread ids, and its requirement-id count. It is also this package's reader of that file and the weighted draw a step lands a read or a write with. |
 | `proposals-64796913-byid.tsv` | The seed's source: one row per proposal of the spec loop, by requirement id, as the loop held them on 2026-10-26. Its verified totals are the seed's identity, and a file that disagrees with one of them is refused by that total's name rather than planned under this seed's name. |
 | `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource (The embedding gate and the stub embedder, below) |
@@ -51,12 +51,12 @@ same step before and after its change, and compares the two rows.
 | `copymeta.go` | `loadgen run -copy-meta`: the cluster copy's description, which `meta.json` records under `copy` |
 | `sessions.go` | The simulated sessions: their NATS subscriptions and receipts, their listener registrations and heartbeats |
 | `relay.go` | Consumer delivery of the simulated sessions, the only way a session is delivered to: relay frames, their replies and receipts, `relay-frames.csv`, and the pull-request spy |
-| `loopsessions.go` | The spec loop's own sessions (`loadgen run -unit-starts`): the short-lived unit sessions, each of which follows one proposal's issue topic (one proposal holds at most `unitCapPerProposal` of them at once), and the one driver session; their registrations, heartbeats, exit messages and the four times the delivery join reads a session's life from (Sessions, below) |
+| `loopsessions.go` | The spec loop's own sessions (`loadgen run -unit-starts`): the short-lived unit sessions, each following one proposal, and the one driver session, their registrations, heartbeats, exit messages and the four times the delivery join reads a session's life from (Sessions, below) |
 | `backlog.go` | `loadgen backlog`: the publisher of a session backlog, for the listener restart (The listener restart, below) |
 | `restartreport.go` | `loadgen restart-report`: one restart run's backlog times and duplicate verdicts |
 | `routecost.go` | `loadgen route-cost`: the server elapsed-ms p95, request count, 304 count and other non-2xx count of seven reads (four required routes, the comment list and two warm conditional reads), from the step's `dispatch.log` and `meta.json` |
 | `conditionalreads.go` | The `GET-IF` route's conditional read (`sendRoute`): the ETag each reader and URL retained, sent as `If-None-Match` under `User-Agent: dispatch-loadgen-conditional`, and its unmeasured priming before the load, `conditional-prime.json` |
-| `events.go` | The write kinds (`eventKinds`: the five of a `seed.json` step, and the spec loop's three, which only a `-loop-seed` step sends), the event mix and each write's plan |
+| `events.go` | The five write kinds, the event mix and each write's plan |
 | `marker.go` | The write marker `lgm<nonce><counter>x`: its format, the run's nonce and the parse that keeps one run's markers |
 | `routes.go` | The route-mix file parser and the request paths |
 | `delivery.go` | The join of writes, database commits and receipts into delivery latencies, and `lost-pairs.json` (Sessions, below) |
@@ -104,9 +104,9 @@ same step before and after its change, and compares the two rows.
 | `replay_fetch.go` | `loadgen replay-fetch`: reads a project's issues, event logs, artifact listings, document texts and anchored documents' blocks from a Dispatch, read-only (`DISPATCH_URL`, `DISPATCH_TOKEN_FILE`), caches every response under `<out>/raw/`. A document version's JSON is cached as `raw/versions/<id>/<n>.document.json`, and a `<n>.json` beside it is never read, as its body may be a stored file's bytes. A version Dispatch answers as an attachment (`Content-Disposition: attachment`, a stored file's bytes) is never decoded: it is cached as `<n>.unreadable`, as a refused version is, and the document reads as the nearest lower version, or counts in `docs_unreadable` (`created_docs_unreadable` for a document the window creates). |
 | `replay_reconstruct.go` | What `replay-fetch`'s cached logs, listings and texts make of a bundle: the state at the instant, the window, each document's version sizes and blocks, the roster, the counts and the anchor rules |
 | `replay_pack.go` | `loadgen replay-pack` and `replay-unpack`: a bundle (not `raw/`) as deterministic zstd tar parts, and back |
-| `replay_get.go` | `loadgen replay-verify-bundle`: `readBundle` on an unpacked bundle (every file `bundle.meta.json` lists, against the sha256 it gives that file), then one JSON line (`bundleVerification`) that names the bundle and counts what it holds. `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` run it on the unpacked bundle (common.sh `replay_get_bundle`) before they fetch any seed parts the manifest names |
+| `replay_get.go` | `loadgen replay-verify-bundle`: `readBundle` on an unpacked bundle (every file against `bundle.meta.json`'s sha256), then one line of counts; `stack.sh replay-get`'s last check |
 | `replay-2026-10-26.json` | The replay manifest (The replay, below): the bundle's and the seed dump's parts, each a file artifact of the replay's issue (`LOADTEST_REPLAY_ISSUE`; the manifest names no issue) with its slug, version, bytes and sha256 |
-| `replay_seed_plan.go` | The seed's pure decisions of what to send, from the bundle, the keys file (`-keys-file`) and the rng seed (`-rng-seed`): issue numbers and placeholders, which comments are recreated and in what order, the sentences an anchor may fall back to and the order it tries them in, approval and issue-field mappings |
+| `replay_seed_plan.go` | What the replay seed sends, decided from the bundle and the seed's flags: issue numbers and placeholders (`-keys-file`), which comments are recreated and in what order, the sentences an anchor may fall back to, approval and issue-field mappings |
 | `replay_anchor.go` | The rest of the seed's pure decisions: `chooseAnchor`, where an anchor lands (its logged quote, else a sentence of its logged block or of the nearest surviving one), which the replay source calls as `substituteAnchor`; and `planHistory`, the size of every synthetic version so each changes as many bytes as production's, built from a padding paragraph and a removed run of sections |
 | `replay_seed.go` | `loadgen replay-seed`: recreates a bundle's state through Dispatch's API, mapping every logged id to its local one in `public.loadtest_replay_ids` and each anchor's rule in `public.loadtest_replay_anchors` as it goes, so a killed seed resumes; `-ops-log` writes one CSV row per write with Dispatch's CPU ticks around it |
 | `replay_seed_asks.go` | The seed's step 4 and step 5: an issue's asks (each one's thread, its answer and the version the answer landed at) and then its fields and claim |
@@ -148,7 +148,7 @@ same step before and after its change, and compares the two rows.
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The seed's writes in their order (`seed_writes`, with `run_dispatch_seed` and `dispatch_seed_tree` for `--corpus dispatch-seed`, and the corpora `--corpus` takes, `SEED_CORPORA`: `dispatch-seed` and `issue-lists`; The seed, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
-| `*_test.go` | The package's tests include conditional reads, route-cost reporting, credential and private-name protection, and tests of the harness itself such as the committed reading file's (`opendocs_mix_test.go`) and the Job script's (`heaponly_test.go`, which runs `job/issue-list-run.sh` with `bash` and `jq`). Run them with `cd packages/envoy && go test ./loadtest/`. They need no external NATS server: the copy's listener test (`oidcmint_test.go`) starts its own inside the test process. The marker trigger's test (`marker_trigger_test.go`) and the durable probe's database test (`durable_probe_test.go`) use a PostgreSQL test server named by `LEGION_TEST_PG_DSN`. Without it, the marker test fails under Bazel (where `TEST_SRCDIR` is set) and on GitHub Actions, and skips elsewhere; the durable probe test fails with `LOADTEST_PG_TESTS=required` and skips otherwise. The list-seed and issue-list corpus tests (`lists_test.go`, `issuelist_test.go`) take a database of the server that `DISPATCH_TEST_DATABASE_URL` names; those that read the production-sized corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets. The Bazel-only seed database tests (`seed_db_fixture_test.go`) use `DISPATCH_TEST_DATABASE_URL` too. |
+| `*_test.go` | Unit tests, conditional reads, route-cost reporting and the credential and private-name protection tests among them. They need no NATS, and no Postgres but the tests that read `DISPATCH_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN`, which skip without it; the two that read Production's corpus also skip without `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `scale-tests` mode sets and CI never does; `heaponly_test.go` runs `job/issue-list-run.sh` with `bash` and `jq`: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | Captured, scrubbed fixtures used by credential and private-name protection checks: Cloud Logging and Cloud Monitoring pages and an artifact answer. Its `README.md` gives the capture commands and what the scrub replaced. |
 | `testdata/route-cost/` | The `route-cost` tests' fixtures: access lines of a real stack step on the synthetic seed, priming's 304s among them, the fields of its `meta.json` the reducer reads, a priming window drawn around the real lines, and expected rows computed apart from the reducer; its `README.md` gives the capture, the selection and the versions. |
 | `stack.test.sh` | The stack's migration, startup and readiness checks, and the shell readers of Dispatch build records, using fake Dispatch, Postgres, NATS and curl. |
@@ -157,10 +157,10 @@ same step before and after its change, and compares the two rows.
 | `cluster/manifests/drive.yaml` | The Job the open-documents drive runs in on the cluster copy: one pod of 4 CPUs and 8Gi, apart from the runner (Open documents, below) |
 | `cluster/render-nats.sh`, `cluster/nats-values.yaml`, `cluster/nats-2.15.1.tgz` | The render of `manifests/nats.yaml` from the chart's archive, vendored here so that no render downloads it and checked against its published sha256 before helm reads it, and from its values, with every image pinned by digest |
 | `cluster/replay-residual.md` | What the replay on the copy does not reproduce: `loadgen codepaths -residual-notes` lists it under each replay's residual |
-| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists its parts, which the script's `cluster_test_parts` holds; the `render` part tests `render-nats.sh`, not `cluster.sh`, and needs the pinned Helm on PATH. With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
+| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists `refusals`, `path`, `typing`, `open-docs`, `units`, `daemons` and `waits`. With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
 | `vm/vm.sh` | The load test on the deployment of virtual machines (Running on the deployment, below) |
 | `vm/sample.sh` | The sampler that runs on a load-test VM: one reading per watched container from its cgroup v2 files, and one for the machine from `/proc`, every `-i` seconds. `loadgen vm-sample` embeds it and sends it on ssh's standard input, so a VM needs nothing installed. |
-| `vm/vm.test.sh` | Credential and private-name protection tests of `vm.sh`. It fakes `ssh`, `ssh-keygen`, `docker`, `curl`, `psql`, `nc`, `loadgen`, `sleep`, `sudo`, `mount`, `chown`, `fixturebuckets` and the profiling tunnel's `ssh -N -L` (the scripts it writes to `$bin` and puts first on PATH), and needs no VM, no instance and no network. It runs in parts: `bash loadtest/vm/vm.test.sh --parts` prints them. With no part, an unknown part or more than one argument, it prints the parts and the loop that runs them all, each alone, on standard error, and exits 2. A part runs the shared setup and its own cases in a temporary directory of its own, so parts can run beside each other: `cd packages/envoy && bash loadtest/vm/vm.test.sh <part>` |
+| `vm/vm.test.sh` | Credential and private-name protection tests of `vm.sh`. It fakes `ssh`, `docker`, `curl`, `psql`, `nc`, `loadgen`, `sleep` and the profiling tunnel's `ssh -N -L`, and needs no VM, no instance and no network. It runs in parts: `bash loadtest/vm/vm.test.sh --parts` prints them, and `bash loadtest/vm/vm.test.sh` with no part prints the loop that runs them all, each alone. A part runs the shared setup and its own cases in a temporary directory of its own, so parts can run beside each other: `cd packages/envoy && bash loadtest/vm/vm.test.sh <part>` |
 
 This loop runs every retained protection part of `vm/vm.test.sh`, each alone, and fails when any
 part fails. The subshell keeps its `exit` from ending your shell.
@@ -1029,7 +1029,7 @@ The processes:
   It also adds `track_commit_timestamp = on`, for the delivery latency from commit, `track_wal_io_timing = on`, for the WAL fsync time in `pg_stat_io`, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
   Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
-  Dispatch needs the compression off on every server it runs on, since `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)); the `gcp:Dispatch` component's Cloud SQL instance sets the same flag (`DatabaseFlags` in `packages/envoy/infra/gcp/dispatch_cloud.go`).
+  The compression is off on every server that Dispatch runs on: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
   A running server must include `pg_textsearch` in its preload list and run with `pg_textsearch.compress_segments` off.
   Other libraries in that list do not cause a refusal.
   If the library is absent or the compression is on, run `stack.sh stop` and `stack.sh start`.
@@ -1634,7 +1634,7 @@ It simulates the step's grouped request picker and identity draws on separate ro
 No read is tried a third time.
 `conditional-prime.json` records each pass's start, end, statuses, transport errors and validated reads, each key's two statuses, and how many keys hold no ETag for the load.
 Its reader labels name a person, `agent`, or `token:<login>`, never a token value.
-A key that retains no ETag after priming sends its first read after priming unvalidated: in the window it counts in `unvalidated.in_window`, not in the warm row.
+A key whose priming failed holds no ETag, and its first read after priming goes out unvalidated: in the window it counts in `unvalidated.in_window`, not in the warm row.
 Priming changes neither the route mix nor the seed, the rates or the arrival schedule, and both sides of a comparison run the same priming.
 A step whose route mix has no GET-IF route, and a replay step, prime nothing.
 
@@ -1938,13 +1938,13 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   - `{event_head}`: the event log's newest id when the run began, which `loadgen run` reads from
     Postgres once, before the warm-up, and only for a mix that uses it: a recent id, from which a
     tail of the log pages (`GET /api/v1/events/log?after={event_head}&limit=1000`).
-  - Only the loop's own seed fills six more placeholders (The spec loop's route mix, below):
-    `{part_artifact_id}` and `{part_slug}`, the artifact id and the slug of one of the selected
-    proposal's part documents; `{review_page_artifact_id}` and `{review_index_artifact_id}`, one
-    of its review pages and its review index; `{search_term}`, a name drawn from all seed
-    proposal names, which is the target of a requirement query; and `{status_term}`, drawn from
-    the seed's six words a thread's status ends under (`live`, `met`, `rejected`, `parked`,
-    `withdrawn`, `other`).
+  - Six more resolve against the proposal the request landed on, and only the loop's own seed
+    fills them (The spec loop's route mix, below): `{part_artifact_id}` and `{part_slug}`, the
+    artifact id and the slug of one of the proposal's part documents;
+    `{review_page_artifact_id}` and `{review_index_artifact_id}`, one of its review pages and its
+    review index; `{search_term}`, a proposal name, which is the target of a requirement query;
+    and `{status_term}`, one of the six words a thread's status ends under (`live`, `met`,
+    `rejected`, `parked`, `withdrawn`, `other`).
   - Twenty-three more are the issue list's (`{il_*}`). Twenty-one are its corpus, which `loadgen run` reads from
     `$LOADTEST_ROOT/issue-list-corpus.json` (`-issue-list-corpus` names another file), which
     `loadgen seed-issue-lists` writes, and only for a mix that uses one: `{il_big_project}`, the
@@ -2256,7 +2256,7 @@ document websocket, as the dashboard's editor does
   (stream 3 + i, which also picks each update's word), from the step's start to the window's end.
   Where an update lands in the document comes from another stream, so a skipped update does not
   move the schedule. An update scheduled while its editor is not connected and synced is not sent;
-  `not_sent` counts it, as `disconnected`, only when it was scheduled in the window.
+  `not_sent` counts it by reason.
 - An update is one keystroke's transaction on the editor's copy: it inserts a space and a word of
   the seed's vocabulary, with no marks, into the text of a top-level paragraph, at a position
   inside the text (never at its start or end). It never edits the document's first paragraph,
@@ -2265,14 +2265,10 @@ document websocket, as the dashboard's editor does
 - Every 50th update of an editor inserts, in place of the word, a space and a marker
   `lge<n>x`, with n in 12 digits: 16 bytes, unique in the step, inserted as one string, so the
   update's bytes hold it whole.
-- The room queues SyncStatus answers for decoded sync step 2 and update frames from each
-  editor in arrival order. A 1 waits for persistence to report every commit covered by the
-  answer stored. A sent answer is 0 for an update from a read-only connection, a refused
-  update, or an update with bytes that park, waiting for an earlier update the room lacks.
-  An answer for parked bytes waits until those bytes are stored, even when part of the update
-  integrated. A failed store or refused append can close the socket and drop queued answers
-  without sending a SyncStatus, so a close ends the pairing. `acknowledged` and `refused` count
-  these answers for the updates scheduled in the window.
+- The room answers every sync step 2 and update an editor sends with one SyncStatus frame, in
+  order: 1 once what the room applied is stored, 0 when it did not take the whole update (a read-only
+  connection, an update it refused, or one that waits for an earlier update). `acknowledged` and `refused` count these answers for the updates scheduled in the
+  window.
 
 The two latencies:
 
@@ -2939,9 +2935,8 @@ mapped to its local one in `public.loadtest_replay_ids` as it goes, so a killed 
   document's run.
   Largest in the 2026-10-26 bundle: a padding edit of 623,266 bytes (a 623,138-byte
   version change), a restore of 637,584 bytes, a replay upload of 665,020 bytes.
-- **Comments.** Every open thread and every resolved thread a window event refers to (created,
-  then resolved), in creation order. A thread on an ask is recreated only when the ask was not
-  resolved at 22:55, and it is posted with the ask. No other comment is recreated. A comment
+- **Comments.** Every open thread but one on a resolved ask, in creation order, and every resolved thread a window event
+  refers to (created, then resolved). The other resolved threads are not recreated. A comment
   its author deleted since is served by every event without its body, so it is written with a
   placeholder body (`deletedPostBody`) and keeps its place; one deleted before 22:55 stays live
   in the seed, since 35efd326 has no delete route (`comments_deleted` in `bundle.meta.json`).
@@ -3134,11 +3129,9 @@ between senders: the issue sample (`keepIssue`), the upload split, each write's 
 read's kind, document, comment and search words, substitute quotes (`fallbackOrder`), substitute
 edits, synthetic specs and documents, file bytes and their multipart boundary. The plan is built
 in log order before the window, and so is the client's copy of each document, so every edit,
-upload and quote is fixed before anything is sent. At send time only these come from responses:
-the ids of the objects the run creates, the events cursor (`last_seq`), an ask's `edited_at` and a
-document's token (the base an upload names). The roster is the bundle's session ids that the
-listener accepts as a session key, then `ses-replay-<n>` (`-replay-roster`, above). Two runs of
-one bundle, flags and rng seed
+upload and quote is fixed before anything is sent. At send time only the ids of the objects the
+run creates, the events cursor (`last_seq`), an ask's `edited_at` and a document's token come from responses, and the
+roster is the bundle's session ids then `ses-replay-<n>`. Two runs of one bundle, flags and rng seed
 against one build send the same requests, action by action, whatever the timing. Another rng
 seed sends other content. They end with the same anchors and versions when Dispatch takes the
 writes to each document in log order and none fails, so each document's writes are sent in plan
@@ -5863,8 +5856,8 @@ The next step's reset drops the database, and with it the rows behind a mismatch
 update=` line names it), the check exports that document's rows before the step ends, into
 `<step>/stored-order-evidence/<artifact uuid>/`, as gzipped CSVs with a header line:
 
-- From database `dispatch` at the step's end: one file for each exported document table,
-  `artifacts.csv.gz` (`id`), `doc_checkpoints.csv.gz`, `artifact_versions.csv.gz` (by
+- From database `dispatch` at the step's end: one file per table that `stored-order` reads for
+  it, `artifacts.csv.gz` (`id`), `doc_checkpoints.csv.gz`, `artifact_versions.csv.gz` (by
   `number`) and `doc_updates.csv.gz` (by `version`, the `update` bytes as psql's hex), and
   `doc_snapshots.csv.gz` (by `name`), each the rows `artifact_id` names.
 - `artifact_version_forms.csv.gz`: all form columns of those versions, joined to
@@ -6174,8 +6167,7 @@ its cores and working set from `cgroup.json`. It also holds:
 
 `up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
 If that production tag is missing, it tries `envoy:test-<full sha>`.
-If both tags are absent, `up` refuses before creating resources.
-It checks up to 100 first-parent ancestors of the requested commit and, when it finds one with a production image, names the first one.
+If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
 To publish images for a test, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` with the commit that contains the loadtest code.
 Wait for the `Publish test images · build <run-id>` run for the build. On a ref that provides `cluster.sh run-job`, pass its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest to `--image`.

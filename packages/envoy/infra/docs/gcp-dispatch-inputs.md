@@ -562,7 +562,7 @@ With both unset the app pod renders as it did before they existed.
 
 ### Connection budget
 
-Budget `connectionBudget` for the peak rollout, not just the steady replica count: old app processes, replacement app processes and a migrate Job can overlap ([Running more than one copy](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#running-more-than-one-copy)).
+`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ([Configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), and checks at preview that every Dispatch process fits the database instance.
 Its fields:
 
 - `maxConnections`, at least 1: the instance's `max_connections`.
@@ -703,7 +703,8 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 `deletionProtection` protects the key against deletion or replacement by default.
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
-If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone holds a push subscription, unprotect the key resource with `pulumi state unprotect <urn>` and replace it with `pulumi up --replace <urn>`.
+If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,

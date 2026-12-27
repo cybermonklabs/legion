@@ -2,23 +2,46 @@
 title: CI repair
 ---
 
-Dispatch reads from GitHub the CI objects whose copies left the hub before Dispatch applied them, where a retained receipt names them.
+Dispatch repairs CI copies that the broker no longer retains.
+It uses a retained receipt to name each missed GitHub object, and publishes GitHub's answer on the CI lane for the intake to apply.
 
 ## What proves a loss
 
-A sequence names a copy only within one incarnation of the stream, so a receipt from before the stream was replaced authorizes no GitHub read.
+Before advancing its committed checkpoint, the intake compares the next sequence with the first retained sequence of `ENVOY_CI_COPIES`.
+A lower checkpoint proves a lost prefix only in the same stream incarnation.
+A lost sequence does not on its own name a CI object.
 
-## Logs
+For a lost prefix, the intake stores a durable cursor before it advances its checkpoint.
+Recovery waits for the receipt intake to catch up to the retained boundary.
 
-- The `dispatch-ci-intake-gap` alarm with the reason `receipt_window_incomplete` means that Dispatch cannot prove that the receipts cover the lost range, so the repair may not name every object that was lost.
+A retained copy or a gap in numbering alone does not authorize a read.
+A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
-- An empty `dispatch ci loss recovery: scan` does not prove that every lost sequence held a recoverable receipt.
+A copy that waits unapplied for the stream's whole age limit records a gap and raises its alarm, but age alone authorizes no GitHub request.
 
-- After a request for a lost object may have reached GitHub, the repair does not ask again for that loss, whatever GitHub answered.
-  So after `dispatch ci loss recovery: receipt remains unread`, expect a new read only where the request was never sent.
+## How it reads
 
-## Rolling back past the stub rows
+Each delivery reconcile pass scans at most 128 candidate receipt rows and sends at most 100 GitHub requests, including credentials and redirects.
+It sends object requests one at a time under the existing reconcile lease.
+The durable cursor resumes unfinished work; it stays open for late receipts during the coverage window.
 
-Before you move Dispatch's image back past migration `20261223055212`, delete the rows whose `stub` is true from `ci_check_runs`, `ci_check_suites` and `ci_workflow_runs`.
-An older build cannot read a stub's nulls, so it parks each later delivery of that object.
-A stub holds only the facts of a read, so the deletion loses no CI result.
+The repository's App authorizes the read.
+Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
+Duplicate receipts do not repeat a read that may have reached GitHub.
+Denied, rate-limited or unusable answers leave the receipt unread.
+Only a matching answer applied by the CI intake covers it.
+
+## Logs and metrics
+
+- `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
+
+- A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`.
+  The durable cursor records that outcome before Dispatch emits the alarm.
+
+- `dispatch ci loss recovery: scan`: the proven range and the receipt rows scanned and processed in the pass.
+  An empty scan is not proof that every sequence held a recoverable receipt.
+
+- `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
+
+- `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
+  Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.

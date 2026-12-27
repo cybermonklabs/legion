@@ -6,19 +6,26 @@ import (
 	"unicode/utf8"
 )
 
-func TestListenerAlarmDescriptionsRespectCloudWatchCharacterBudget(t *testing.T) {
-	var longest LogSignal
-	characters := 0
-	for _, signal := range ListenerLogSignals {
-		if n := utf8.RuneCountInString(signal.Description("")); n > characters {
-			longest, characters = signal, n
+func TestTheStalledHooksAlarmDescriptionFitsCloudWatchForTheLongestLogGroup(t *testing.T) {
+	var stalled LogSignal
+	for _, s := range ListenerLogSignals {
+		if s.alarm == "reconnect-hooks-stalled" {
+			stalled = s
 		}
 	}
-	boundary := "\u00e9" + strings.Repeat("g", MaxAlarmDescription-characters-1)
-	if err := CheckListenerLogGroup(boundary); err != nil {
-		t.Fatalf("CheckListenerLogGroup at the character budget = %v; want no error", err)
+	longest := 0
+	for n := 1; n <= 512 && CheckListenerLogGroup(strings.Repeat("g", n)) == nil; n++ {
+		longest = n
 	}
-	if err := CheckListenerLogGroup(boundary + "g"); err == nil || !strings.Contains(err.Error(), longest.alarm) {
-		t.Fatalf("CheckListenerLogGroup one character past the budget = %v; want a refusal naming the %s alarm", err, longest.alarm)
+	if longest < MaxListenerLogGroupName {
+		t.Fatalf("the longest log group name CheckListenerLogGroup takes is %d characters, shorter than the %d a WebhookListener's validate takes (MaxListenerLogGroupName): an alarm's description is past CloudWatch's %d characters for a name validate takes",
+			longest, MaxListenerLogGroupName, MaxAlarmDescription)
+	}
+	padded := strings.Repeat("g", longest+1)
+	if n := utf8.RuneCountInString(stalled.Description(padded)); n <= MaxAlarmDescription {
+		t.Fatalf("control: the reconnect-hooks-stalled description for a %d-character name is %d characters, not past %d", len(padded), n, MaxAlarmDescription)
+	}
+	if err := CheckListenerLogGroup(padded); err == nil || !strings.Contains(err.Error(), "reconnect-hooks-stalled") {
+		t.Fatalf("control: CheckListenerLogGroup of a %d-character name = %v; want a refusal naming the reconnect-hooks-stalled alarm", len(padded), err)
 	}
 }

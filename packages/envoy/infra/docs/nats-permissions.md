@@ -301,7 +301,10 @@ that. The stream discards its oldest messages at its byte limit, so enough of th
 evict genuine ones before a reader reads them. A reader must therefore record the sequences it
 lost and repair them from their source.
 
-Do not treat a direct-publish deny on Dispatch's or GitHub's lane as proof of origin: JetStream can store a server reply there, and the Legion daemon does not enforce the CI lane's header and message-id checks.
+The same answers reach Dispatch's lane and GitHub's: a host session can have a direct get of its own
+key answered on either, and `ENVOY_NOTIFICATIONS`, which captures both lanes, stores the answer. The
+Legion daemon checks no header or message id there yet; that gap stays open until every reader of
+those lanes applies the same rules (2) to (4).
 
 After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the
@@ -468,7 +471,13 @@ its CI-lane publishes alike.
 
 ### Edge listener grant
 
-Give `EdgePermissions(machineID, projects)` only to an edge listener's own NATS user, which no session or other listener shares: its consumer-management privileges reach other sessions' consumers.
+`EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
+listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
+session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
+no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
+every set built on the listener grant does, since an edge listener publishes none of them. Its
+publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
+lane refused if the list grows.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets
 (`envoy_listener`, `envoy_refusals`, `envoy_last_seen`), and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
@@ -492,8 +501,9 @@ refused-message end event with exactly one session token after the prefix).
 So a direct publish of the edge's reaches no Dispatch, GitHub, Slack or team event, no Legion
 subject but its own projects' report subjects, no other project's role lane and no role lane in the form
 that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
-exception lane.
-It holds no `$JS.API.STREAM.CREATE` or `UPDATE` of
+exception lane. A message on a role lane of its own project that names a role of another project
+is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
+(`roleLaneProjectError`). It holds no `$JS.API.STREAM.CREATE` or `UPDATE` of
 `ENVOY_NOTIFICATIONS` or of any bucket's stream (`KV_<bucket>`), and no `$JS.API.DIRECT.GET` of any
 bucket, so it can change no stream's subjects, limits or republish:
 
@@ -536,8 +546,20 @@ connection of an edge listener names its inboxes under that prefix, and a shared
 a role message held at the edge to the holder's agent subject. Its lists name no `agentstream.`
 subject.
 
-Do not share a listener or host credential with an untrusted client: grants that publish relay receipts can impersonate a recipient, and some also read every session's relay subject.
-A forged `done` can acknowledge a frame before the intended session receives it.
+The relay receipts, and the subscription to the relay subjects, are the relay socket's
+(`cmd/listener/relay_socket.go`): the replica serving a session's socket subscribes the session's
+relay subject and publishes each receipt the client sends on the receipt subject of the machine
+that relayed the frame, under which that machine's session relay names it. Since every edge machine
+publishes every machine's receipts and subscribes every session's relay subject, which carries
+each frame's receipt subject, one edge machine can forge a receipt for another machine's frame. It
+is not the only user that can: every grant built on the listener grant (`Listener`,
+`ListenerHost`, `Dispatch` and `Host`) publishes all of `notifications.>`, the receipt family
+included, and `ListenerHost` and `Host` also subscribe `notifications.>`, so they read each frame's
+receipt subject as it is relayed and can answer it too. A forged `done` acknowledges a frame its
+session then never receives. For an edge machine and a `ListenerHost` user that adds nothing past
+the reach below, since each can already update or delete any session consumer; a `Host` user holds
+no session-consumer call, so for it the receipt is reach it would not have otherwise, which a deny
+of `notifications.envoy.relayreply.>` on every grant but the edge's would take away.
 
 An edge listener holds itself to that list. It keeps no role message for a role's next holder and
 hands no kept lane over, so a publish to a role no session holds is answered 404 with its refusal's
@@ -792,9 +814,10 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   through a source, and writes any KV bucket of the account through a RePublish whose destination
   is a KV subject: the server checks only that the destination does not loop into the stream itself
   (measured on 2.15.1 and 2.10.29 with a user holding exactly the measurement job's old grant), so
-  it writes chosen self-keyed records and a bucket's sentinel.
-  Treat any identity that can configure a stream as a writer, not just the held operator.
-  Naming no write subject does not keep a grant from writing:
+  it writes chosen self-keyed records and a bucket's sentinel. The streams change (#4687) removes
+  stream creates and updates from every callout answer but the held operator's and narrows every
+  static user on a callout hub, so after the cutover the held operator is their only holder. Naming
+  no write subject does not keep a grant from writing:
   the boundary is one bus, a grant per connection, and every client in `$G`, and any grant that
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design
@@ -821,8 +844,24 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*`, which raises the consumers' inactive thresholds
   (one subject serves a consumer's create and its update, so it admits a named create too), and the
   infos of `KV_legion_agents`, `KV_envoy_dpop_proofs` and `KV_envoy_webhook_redelivery`;
-- `held`: back up copied buckets and purge CI copies only under the writer hold.
-  Use [`envoy-dispatch ci-purge`](nats-hub.md#purging-the-ci-copy-stream) rather than an unrecorded purge: its gap records let Dispatch repair copies the intake may still need.
+- `held`, a hold set, while only the operator should be connected: also the barrier
+  stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
+  `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
+  the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
+  create, update, delete, snapshot and restore with its chunks, and its barrier key
+  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
+  bucket; every stream's and consumer's delete; the stored-message get and the purge of
+  `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
+  `dispatch-ci` may still need before purging
+  ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
+  of every other protected stream; and last the publishes of the two stream barriers,
+  `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, and of the
+  agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
+  `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
+  the last message of a family it moves and the storage scrub reads the stream, and the put of the
+  role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
+  sit in their new accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra
+  buckets backup`), and every purge of the CI copy stream is taken under a hold.
 
 Every phase's grant also takes the flow-control deny and the role-lease deny every grant
 `natsgrant` builds takes: an explicit deny of each flow-control form of the context records and of
@@ -1007,9 +1046,11 @@ A plugin release builds the sets from Envoy's names at its own commit, so a list
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by
 a later release.
 
-A listener that owns the stream and starts under `ListenerPermissions` against a notification stream that still carries the old role lanes can rewrite consumer filters and then fail at the purge: its grant permits the consumer list, reads and updates, but not the notification stream's purge.
-A listener that connects as Dispatch's user fails earlier, at the first consumer that it may not read.
-A startup refusal therefore does not prove that it left the consumers unchanged.
+The listener's set covers a stream it creates, or one a listener of the same names created. A
+stream an older listener created with the role lanes on it is migrated by the listener's start-up
+(`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
+consumers, reads and updates every one, and purges the role lanes. The set grants none of those
+calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
 Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
 It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 

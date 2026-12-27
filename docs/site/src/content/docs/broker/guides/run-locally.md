@@ -571,13 +571,7 @@ and its token keeps the person, the session and the project `EXAMPLE`, carries t
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.
 
-Dispatch serves a read-only token on the caller-introspection routes, `GET /api/v2/openapi` among them ([`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) says which routes may be one), and on the GET routes it classes as reads but a read that sets `RefuseReadOnly`, such as `GET /api/v2/agents/{session_id}/stream/history`, or needs a scope the token lacks.
-It holds the tokens of the services `dispatch-judge` and `legion-full-suite-publisher` to the few routes that each needs.
-Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
-A read-only token that carries a cut reads as of its cut on each route that answers `as_of`: the `/api/v1` routes that do, and `GET /api/v2/me/inbox`, the one `/api/v2` route that does.
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
-The read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) leaves each single read it runs to answer the cut token as its own route does.
-Every other read refuses the cut token with `403 AS_OF_TOKEN_NOT_SERVED`, and so do `GET /ws/live` and `GET /ws/doc/{room}`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says which routes serve a read-only token, how one that carries a cut reads, and how the other routes refuse it.
 `packages/dispatch/e2e/read-token-live.ts` shows some of these against this stack.
 Leave the stack running.
 `bun run dispatch:local` runs until Ctrl-C, so it takes a shell of its own: open a new one and

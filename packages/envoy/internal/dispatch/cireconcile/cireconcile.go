@@ -97,8 +97,9 @@
 // repositories projects default to with the App's installations, and names at WARN each one the
 // App is missing from (checkApp).
 //
-// After the heads, a pass whose Reconciler sets CIResults reads each CI-results run an event missed
-// (readCIResultsRuns): for each
+// After the heads, a pass of a Reconciler with CIResults reads each CI-results run an event missed
+// (readCIResultsRuns); the server sets no CIResults, because the delivery reconcile runs that read in
+// each of its own passes (delivery.CIResultsRepair). For each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
 // (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
 // which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
@@ -206,7 +207,7 @@ type Reconciler struct {
 	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
 	// of its own.
 	Open func() (Writer, error)
-	// VerdictAppID comes from DISPATCH_VERDICT_APP_ID.
+	// VerdictAppID comes from DISPATCH_VERDICT_APP_ID or its former name.
 	// It selects the only App whose tester and architect runs count and whose
 	// suites are excluded. When empty, no such runs count and no suite is
 	// excluded by this field. A legion-verdict run never counts. Set or empty,

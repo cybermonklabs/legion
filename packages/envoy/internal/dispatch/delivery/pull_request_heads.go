@@ -168,10 +168,31 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 }
 
 // ErrHeadNotStored marks a failure that left a pull request's head row unwritten and that
-// making the same attempt again may get past, as against a commit read of GitHub that failed.
+// making the same attempt again may get past, as against a failure to attribute one:
+// the reconcile's head pass reads stored rows alone (ListStalePullRequestHeads), so it never makes a
+// missing row, and a row the write did not reach keeps the head of the write before it until the pull
+// request's next event, the read-through of a recorded result or the merge window's reconcile writes it. The `pull_request` envelope's handler tests for it and hands the
+// envelope back for redelivery rather than acking it (Intake.handlePullRequestEnvelope,
+// Intake.deliver), up to headWriteMaxDeliveries deliveries of it, since the write claims the
+// envelope's delivery in its own transaction before it writes anything (claimEffect,
+// effectPullRequestHead): a redelivery writes the head whole where the failed attempt wrote
+// nothing, and nothing where that attempt had in fact landed.
 //
-// A read of GitHub the App refused, a rate limit included, is no such failure, and neither is a
-// commit read that ran past its part of the message's deadline (headWriteReserve):
+// It marks every database failure on the way to that write and not the write alone, because
+// they all end the same way and a connection-level outage reaches the earlier ones first.
+// recordPullRequestHead's path to the write is a few reads and the write: where the
+// commits can decide the issue, the read of the commit keys a write stored at the envelope's head
+// and base (storedCommitKeys) and the read of whether the row's read stands for the envelope
+// (keptHeadRead); and the attribution's own read of the issues its candidates name
+// (headAttribution, through resolveAttributionCandidates). A head row lost because Postgres
+// refused any of them is as lost as one lost at the insert, so recordPullRequestHead marks it
+// (markHeadNotStored). Before it, for an `edited` envelope of a
+// merged pull request, handlePullRequestEnvelope writes the forget of the delivery row's inputs
+// (ForgetAttributionInputs), and marks its failure the same way, so the envelope is handed back
+// before any head write and the redelivery makes both.
+//
+// A read of GitHub the App refused, a rate limit included, is no failure of that path at all, and
+// neither is a commit read that ran past its part of the message's deadline (headWriteReserve):
 // recordPullRequestHead writes the row from the envelope alone, as an incomplete write, which
 // leaves it unread for the reconcile's own next pass (UpsertPullRequestHead). Handing a
 // rate-limited envelope back instead would spend the limit over again on every redelivery.

@@ -86,8 +86,7 @@ grant: at this release Dispatch does not read a `public` token's list, so such a
 wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
-Dispatch serves the token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
-Other routes refuse it with `403 READ_ONLY_TOKEN`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says which routes of Dispatch serve a read-only token and how the others refuse it.
 The Envoy listener refuses it with `401`, and the NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
@@ -180,28 +179,21 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 ### Read-only trades
 
-A trade of any subject but a registered session's may also ask for the OAuth scope `read` (`scope=read`), except in these cases:
-
-- A job entry's trade is refused with `invalid_request`, since a job's token is minted whole, with no OAuth scope.
-- A result entry's run's trade is refused with `invalid_scope`, whether it asks for a token or for its proxy placeholder, since that run is granted `results` alone.
-- A deploy entry's run's trade is refused with `invalid_scope`, since that run is granted `deploys` alone.
-- A trade of the configured actor-pilot account is refused with `invalid_scope`, since it exchanges only for its configured session access token.
-- A trade of a Dispatch sign-in's token is refused with `invalid_request`, since that token is minted whole with the scopes its person approved; a broker with `BROKER_DISPATCH_SIGNIN` off refuses every trade of one with `invalid_scope`.
-- A trade for the [approve capability](#the-airlock)'s proxy placeholder is refused with `invalid_request`, since a trade narrowed to reading approves nothing.
-
+A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
+of a job, a result or a deploy entry and of the actor-pilot account, each of which gets one fixed token.
+A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.
-The remaining eligible read-only trades include a pod's token under any other entry, an account entry that names no person among them, whose read token names its account as the service, a workflow run's token, a machine's Google identity, a person's sign-in and a machine login.
-The token keeps the session, the person or the service, and
+Read-only trades include a pod's token under any other entry, an account entry that names no person
+among them, whose read token names its account as the service, a workflow run's token, a
+machine's Google identity, a person's sign-in and a machine login. A job entry's trade that asks
+for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
-holds `read`, and `person` beside it when its project scope is `read-person` and it names a person, never `approve` and never
+holds `read`, and `person` beside it when it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
 trade.
-Dispatch answers a token with a cut as of its cut on each route that answers `as_of`: the `/api/v1` routes that do, and `GET /api/v2/me/inbox`, the one `/api/v2` route that does.
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
-Every other read, `GET /ws/live` and `GET /ws/doc/{room}` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`, but for the two mounts of the read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`), which leave each single read they run to answer it as its own route does.
-Before any of this, Dispatch holds the tokens of the services `dispatch-judge` and `legion-full-suite-publisher` to the few routes that each needs.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says how Dispatch answers a token with a cut.
 A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
