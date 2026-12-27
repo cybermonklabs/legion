@@ -719,7 +719,7 @@ print("  names keyed that the scanner decides and no run reports: %d, for exampl
 print("  names keyed under a test whose names the scanner refuses, so unresolved: %d, for example %s" % (findings["unresolved"], unresolved_examples[:3]))
 print("  subtests the executed run reports under a refusal of the scanner, with its site: %d, for example %s" % (findings["computed"], computed_examples[:3]))
 print("  constant names the scanner refuses that no reported name comes from: %d site(s)" % len(quiet_sites))
-for (at_commit, where, test, why), rows in sorted(quiet_sites.items())[:5]:
+for (at_commit, where, test, why), rows in sorted(quiet_sites.items()):
     print("    %s %s %s (%s) in %d row(s), first %s %s"
           % (at_commit[:12], where, test, why, len(rows), rows[0][0], rows[0][1]))
 print("  tests that skipped themselves in the reference run: %d, for example %s" % (findings["skipped"], skipped_examples[:3]))
