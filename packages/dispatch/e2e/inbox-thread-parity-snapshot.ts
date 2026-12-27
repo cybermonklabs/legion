@@ -85,6 +85,9 @@ export const PARITY_BUILD: "base" | "candidate" = build;
 
 const MARK_WAIT_MS = PRESS_LIMIT_MS + 1_000;
 const PLACEMENT_WAIT_MS = 30_000;
+// The open ends by PRESS_LIMIT_MS, and the pane's first-draw wait (FIRST_DRAW_WAIT_MS in
+// PaneDocument.tsx) is as long: no timer of the open can settle its result after them.
+export const UNSETTLED_WAIT_MS = PRESS_LIMIT_MS + 2_000;
 const SETTLED_FRAMES = 5;
 
 interface SnapshotWindow extends Window {
@@ -623,7 +626,8 @@ export async function openThreadStages(
 export async function openFailureStage(
   page: Page,
   seed: ParityAliases,
-  thread: ParityThread
+  thread: ParityThread,
+  limit = PLACEMENT_WAIT_MS
 ): Promise<StageCapture> {
   await leaveRow(page, thread.row);
   await watchThreadSurface(page, seed, parityResultSelector(thread), {
@@ -633,7 +637,7 @@ export async function openFailureStage(
     pane: true,
   });
   await selectRow(page, thread.row);
-  return placedThreadSurface(page);
+  return placedThreadSurface(page, limit);
 }
 
 export function isReadinessRead(url: URL): boolean {
@@ -732,7 +736,10 @@ export async function raiseDecisionSchema(page: Page): Promise<void> {
   });
 }
 
-export async function placedThreadSurface(page: Page): Promise<StageCapture> {
+export async function placedThreadSurface(
+  page: Page,
+  limit = PLACEMENT_WAIT_MS
+): Promise<StageCapture> {
   const settled = await page.evaluate((limit) => {
     const state = (window as SnapshotWindow).__threadParity;
     if (state === undefined) throw new Error("thread observer not installed");
@@ -752,13 +759,13 @@ export async function placedThreadSurface(page: Page): Promise<StageCapture> {
     };
     check();
     return promise;
-  }, PLACEMENT_WAIT_MS);
+  }, limit);
   if ("surface" in settled) return { surface: settled.surface };
   if (PARITY_BUILD === "base")
     throw new Error(`the base's result never settled its placement: ${settled.waiting}`);
   const failure = {
     kind: "no-placement" as const,
-    detail: `not settled within ${PLACEMENT_WAIT_MS} ms: ${settled.waiting}`,
+    detail: `not settled within ${limit} ms: ${settled.waiting}`,
   };
   return settled.last === null ? { failure } : { failure, surface: settled.last };
 }

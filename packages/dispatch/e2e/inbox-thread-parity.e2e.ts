@@ -91,6 +91,7 @@ import {
   type StageHooks,
   showReplyBox,
   threadSelector,
+  UNSETTLED_WAIT_MS,
   updateDelay,
   watchBodyShown,
   watchOpenMarks,
@@ -491,7 +492,7 @@ for (const kind of ["spec-comment", "document-comment"] as const) {
   });
 }
 
-// SLOW(>=2s): the thread fixtures are seeded, and the open waits out the 30 s placement bound with its document's sync never answered.
+// SLOW(>=2s): the thread fixtures are seeded, and the open waits out the open's own bound with its document's sync never answered.
 test("spec-comment: an anchor naming a block its drawn document lacks, with the document's first sync never answered, never settles its placement", async ({
   page,
   context,
@@ -504,10 +505,13 @@ test("spec-comment: an anchor naming a block its drawn document lacks, with the 
   await enableOpenMarks(page);
   await page.goto("/?assignee=everyone");
   if (PARITY_BUILD === "base")
-    await expect(openFailureStage(page, seed, thread)).rejects.toThrow(
+    await expect(openFailureStage(page, seed, thread, UNSETTLED_WAIT_MS)).rejects.toThrow(
       "the base's result never settled its placement"
     );
-  else expect((await openFailureStage(page, seed, thread)).failure?.kind).toBe("no-placement");
+  else
+    expect((await openFailureStage(page, seed, thread, UNSETTLED_WAIT_MS)).failure?.kind).toBe(
+      "no-placement"
+    );
 });
 
 // SLOW(>=2s): the thread fixtures are seeded, and the placement waits for the held sync after the candidate's mark.
