@@ -499,8 +499,9 @@ type SendUnfollow struct {
 // TopicsChanged ends the ChangeTopics of Ticket: Commit is catch-up's commit answer, which the
 // follows the host holds have taken, or Err says why it ended without one: a final refusal
 // (*TopicsRefused), the session's end (ErrEnding), a scope change that stops the context
-// (ErrContextLeaving), or a change the machine cannot take. Both are nil for a context whose fresh
-// run waits for its earlier one (ResumeContext): the registration that starts it carries the change.
+// (ErrContextLeaving), or a change the machine cannot take. Both are nil only for a change from the
+// open Handle of a context whose next run waits for it (ResumeContext): that run's registration, or
+// a change after it, carries it.
 type TopicsChanged struct {
 	Context string
 	Ticket  uint64
