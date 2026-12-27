@@ -125,10 +125,10 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 				requireTheSelectionRule(t, w.on(t), entity)
 			})
 			listed := readTriggerSelection(t, w.database.Pool, entity).listed()
+			if len(listed) == 0 {
+				t.Fatalf("%s: the trigger %s is missing or selects no type, so no write can commit a history row", entity.table, entity.trigger())
+			}
 			t.Run("each type its trigger selects commits its history row", func(t *testing.T) {
-				if len(listed) == 0 {
-					t.Fatalf("%s: the trigger %s selects no type", entity.table, entity.trigger())
-				}
 				for index, eventType := range listed {
 					id := commitHistoryWrite(t, w.on(t), entity.eventOf(eventType), historyCommitAt.Add(time.Duration(index)*time.Second))
 					requireRecorded(t, w.on(t), entity, id, eventType)
@@ -160,7 +160,7 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 				})
 			} else {
 				t.Run("a type outside its when list writes no history row", func(t *testing.T) {
-					outside := slicesWithout(contracts.DispatchEventTypes, listed)[0]
+					outside := slicesWithout(everyWrittenType(), entity.types)[0]
 					write := entity.eventOf(listed[0])
 					write.kind = outside
 					id := commitHistoryWrite(t, w.on(t), write, historyCommitAt.Add(-2*time.Hour))
