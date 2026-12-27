@@ -5,7 +5,8 @@ not must leave something else than a build from nothing does, after some edit of
     faulty_edits.py --work DIR --toolchain DIR --engine PROGRAM --planted PROGRAM [--wrap COMMAND] [--lanes N] [FAULT...]
 
 DIR is the one in which `run_edits.py` ran before, for what the builds from nothing gave. The garden is built once with
-each fault, and then again after each edit. A fault that no edit finds makes this fail.
+each fault, and then again after each edit. A fault that no edit finds makes this fail. `shared` is left to `controls.py`:
+with it a module is asked for answers of another one, and that makes it run.
 """
 
 import argparse
@@ -18,7 +19,7 @@ import sys
 import edits
 from run_edits import HERE, Builds, built, errors, replace_tree, verdict
 
-FAULTS = ["order", "flags", "empty", "still", "stale", "shared"]
+FAULTS = ["order", "flags", "empty", "still", "stale"]
 # the kinds that the garden's modules ask, of which the answer for all can change
 KINDS = ["const", "resolve", "ns", "entry", "scope", "modEntries", "inst", "spec", "whole", "tables", "inits", "extra", "closureLoads"]
 

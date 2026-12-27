@@ -252,8 +252,11 @@ def main():
         if engine_done.returncode == 2:
             print(engine_done.stderr[-1000:], flush=True)
     wrong = [row["edit"] for row in rows if row["engine_is"] not in ("equal", "fails the same")]
+    more = {row["edit"]: sorted(row["engine"].keys() - row["lake"].keys()) for row in rows}
+    more = {edit: modules for edit, modules in more.items() if modules}
     print(f"{len(rows)} edits, the engine's result is another one for: {wrong}")
-    return 1 if wrong else 0
+    print(f"compiled by the engine and kept by Lake: {more}")
+    return 1 if wrong or more else 0
 
 
 if __name__ == "__main__":

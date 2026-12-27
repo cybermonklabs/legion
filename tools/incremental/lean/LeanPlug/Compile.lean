@@ -22,8 +22,8 @@ inductive Used where
 structure Compiled where
   /-- Why it failed. -/
   failed? : Option String := none
-  /-- Its files, as the engine names them, and its outputs that are texts. -/
-  outputs : Array (String × FilePath) := #[]
+  /-- Its files, each as the engine names it (`outputOf`), and its outputs that are texts. -/
+  outputs : Array (String × Json) := #[]
   texts : Array (String × String) := #[]
   questions : Array (Question × Digest) := #[]
   used : Array Used := #[]
@@ -138,7 +138,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     p.readRecord m
   return {
     settle
-    outputs := outputs.map fun (n, f) => (n, p.name f), questions := trace.questions, used, inParts, missing := missing ++ unread
+    outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg f), questions := trace.questions, used, inParts, missing := missing ++ unread
     ms := (← IO.monoMsNow) - start }
 
 end LeanPlug

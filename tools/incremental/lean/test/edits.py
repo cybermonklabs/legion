@@ -54,9 +54,47 @@ EDITS = {
         [replace("Garden/Rules.lean", "end Garden\n", "@[simp] theorem zero_double : 0 + double 0 = 0 := rfl\n\nend Garden\n")],
     ),
     "simp-before": (
-        "a simp rule that is tried before the one in use",
-        [replace("Garden/Rules.lean", "end Garden\n", "@[simp high] theorem triple_none : triple 0 = 0 := rfl\n\nend Garden\n")],
+        "a simp rule that is tried before the ones in use, and shows in the proof",
+        [
+            replace(
+                "Garden/Rules.lean",
+                "end Garden\n",
+                "@[simp ↓ high] theorem triple_zero_plus (n : Nat) : triple 0 + n = n := by\n"
+                "  rw [triple_zero, Nat.zero_add]\n\nend Garden\n",
+            )
+        ],
     ),
+    "namespace": (
+        "a namespace that `open` finds too appears in a module that names no user",
+        [replace("Garden/Shed.lean", "end Garden.Shed\n", "end Garden.Shed\n\ndef Garden.Lane.width : Nat := 2\n")],
+    ),
+    "scoped": (
+        "an instance that counts only where its namespace is open",
+        [replace("Garden/Weeds.lean", "end Garden.Weeds\n", 'scoped instance weed : Inhabited Plant := ⟨⟨"weed", height⟩⟩\n\nend Garden.Weeds\n')],
+    ),
+    "deprecated": (
+        "an import says that it is deprecated",
+        [replace("Garden/Shed.lean", "namespace Garden.Shed\n", 'deprecated_module "look among the tools" (since := "2026-12-27")\n\nnamespace Garden.Shed\n')],
+    ),
+    "copy-before": (
+        "a module before leaves a copy of a function that the compiler can use again",
+        [replace("Garden/EachBefore.lean", "-/\n", "-/\n\ndef Garden.earlier (beds : List Nat) : Nat := Garden.sumOf (fun n => 2 * n) beds\n")],
+    ),
+    "compiler-rule": (
+        "compiled code calls another function, by a rule that names no user",
+        [
+            replace(
+                "Garden/Fast.lean",
+                "end Garden\n",
+                "@[csimp] theorem double_fast : @double = @doubleFast := by\n  funext n; exact double_eq n\n\nend Garden\n",
+            )
+        ],
+    ),
+    "more-start-up": (
+        "a module that names nobody does something more at the start",
+        [replace("Garden/StartMore.lean", "-/\n", "-/\n\ninitialize Garden.gate.modify (· + 1)\n")],
+    ),
+    "hint": ("a hint for the unifier points to something else", [replace("Garden/Hint.lean", "b ≟ seedBag", "b ≟ bulbBag")]),
     "instance": (
         "an instance that comes before the one in use, in a file that names no user",
         [

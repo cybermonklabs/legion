@@ -115,10 +115,23 @@ def Project.inputs (p : Project) (s : Source) : CompileSpec :=
     toolchainDigest := p.compilerDigest.hex, release := Lean.versionStringCore, toolchainRoot := p.lean.sysroot
     runtimeDigest := p.runtimeDigest, platform := System.Platform.target, contribDigests := {} }
 
-/-- What decides the compile of `s` besides what it sees, and where its files go. Lake's compile identity names no path of
-an output, and a result is of use only where the module's importers look for it. -/
-def Project.identity (p : Project) (s : Source) : String :=
-  (({} : Enc).str (compileIdentity (p.inputs s)).hex |>.str (p.name s.module.oleanFile) |>.str (p.name s.module.cFile)).finish.hex
+/-- The two directories in which `pkg` has the files of its modules, each with the name of its place
+(`tools/incremental/engine/src/place.rs`). The settings `buildDir`, `leanLibDir` and `irDir` move them. Lake finds a
+result whatever the directory is, and with places the engine does too. -/
+def placesOf (pkg : Package) : Array (String × FilePath) :=
+  #[(s!"lib {pkg.keyName}", pkg.leanLibDir), (s!"ir {pkg.keyName}", pkg.irDir)]
+
+/-- The places of all packages below the root, by their paths from there. `Project.unsupported?` refuses the others. -/
+def Project.places (p : Project) : Array (String × String) :=
+  p.ws.packages.flatMap placesOf |>.map (fun (name, dir) => (name, p.name dir)) |>.filter
+    fun (_, dir) => !(FilePath.mk dir).isAbsolute
+
+/-- An output of a module of `pkg` as the engine names it: its place, and its path from there. -/
+def outputOf (pkg : Package) (file : FilePath) : Json := Id.run do
+  for (name, dir) in placesOf pkg do
+    let start := dir.toString ++ "/"
+    if file.toString.startsWith start then return .arr #[.str name, .str (file.toString.drop start.length).toString]
+  return .str file.toString
 
 /-- Lake's check of the records of `c`, for a module with these inputs. -/
 def Project.check (p : Project) (spec : CompileSpec) (c : Closure) (strict : Bool) : IO (Option Reason) := do

@@ -10,6 +10,15 @@ import Garden.Box.Use
 import Garden.Count
 import Garden.Doc
 import Garden.DocRead
+import Garden.Each
+import Garden.EachBefore
+import Garden.EachUsed
+import Garden.Fast
+import Garden.FastUsed
+import Garden.Hint
+import Garden.HintUsed
+import Garden.Lane
+import Garden.LaneUsed
 import Garden.Near
 import Garden.Notes
 import Garden.Num
@@ -18,6 +27,7 @@ import Garden.Path.One
 import Garden.Path.Three
 import Garden.Path.Two
 import Garden.Rules
+import Garden.RulesCount
 import Garden.RulesUsed
 import Garden.Seeds
 import Garden.SeedsUsed
@@ -31,9 +41,13 @@ import Garden.Soil.Mix
 import Garden.Soil.Sand
 import Garden.SoilUsed
 import Garden.Start
+import Garden.StartMore
+import Garden.StartMoreUsed
 import Garden.StartUsed
 import Garden.Syntax
 import Garden.SyntaxUsed
 import Garden.Tools
 import Garden.Unfold
 import Garden.UnfoldToo
+import Garden.Weeds
+import Garden.WeedsUsed

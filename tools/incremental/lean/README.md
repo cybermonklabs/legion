@@ -48,7 +48,8 @@ The plug-in puts the files in their places when the compile has ended.
 When its input ends, the plug-in ends at once.
 A `lean` that still runs then writes into its own directory only, and the next plug-in removes it.
 
-A result counts only for the places where its files went, so another `buildDir` or `irDir` in the lakefile compiles everything again.
+The directories for `.olean` and `.c` files are places of the engine: `lib <package>` and `ir <package>`.
+So after another `buildDir`, `leanLibDir` or `irDir` the engine puts the kept files into the new directory, as Lake does.
 
 ## What makes it slow
 
@@ -79,7 +80,7 @@ A module that reads one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PAT
 ## Tests
 
 - `test/run_edits.py` builds the made-up project `test/garden` after each edit of `test/edits.py` in three ways: with the engine, with `lake build`, and from nothing.
-  It compares every file and every message.
+  It compares every file and every message, and fails where the engine compiled a module that Lake kept.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.

@@ -96,6 +96,8 @@ structure Backend where
   records : Records
   /-- The githash of the Lean that compiles, which a compile can ask for. -/
   githash : String
+  /-- The places of the outputs, by their paths from the root. -/
+  places : Array (String × String) := #[]
   /-- Reads the project again, and gives the units, each with those that it imports. -/
   units : IO (Array (Name × Array Name))
   /-- What is known to matter before a module compiles. -/
@@ -316,7 +318,7 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
     s!"[{before}{if before.isEmpty || numbers.isEmpty then "" else ","}{numbers}]"
   let lists := if c.inParts.isEmpty then s!"\"asked\":{list used numbers}" else
     s!"\"asked\":{list used ""},\"parts\":[\{\"files\":{(toJson c.inParts).compress},\"asked\":[{numbers}]}]"
-  let outputs := c.outputs.map (fun (n, f) => (n, Json.mkObj [("path", .str f.toString)])) ++
+  let outputs := c.outputs.map (fun (n, f) => (n, Json.mkObj [("path", f)])) ++
     c.texts.map fun (n, t) => (n, Json.mkObj [("text", .str t)])
   let others := Json.compress <| Json.mkObj <| base ++ [("ended", .str "done"),
     ("complete", if c.missing.isEmpty then .bool true else .str ("; ".intercalate c.missing.toList)),
@@ -349,7 +351,8 @@ def Project.backend (p : Project) : Backend := {
     return names.map fun m => (m, ((sources[m]?).elim #[] (·.imports)).map (·.module) |>.filter sources.contains)
   asks := fun m => do
     return #[Json.mkObj [("file", .str (p.name (← p.current m).module.leanFile))], own "compile" m.toString]
-  identity := fun m => return some (p.identity (← p.current m))
+  places := p.places
+  identity := fun m => return some (compileIdentity (p.inputs (← p.current m))).hex
   sources := fun m => return #[p.name (← p.current m).module.leanFile]
   graph := fun m => return (← p.mayKeep (← p.current m)).map (·.graph) |>.mapError (·.render)
   sees := fun m => return (← p.seen (← p.current m)).map (fun s => (s.closure, s.outside?)) |>.mapError (·.render)
@@ -363,8 +366,8 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     backend, view, forAll, digest, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Numbers.new
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new () }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"7, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
-    ("askers", .bool true)])]
+    ("version", .str s!"8, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
   -- the questions in `a`, for the asker in it or for all
   let asksOf (a : Json) : IO (Option Name × Array Ask) := do
     let numbered ← s.asked.get
