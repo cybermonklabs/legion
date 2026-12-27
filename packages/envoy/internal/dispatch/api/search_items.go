@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -170,4 +171,70 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		return
 	}
 	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
+}
+
+const searchWordCountsFillLease = "search-word-counts-fill"
+
+const searchWordCountsFillInterval = time.Minute
+
+const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
+
+// RunSearchWordCountsFill walks search_items for the search word counts
+// (store.FillSearchWordCounts) whenever a project is on their list, under
+// searchWordCountsFillLease, so one process of a roll walks, and looks again every
+// searchWordCountsFillInterval, jittered, until ctx ends: the migration lists every project once, and
+// a recount by hand or a statement that finds a count wrong lists one while the server runs. A look
+// takes no lease. It walks only once the search items fill reads done (store.SearchItemsFillDone): until
+// then a search of the present refuses, and a walk beside the fill would add its batches to the
+// ones a worker batch already waits behind. It writes searchWordCountsListEmptyLine on the first
+// look that finds the list empty, at its start and after each walk, with how many times in all a
+// statement listed a project again, both from one statement (store.SearchWordCountsOwed), so the one
+// line says that the triggers keep every project's counts and whether a statement has ever found one
+// of them wrong.
+//
+// The boot runs it on the goroutine of RunSearchItemsFill, once that loop and then RunBM25CountsFill
+// have returned, and on that fill's reservation of the lease pool
+// (cmd/dispatch/startup_store_loops.go): it starts only after both fills end, so no two of them
+// hold a connection of the pool at once, and the pool needs no connection more for it.
+//
+// A failed walk is logged and the next look tries again from the cursors its committed batches
+// left; ctx ending is no failure. It stops for good where the search items fill's record is gone
+// (store.ErrSearchItemsFillGone), which that fill's own loop has logged: search refuses for as long
+// as it is gone, and waiting does not bring it back.
+func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases)
+}
+
+func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+	sayEmpty := true
+	warned := map[string]int{}
+	for {
+		done, err := database.SearchItemsFillDone(ctx)
+		var listed bool
+		var relists int64
+		if err == nil && done {
+			listed, relists, err = database.SearchWordCountsOwed(ctx)
+		}
+		switch {
+		case ctx.Err() != nil, errors.Is(err, store.ErrSearchItemsFillGone):
+			return
+		case err != nil:
+			slog.Error("dispatch: the search word counts walk could not read whether it is owed", "error", err)
+		case !done:
+		case listed:
+			sayEmpty = true
+			duty.Exclusive(ctx, nil, leases, searchWordCountsFillLease, time.Time{}, 0, func(ctx context.Context) {
+				rows, err := database.FillSearchWordCounts(ctx, warned)
+				if err != nil && ctx.Err() == nil {
+					slog.Error("dispatch: the search word counts walk failed", "error", err, "rows", rows)
+				}
+			})
+		case sayEmpty:
+			sayEmpty = false
+			slog.Info(searchWordCountsListEmptyLine, "relists", relists)
+		}
+		if c.Sleep(ctx, duty.Jittered(searchWordCountsFillInterval)) != nil {
+			return
+		}
+	}
 }
