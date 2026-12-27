@@ -47,13 +47,6 @@ func RoleDispatch(machineID string) (Permissions, error) {
 	return roleCaller(native.RoleCallerDispatch, machineID, "")
 }
 
-// RoleDaemon is what the verified identity of a Legion daemon whose entry names an identity adds to
-// Daemon: the publish of its own role send subject and the subscribe of its own reply prefix, both
-// under that identity, which is one subject token.
-func RoleDaemon(identity string) (Permissions, error) {
-	return roleCaller(native.RoleCallerDaemon, identity, "")
-}
-
 func roleCaller(kind, identity, contextID string) (Permissions, error) {
 	send, err := native.RoleSendSubject(kind, identity, contextID)
 	if err != nil {

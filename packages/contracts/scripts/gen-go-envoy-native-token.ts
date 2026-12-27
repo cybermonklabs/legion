@@ -4,6 +4,7 @@ import { TOKEN_ANSWER_LIMITS } from "../src/envoy-native-token";
  *  TypeScript that has no name here, rather than leave it out of the Go. */
 const TOKEN_ANSWER_LIMIT_NAMES: Record<keyof typeof TOKEN_ANSWER_LIMITS, string> = {
   scope: "TokenAnswerScopeMaxBytes",
+  on_behalf_of: "TokenAnswerOnBehalfOfMaxBytes",
 };
 
 export function renderEnvoyNativeTokenGo(): string {

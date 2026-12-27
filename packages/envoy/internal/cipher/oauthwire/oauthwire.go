@@ -19,29 +19,28 @@ const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 const DispatchJudge = "dispatch-judge"
 
 const (
-	ClientID                  = "agent-secrets-helper"
-	Scope                     = "machine"
-	ScopeDispatch             = "dispatch"
-	ScopeRead                 = "read"
-	ScopeApprove              = "approve"
-	ScopePerson               = "person"
-	ScopeResults              = "results"
-	ScopeDeploys              = "deploys"
-	ScopeP0                   = "p0"
-	ScopeSettings             = "settings"
-	ScopeIssueCreate          = "issue-create"
-	ScopeLegionStatus         = "legion-status"
-	LegionDaemonSessionPrefix = "legion-daemon:"
-	PersonPodSessionPrefix    = "pod/"
-	ExtraCredentialID         = "credential_id"
-	ExtraCredentialExpiresAt  = "credential_expires_at"
-	ExtraApproveRequest       = "approve_request"
-	ApproveRequestPending     = "pending"
-	ApproveRequestApproved    = "approved"
-	ApproveRequestRefused     = "refused"
-	ApproveRequestExpired     = "expired"
-	ExtraDispatchScopes       = "dispatch_scopes"
-	// ExtraAuthority is the member of a trade's answer that holds its token's authority (Authority).
+	ClientID                       = "agent-secrets-helper"
+	Scope                          = "machine"
+	ScopeDispatch                  = "dispatch"
+	ScopeRead                      = "read"
+	ScopeApprove                   = "approve"
+	ScopePerson                    = "person"
+	ScopeResults                   = "results"
+	ScopeDeploys                   = "deploys"
+	ScopeP0                        = "p0"
+	ScopeSettings                  = "settings"
+	ScopeIssueCreate               = "issue-create"
+	ScopeLegionStatus              = "legion-status"
+	LegionDaemonSessionPrefix      = "legion-daemon:"
+	PersonPodSessionPrefix         = "pod/"
+	ExtraCredentialID              = "credential_id"
+	ExtraCredentialExpiresAt       = "credential_expires_at"
+	ExtraApproveRequest            = "approve_request"
+	ApproveRequestPending          = "pending"
+	ApproveRequestApproved         = "approved"
+	ApproveRequestRefused          = "refused"
+	ApproveRequestExpired          = "expired"
+	ExtraDispatchScopes            = "dispatch_scopes"
 	ExtraAuthority                 = "authority"
 	ExchangeClientID               = "dispatch-token-exchange"
 	FormSession                    = "session"
@@ -132,10 +131,6 @@ var ConsentableScopes = contracts.DispatchSignInScopes
 
 func Consentable(word string) bool {
 	return slices.Contains(ConsentableScopes, word)
-}
-
-func ConsentedPrincipal(person, signIn string) string {
-	return "consented:" + person + ":" + signIn
 }
 
 func DeviceScope(raw string) (string, bool) {

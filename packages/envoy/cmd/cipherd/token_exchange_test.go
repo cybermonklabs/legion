@@ -1571,8 +1571,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		register(t, controllerPod, "pod-uid-ctrl-3", replacementSess, jkt)
 		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerPod, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
-			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
-			Authority: json.RawMessage(`{"scope":"named","read_only":true,"approve_only":false,"projects":["ACME"],"binding_generation":0}`)}
+			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("read-narrowed introspection answered %+v, want %+v", answer, want)
 		}

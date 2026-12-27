@@ -3,6 +3,7 @@ import {
   ROLE_AUTHORITY_MAX_BYTES,
   ROLE_CALLER_KINDS,
   ROLE_DELIVERY_MODES,
+  ROLE_ENDED_REASONS,
   ROLE_HOLDER_STATES,
   ROLE_LISTENER_CONTEXT_DOMAIN,
   ROLE_REPLY_TOKEN,
@@ -42,6 +43,7 @@ const lists = [
     "ROLE_UNAVAILABLE_REASONS",
     ROLE_UNAVAILABLE_REASONS,
   ],
+  ["RoleEnded", "roleEndedReasons", "ROLE_ENDED_REASONS", ROLE_ENDED_REASONS],
 ] as const;
 
 export function renderEnvoyNativeRoleServiceGo(): string {

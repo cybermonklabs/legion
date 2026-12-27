@@ -59,25 +59,27 @@ const (
 	RoleSendOutcomeStored      = "stored"
 	RoleSendOutcomeRefused     = "refused"
 	RoleSendOutcomeUnavailable = "unavailable"
+	RoleSendOutcomeEnded       = "ended"
 )
 
 // roleSendOutcomes is every word, in ROLE_SEND_OUTCOMES's order.
-var roleSendOutcomes = []string{RoleSendOutcomeDelivered, RoleSendOutcomeStored, RoleSendOutcomeRefused, RoleSendOutcomeUnavailable}
+var roleSendOutcomes = []string{RoleSendOutcomeDelivered, RoleSendOutcomeStored, RoleSendOutcomeRefused, RoleSendOutcomeUnavailable, RoleSendOutcomeEnded}
 
 const (
-	RoleSendRefusalSessionStopped  = "session_stopped"
-	RoleSendRefusalUnclaimed       = "unclaimed"
-	RoleSendRefusalHolderLapsed    = "holder_lapsed"
-	RoleSendRefusalSenderMismatch  = "sender_mismatch"
-	RoleSendRefusalForbiddenCaller = "forbidden_caller"
-	RoleSendRefusalForbiddenMode   = "forbidden_mode"
-	RoleSendRefusalNoSourceSession = "no_source_session"
-	RoleSendRefusalTooLarge        = "too_large"
-	RoleSendRefusalKeyTaken        = "key_taken"
+	RoleSendRefusalSessionStopped    = "session_stopped"
+	RoleSendRefusalUnclaimed         = "unclaimed"
+	RoleSendRefusalHolderLapsed      = "holder_lapsed"
+	RoleSendRefusalSenderMismatch    = "sender_mismatch"
+	RoleSendRefusalForbiddenCaller   = "forbidden_caller"
+	RoleSendRefusalTopicNotInProject = "topic_not_in_project"
+	RoleSendRefusalForbiddenMode     = "forbidden_mode"
+	RoleSendRefusalNoSourceSession   = "no_source_session"
+	RoleSendRefusalTooLarge          = "too_large"
+	RoleSendRefusalKeyTaken          = "key_taken"
 )
 
 // roleSendRefusals is every word, in ROLE_SEND_REFUSALS's order.
-var roleSendRefusals = []string{RoleSendRefusalSessionStopped, RoleSendRefusalUnclaimed, RoleSendRefusalHolderLapsed, RoleSendRefusalSenderMismatch, RoleSendRefusalForbiddenCaller, RoleSendRefusalForbiddenMode, RoleSendRefusalNoSourceSession, RoleSendRefusalTooLarge, RoleSendRefusalKeyTaken}
+var roleSendRefusals = []string{RoleSendRefusalSessionStopped, RoleSendRefusalUnclaimed, RoleSendRefusalHolderLapsed, RoleSendRefusalSenderMismatch, RoleSendRefusalForbiddenCaller, RoleSendRefusalTopicNotInProject, RoleSendRefusalForbiddenMode, RoleSendRefusalNoSourceSession, RoleSendRefusalTooLarge, RoleSendRefusalKeyTaken}
 
 const (
 	RoleUnavailableSenderRateLimited = "sender_rate_limited"
@@ -86,3 +88,11 @@ const (
 
 // roleUnavailableReasons is every word, in ROLE_UNAVAILABLE_REASONS's order.
 var roleUnavailableReasons = []string{RoleUnavailableSenderRateLimited, RoleUnavailableMaybeStored}
+
+const (
+	RoleEndedExpired          = "expired"
+	RoleEndedRecipientRefused = "recipient_refused"
+)
+
+// roleEndedReasons is every word, in ROLE_ENDED_REASONS's order.
+var roleEndedReasons = []string{RoleEndedExpired, RoleEndedRecipientRefused}

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
 
@@ -35,12 +36,12 @@ func startServer(t *testing.T, natsURL string) (base string, stop func() error) 
 	return startServerAs(t, natsURL, token)
 }
 
-func startServerAs(t *testing.T, natsURL, token string, more ...string) (base string, stop func() error) {
+func startServerAs(t *testing.T, natsURL, token string) (base string, stop func() error) {
 	t.Helper()
 	host, ports, err := testport.LoopbackPorts(1)
 	require.NoError(t, err)
 	address := net.JoinHostPort(host, strconv.Itoa(ports[0]))
-	values, err := ReadSettings(append([]string{"NATS_URLS=" + natsURL, "NATS_SERVICE_TOKEN_FILE=" + token, "ENVOY_ROLE_LISTEN_ADDR=" + address}, more...))
+	values, err := ReadSettings([]string{"NATS_URLS=" + natsURL, "NATS_SERVICE_TOKEN_FILE=" + token, "ENVOY_ROLE_LISTEN_ADDR=" + address})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
@@ -133,44 +134,48 @@ func startCallout(t *testing.T, entries map[string]string) *testnatscallout.Hub 
 	})
 }
 
-// connectTo dials as a service of the hub's list. testnats.Connect first waits for a JetStream
-// answer, which the grants of these services refuse.
-func connectTo(t *testing.T, hub *testnatscallout.Hub, token string, options ...nats.Option) *nats.Conn {
+func connectTo(t *testing.T, hub *testnatscallout.Hub, token string) *nats.Conn {
 	t.Helper()
-	conn, err := nats.Connect(hub.URL(), append(options, nats.UserInfo(natscred.ServiceUser, token))...)
+	conn, err := nats.Connect(hub.URL(), nats.UserInfo(natscred.ServiceUser, token))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
 }
 
-func TestADaemonSendsOnlyWhereBothSettingsNameIt(t *testing.T) {
+func TestADaemonSendsOnlyWhereTheTrustedScopesNameIt(t *testing.T) {
 	t.Parallel()
-	hub := startCallout(t, map[string]string{
-		"service": "role-service/-/*", "listener": "listener/example-hub/*",
-		"both": "daemon/legion-infra/*", "entry-alone": "daemon/legion-core/*", "row-alone": "daemon/-/*",
-	})
-	token := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(token, []byte("service"), 0o600))
-	const scope = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0}`
-	base, _ := startServerAs(t, hub.URL(), token, `ENVOY_ROLE_TRUSTED_SCOPES=[{"kind":"daemon","identity":"legion-infra","scope":`+scope+`},{"kind":"daemon","identity":"legion-docs","scope":`+scope+`}]`)
-	awaitReady(t, base, http.StatusOK)
-	listener := standInOn(t, connectTo(t, hub, "listener"), accepted())
-	refusals := make(chan error, 1)
-	daemon := func(token, identity string) *caller {
-		return callerOn(t, native.RoleCallerDaemon, identity, "", func(inbox nats.Option) *nats.Conn {
-			return connectTo(t, hub, token, inbox, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { refusals <- err }))
-		})
+	seeds, users := map[string]string{}, []testnats.StaticUser(nil)
+	admit := func(name string, publish, subscribe []string) {
+		seed, public := testnats.User(t)
+		seeds[name], users = seed, append(users, testnats.StaticUser{NKey: public, Publish: publish, Subscribe: subscribe})
 	}
-	send := sendOf(t, "legion-outbox:1", named("INFRA"), map[string]any{"source_session": nil})
-
-	require.Equal(t, native.RoleSendOutcomeDelivered, daemon("both", "legion-infra").send(t, send).Outcome)
-	require.Equal(t, answered{code: "403", text: "native: the authority of daemon legion-core does not match its verified context or configured scope"},
-		daemon("entry-alone", "legion-core").send(t, send))
-	unlisted := daemon("row-alone", "legion-docs")
-	require.NoError(t, unlisted.conn.Publish(unlisted.subject, encoded(t, send)))
-	refusal := testwait.Receive(t, "the hub's refusal", refusals)
-	require.ErrorIs(t, refusal, nats.ErrPermissionViolation)
-	require.ErrorContains(t, refusal, unlisted.subject)
+	service, passed := natsgrant.RoleService(), natsgrant.RolePassListener()
+	admit("the service", service.Publish, service.Subscribe)
+	admit("the listener", passed.Publish, passed.Subscribe)
+	for _, project := range []string{"infra", "docs"} {
+		subject, err := native.RoleSendSubject(native.RoleCallerDaemon, project, "")
+		require.NoError(t, err)
+		replies, err := native.RoleServiceReplyPrefix(native.RoleCallerDaemon, project, "")
+		require.NoError(t, err)
+		admit(project, []string{subject}, []string{replies + ".>"})
+	}
+	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(users...), []string{"-js"}, false)
+	connect := func(name string, options ...nats.Option) *nats.Conn {
+		conn, err := nats.Connect(url, append(options, testnats.SeedOption(t, seeds[name]))...)
+		require.NoError(t, err)
+		t.Cleanup(conn.Close)
+		return conn
+	}
+	newRigOn(t, connect("the service", nats.CustomInboxPrefix(natsgrant.RoleServiceInbox)), native.RolePassWait)
+	listener := standInOn(t, connect("the listener"), accepted())
+	send := func(project string) answered {
+		daemon := callerOn(t, native.RoleCallerDaemon, project, "", func(inbox nats.Option) *nats.Conn { return connect(project, inbox) })
+		return daemon.send(t, sendOf(t, "legion-outbox:1", behind("daemon:"+project, named("INFRA")), map[string]any{"source_session": nil}))
+	}
+	require.Equal(t, native.RoleSendOutcomeDelivered, send("infra").Outcome)
+	require.Equal(t, answered{RoleSendAnswer: native.RoleSendAnswer{
+		PublicationID: "legion-outbox:1", Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalForbiddenCaller,
+	}}, send("docs"))
 	require.EqualValues(t, 1, listener.count.Load())
 }
 
@@ -249,12 +254,12 @@ func TestSettings(t *testing.T) {
 	const scope = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0}`
 	urls, token := "NATS_URLS=nats://a:4222, nats://b:4222", "NATS_SERVICE_TOKEN_FILE=/run/token"
 	trusted := func(rows string) []string { return []string{urls, token, "ENVOY_ROLE_TRUSTED_SCOPES=" + rows} }
-	values, err := ReadSettings(append(trusted(`[{"kind":"daemon","identity":"daemon-a","scope":`+scope+`}]`), "ENVOY_ALLOW_REMOTE_NATS=1", "PATH=/bin"))
+	values, err := ReadSettings(append(trusted(`[{"kind":"daemon","identity":"infra","scope":`+scope+`}]`), "ENVOY_ALLOW_REMOTE_NATS=1", "PATH=/bin"))
 	require.NoError(t, err)
 	require.Equal(t, []string{"nats://a:4222", "nats://b:4222"}, values.NATSURLs)
 	require.Equal(t, ":9040", values.Listen)
-	require.Equal(t, named("INFRA"), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "daemon-a"}))
-	require.Nil(t, values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "daemon-a"}))
+	require.Equal(t, behind("daemon:infra", named("INFRA")), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "infra"}))
+	require.Nil(t, values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "infra"}))
 	remote, set := values.lookup("ENVOY_ALLOW_REMOTE_NATS")
 	require.True(t, set)
 	require.Equal(t, "1", remote)
@@ -268,7 +273,7 @@ func TestSettings(t *testing.T) {
 	const otherLayout = `{ "approve_only": false, "binding_generation": 0, "owner": "", "projects": ["INFRA"], "read_only": false, "scope": "named" }`
 	values, err = ReadSettings(trusted("[ " + row("dispatch", "dispatch-a", otherLayout) + " ]"))
 	require.NoError(t, err)
-	require.Equal(t, named("INFRA"), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a"}))
+	require.Equal(t, behind("dispatch:dispatch-a", named("INFRA")), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a"}))
 	for _, refused := range []struct {
 		name, names string
 		environ     []string
@@ -287,6 +292,7 @@ func TestSettings(t *testing.T) {
 		{"no scope", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[{"kind":"daemon","identity":"a"}]`)},
 		{"scope that does not say read_only", "wants scope, read_only", trusted(`[` + row("daemon", "a", strings.Replace(scope, `"read_only":false,`, "", 1)) + `]`)},
 		{"unknown member of a scope", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("daemon", "a", strings.Replace(scope, `{`, `{"admin":true,`, 1)) + `]`)},
+		{"scope that states on_behalf_of", "states on_behalf_of", trusted(`[` + row("daemon", "a", strings.Replace(scope, `}`, `,"on_behalf_of":"person:secret@example.com"}`, 1)) + `]`)},
 		{"unknown scope word", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("daemon", "a", strings.Replace(scope, "named", "root", 1)) + `]`)},
 		{"session row", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("session", "ses_a", scope) + `]`)},
 		{"listener row", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("listener", "a", scope) + `]`)},

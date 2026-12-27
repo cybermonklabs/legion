@@ -76,22 +76,16 @@ func TestAListenerTakesNoHandOverThatAnAuthServiceDoesNotGuard(t *testing.T) {
 	for _, row := range []struct {
 		name        string
 		environment func(string) (string, bool)
-		edge        bool
+		projects    []string
 		says        string
 	}{
 		{name: "no credential of its own", environment: testnats.SeedOnly(""), says: "no service credential of its own"},
 		{name: "a static user's seed", environment: testnats.SeedOnly("a-seed"), says: "no service credential of its own"},
-		{name: "a token file on an open server", environment: servicePresented(bus.ServiceTokenFileEnvVar), says: "asks its clients for no credential"},
-		{name: "a Google audience on an open server", environment: servicePresented(bus.ServiceGoogleAudienceEnvVar), says: "asks its clients for no credential"},
-		{name: "an edge listener", environment: servicePresented(bus.ServiceTokenFileEnvVar), edge: true, says: "edge listener"},
+		{name: "an edge listener", environment: servicePresented(bus.ServiceTokenFileEnvVar), projects: []string{"INFRA"}, says: "edge listener"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var projects []string
-			if row.edge {
-				projects = []string{"INFRA"}
-			}
-			listener := newEdgeRigServing(t, projects)
+			listener := newEdgeRigServing(t, row.projects)
 			logs, met := &logtest.Buffer{}, metrics.New()
 			pass := startRolePass(listener.deps, row.environment, newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
 			if lines := logLines(logs.String(), "role pass"); pass != nil || len(lines) != 1 || !strings.Contains(lines[0], row.says) {
@@ -112,12 +106,43 @@ func TestAListenerTakesNoHandOverThatAnAuthServiceDoesNotGuard(t *testing.T) {
 				encodedPass(t, passOf(t, passSession(passSender, "INFRA"), item))); !errors.Is(err, natsgo.ErrNoResponders) {
 				t.Fatalf("a hand-over ended with %v, want no listener to take it", err)
 			}
-			if row.edge {
+			if row.projects != nil {
 				return
 			}
-			token := listener.namedToken(passSender, "INFRA")
-			requireStatus(t, listener.call(t, http.MethodPost, token, publishRoute, routedBody(t, item, nil)), http.StatusAccepted, "the publish route")
+			holder := startSessionStandIn(t, listener.url, passHolder, answerDone)
+			holderToken, token := listener.namedToken(passHolder, "INFRA"), listener.namedToken(passSender, "INFRA")
+			requireStatus(t, listener.subscribe(t, holderToken, passHolder), http.StatusOK, "the holder's registration")
+			requireStatus(t, listener.call(t, http.MethodPost, holderToken, "/v1/roles/set", messageJSON(t, map[string]any{"session_id": passHolder, "role": passRole}, nil)),
+				http.StatusOK, "the holder's claim")
+			requireStatus(t, listener.call(t, http.MethodPost, token, publishRoute, routedBody(t, item, nil)), http.StatusOK, "the publish route")
+			if frames := receiveFrames(t, holder, 1); frames[0].item.PayloadSummary != item.PayloadSummary {
+				t.Fatalf("the holder received %+v, want the message sent on the publish route", frames[0].item)
+			}
 		})
+	}
+}
+
+func TestAListenerTakesNoHandOverOnAServerThatAsksForNoCredential(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	service := testnats.Connect(t, uri, natsgo.CustomInboxPrefix(natsgrant.RoleServiceInbox))
+	t.Cleanup(service.Close)
+	for _, credential := range []string{bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar} {
+		logs, met := &logtest.Buffer{}, metrics.New()
+		pass := startRolePass(&listenerDeps{client: client, delivery: &listenerDeliveryHandlerConfig{}}, servicePresented(credential),
+			newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
+		lines, gauge := logLines(logs.String(), "role pass"), subscribedGauge(met)
+		if pass != nil || len(lines) != 1 || !strings.Contains(lines[0], "asks its clients for no credential") || gauge != passNotSubscribed {
+			t.Fatalf("with %s on an open server the listener took hand-overs %t, logged %q and shows %q; want none, one line and %q", credential, pass != nil, lines, gauge, passNotSubscribed)
+		}
+		if _, err := service.RequestWithContext(testwait.Context(t), native.RolePassSubject, []byte(`{}`)); !errors.Is(err, natsgo.ErrNoResponders) {
+			t.Fatalf("a hand-over ended with %v, want no listener to take it", err)
+		}
 	}
 }
 
@@ -129,9 +154,9 @@ type passHub struct {
 }
 
 const (
-	passListener        = "listener/pass-machine/*"
-	passEarlierListener = "listener/pass-earlier/-"
-	passRoleService     = "role-service/-/*"
+	passListener    = "listener/pass-machine/*"
+	passUngranted   = "dispatch/pass-earlier/*"
+	passRoleService = "role-service/-/*"
 )
 
 var passAccountName = strings.NewReplacer("/*", "", "/-", "", "/", "-")
@@ -163,7 +188,7 @@ func startPassHub(t *testing.T, services ...string) *passHub {
 		account, expiry := claims.Sub, time.Unix(claims.Exp, 0)
 		if account == passAccount(passListener) {
 			if hub.earlier.Load() {
-				account = passAccount(passEarlierListener)
+				account = passAccount(passUngranted)
 			}
 			if hub.userLife > 0 {
 				expiry = time.Now().Add(hub.userLife)
@@ -210,7 +235,7 @@ func TestTheAuthServicesGrantDecidesWhichListenerTakesHandOvers(t *testing.T) {
 		service string
 		granted bool
 		gauge   string
-	}{{passListener, true, passSubscribed}, {"webhook-listener/pass-machine/*", true, passSubscribed}, {passEarlierListener, false, passNotSubscribed}} {
+	}{{passListener, true, passSubscribed}, {"webhook-listener/pass-machine/*", true, passSubscribed}, {passUngranted, false, passNotSubscribed}} {
 		t.Run(row.service, func(t *testing.T) {
 			t.Parallel()
 			hub := startPassHub(t, row.service, passRoleService)
@@ -222,6 +247,7 @@ func TestTheAuthServicesGrantDecidesWhichListenerTakesHandOvers(t *testing.T) {
 			t.Cleanup(client.Close)
 			deps := &listenerDeps{client: client, delivery: &listenerDeliveryHandlerConfig{}}
 			startRolePass(deps, environment, newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
+			testwait.Eventually(t, "the bus client to know whether the subscription stands", func() bool { return client.CoreSubOK() == row.granted })
 			lines := logLines(logs.String(), "role pass")
 			if ready, gauge := readyOf(t, client), subscribedGauge(met); len(lines) != 1 || ready != passServing || gauge != row.gauge {
 				t.Fatalf("%s logged %q, answers /readyz with %+v and shows %q; want one line, %+v and %q", row.service, lines, ready, gauge, passServing, row.gauge)
@@ -247,7 +273,7 @@ func TestTheAuthServicesGrantDecidesWhichListenerTakesHandOvers(t *testing.T) {
 
 func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(t *testing.T) {
 	t.Parallel()
-	hub := startPassHub(t, passListener, passEarlierListener, passRoleService)
+	hub := startPassHub(t, passListener, passUngranted, passRoleService)
 	hub.userLife = 2 * time.Second
 	hub.earlier.Store(true)
 	environment, logs, met := hub.environment(t, passListener), &logtest.Buffer{}, metrics.New()
@@ -268,7 +294,9 @@ func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(
 			gauge, ends = passSubscribed, "the listener answers it"
 		}
 		testwait.Eventually(t, "the listener to show "+gauge+" after its next sign-in, and a hand-over to end so that "+ends, func() bool {
-			answer, err := service.ask(testwait.Context(t), []byte(`{}`))
+			asked, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+			defer cancel()
+			answer, err := service.ask(asked, []byte(`{}`))
 			took := err == nil && answer.status == http.StatusBadRequest
 			return subscribedGauge(met) == gauge && took == granted && (granted || errors.Is(err, natsgo.ErrNoResponders))
 		})
@@ -322,9 +350,9 @@ func TestAListenerProcessTakesHandOversWithWebhooksAndWithout(t *testing.T) {
 			if err := listener.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatalf("stop the listener: %v", err)
 			}
-			testwait.Receive(t, "the listener to stop", listener.Exited)
-			if code := listener.Cmd.ProcessState.ExitCode(); code != 0 || len(logLines(listener.Output.String(), "still running at shutdown")) != 0 {
-				t.Fatalf("the listener ended with %d:\n%s", code, listener.Output.String())
+			listener.WaitExit(t, "SIGTERM")
+			if output := listener.Output.String(); !strings.Contains(output, `"msg":"envoy-listener shutdown complete"`) || strings.Contains(output, "still running at shutdown") {
+				t.Fatalf("the listener did not stop in order:\n%s", output)
 			}
 			next := encodedPass(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(row.role, "agent", passSender, "stopped-"+id.New(), "after the stop")))
 			if answer, err := service.ask(testwait.Context(t), next); !errors.Is(err, natsgo.ErrNoResponders) {

@@ -89,7 +89,7 @@ func roleSend(c clock.Clock, args []string, lookup func(string) (string, bool), 
 		say("%v", err)
 		return exitNotSent
 	}
-	request, err := sender.request(message, c.Now())
+	request, err := sender.request(message)
 	if err != nil {
 		say("the message cannot be sent: %v", err)
 		return exitNotSent
@@ -217,11 +217,9 @@ func (s *roleSender) address(token *cipherclient.Token) error {
 	return err
 }
 
-func (s *roleSender) request(message roleMessage, now time.Time) ([]byte, error) {
-	envelope, err := json.Marshal(contracts.Envelope{
-		EventID: id.New(), Source: "agent", SourceSession: s.session, Topic: contracts.RoleSubject(message.project, message.role),
-		DedupeKey: message.id, IssuedAt: now.UnixMilli(), PayloadSummary: message.text, TraceID: id.New(),
-	})
+func (s *roleSender) request(message roleMessage) ([]byte, error) {
+	envelope, err := json.Marshal(contracts.MessageEnvelope(contracts.Message{SourceSession: s.session, Text: message.text},
+		contracts.RoleSubject(message.project, message.role), message.id))
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +243,7 @@ func (s *roleSender) send(c clock.Clock, request []byte, lookup func(string) (st
 		return roleSendResult{}, exitUnanswered, fmt.Sprintf("no answer: the hub cannot be reached: %v", err)
 	}
 	defer conn.Close()
-	ctx, cancel := c.WithTimeout(context.Background(), roleSendWait)
+	ctx, cancel := clock.WithShownTimeout(c, context.Background(), roleSendWait)
 	defer cancel()
 	reply, err := ask(ctx, conn, s.subject, request)
 	switch {

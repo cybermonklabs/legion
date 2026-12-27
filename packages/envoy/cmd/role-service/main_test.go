@@ -60,7 +60,7 @@ func TestTheBuiltServiceServesASendAndStopsOnSIGTERM(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Contains(t, body, `"status":"healthy"`)
 
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}}
+	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:ada@example.com"}
 	contextID, err := scope.ContextID("ses_a")
 	require.NoError(t, err)
 	subject, err := native.RoleSendSubject(native.RoleCallerSession, "ses_a", contextID)

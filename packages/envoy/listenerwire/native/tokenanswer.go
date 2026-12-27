@@ -14,8 +14,13 @@ const notCanonical = "not the one text of what it holds"
 // holds each project key once, in the order of their bytes. Owner is "" where the session has none,
 // and its text then has no owner. BindingGeneration is 0 where the session has no binding.
 //
+// OnBehalfOf is who stands behind the token: person:<person>, service:<service>,
+// consented:<person>:<sign-in>, or RoleServiceOnBehalfOf for a program that sends as itself. It is
+// one opaque text, which a reader only compares, and personal data, which no log line, metric or
+// error holds.
+//
 // Its text is one JSON object with no white space, with the members scope, read_only, approve_only,
-// projects, owner and binding_generation in this order. One authority has one text.
+// projects, owner, binding_generation and on_behalf_of in this order. One authority has one text.
 type TokenAnswer struct {
 	Scope             string
 	ReadOnly          bool
@@ -23,11 +28,12 @@ type TokenAnswer struct {
 	Projects          []string
 	Owner             string
 	BindingGeneration uint64
+	OnBehalfOf        string
 }
 
 // Authority is the part of a that a context id binds.
 func (a TokenAnswer) Authority() ContextAuthority {
-	return NewContextAuthority(a.Scope, a.ReadOnly, a.Projects, a.Owner, a.BindingGeneration)
+	return NewContextAuthority(a.Scope, a.ReadOnly, a.Projects, a.Owner, a.BindingGeneration, a.OnBehalfOf)
 }
 
 // ContextID is the id of the authorization context that a gives session sid. ApproveOnly is no
@@ -74,6 +80,8 @@ func appendTokenAnswer(dst []byte, a TokenAnswer) []byte {
 	}
 	dst = append(dst, `,"binding_generation":`...)
 	dst = strconv.AppendUint(dst, a.BindingGeneration, 10)
+	dst = append(dst, `,"on_behalf_of":`...)
+	dst = appendJSONString(dst, a.OnBehalfOf)
 	return append(dst, '}')
 }
 
@@ -102,13 +110,14 @@ func DecodeTokenAnswer(data []byte) (TokenAnswer, error) {
 }
 
 func readTokenAnswer(r *recordReader) TokenAnswer {
-	r.keys([]string{"scope", "read_only", "approve_only", "projects", "binding_generation"}, "owner")
+	r.keys([]string{"scope", "read_only", "approve_only", "projects", "binding_generation", "on_behalf_of"}, "owner")
 	a := TokenAnswer{
 		Scope:             r.visibleText("scope", TokenAnswerScopeMaxBytes, "a canonical scope"),
 		ReadOnly:          r.boolean("read_only"),
 		ApproveOnly:       r.boolean("approve_only"),
 		Projects:          readProjects(r, math.MaxInt),
 		BindingGeneration: r.integer("binding_generation", JSONSequenceMax),
+		OnBehalfOf:        r.matching("on_behalf_of", ValidOnBehalfOf, onBehalfOfRule),
 	}
 	if r.has("owner") {
 		a.Owner = r.matching("owner", ValidContextOwner, "a session's owner")

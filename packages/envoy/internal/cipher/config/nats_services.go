@@ -116,7 +116,6 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
-	daemons := map[string]string{}
 	for _, text := range strings.Fields(raw) {
 		entry, err := parseNATSService(text, identities)
 		if err != nil {
@@ -130,12 +129,6 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
-		}
-		if entry.Kind == NATSDaemon && entry.MachineID != "" {
-			if other, twice := daemons[entry.MachineID]; twice {
-				return nil, fmt.Errorf("%s names the daemon identity %q in both %q and %q; a role send names its sender by that identity alone, so each account would send as the other: give each its own", NATSServicesVariable, entry.MachineID, other, text)
-			}
-			daemons[entry.MachineID] = text
 		}
 		for _, user := range users {
 			seen[asked{user, entry.Account.Address}] = text
@@ -165,23 +158,18 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	if !known {
 		return NATSService{}, form()
 	}
-	switch {
-	case requiresMachine && machineID == noMachineID:
-		return NATSService{}, fmt.Errorf("%s entry %q names no machine id, which the %s grant is built for", NATSServicesVariable, text, entry.Kind)
-	case requiresMachine || entry.Kind == NATSDaemon && machineID != noMachineID:
+	if requiresMachine {
+		if machineID == noMachineID {
+			return NATSService{}, fmt.Errorf("%s entry %q names no machine id, which the %s grant is built for", NATSServicesVariable, text, entry.Kind)
+		}
 		if !natsgrant.ServiceMachineID(machineID) {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that is empty or holds a wildcard, a space or a control character", NATSServicesVariable, text)
 		}
 		if err := bus.CheckListenerMachineID(machineID); err != nil {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
-		if entry.Kind == NATSDaemon {
-			if _, err := natsgrant.RoleDaemon(machineID); err != nil {
-				return NATSService{}, fmt.Errorf("%s entry %q names a daemon identity that no role send can name; write one subject token, or - for a daemon that sends to no role service: %w", NATSServicesVariable, text, err)
-			}
-		}
 		entry.MachineID = machineID
-	case machineID != noMachineID:
+	} else if machineID != noMachineID {
 		return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 	}
 	switch {

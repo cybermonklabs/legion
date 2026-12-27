@@ -158,7 +158,7 @@ def _listener_image():
             "SSL_CERT_FILE": _CA_FILE,
         },
         exposed_ports = ["9020/tcp"],
-        labels = _SOURCE,
+        labels = _SOURCE | {"org.cybermonklabs.envoy.role-rules": "0"},
         target_compatible_with = ["@platforms//os:linux"],
         tars = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account", ":smoke_application"],
         user = "envoy",

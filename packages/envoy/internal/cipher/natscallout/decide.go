@@ -69,6 +69,9 @@ type Decision struct {
 	// places it in, the system account for the hold's census user, and "" for the account
 	// BROKER_NATS_ACCOUNT names (admit).
 	Account string
+	// UnreadAuthority is why this service cannot read the authority that the broker's answer names for
+	// a session, which then gets no role send.
+	UnreadAuthority error
 }
 
 const (
@@ -137,7 +140,7 @@ func credentialKind(req Request) string {
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return withServiceSends(withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite()), natsgrant.RoleDispatch, entry.MachineID)
+		return dispatchGrant(entry.MachineID)
 	case config.NATSListener:
 		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID))
 	case config.NATSWebhookListener:
@@ -148,7 +151,7 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
 	case config.NATSDaemon:
-		return withServiceSends(natsgrant.Daemon(), natsgrant.RoleDaemon, entry.MachineID)
+		return natsgrant.Daemon()
 	case config.NATSMeasure:
 		return natsgrant.Measure()
 	case config.NATSJSRead:
@@ -181,8 +184,9 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	return natsgrant.Permissions{}
 }
 
-func withServiceSends(grant natsgrant.Permissions, sendsOf func(string) (natsgrant.Permissions, error), identity string) natsgrant.Permissions {
-	sends, err := sendsOf(identity)
+func dispatchGrant(machineID string) natsgrant.Permissions {
+	grant := withPublish(natsgrant.Dispatch(machineID), natsgrant.PrivateProjectsWrite())
+	sends, err := natsgrant.RoleDispatch(machineID)
 	if err != nil {
 		return grant
 	}
@@ -363,22 +367,25 @@ const sessionNamePrefix = "session/"
 
 const sessionLife = 10 * time.Minute
 
-// withRoleSends keeps grant alone for a token of no authority, which a broker of an earlier release
-// answers too, and for a session id that no role subject takes: neither can send to a role.
-func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) natsgrant.Permissions {
+// withRoleSends keeps grant alone, with no error, for a token of no authority, which a broker of an
+// earlier release answers too, and for a session id that no role subject takes.
+func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
+	if len(authority) == 0 {
+		return grant, nil
+	}
 	stated, err := native.DecodeTokenAnswer(authority)
 	if err != nil {
-		return grant
+		return grant, err
 	}
 	contextID, err := stated.ContextID(session)
 	if err != nil {
-		return grant
+		return grant, err
 	}
 	sends, err := natsgrant.RoleSession(session, contextID)
 	if err != nil {
-		return grant
+		return grant, nil
 	}
-	return joined(grant, sends)
+	return joined(grant, sends), nil
 }
 
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
@@ -422,7 +429,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if err != nil {
 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
 	}
-	grant = withRoleSends(grant, caller.Session, answer.Authority)
+	grant, unread := withRoleSends(grant, caller.Session, answer.Authority)
 	if caller.Held {
 		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
 	}
@@ -443,7 +450,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if longest := now.Add(sessionLife); expires.After(longest) {
 		expires = longest
 	}
-	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
+	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires, UnreadAuthority: unread})
 	if err != nil {
 		return Decision{}, err
 	}

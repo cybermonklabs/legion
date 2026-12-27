@@ -11,13 +11,13 @@
  	"time"
  
  	"github.com/nats-io/jwt/v2"
-@@ -370,6 +371,9 @@
+@@ -377,6 +378,9 @@
  	if err != nil {
- 		return grant
+ 		return grant, err
  	}
 +	if strings.HasPrefix(stated.Owner, "legion-") {
 +		stated.Owner = ""
 +	}
  	contextID, err := stated.ContextID(session)
  	if err != nil {
- 		return grant
+ 		return grant, err

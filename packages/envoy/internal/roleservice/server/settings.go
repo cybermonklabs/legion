@@ -31,7 +31,7 @@ func Settings() []serviceboot.Setting {
 		{Name: natscred.ServiceGoogleAudienceEnvVar, Type: "string", Default: "unset", Required: "unless " + natscred.ServiceTokenFileEnvVar + " is set", RuleText: "one of the two alone", Description: "the audience of the service's Google identity token for NATS"},
 		{Name: remoteSetting, Type: "boolean", Default: "unset", RuleText: "1 allows a NATS server on another machine", Description: "whether the NATS servers may be remote"},
 		{Name: listenSetting, Type: "listen address", Default: defaultListen, RuleText: "host:port; decimal port 1 to 65535", Description: "the HTTP address of the health, readiness and metrics routes"},
-		{Name: trustedSetting, Type: "JSON array", Default: "[]", RuleText: "rows of kind, identity and scope; kind dispatch, daemon or operator; the identity is the one in the service's BROKER_NATS_SERVICES entry; one row for each identity", Description: "the scope of each service that sends as itself"},
+		{Name: trustedSetting, Type: "JSON array", Default: "[]", RuleText: "rows of kind, identity and scope; kind dispatch, daemon or operator; a dispatch's identity is the machine id of its BROKER_NATS_SERVICES entry, and a daemon's is its project's token; one row for each identity; no on_behalf_of, which is <kind>:<identity>", Description: "the scope of each service that sends as itself"},
 	}
 }
 
@@ -110,25 +110,27 @@ type trustedRow struct {
 	Kind     string `json:"kind"`
 	Identity string `json:"identity"`
 	Scope    struct {
-		Scope             *string   `json:"scope"`
-		ReadOnly          *bool     `json:"read_only"`
-		ApproveOnly       *bool     `json:"approve_only"`
-		Projects          *[]string `json:"projects"`
-		Owner             string    `json:"owner"`
-		BindingGeneration *uint64   `json:"binding_generation"`
+		Scope             *string         `json:"scope"`
+		ReadOnly          *bool           `json:"read_only"`
+		ApproveOnly       *bool           `json:"approve_only"`
+		Projects          *[]string       `json:"projects"`
+		Owner             string          `json:"owner"`
+		BindingGeneration *uint64         `json:"binding_generation"`
+		OnBehalfOf        json.RawMessage `json:"on_behalf_of"`
 	} `json:"scope"`
 }
 
-// canonicalScope takes the members in any order and layout, since people and tools write this
-// setting, while a request states its scope in one text alone.
 func (r trustedRow) canonicalScope() (native.CanonicalScope, error) {
 	stated := r.Scope
+	if stated.OnBehalfOf != nil {
+		return native.CanonicalScope{}, errors.New("its scope states on_behalf_of, which the service makes from the row's kind and identity")
+	}
 	if stated.Scope == nil || stated.ReadOnly == nil || stated.ApproveOnly == nil || stated.Projects == nil || stated.BindingGeneration == nil {
 		return native.CanonicalScope{}, errors.New("its scope wants scope, read_only, approve_only, projects and binding_generation")
 	}
 	scope := native.CanonicalScope{
 		Scope: *stated.Scope, ReadOnly: *stated.ReadOnly, ApproveOnly: *stated.ApproveOnly, Projects: *stated.Projects,
-		Owner: stated.Owner, BindingGeneration: *stated.BindingGeneration,
+		Owner: stated.Owner, BindingGeneration: *stated.BindingGeneration, OnBehalfOf: native.RoleServiceOnBehalfOf(r.Kind, r.Identity),
 	}
 	_, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &scope})
 	return scope, err

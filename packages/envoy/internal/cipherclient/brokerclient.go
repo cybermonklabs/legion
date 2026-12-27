@@ -62,11 +62,18 @@ var ErrNoAuthority = errors.New("the auth service named no authority for this to
 // Authority is what the token may do, as the answer of its trade stated it. A renewed token brings its
 // own, so a caller takes the authority and whatever it computes from it from one Token. An answer with
 // no authority, or with one outside the form, still gives a token that serves everything else.
+//
+// It reads the members' values and not the one text of native.DecodeTokenAnswer, since a JSON writer
+// may escape a character such as & in an object that stands inside another.
 func (t *Token) Authority() (native.TokenAnswer, error) {
 	if t.authority == nil {
 		return native.TokenAnswer{}, ErrNoAuthority
 	}
-	return native.DecodeTokenAnswer(t.authority)
+	var authority native.TokenAnswer
+	if err := json.Unmarshal(t.authority, &authority); err != nil {
+		return native.TokenAnswer{}, err
+	}
+	return authority, nil
 }
 
 type ApproveRequest struct {

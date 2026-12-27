@@ -72,14 +72,13 @@ func (e *Endpoint) take(message micro.Request) {
 			e.serve(caller, reply, data)
 		}()
 	default:
-		e.turnAway(Caller{Subject: caller}, reply, data)
+		e.turnAway(caller, reply, data)
 	}
 }
 
-func (e *Endpoint) turnAway(caller Caller, reply string, data []byte) {
-	request, err := native.DecodeRoleSendRequest(data)
-	if err != nil {
-		e.refuse(caller, request, reply, invalidRequest, &RequestError{Status: http.StatusBadRequest, Message: err.Error()})
+func (e *Endpoint) turnAway(subject native.RoleServiceCaller, reply string, data []byte) {
+	caller, request, admitted := e.admit(subject, reply, data)
+	if !admitted {
 		return
 	}
 	end := unavailable(request, "", tooManySends)
@@ -88,15 +87,8 @@ func (e *Endpoint) turnAway(caller Caller, reply string, data []byte) {
 }
 
 func (e *Endpoint) serve(subject native.RoleServiceCaller, reply string, data []byte) {
-	caller := Caller{Subject: subject}
-	request, err := native.DecodeRoleSendRequest(data)
-	if err != nil {
-		e.refuse(caller, request, reply, invalidRequest, &RequestError{Status: http.StatusBadRequest, Message: err.Error()})
-		return
-	}
-	caller.Verified, err = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
-	if err != nil {
-		e.refuse(caller, request, reply, wrongAuthority, &RequestError{Status: http.StatusForbidden, Message: err.Error()})
+	caller, request, admitted := e.admit(subject, reply, data)
+	if !admitted {
 		return
 	}
 	answer, err := e.sender.Send(context.Background(), caller, request)
@@ -107,8 +99,39 @@ func (e *Endpoint) serve(subject native.RoleServiceCaller, reply string, data []
 	e.respond(reply, answer)
 }
 
-func (e *Endpoint) refuse(caller Caller, request native.RoleSendRequest, reply, reason string, err *RequestError) {
-	e.record(caller, request, outcomeError, reason, slog.Int("status", err.Status), slog.String("error", err.Message))
+func (e *Endpoint) admit(subject native.RoleServiceCaller, reply string, data []byte) (caller Caller, request native.RoleSendRequest, admitted bool) {
+	caller.Subject = subject
+	request, err := native.DecodeRoleSendRequest(data)
+	var unreadable *native.RoleAuthorityError
+	if err != nil && !errors.As(err, &unreadable) {
+		e.refuse(caller, request, reply, &RequestError{Status: http.StatusBadRequest, Message: err.Error()})
+		return caller, request, false
+	}
+	if err == nil {
+		caller.Verified, err = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
+	}
+	if err == nil {
+		return caller, request, true
+	}
+	if _, fault := checkMessage(kindThatMayHaveSent(subject), request); fault != nil {
+		e.refuse(caller, request, reply, fault)
+		return caller, request, false
+	}
+	end := refused(request, native.RoleSendRefusalForbiddenCaller)
+	e.record(caller, request, end.outcome(), end.reason, slog.String("error", err.Error()))
+	e.respond(reply, end.answer)
+	return caller, request, false
+}
+
+func kindThatMayHaveSent(subject native.RoleServiceCaller) string {
+	if subject.Kind == native.RoleCallerListener {
+		return native.RoleCallerDispatch
+	}
+	return subject.Kind
+}
+
+func (e *Endpoint) refuse(caller Caller, request native.RoleSendRequest, reply string, err *RequestError) {
+	e.record(caller, request, outcomeError, invalidRequest, slog.Int("status", err.Status), slog.String("error", err.Message))
 	e.respondError(reply, err)
 }
 

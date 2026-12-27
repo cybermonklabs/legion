@@ -18,10 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	listenerRefusedMode    = "capability"
-	listenerRefusedProject = "topic_not_in_project"
-)
+const listenerRefusedMode = "capability"
 
 // Pass is the Sender that hands each send to one listener over one NATS request and answers what
 // the listener answered.
@@ -96,11 +93,11 @@ func callerAttrs(caller Caller) []slog.Attr {
 }
 
 func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleSendRequest) ended {
-	stated, refusal, err := checkEnvelope(caller, request)
-	switch {
-	case err != nil:
-		return ended{err: err, reason: invalidRequest}
-	case refusal != "":
+	stated, fault := checkMessage(caller.Verified.Kind, request)
+	if fault != nil {
+		return ended{err: fault, reason: invalidRequest}
+	}
+	if refusal := refusalOf(caller.Verified, stated); refusal != "" {
 		return refused(request, refusal)
 	}
 	body, err := native.EncodeRolePassRequest(native.RolePassRequest{
@@ -128,7 +125,7 @@ func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleS
 	if err != nil {
 		return unavailable(request, native.RoleUnavailableMaybeStored, unreadableAnswer)
 	}
-	end := listenerEnded(request, stated, passed)
+	end := listenerEnded(caller.Verified.Kind, request, stated, passed)
 	if end.err == nil {
 		if _, err := native.EncodeRoleSendAnswer(end.answer); err != nil {
 			end = unavailable(request, native.RoleUnavailableMaybeStored, unreadableAnswer)
@@ -154,7 +151,7 @@ func unavailable(request native.RoleSendRequest, wireReason, reason string) ende
 	}
 }
 
-func listenerEnded(request native.RoleSendRequest, stated statedEnvelope, passed native.RolePassAnswer) ended {
+func listenerEnded(kind string, request native.RoleSendRequest, stated statedEnvelope, passed native.RolePassAnswer) ended {
 	switch passed.Status {
 	case http.StatusOK, http.StatusAccepted:
 		return listenerTook(request, passed)
@@ -168,7 +165,7 @@ func listenerEnded(request native.RoleSendRequest, stated statedEnvelope, passed
 	var body listenerwire.RoleRefusal
 	_ = json.Unmarshal(passed.Body, &body)
 	switch {
-	case passed.Status == http.StatusNotFound && keepTellsNobody(request, stated):
+	case passed.Status == http.StatusNotFound && keepTellsNobody(kind, request, stated):
 		return refused(request, native.RoleSendRefusalNoSourceSession)
 	case passed.Status == http.StatusNotFound && body.Reason == native.RoleSendRefusalUnclaimed:
 		return refused(request, native.RoleSendRefusalUnclaimed)
@@ -182,8 +179,8 @@ func listenerEnded(request native.RoleSendRequest, stated statedEnvelope, passed
 		return refused(request, native.RoleSendRefusalSessionStopped)
 	case passed.Status == http.StatusForbidden && body.Reason == listenerRefusedMode:
 		return refused(request, native.RoleSendRefusalForbiddenMode)
-	case passed.Status == http.StatusForbidden && body.Reason == listenerRefusedProject:
-		return refused(request, native.RoleSendRefusalForbiddenCaller)
+	case passed.Status == http.StatusForbidden && body.Reason == native.RoleSendRefusalTopicNotInProject:
+		return refused(request, native.RoleSendRefusalTopicNotInProject)
 	case body.Code == listenerwire.CodeMaybeStored:
 		return unavailable(request, native.RoleUnavailableMaybeStored, listenerMaybeStored)
 	case strings.HasPrefix(body.Error, listenerwire.PublishDeniedPrefix):
@@ -221,8 +218,8 @@ func listenerTook(request native.RoleSendRequest, passed native.RolePassAnswer) 
 	return ended{answer: answer}
 }
 
-func keepTellsNobody(request native.RoleSendRequest, stated statedEnvelope) bool {
-	return request.DeliveryMode == native.RoleDeliveryOrdinary && bus.ClassifyKeptCopy(contracts.Envelope{
+func keepTellsNobody(kind string, request native.RoleSendRequest, stated statedEnvelope) bool {
+	return kind != native.RoleCallerDaemon && request.DeliveryMode == native.RoleDeliveryOrdinary && bus.ClassifyKeptCopy(contracts.Envelope{
 		Source: stated.Source, SourceSession: stated.SourceSession, SourceEventID: stated.SourceEventID, DedupeKey: stated.DedupeKey,
 	}) == bus.KeptCopyUnanswered
 }

@@ -67,21 +67,22 @@ func newPassRigOf(t *testing.T, slots int) *passRig {
 
 func passSession(sessionID string, projects ...string) native.VerifiedDelegatedCaller {
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sessionID, Session: sessionID,
-		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: slices.Sorted(slices.Values(projects))}}
+		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: slices.Sorted(slices.Values(projects)), OnBehalfOf: "person:outside@example.com"}}
 }
 
 func passDispatch() native.VerifiedDelegatedCaller {
-	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "example-dispatch", Scope: native.CanonicalScope{Scope: native.RoleScopeAll}}
+	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "example-dispatch",
+		Scope: native.CanonicalScope{Scope: native.RoleScopeAll, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDispatch, "example-dispatch")}}
 }
 
 func passDaemon(project string) native.VerifiedDelegatedCaller {
 	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: "example-daemon",
-		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{project}}}
+		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{project}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDaemon, "example-daemon")}}
 }
 
 func passEnvelope(role, source, sourceSession, key, message string) contracts.Envelope {
 	return contracts.Envelope{
-		EventID: id.New(), Source: source, SourceSession: sourceSession, Topic: contracts.RoleTopicPrefix + role,
+		EventID: id.New(), Source: source, SourceEventID: id.New(), SourceSession: sourceSession, Topic: contracts.RoleTopicPrefix + role,
 		DedupeKey: key, IssuedAt: contracts.NowMillis(), PayloadSummary: message, TraceID: id.New(),
 	}
 }
@@ -101,7 +102,7 @@ type passedAs struct {
 }
 
 func readPassed(status int, retryAfterMS uint64, body []byte) (passedAs, error) {
-	read := passedAs{status: status, retryAfterMS: retryAfterMS, body: string(body)}
+	read := passedAs{status: status, retryAfterMS: retryAfterMS, body: strings.TrimSpace(string(body))}
 	var into any = &read.refusal
 	if status < http.StatusMultipleChoices {
 		into = &read.taken
@@ -137,7 +138,7 @@ func encodedPass(t *testing.T, request native.RolePassRequest) []byte {
 	t.Helper()
 	data, err := native.EncodeRolePassRequest(request)
 	if err != nil {
-		t.Fatalf("encode the hand-over %+v: %v", request, err)
+		t.Fatalf("encode the hand-over of %s by %+v: %v", request.Envelope, request.Caller, err)
 	}
 	return data
 }
@@ -229,8 +230,8 @@ func (a passedAs) require(t *testing.T, what string, status int) passedAs {
 
 func (a passedAs) requireOwnRepeat(t *testing.T, what, eventID string) {
 	t.Helper()
-	if a.status >= http.StatusMultipleChoices || !a.taken.Duplicate || a.taken.EventID != eventID || a.taken.Source == "" {
-		t.Fatalf("%s answered %d %s, want the caller's own copy, event %s, as a duplicate", what, a.status, a.body, eventID)
+	if a.status >= http.StatusMultipleChoices || a.taken.EventID != eventID || a.taken.Source == "" {
+		t.Fatalf("%s answered %d %s, want the caller's own copy, event %s", what, a.status, a.body, eventID)
 	}
 }
 

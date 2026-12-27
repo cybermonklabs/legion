@@ -28,6 +28,7 @@ go_library(
         "records_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "role_rules.go",
         "role_service.go",
         "role_service_generated.go",
         "sizes.go",
@@ -62,6 +63,7 @@ go_test(
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
         "role_pass_test.go",
+        "role_rules_test.go",
         "role_service_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
@@ -91,6 +93,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
+        "//packages/envoy:docker/Dockerfile",  # keep
+        "//packages/envoy:image_targets.bzl",  # keep
     ],
     deps = [
         ":native",

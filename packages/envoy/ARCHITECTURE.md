@@ -26,11 +26,13 @@ The three share one module, which pins their dependency versions, and one image;
   The hand-over is one NATS request, which the grants let only this service publish and only an all-project listener take.
   It carries the caller's envelope unchanged and the caller that the service verified, and the listener answers it with the status and body of its own publish route.
   The service checks the authority against the subject, the source against the caller, and that the publication id names the envelope's one message.
+  A fault of the authority is a refusal and a fault of the message is an error, because a sender takes an error as final: a wrong setting or an older program is at fault for every message at once, and each of them is good once that is corrected.
+  Where a listener sends for a caller that cannot be read, the message is judged by what Dispatch may send, since a later attempt's id is right from Dispatch and wrong from anyone else.
   The listener decides everything else as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
   The service stores nothing, uses no JetStream and records no send, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   So it has nothing to restore, any number of its processes serve side by side, and `bus.HubGate`, which guards readers of a stream, does not apply to it.
   It is ready while it is connected, with or without a listener, since a listener and the service can start in either order.
-  `cmd/role-service/README.md` holds its settings, answers, metrics, logs and stop.
+  `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 

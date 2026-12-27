@@ -22,14 +22,22 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
 
-const sender = "ses_sender"
+const (
+	sender = "ses_sender"
+	person = "person:lovelace@example.com"
+)
 
 func named(projects ...string) native.CanonicalScope {
-	return native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects}
+	return native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: person}
 }
 
 func everyProject() native.CanonicalScope {
-	return native.CanonicalScope{Scope: native.RoleScopeAll, Projects: []string{}}
+	return native.CanonicalScope{Scope: native.RoleScopeAll, Projects: []string{}, OnBehalfOf: person}
+}
+
+func behind(who string, scope native.CanonicalScope) native.CanonicalScope {
+	scope.OnBehalfOf = who
+	return scope
 }
 
 type rig struct {
@@ -45,17 +53,21 @@ func newRig(t *testing.T, url string) *rig {
 
 func newRigWaiting(t *testing.T, url string, wait time.Duration) *rig {
 	t.Helper()
+	return newRigOn(t, testnats.Connect(t, url), wait)
+}
+
+func newRigOn(t *testing.T, conn *nats.Conn, wait time.Duration) *rig {
+	t.Helper()
 	r := &rig{logs: &logtest.Buffer{}, registry: metrics.New()}
-	conn := testnats.Connect(t, url)
 	logger := slog.New(slog.NewJSONHandler(r.logs, nil))
 	sends := NewSends(r.registry)
 	pass := NewPass(conn, logger, sends)
 	require.Equal(t, native.RolePassWait, pass.wait)
 	pass.wait = wait
 	trusted := TrustedScopes{
-		{native.RoleCallerDispatch, "dispatch-a"}: everyProject(),
-		{native.RoleCallerDaemon, "daemon-a"}:     named("INFRA"),
-		{native.RoleCallerOperator, "operator-a"}: named("INFRA"),
+		{native.RoleCallerDispatch, "dispatch-a"}: behind("dispatch:dispatch-a", everyProject()),
+		{native.RoleCallerDaemon, "infra"}:        behind("daemon:infra", named("INFRA")),
+		{native.RoleCallerOperator, "operator-a"}: behind("operator:operator-a", named("INFRA")),
 	}
 	endpoint, err := Serve(conn, pass, trusted, sends, logger)
 	require.NoError(t, err)

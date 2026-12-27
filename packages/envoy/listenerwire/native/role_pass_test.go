@@ -60,7 +60,7 @@ func TestARolePassRequestIsReadAroundAnUnknownKeyAndRefusedForAWrongValue(t *tes
 	for _, path := range []string{
 		"publication_id", "envelope", "delivery_mode", "caller", "caller.kind", "caller.identity", "caller.session", "caller.process",
 		"caller.scope", "caller.scope.scope", "caller.scope.read_only", "caller.scope.approve_only", "caller.scope.projects",
-		"caller.scope.owner", "caller.scope.binding_generation",
+		"caller.scope.binding_generation",
 	} {
 		_, err := native.DecodeRolePassRequest(changedRecord(t, body, nil, []string{path}))
 		require.ErrorContains(t, err, "missing field", path)
@@ -76,6 +76,7 @@ func TestARolePassRequestIsReadAroundAnUnknownKeyAndRefusedForAWrongValue(t *tes
 		{"caller.kind", `"listener"`, "is none of"},
 		{"caller.session", `"ses_b"`, "session does not match the caller's kind and identity"},
 		{"caller.scope.projects", `["LEGION","INFRA"]`, "projects is not sorted and unique"},
+		{"caller.scope.owner", `""`, "owner is not a session's owner"},
 		{"protocol", `2`, "unknown protocol version 2"},
 	} {
 		_, err := native.DecodeRolePassRequest(changedRecord(t, body, map[string]json.RawMessage{row.path: json.RawMessage(row.value)}, nil))

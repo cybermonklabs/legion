@@ -6,7 +6,7 @@
 # must fail: TestAListenerTakesNoSecondCopyOfAHandOver/as-answered/another-queue
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -73,6 +73,6 @@
+@@ -66,6 +66,6 @@
  func RolePassListener() Permissions {
  	return built(Permissions{
  		Publish:   []string{RoleServiceInbox + ".>"},

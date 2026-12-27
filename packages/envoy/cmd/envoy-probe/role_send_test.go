@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -34,10 +35,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -51,7 +52,15 @@ const (
 	roleServiceAccount  = "system:serviceaccount:example-ns:example-role-service"
 	passListenerAccount = "system:serviceaccount:example-ns:example-listener"
 	podIdentity         = "the-identity-token-of-this-pod"
+	behindTheSession    = "person@example.com"
 )
+
+func soon(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
 
 type roleSendRig struct {
 	hub    *testnatscallout.Hub
@@ -86,6 +95,9 @@ func startRoleSendRig(t *testing.T, states authorityOf) *roleSendRig {
 		if err != nil {
 			t.Errorf("the authority of the session's token: %v", err)
 		}
+		if !strings.Contains(authority.OnBehalfOf, behindTheSession) {
+			t.Errorf("the session's token is held on behalf of %q, want somebody whose name the command must not print", authority.OnBehalfOf)
+		}
 		if states(&authority) {
 			body[oauthwire.ExtraAuthority] = authority
 		}
@@ -104,7 +116,7 @@ func (r *roleSendRig) introspect(ctx context.Context, token string) (oauthwire.I
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	answer.Authority, err = oauthwire.Authority(oauthwire.Claims{ProjectScope: answer.ProjectScope, Projects: answer.Projects}, strings.Fields(answer.Scope))
+	answer.Authority, err = oauthwire.Authority(oauthwire.Claims{Person: answer.Person, ProjectScope: answer.ProjectScope, Projects: answer.Projects}, strings.Fields(answer.Scope))
 	return answer, err
 }
 
@@ -158,12 +170,12 @@ func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
 	if err != nil {
 		t.Fatalf("serve role sends: %v", err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(soon(t)); err != nil {
 		t.Fatal(err)
 	}
 	return func() {
 		t.Helper()
-		if err := endpoint.Stop(testwait.Context(t)); err != nil {
+		if err := endpoint.Stop(soon(t)); err != nil {
 			t.Fatalf("stop the role service: %v", err)
 		}
 		conn.Close()
@@ -214,7 +226,10 @@ func (r *roleSendRig) environment(t *testing.T, session string) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dir := t.TempDir()
+		dir, err := os.MkdirTemp(r.dir, "key-")
+		if err != nil {
+			t.Fatal(err)
+		}
 		text := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded})
 		if err := os.WriteFile(filepath.Join(dir, cipherclient.RoleKeyFile), text, 0o600); err != nil {
 			t.Fatal(err)
@@ -248,7 +263,7 @@ type roleSent struct {
 func (r *roleSendRig) read(t *testing.T, code int, stdout, stderr string) roleSent {
 	t.Helper()
 	sent := roleSent{code: code, stdout: stdout, stderr: stderr}
-	secrets := []string{podIdentity, "PRIVATE KEY"}
+	secrets := []string{podIdentity, "PRIVATE KEY", behindTheSession}
 	for _, dir := range r.keys {
 		key, err := os.ReadFile(filepath.Join(dir, cipherclient.RoleKeyFile))
 		if err != nil {
@@ -284,7 +299,7 @@ func (r *roleSendRig) read(t *testing.T, code int, stdout, stderr string) roleSe
 
 func (r *roleSendRig) send(t *testing.T, session string, args ...string) roleSent {
 	t.Helper()
-	command := exec.CommandContext(testwait.Context(t), probeBinary(t, false), append([]string{"role-send", "--project", roleSendProject}, args...)...)
+	command := exec.CommandContext(soon(t), probeBinary(t, false), append([]string{"role-send", "--project", roleSendProject}, args...)...)
 	command.Env = r.environment(t, session)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
@@ -333,7 +348,7 @@ func TestRoleSendPrintsWhatTheRoleServiceAnswers(t *testing.T) {
 			t.Fatal(err)
 		}
 		if item.EventID != sent.event || item.SourceSession != "ses_sender" || item.Topic != "notifications.role.INFRA.held" ||
-			item.DedupeKey != sent.id || !strings.Contains(item.PayloadSummary, "test send") {
+			item.DedupeKey != contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: sent.id}, "ses_holder") || !strings.Contains(item.PayloadSummary, "test send") {
 			t.Errorf("the holder was sent %+v, want event %s of ses_sender saying that it is a test send", item, sent.event)
 		}
 	})
@@ -382,7 +397,7 @@ func TestRoleSendWaitsLongerThanTheRoleServiceDoes(t *testing.T) {
 	if _, err := r.admin.ChanQueueSubscribe(native.RoleServicePrefix+native.RoleSendVerb+".>", native.RoleServiceName, taken); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.admin.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := r.admin.FlushWithContext(soon(t)); err != nil {
 		t.Fatal(err)
 	}
 	environment := r.environment(t, "ses_sender")
@@ -396,18 +411,31 @@ func TestRoleSendWaitsLongerThanTheRoleServiceDoes(t *testing.T) {
 	}
 	start := time.Now()
 	fake := clocktest.New(start)
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr logtest.Buffer
 	ended := make(chan int, 1)
 	go func() {
 		ended <- roleSend(fake, []string{"--project", roleSendProject, "--role", "vacant", "--id", "publish.example-1"}, lookup, &stdout, &stderr)
 	}()
-	testwait.Receive(t, "the send at the role service that never answers", taken)
+	select {
+	case <-taken:
+	case code := <-ended:
+		t.Fatalf("the command ended with %d before its send came to the role service:\n%s%s", code, stderr.String(), stdout.String())
+	case <-soon(t).Done():
+		t.Fatal("no send came to the role service")
+	}
 	armed := fake.AwaitArmed(t, "the command's wait", 1)
 	if len(armed) != 1 || !armed[0].After(start.Add(native.RolePassWait)) {
 		t.Fatalf("the command waits until %v, want longer than the role service's own %s", armed, native.RolePassWait)
 	}
 	fake.Set(armed[0])
-	sent := r.read(t, testwait.Receive(t, "the command's end", ended), stdout.String(), stderr.String())
+	var code int
+	select {
+	case code = <-ended:
+	case <-soon(t).Done():
+		t.Fatal("the command did not end with its wait")
+	}
+	sent := r.read(t, code, stdout.String(), stderr.String())
 	if sent.code != 4 || sent.id != "publish.example-1" || sent.outcome != "" {
 		t.Errorf("the command answered %+v, want exit 4 and the id alone", sent)
 	}
@@ -422,6 +450,7 @@ func TestRoleSendWithoutARightToSendSendsNothing(t *testing.T) {
 	}{
 		{"an auth service of an earlier release", func(*native.TokenAnswer) bool { return false }, "upgrade the auth service"},
 		{"an authority that the hub does not grant", func(scope *native.TokenAnswer) bool { scope.BindingGeneration++; return true }, "the hub does not let session ses_sender"},
+		{"an authority of somebody else", func(scope *native.TokenAnswer) bool { scope.OnBehalfOf = "person:other@example.com"; return true }, "the hub does not let session ses_sender"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -430,6 +459,33 @@ func TestRoleSendWithoutARightToSendSendsNothing(t *testing.T) {
 			sent := r.send(t, "ses_sender", "--role", "vacant")
 			if sent.code != 2 || !strings.Contains(sent.stderr, row.says) || sent.outcome != "" {
 				t.Errorf("the command answered %+v, want exit 2 saying %q", sent, row.says)
+			}
+		})
+	}
+}
+
+func TestRoleSendTakesNoOtherAnswerForAStoredMessage(t *testing.T) {
+	t.Parallel()
+	maybeStored, err := native.EncodeRoleSendAnswer(native.RoleSendAnswer{
+		PublicationID: "publish.example-1", Outcome: native.RoleSendOutcomeUnavailable, Reason: native.RoleUnavailableMaybeStored, RetryAfterMS: 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name            string
+		reply           nats.Msg
+		outcome, reason string
+		says            string
+	}{
+		{"a message that may be stored", nats.Msg{Data: maybeStored}, "unavailable", "maybe_stored", "with the same --id after 1s"},
+		{"an error of the service", nats.Msg{Header: nats.Header{micro.ErrorCodeHeader: {"400"}, micro.ErrorHeader: {"the envelope is broken"}}}, "error", "400 the envelope is broken", ""},
+		{"an answer of no known form", nats.Msg{Data: []byte(`{"outcome":"stored"}`)}, "error", "role send answer", "with the same --id"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			result, code, why := readRoleSendAnswer(&row.reply)
+			if code != 3 || result.Outcome != row.outcome || !strings.Contains(result.Reason, row.reason) || !strings.Contains(why, row.says) {
+				t.Errorf("the answer reads as %+v, exit %d, saying %q; want %s with the reason %q, exit 3, saying %q", result, code, why, row.outcome, row.reason, row.says)
 			}
 		})
 	}

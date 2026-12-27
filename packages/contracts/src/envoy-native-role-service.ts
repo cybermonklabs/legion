@@ -39,14 +39,22 @@ export const ROLE_DELIVERY_MODES = ["ordinary", "connected_only"] as const;
 export type RoleDeliveryMode = (typeof ROLE_DELIVERY_MODES)[number];
 export const ROLE_HOLDER_STATES = ["live", "unresponsive", "gone"] as const;
 export type RoleHolderState = (typeof ROLE_HOLDER_STATES)[number];
-export const ROLE_SEND_OUTCOMES = ["delivered", "stored", "refused", "unavailable"] as const;
-/** `key_taken`: the publication id already holds another sender's message. */
+export const ROLE_SEND_OUTCOMES = [
+  "delivered",
+  "stored",
+  "refused",
+  "unavailable",
+  "ended",
+] as const;
+/** `forbidden_caller`: the caller has no right to send. `topic_not_in_project`: it may send, but not to
+ *  this project. `key_taken`: the publication id already holds another sender's message. */
 export const ROLE_SEND_REFUSALS = [
   "session_stopped",
   "unclaimed",
   "holder_lapsed",
   "sender_mismatch",
   "forbidden_caller",
+  "topic_not_in_project",
   "forbidden_mode",
   "no_source_session",
   "too_large",
@@ -55,6 +63,7 @@ export const ROLE_SEND_REFUSALS = [
 /** `maybe_stored`: the message may be stored, and the caller repeats the send under the same id. */
 export const ROLE_UNAVAILABLE_REASONS = ["sender_rate_limited", "maybe_stored"] as const;
 export type RoleUnavailableReason = (typeof ROLE_UNAVAILABLE_REASONS)[number];
+export const ROLE_ENDED_REASONS = ["expired", "recipient_refused"] as const;
 
 /** The authority that a role request states: the same object, with the same text, as in a session's
  *  token answer, which a client copies unchanged. */
@@ -69,6 +78,14 @@ export interface VerifiedDelegatedCaller {
   readonly session: string;
   readonly process: string;
   readonly scope: CanonicalScope;
+}
+
+/** The `on_behalf_of` of a service that sends as itself, and of a listener's ceiling. */
+export function roleServiceOnBehalfOf(
+  kind: Exclude<RoleCallerKind, "session">,
+  identity: string
+): string {
+  return `${kind}:${identity}`;
 }
 
 /** A direct caller's scope, or a listener's ceiling with the caller that it delegates, if any. */
@@ -118,8 +135,10 @@ export interface RoleSendHolder {
 
 /**
  * A role send's answer. `event_id` is the stored message's, and on a repeat that of the first try.
- * `delivered` leaves `holder` out only where the listener hides the holder from the caller. A reader
- * takes a refusal's `reason` that it does not know, since it stays a refusal.
+ * `delivered` leaves `holder` out only where the listener hides the holder from the caller. `ended`
+ * says that the first message under this id has ended unread, so the caller must not send it again. A
+ * reader takes the `reason` of `refused` or of `ended` that it does not know, since the outcome holds
+ * all the same.
  */
 export type RoleSendAnswer =
   | {
@@ -140,7 +159,8 @@ export type RoleSendAnswer =
       readonly outcome: "unavailable";
       readonly reason?: RoleUnavailableReason;
       readonly retry_after_ms: number;
-    };
+    }
+  | { readonly publication_id: string; readonly outcome: "ended"; readonly reason: string };
 
 const VERB_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
@@ -207,8 +227,8 @@ export function roleScopeMaySend(scope: CanonicalScope): boolean {
 
 /**
  * A listener's context id: the lowercase hex SHA-256 of the JSON array [ROLE_LISTENER_CONTEXT_DOMAIN,
- * id, scope, read_only, approve_only, projects, owner, binding_generation], whose domain keeps it
- * apart from every session's context id.
+ * id, scope, read_only, approve_only, projects, owner, binding_generation, on_behalf_of], whose
+ * domain keeps it apart from every session's context id.
  */
 export function listenerContextId(identity: string, ceiling: CanonicalScope): string {
   if (!isSubjectToken(identity)) throw new Error("a listener's identity is not one subject token");
@@ -224,6 +244,7 @@ export function listenerContextId(identity: string, ceiling: CanonicalScope): st
         scope.projects,
         scope.owner ?? "",
         scope.binding_generation,
+        scope.on_behalf_of,
       ])
     )
   );
@@ -474,16 +495,24 @@ export function decodeRoleSendAnswer(body: string | Uint8Array): RoleSendAnswer 
       }
       return { publication_id, outcome, retry_after_ms, ...(reason ? { reason } : {}) };
     }
+    case "ended": {
+      const reason = r.text("reason", ROLE_SERVICE_TEXT_MAX_BYTES, true);
+      r.keys([...base, "reason"]);
+      return { publication_id, outcome, reason };
+    }
   }
 }
 
-/** Refuses a refusal's reason outside the contract. */
+/** Refuses a reason of `refused` or of `ended` outside the contract. */
 export function encodeRoleSendAnswer(answer: RoleSendAnswer): string {
-  if (
-    answer.outcome === "refused" &&
-    !(ROLE_SEND_REFUSALS as readonly string[]).includes(answer.reason)
-  ) {
-    throw new Error(`role send answer: ${JSON.stringify(answer.reason)} is no refusal reason`);
+  if (answer.outcome === "refused" || answer.outcome === "ended") {
+    const reasons: readonly string[] =
+      answer.outcome === "refused" ? ROLE_SEND_REFUSALS : ROLE_ENDED_REASONS;
+    if (!reasons.includes(answer.reason)) {
+      throw new Error(
+        `role send answer: ${JSON.stringify(answer.reason)} is no reason of ${answer.outcome}`
+      );
+    }
   }
   return checkedEncode(answer, decodeRoleSendAnswer);
 }

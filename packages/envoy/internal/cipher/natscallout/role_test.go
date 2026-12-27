@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -26,7 +28,6 @@ const (
 	roleServiceAccount    = "system:serviceaccount:example-ns:example-role-service"
 	roleDispatchAccount   = "system:serviceaccount:example-ns:example-dispatch"
 	secondDispatchAccount = "system:serviceaccount:example-ns:example-second-dispatch"
-	unnamedDaemonAccount  = "system:serviceaccount:example-ns:example-unnamed-daemon"
 )
 
 func roleServices(t testing.TB) []config.NATSService {
@@ -37,8 +38,7 @@ func roleServices(t testing.TB) []config.NATSService {
 		"webhook-listener/example-webhook/*=" + webhookListenerAccount,
 		"dispatch/example-dispatch/*=" + roleDispatchAccount,
 		"dispatch/example-dispatch/*=" + secondDispatchAccount,
-		"daemon/example-daemon/*=" + daemonAccount,
-		"daemon/-/*=" + unnamedDaemonAccount,
+		"daemon/-/*=" + daemonAccount,
 		"edge-listener/example-edge/PRIV=" + edgeAccount,
 	}, " "), boot.Settings{})
 	require.NoError(t, err)
@@ -184,7 +184,7 @@ func TestASessionPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.session(t, a) }, own, []roleTarget{
 		{"another-session", others},
 		{"dispatch", "envoy.roles.v1.send.dispatch.example-dispatch"},
-		{"daemon", "envoy.roles.v1.send.daemon.example-daemon"},
+		{"daemon", "envoy.roles.v1.send.daemon.infra"},
 		{"its-own-with-other-projects", otherProjects},
 		{"below-its-own", own + ".extra"},
 	})
@@ -198,7 +198,7 @@ func TestDispatchPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.service(t, roleDispatchAccount) }, own, []roleTarget{
 		{"session", sessions},
 		{"another-dispatch", "envoy.roles.v1.send.dispatch.other-dispatch"},
-		{"daemon", "envoy.roles.v1.send.daemon.example-daemon"},
+		{"daemon", "envoy.roles.v1.send.daemon.infra"},
 		{"below-its-own", own + ".extra"},
 	})
 }
@@ -235,19 +235,6 @@ func TestTwoAccountsOfOneDispatchEachSendAndHearTheirAnswer(t *testing.T) {
 	require.True(t, hub.receives(t, hub.service(t, secondDispatchAccount), replies+".>", "", replies+".first.1"), "one Dispatch, so its second account may hear the first one's answers")
 }
 
-func TestADaemonPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
-	t.Parallel()
-	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
-	sessions, _ := roleSubjects(t, a)
-	const own = "envoy.roles.v1.send.daemon.example-daemon"
-	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.service(t, daemonAccount) }, own, []roleTarget{
-		{"session", sessions},
-		{"dispatch", "envoy.roles.v1.send.dispatch.example-dispatch"},
-		{"another-daemon", "envoy.roles.v1.send.daemon.other-daemon"},
-		{"below-its-own", own + ".extra"},
-	})
-}
-
 func publishesItsOwnSendAlone(t *testing.T, a *session, connect func(*testing.T, roleHub) *nats.Conn, own string, others []roleTarget) {
 	t.Helper()
 	for _, row := range []struct {
@@ -272,47 +259,25 @@ func publishesItsOwnSendAlone(t *testing.T, a *session, connect func(*testing.T,
 	}
 }
 
-func TestAServiceReceivesItsOwnRoleRepliesAlone(t *testing.T) {
+func TestDispatchReceivesItsOwnRoleRepliesAlone(t *testing.T) {
 	t.Parallel()
+	const own, others = "_INBOX_envoy.dispatch.example-dispatch.roles", "_INBOX_envoy.dispatch.other-dispatch.roles.reply"
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions
 		reaches bool
 	}{
 		{"as-answered", natsgrant.Permissions{}, false},
-		{"control-every-reply", natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy.dispatch.>", "_INBOX_envoy.daemon.>"}}, true},
+		{"control-every-reply", natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy.dispatch.>"}}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startRoleHub(t, row.widened)
-			for _, service := range []struct{ name, account, own, others string }{
-				{"dispatch", roleDispatchAccount, "_INBOX_envoy.dispatch.example-dispatch.roles", "_INBOX_envoy.dispatch.other-dispatch.roles.reply"},
-				{"daemon", daemonAccount, "_INBOX_envoy.daemon.example-daemon.roles", "_INBOX_envoy.daemon.other-daemon.roles.reply"},
-			} {
-				t.Run(service.name, func(t *testing.T) {
-					conn := hub.service(t, service.account)
-					require.True(t, hub.receives(t, conn, service.own+".>", "", service.own+".reply"), "its own reply")
-					require.Equal(t, row.reaches, hub.receives(t, conn, service.others, "", service.others), "another's reply")
-				})
-			}
+			conn := hub.service(t, roleDispatchAccount)
+			require.True(t, hub.receives(t, conn, own+".>", "", own+".reply"), "its own reply")
+			require.Equal(t, row.reaches, hub.receives(t, conn, others, "", others), "another's reply")
 		})
 	}
-}
-
-func TestADaemonOfNoIdentityKeepsItsGrant(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
-		"unnamed": {account: unnamedDaemonAccount, issued: now, expiry: now.Add(time.Hour)},
-	})}
-	decision, err := Decide(t.Context(), deps, roleServices(t), serviceRequest("unnamed"))
-	require.NoError(t, err)
-	today := natsgrant.Daemon()
-	require.Equal(t, today.Publish, decision.Grant.Publish)
-	require.Equal(t, today.Subscribe, decision.Grant.Subscribe)
-	require.Equal(t, today.PublishDeny, decision.Grant.PublishDeny)
-	require.Equal(t, today.SubscribeDeny, decision.Grant.SubscribeDeny)
-	require.Equal(t, "daemon/"+unnamedDaemonAccount, decision.Name)
 }
 
 func TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant(t *testing.T) {
@@ -397,7 +362,7 @@ func TestTheRoleServiceReachesNoStoreAndNoNotification(t *testing.T) {
 			t.Parallel()
 			hub := startRoleHub(t, row.widened, a)
 			conn := hub.roleService(t)
-			for _, subject := range []string{native.RolePassSubject, replies + ".reply", "_INBOX_envoy.dispatch.dispatch-a.roles.reply", "_INBOX_envoy.daemon.daemon-a.roles.reply", "_INBOX_envoy.operator.operator-a.roles.reply"} {
+			for _, subject := range []string{native.RolePassSubject, replies + ".reply", "_INBOX_envoy.dispatch.dispatch-a.roles.reply", "_INBOX_envoy.daemon.infra.roles.reply", "_INBOX_envoy.operator.operator-a.roles.reply"} {
 				require.True(t, hub.publishes(t, conn, subject), "a publish on %s", subject)
 			}
 			require.True(t, hub.receives(t, conn, allSends, native.RoleServiceName, send), "the sends in the service's queue")
@@ -439,7 +404,7 @@ func TestTheRoleServiceAnswersOnNoOtherInboxOfACaller(t *testing.T) {
 				{"dispatch-outbox-confirmation", "_INBOX_envoy.dispatch.example-dispatch" + inbox + ".7"},
 				{"session-inbox", "_INBOX_envoy.session.ses_a" + inbox + ".7"},
 				{"session-inbox-under-its-context", "_INBOX_envoy.session.ses_a." + roleContextID(t, a) + inbox},
-				{"daemon-inbox", "_INBOX_envoy.daemon.example-daemon" + inbox},
+				{"daemon-inbox", "_INBOX_envoy.daemon.infra" + inbox},
 				{"operator-inbox", "_INBOX_envoy.operator.example-operator" + inbox},
 			} {
 				t.Run(target.name, func(t *testing.T) {
@@ -475,12 +440,11 @@ func TestOnlyAnAllProjectListenerTakesAHandOver(t *testing.T) {
 				})
 			}
 			for name, conn := range map[string]*nats.Conn{
-				"edge-listener":  hub.service(t, edgeAccount),
-				"dispatch":       hub.service(t, roleDispatchAccount),
-				"daemon":         hub.service(t, daemonAccount),
-				"unnamed-daemon": hub.service(t, unnamedDaemonAccount),
-				"host":           hub.host(t),
-				"session":        hub.session(t, a),
+				"edge-listener": hub.service(t, edgeAccount),
+				"dispatch":      hub.service(t, roleDispatchAccount),
+				"daemon":        hub.service(t, daemonAccount),
+				"host":          hub.host(t),
+				"session":       hub.session(t, a),
 			} {
 				t.Run(name, func(t *testing.T) {
 					require.Equal(t, row.reaches, hub.receives(t, conn, native.RolePassSubject, native.RolePassQueue, native.RolePassSubject), "it takes a hand-over")
@@ -706,6 +670,41 @@ func TestATokenWithNoReadableAuthorityKeepsItsGrantAndSendsToNoRole(t *testing.T
 			today, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
 			require.Equal(t, today, decision.Grant)
+		})
+	}
+}
+
+func TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession(t *testing.T) {
+	t.Parallel()
+	const readable = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0}`
+	for _, row := range []struct {
+		name, session, authority string
+		logged                   bool
+	}{
+		{"unknown-field", "ses_a", `{"later":1,` + readable[1:], true},
+		{"readable", "ses_a", readable, false},
+		{"absent", "ses_a", "", false},
+		{"session-id-of-no-role-subject", "ses:a", readable, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			keys := testnats.NewCalloutKeys(t)
+			url := testnats.StartWithCallout(t, keys)
+			s := newJobSession(t, row.session, time.Hour, "named", "INFRA")
+			s.answer.Authority = []byte(row.authority)
+			log := &logtest.Buffer{}
+			service := startService(t, url, keys, Deps{Introspect: introspector(s), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
+			_, err := connectSession(t, url, s, nil)
+			require.NoError(t, err, "the session is admitted")
+			service.Close()
+			lines := log.Lines("cannot send to a role")
+			if !row.logged {
+				require.Empty(t, lines)
+				return
+			}
+			require.Contains(t, lines, "level=WARN")
+			require.Contains(t, lines, `unread_authority_first="session/ses_a: native: token answer: unknown field later"`)
+			require.NotContains(t, log.String(), s.token)
 		})
 	}
 }

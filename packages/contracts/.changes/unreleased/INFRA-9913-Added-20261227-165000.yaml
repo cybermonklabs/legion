@@ -5,6 +5,9 @@ body: |-
   `decodeRoleSendAnswer`, the authority a request states (`validateRoleAuthority`,
   `listenerContextId`), a caller's send subject and reply prefix (`roleSendSubject`,
   `roleServiceReplyPrefix`) and the words and bounds they share with Go.
+  An answer's outcome is `delivered`, `stored`, `refused`, `unavailable` or `ended`. `ended`, for the
+  reason `expired` or `recipient_refused`, says that the first message under this id has ended unread,
+  so the caller must not send it again. The role service of this release never answers it.
 time: 2026-12-27T16:50:00Z
 custom:
   Issue: INFRA-9913

@@ -42,21 +42,34 @@ func TestARoleSessionIsBoundToItsSessionAndItsContext(t *testing.T) {
 	}
 }
 
-func TestARoleServiceCallerIsBoundToItsIdentity(t *testing.T) {
-	for kind, grantOf := range map[string]func(string) (natsgrant.Permissions, error){"dispatch": natsgrant.RoleDispatch, "daemon": natsgrant.RoleDaemon} {
-		t.Run(kind, func(t *testing.T) {
-			grant, err := grantOf("example-service")
-			require.NoError(t, err)
-			require.Equal(t, natsgrant.Permissions{
-				Publish:   []string{"envoy.roles.v1.send." + kind + ".example-service"},
-				Subscribe: []string{"_INBOX_envoy." + kind + ".example-service.roles.>"},
-			}, grant)
-			for _, id := range []string{"", "*", ">", "example.service"} {
-				_, err := grantOf(id)
-				require.Error(t, err, id)
-			}
-		})
+func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
+	grant, err := natsgrant.RoleDispatch("example-dispatch")
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.Permissions{
+		Publish:   []string{"envoy.roles.v1.send.dispatch.example-dispatch"},
+		Subscribe: []string{"_INBOX_envoy.dispatch.example-dispatch.roles.>"},
+	}, grant)
+	for _, id := range []string{"", "*", ">", "example.dispatch"} {
+		_, err := natsgrant.RoleDispatch(id)
+		require.Error(t, err, id)
 	}
+}
+
+func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
+	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch"}
+	callers := map[string]bool{}
+	for name, grant := range grantTable(t) {
+		for _, entry := range grant.Publish {
+			if !natsgrant.SubjectsOverlap(entry, "envoy.roles.v1.send.>") {
+				continue
+			}
+			builder, caller, _ := strings.Cut(strings.TrimSuffix(name, ")"), "(")
+			require.Contains(t, kinds, builder, "%s publishes a role send by %q", name, entry)
+			require.Equal(t, "envoy.roles.v1.send."+kinds[builder]+"."+strings.ReplaceAll(caller, ", ", "."), entry, name)
+			callers[builder] = true
+		}
+	}
+	require.Len(t, callers, len(kinds), "each caller kind of the table publishes its own send")
 }
 
 func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {

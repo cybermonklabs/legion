@@ -44,10 +44,11 @@ type statedEnvelope struct {
 	DedupeKey     string `json:"dedupe_key"`
 }
 
-func checkEnvelope(caller Caller, request native.RoleSendRequest) (stated statedEnvelope, refusal string, err error) {
-	refuse := func(status int, format string, args ...any) (statedEnvelope, string, error) {
-		return statedEnvelope{}, "", &RequestError{Status: status, Message: fmt.Sprintf(format, args...)}
+func checkMessage(kind string, request native.RoleSendRequest) (statedEnvelope, *RequestError) {
+	refuse := func(status int, format string, args ...any) (statedEnvelope, *RequestError) {
+		return statedEnvelope{}, &RequestError{Status: status, Message: fmt.Sprintf(format, args...)}
 	}
+	var stated statedEnvelope
 	if err := json.Unmarshal(request.Envelope, &stated); err != nil {
 		return refuse(http.StatusBadRequest, "the envelope cannot be read: %v", err)
 	}
@@ -56,19 +57,23 @@ func checkEnvelope(caller Caller, request native.RoleSendRequest) (stated stated
 	if err != nil || lane == stated.Topic || claim.Project != request.Project || claim.Role != request.Role {
 		return refuse(http.StatusBadRequest, "the envelope's topic %q does not name role %q of project %q", stated.Topic, request.Role, request.Project)
 	}
-	if !namesOneMessage(caller.Verified.Kind, request.PublicationID, stated.DedupeKey, claim.Key) {
+	if !namesOneMessage(kind, request.PublicationID, stated.DedupeKey, claim.Key) {
 		return refuse(http.StatusBadRequest, "publication_id must equal the envelope's dedupe_key, or, from dispatch alone, be the id of attempt 2 or later at keeping that message for role %s", claim.Key)
 	}
-	if status := native.RolePublisherSourceStatus(caller.Verified.Kind, stated.Source); status != 0 {
+	if status := native.RolePublisherSourceStatus(kind, stated.Source); status != 0 {
 		return refuse(status, "the envelope's source %s is kept for its own publisher", stated.Source)
 	}
+	return stated, nil
+}
+
+func refusalOf(caller native.VerifiedDelegatedCaller, stated statedEnvelope) string {
 	switch {
-	case caller.Verified.Kind == native.RoleCallerListener || !caller.Verified.Scope.MaySend():
-		refusal = native.RoleSendRefusalForbiddenCaller
-	case caller.Verified.Kind == native.RoleCallerSession && stated.SourceSession != "" && stated.SourceSession != caller.Verified.Session:
-		refusal = native.RoleSendRefusalSenderMismatch
+	case caller.Kind == native.RoleCallerListener || !caller.Scope.MaySend():
+		return native.RoleSendRefusalForbiddenCaller
+	case caller.Kind == native.RoleCallerSession && stated.SourceSession != "" && stated.SourceSession != caller.Session:
+		return native.RoleSendRefusalSenderMismatch
 	}
-	return stated, refusal, nil
+	return ""
 }
 
 func namesOneMessage(kind, publicationID, dedupeKey, role string) bool {

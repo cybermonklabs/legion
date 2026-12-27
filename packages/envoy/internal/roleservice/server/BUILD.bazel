@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",

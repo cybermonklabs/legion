@@ -4,12 +4,15 @@
 # must fail: TestTwoAccountsOfOneDispatchEachSendAndHearTheirAnswer
 --- a/packages/envoy/internal/cipher/config/nats_services.go
 +++ b/packages/envoy/internal/cipher/config/nats_services.go
-@@ -131,7 +131,7 @@
+@@ -129,6 +129,11 @@
+ 		}
  		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
  			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
++		}
++		if entry.Kind == NATSDispatch && slices.ContainsFunc(services, func(other NATSService) bool {
++			return other.Kind == entry.Kind && other.MachineID == entry.MachineID
++		}) {
++			return nil, fmt.Errorf("%s names the machine id %q in two dispatch entries", NATSServicesVariable, entry.MachineID)
  		}
--		if entry.Kind == NATSDaemon && entry.MachineID != "" {
-+		if (entry.Kind == NATSDaemon || entry.Kind == NATSDispatch) && entry.MachineID != "" {
- 			if other, twice := daemons[entry.MachineID]; twice {
- 				return nil, fmt.Errorf("%s names the daemon identity %q in both %q and %q; a role send names its sender by that identity alone, so each account would send as the other: give each its own", NATSServicesVariable, entry.MachineID, other, text)
- 			}
+ 		for _, user := range users {
+ 			seen[asked{user, entry.Account.Address}] = text

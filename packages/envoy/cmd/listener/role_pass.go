@@ -129,7 +129,7 @@ func (p *rolePass) drain() {
 	if p == nil || p.sub == nil {
 		return
 	}
-	if err := p.sub.Drain(); err != nil {
+	if !p.sub.IsValid() || p.sub.Drain() != nil {
 		p.sub = nil
 		p.running.CloseAdmission()
 	}

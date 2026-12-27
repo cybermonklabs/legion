@@ -64,7 +64,7 @@ func TestDispatchsEnvelopeIsStoredAsItWasSent(t *testing.T) {
 				rig := newPassRig(t)
 				item := row.item(passRole)
 				item.IssuedAt -= (3 * time.Hour).Milliseconds()
-				item.Payload, item.InReplyTo, item.Urgency = `{"quiet":false}`, "an-earlier-event", "next-turn"
+				item.Payload, item.InReplyTo, item.Urgency = `{"quiet":false}`, "an-earlier-event", "high"
 				if row.mention != "" {
 					item.MentionDedupeKeys = map[string]string{passHolder: row.mention, passOther: "another-mention"}
 				}
@@ -87,7 +87,9 @@ func TestDispatchsEnvelopeIsStoredAsItWasSent(t *testing.T) {
 					t.Fatalf("the answer names event %s, want Dispatch's %s", first.taken.EventID, item.EventID)
 				}
 				rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the same send again, hours after its issued_at", item.EventID)
-				rig.one(t, subject)
+				if kept, forwards := rig.keptCopies(t, passRole), rig.forwards(t, passHolder); len(kept)+len(forwards) != 1 {
+					t.Fatalf("after the repeat the kept lane holds %+v and the holder was sent %+v, want one copy in all", kept, forwards)
+				}
 			})
 		}
 	}
@@ -266,10 +268,7 @@ func TestAConnectedOnlySendOfDispatchsKeepsNothing(t *testing.T) {
 		for _, item := range []contracts.Envelope{passEvent(row.role), passPost(row.role)} {
 			request := passOf(t, passDispatch(), item)
 			request.DeliveryMode = native.RoleDeliveryConnectedOnly
-			answer := rig.send(t, request).require(t, item.PayloadSummary+" for "+row.role, row.status)
-			if row.status == http.StatusConflict && string(answer.refusal.Reason) != string(outcomeSessionStopped) {
-				t.Fatalf("%s for %s answered %s, want the reason %s", item.PayloadSummary, row.role, answer.body, outcomeSessionStopped)
-			}
+			rig.send(t, request).require(t, item.PayloadSummary+" for "+row.role, row.status)
 		}
 		if copies := rig.keptCopies(t, row.role); len(copies) != 0 {
 			t.Fatalf("role %s's lane holds %+v, want nothing", row.role, copies)

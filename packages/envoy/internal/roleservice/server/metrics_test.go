@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"log/slog"
@@ -47,10 +48,10 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 		"delivered": {""},
 		"stored":    {""},
 		"refused": {"forbidden_caller", "forbidden_mode", "holder_lapsed", "key_taken", "no_source_session",
-			"sender_mismatch", "session_stopped", "too_large", "unclaimed"},
+			"sender_mismatch", "session_stopped", "too_large", "topic_not_in_project", "unclaimed"},
 		"unavailable": {"listener_failed", "listener_maybe_stored", "listener_publish_denied", "listener_unavailable",
 			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "too_many_sends", "unreadable_answer"},
-		"error": {"authority", "foreign_reply", "invalid_request", "listener_refused"},
+		"error": {"foreign_reply", "invalid_request", "listener_refused"},
 	} {
 		for _, reason := range reasons {
 			want = append(want, fmt.Sprintf("%s{outcome=%q,reason=%q} 0", SendsMetric, outcome, reason))
@@ -76,6 +77,9 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 	send := func(scope native.CanonicalScope, fields map[string]any) []byte {
 		return encoded(t, sendOf(t, "publish.counted", scope, fields))
 	}
+	readOnly := scope
+	readOnly.ReadOnly = true
+	reader := newSession(t, url, sender, readOnly)
 	connectedOnly := sendOf(t, "publish.counted", scope, nil)
 	connectedOnly.DeliveryMode = native.RoleDeliveryConnectedOnly
 	zeros := registryText(func(*Sends) {})
@@ -104,7 +108,10 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 		{name: "another session as the source", outcome: "refused", reason: "sender_mismatch", change: func(_ *Endpoint, _ *Pass, message *lateRequest) {
 			message.data = send(scope, map[string]any{"source_session": "ses_other"})
 		}},
-		{name: "private project", outcome: "refused", reason: "forbidden_caller", answer: says(403, listenerwire.EdgeRefusal{Reason: "topic_not_in_project"})},
+		{name: "scope that may only read", outcome: "refused", reason: "forbidden_caller", change: func(_ *Endpoint, _ *Pass, message *lateRequest) {
+			message.subject, message.reply, message.data = reader.subject, reader.replies+".a", send(readOnly, nil)
+		}},
+		{name: "private project", outcome: "refused", reason: "topic_not_in_project", answer: says(403, listenerwire.EdgeRefusal{Reason: "topic_not_in_project"})},
 		{name: "delivery mode", outcome: "refused", reason: "forbidden_mode", answer: says(403, listenerwire.CapabilityRefusal{Reason: "capability"})},
 		{name: "no source session", outcome: "refused", reason: "no_source_session", answer: says(404, listenerwire.RoleRefusal{Reason: "unclaimed"}), change: func(_ *Endpoint, _ *Pass, message *lateRequest) {
 			message.data = send(scope, map[string]any{"source_session": nil})
@@ -115,7 +122,13 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 		{name: "source of another publisher", outcome: "error", reason: "invalid_request", change: func(_ *Endpoint, _ *Pass, message *lateRequest) {
 			message.data = send(scope, map[string]any{"source": "github"})
 		}},
-		{name: "forged scope", outcome: "error", reason: "authority", change: func(_ *Endpoint, _ *Pass, message *lateRequest) { message.data = send(everyProject(), nil) }},
+		{name: "forged scope", outcome: "refused", reason: "forbidden_caller", change: func(_ *Endpoint, _ *Pass, message *lateRequest) { message.data = send(everyProject(), nil) }},
+		{name: "authority with a member that is missing", outcome: "refused", reason: "forbidden_caller", change: func(_ *Endpoint, _ *Pass, message *lateRequest) {
+			message.data = bytes.Replace(message.data, []byte(`,"on_behalf_of":"`+person+`"`), nil, 1)
+		}},
+		{name: "authority at fault with every place taken", outcome: "refused", reason: "forbidden_caller", change: func(e *Endpoint, _ *Pass, message *lateRequest) {
+			e.slots, message.data = make(chan struct{}), send(everyProject(), nil)
+		}},
 		{name: "foreign reply", outcome: "error", reason: "foreign_reply", change: func(_ *Endpoint, _ *Pass, message *lateRequest) { message.reply = "elsewhere" }},
 		{name: "refusal in the listener's own words", outcome: "error", reason: "listener_refused", answer: says(404, listenerwire.RoleRefusal{Error: "a text", Reason: "a word of the listener"})},
 		{name: "delivered", outcome: "delivered", answer: says(200, listenerwire.PublishResponse{Envelope: storedMessage(), Holder: "ses_holder"})},

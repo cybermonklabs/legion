@@ -31,7 +31,6 @@ const (
 
 	invalidRequest  = "invalid_request"
 	foreignReply    = "foreign_reply"
-	wrongAuthority  = "authority"
 	listenerRefused = "listener_refused"
 )
 
@@ -40,14 +39,15 @@ var sendReasons = map[string][]string{
 	native.RoleSendOutcomeStored:    {noReason},
 	native.RoleSendOutcomeRefused: {
 		native.RoleSendRefusalSessionStopped, native.RoleSendRefusalUnclaimed, native.RoleSendRefusalHolderLapsed,
-		native.RoleSendRefusalSenderMismatch, native.RoleSendRefusalForbiddenCaller, native.RoleSendRefusalForbiddenMode,
-		native.RoleSendRefusalNoSourceSession, native.RoleSendRefusalTooLarge, native.RoleSendRefusalKeyTaken,
+		native.RoleSendRefusalSenderMismatch, native.RoleSendRefusalForbiddenCaller, native.RoleSendRefusalTopicNotInProject,
+		native.RoleSendRefusalForbiddenMode, native.RoleSendRefusalNoSourceSession, native.RoleSendRefusalTooLarge,
+		native.RoleSendRefusalKeyTaken,
 	},
 	native.RoleSendOutcomeUnavailable: {
 		noConnection, noListener, noAnswer, tooManySends, unreadableAnswer, native.RoleUnavailableSenderRateLimited,
 		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied,
 	},
-	outcomeError: {invalidRequest, foreignReply, wrongAuthority, listenerRefused},
+	outcomeError: {invalidRequest, foreignReply, listenerRefused},
 }
 
 // Sends counts sends on SendsMetric. Whoever decides a send counts it: the endpoint what it turns

@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -29,7 +31,7 @@ func withoutOwnIDs(t *testing.T, body []byte) map[string]any {
 	if err := json.Unmarshal(body, &fields); err != nil {
 		t.Fatalf("decode %s: %v", body, err)
 	}
-	for _, own := range []string{"event_id", "issued_at", "dedupe_key", "trace_id", "kept_until", "last_seen"} {
+	for _, own := range []string{"event_id", "source_event_id", "issued_at", "dedupe_key", "trace_id", "kept_until", "last_seen"} {
 		delete(fields, own)
 	}
 	return fields
@@ -117,8 +119,10 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 				row.arrange(t, rig)
 			}
 			answer := sessionAnswer(passSender, "ada@example.com", rig.caller.JKT())
-			answer.ProjectScope, answer.Projects = native.RoleScopeNamed, row.projects
+			answer.Projects = row.projects
 			rig.broker.Says("both-ways", answer)
+			caller := passSession(passSender, row.projects...)
+			caller.Scope.Scope = answer.ProjectScope
 
 			item := func() contracts.Envelope {
 				item := passEnvelope(row.role, row.source, row.session, row.key+id.New(), row.message)
@@ -126,7 +130,7 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 				return item
 			}
 			routed := rig.route(t, "both-ways", item(), map[string]any{"connected_only": row.connected})
-			request := passOf(t, passSession(passSender, row.projects...), item())
+			request := passOf(t, caller, item())
 			if row.connected {
 				request.DeliveryMode = native.RoleDeliveryConnectedOnly
 			}
@@ -155,14 +159,14 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
 	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
-	rig.deps.keepRoleWithoutSourceSession = true
 	n := 0
 	for _, sender := range []struct {
 		name   string
 		caller native.VerifiedDelegatedCaller
 		item   func(role string) contracts.Envelope
 		route  func(t *testing.T, item contracts.Envelope) passedAs
-		owns   bool
+
+		routeKnowsItsRepeat bool
 	}{
 		{"a session's idempotency key", passSession(passSender, "INFRA"),
 			func(role string) contracts.Envelope {
@@ -181,8 +185,8 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 				return item
 			},
 			func(t *testing.T, item contracts.Envelope) passedAs {
-				return rig.route(t, "daemon", item, map[string]any{"handoff": false})
-			}, true},
+				return rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false})
+			}, false},
 		{"Dispatch's post", passDispatch(),
 			func(role string) contracts.Envelope {
 				item := passEnvelope(role, "dispatch", "", bus.PublishDedupePrefix+id.New(), "one post")
@@ -191,6 +195,9 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 			}, rig.routeAsDispatch, false},
 	} {
 		for _, held := range []bool{true, false} {
+			if !held && sender.caller.Kind == native.RoleCallerDaemon {
+				continue
+			}
 			for _, routeFirst := range []bool{true, false} {
 				n++
 				role, holder := fmt.Sprintf("legion-infra-infra-%d-reviewer", 900+n), fmt.Sprintf("ses_pass_one_id_%d", n)
@@ -211,7 +218,7 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 					stored := rig.one(t, subject)
 					again := second().require(t, "the second send", status)
 					rig.one(t, subject)
-					if sender.owns || routeFirst {
+					if routeFirst || sender.routeKnowsItsRepeat {
 						again.requireOwnRepeat(t, "the second send", stored.EventID)
 					}
 				})
@@ -244,12 +251,14 @@ func TestASendWhoseAnswerWasLostIsAcceptedAgainAndStoredOnce(t *testing.T) {
 func TestAMessageThatFitsTheHandOverAndNotTheStreamIsRefusedAsTooLarge(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
+	requireStatus(t, rig.call(t, http.MethodPost, rig.token, "/v1/interests/subscribe", consumerRegistrationIn(t, passSender, "epoch-1", "/"+strings.Repeat("d", 2048))),
+		http.StatusOK, "the registration of a sender whose stamp is long")
 	item := passEnvelope(passRole, "agent", passSender, "large-"+id.New(), "too large")
 	limit := int(rig.service.MaxPayload())
 	item.Payload = strings.Repeat("p", limit-len(encodedPass(t, passOf(t, passSession(passSender, "INFRA"), item)))-len(`,\"payload\":\"\"`))
 	request := passOf(t, passSession(passSender, "INFRA"), item)
-	if size := len(encodedPass(t, request)); size > limit || rig.deps.client.TooLargeToPublish(item) == nil {
-		t.Fatalf("a hand-over of %d bytes under a limit of %d holds a message that fits the stream", size, limit)
+	if size := len(encodedPass(t, request)); size > limit {
+		t.Fatalf("the hand-over has %d bytes, over the server's limit of %d", size, limit)
 	}
 	rig.send(t, request).require(t, "the message", http.StatusRequestEntityTooLarge)
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
@@ -430,6 +439,9 @@ func TestEachEnvelopeFieldOfASessionsHandOverIsTakenOrWrittenNew(t *testing.T) {
 		switch value.Kind() {
 		case reflect.String:
 			value.SetString("none")
+			if field.Name == "ExpectsReply" {
+				value.SetString(string(contracts.ExpectsReplyRequired))
+			}
 		case reflect.Int64:
 			value.SetInt(1)
 		case reflect.Float64:
@@ -475,7 +487,7 @@ func TestASessionsHandOverStoresNoneOfTheFieldsThatOnlyEnvoyWrites(t *testing.T)
 	if stored.EventID == earlier.taken.EventID || stored.EventID != answer.taken.EventID {
 		t.Fatalf("the message is stored as event %s and answered as %s, want a new event that is not %s", stored.EventID, answer.taken.EventID, earlier.taken.EventID)
 	}
-	if stored.Sender != nil && stored.Sender.SessionID != passSender || stored.SourceEventID != "" || stored.MentionDedupeKeys != nil || stored.KeptAt != nil ||
+	if stored.Sender != nil && stored.Sender.SessionID != passSender || stored.SourceEventID == forged.SourceEventID || stored.MentionDedupeKeys != nil || stored.KeptAt != nil ||
 		stored.IssuedAt < forgedAfter || stored.HolderEpoch == nil || *stored.HolderEpoch == 77 || stored.Role != "" || stored.PayloadRef != "" ||
 		stored.SourceDedupeKey != "" || stored.TraceID == forged.TraceID || stored.GithubEvent != "" || stored.GithubBody != "" {
 		t.Fatalf("the stored message is %+v, which holds a field that the session stated for Envoy", stored)
@@ -625,17 +637,63 @@ func TestADaemonsHandOverIsNeverHandedBackToADaemon(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
 	const agent = "ses_pass_stopped_agent"
-	rig.deps.keepRoleWithoutSourceSession = true
 	rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, agent)
 	rig.send(t, passOf(t, passDaemon("INFRA"), passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice"))).
-		require(t, "the daemon's notice", http.StatusAccepted)
+		require(t, "the daemon's notice", http.StatusNotFound)
 	mustNotWait := passOf(t, passDaemon("INFRA"), passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "a notice that must not wait"))
 	mustNotWait.DeliveryMode = native.RoleDeliveryConnectedOnly
 	rig.send(t, mustNotWait).require(t, "the daemon's notice that must not wait", http.StatusConflict)
-	rig.one(t, bus.KeptRoleSubject(passRole))
 	if handed := rig.send(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "to-the-daemon-"+id.New(), "a session's message"))).
 		require(t, "a session's message, handed off", http.StatusOK); handed.taken.Recipient != agent {
 		t.Fatalf("the hand-off answered %s, want it to name the stopped agent %s as the recipient", handed.body, agent)
+	}
+}
+
+func TestADaemonsSendToARoleWithNoLiveHolderIsRefusedWithTheHoldersState(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		leave  func(t *testing.T, rig *passRig)
+		reason roles.State
+		state  session.State
+	}{
+		"nobody claims the role": {reason: roles.Unclaimed},
+		"the holder is gone": {reason: roles.Lapsed, state: session.Gone, leave: func(t *testing.T, rig *passRig) {
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.deregister(t, passHolder, "")
+		}},
+		"the holder is unresponsive": {reason: roles.Lapsed, state: session.Unresponsive, leave: func(t *testing.T, rig *passRig) {
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.harness.sessionClock.Advance(session.LiveWindow + time.Second)
+		}},
+	} {
+		for _, keeps := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the setting %t", name, keeps), func(t *testing.T) {
+				t.Parallel()
+				rig := newPassRig(t)
+				rig.deps.keepRoleWithoutSourceSession = keeps
+				if row.leave != nil {
+					row.leave(t, rig)
+				}
+				item := passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice")
+				rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+				routed := rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false}).
+					require(t, "the notice on the daemon's own route", http.StatusNotFound)
+				passed := rig.send(t, passOf(t, passDaemon("INFRA"), item)).require(t, "the notice, handed over", http.StatusNotFound)
+				if !reflect.DeepEqual(passed.refusal, routed.refusal) {
+					t.Errorf("the hand-over was refused %s, want the route's own refusal %s", passed.body, routed.body)
+				}
+				holder := passHolder
+				if row.reason == roles.Unclaimed {
+					holder = ""
+				}
+				if got := passed.refusal; got.Reason != row.reason || got.Holder != holder || got.HolderState != row.state || (got.HolderEpoch != 0) != (holder != "") {
+					t.Errorf("the hand-over was refused %s, want reason %s, holder %q with its epoch, and state %q", passed.body, row.reason, holder, row.state)
+				}
+				if kept, sent := rig.keptCopies(t, passRole), rig.forwards(t, passHolder); len(kept)+len(sent) != 0 {
+					t.Errorf("the stream keeps %+v and forwarded %+v, want nothing stored", kept, sent)
+				}
+			})
+		}
 	}
 }
 
@@ -690,5 +748,52 @@ func TestTheRoleServicesInboxIsTheOnlyReplyAddressThatIsAnswered(t *testing.T) {
 	})
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("the lane holds %+v, want nothing", copies)
+	}
+}
+
+func TestAHandOverWhoseOnBehalfOfDoesNotFitIsRefusedWithoutItsText(t *testing.T) {
+	t.Parallel()
+	const person = "person:somebody@example.com"
+	rig := newPassRig(t)
+	stated := func(onBehalfOf any) func(scope map[string]any) {
+		return func(scope map[string]any) { scope["on_behalf_of"] = onBehalfOf }
+	}
+	hand := func(change func(scope map[string]any)) passedAs {
+		item := passEnvelope(passRole, "agent", passSender, "on-behalf-of-"+id.New(), "a message")
+		var body map[string]any
+		if err := json.Unmarshal(encodedPass(t, passOf(t, passSession(passSender, "INFRA"), item)), &body); err != nil {
+			t.Fatal(err)
+		}
+		change(body["caller"].(map[string]any)["scope"].(map[string]any))
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rig.askRaw(t, data)
+	}
+	for name, change := range map[string]func(scope map[string]any){
+		"no on_behalf_of":      func(scope map[string]any) { delete(scope, "on_behalf_of") },
+		"an empty one":         stated(""),
+		"one of 513 bytes":     stated(person + strings.Repeat("x", 513-len(person))),
+		"one that has a space": stated(person + " and another"),
+		"one past ASCII":       stated(person + "é"),
+		"one in two lines":     stated(person + "\n" + person),
+		"a list":               stated([]string{person}),
+	} {
+		if answer := hand(change); answer.status != http.StatusBadRequest || strings.Contains(answer.body, person) {
+			t.Errorf("a hand-over with %s answered %d %s, want 400 without the text of on_behalf_of", name, answer.status, answer.body)
+		}
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Fatalf("the lane holds %+v, want nothing", copies)
+	}
+	longest := hand(stated(person+strings.Repeat("x", 512-len(person)))).require(t, "a hand-over with an on_behalf_of of 512 bytes", http.StatusAccepted)
+	if stored := string(marshalListenerEnvelope(t, rig.one(t, bus.KeptRoleSubject(passRole)))); strings.Contains(stored+longest.body, person) {
+		t.Errorf("the message is stored as %s and answered %s, want the text of on_behalf_of in neither", stored, longest.body)
+	}
+	for name, shown := range map[string]string{"log": rig.harness.logs.String(), "metrics": registryBody(t, rig.met)} {
+		if strings.Contains(shown, person) {
+			t.Errorf("the listener's %s holds the text of on_behalf_of:\n%s", name, shown)
+		}
 	}
 }

@@ -5,5 +5,6 @@ package native
 
 // The bound of each text field of a token answer, in bytes. Generated from TOKEN_ANSWER_LIMITS.
 const (
-	TokenAnswerScopeMaxBytes = 64
+	TokenAnswerScopeMaxBytes      = 64
+	TokenAnswerOnBehalfOfMaxBytes = 512
 )

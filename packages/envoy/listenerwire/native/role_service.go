@@ -44,6 +44,12 @@ type VerifiedDelegatedCaller struct {
 	Scope    CanonicalScope `json:"scope"`
 }
 
+// RoleServiceOnBehalfOf is the OnBehalfOf of a service that sends as itself, and of a listener's
+// ceiling.
+func RoleServiceOnBehalfOf(kind, identity string) string {
+	return kind + ":" + identity
+}
+
 // RoleRequestAuthority is the scope metadata of a role service request: a direct caller's Scope, or
 // a listener's Ceiling with the caller that it delegates, if any.
 type RoleRequestAuthority struct {
@@ -79,6 +85,13 @@ type RoleSendRequest struct {
 	Authority     RoleRequestAuthority
 }
 
+// RoleAuthorityError is a send whose authority alone is at fault: missing, unreadable, without a
+// member or with one that this build does not know. The rest of the request was read. Its text names
+// the member and the rule, and never a value of the authority, since services log it.
+type RoleAuthorityError struct{ fault error }
+
+func (e *RoleAuthorityError) Error() string { return e.fault.Error() }
+
 // RoleSendHolder is the holder that a send answer names. Process, HolderEpoch and HolderState are
 // zero where the answer does not state them.
 type RoleSendHolder struct {
@@ -92,7 +105,9 @@ type RoleSendHolder struct {
 // and stored alone, and on a repeat that of the first try. A delivered answer has no Holder only
 // where the listener hides the holder from the caller. RoleUnavailableMaybeStored says that the
 // message may be stored: the caller repeats the send under the same id. RoleSendRefusalKeyTaken
-// says that the id already holds another sender's message.
+// says that the id already holds another sender's message. RoleSendOutcomeEnded says that the first
+// message under this id has ended unread, so the caller must not send it again; it has a Reason and
+// no Holder, EventID or RetryAfterMS.
 type RoleSendAnswer struct {
 	PublicationID string
 	Outcome       string
@@ -206,16 +221,25 @@ func ValidRoleServiceReply(reply string, caller RoleServiceCaller) bool {
 	return true
 }
 
+// readRoleWord reads a word of an authority. Its refusal quotes no value, unlike recordReader.word's.
+func readRoleWord(r *recordReader, key string, words []string) string {
+	var value string
+	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
+		r.fail("%s is none of %s", key, strings.Join(words, ", "))
+	}
+	return value
+}
+
 func readRoleScope(r *recordReader) CanonicalScope {
 	scope := readTokenAnswer(r)
-	r.word("scope", roleScopeKinds)
+	readRoleWord(r, "scope", roleScopeKinds)
 	return scope
 }
 
 func readRoleDelegated(r *recordReader) VerifiedDelegatedCaller {
 	r.keys([]string{"kind", "identity", "session", "process", "scope"})
 	caller := VerifiedDelegatedCaller{
-		Kind:     r.word("kind", roleSendingKinds),
+		Kind:     readRoleWord(r, "kind", roleSendingKinds),
 		Identity: r.matching("identity", ValidSubjectToken, "one identity token"),
 		Process:  r.text("process", PresenceClientInstanceIDMaxBytes, false),
 		Scope:    readRoleScope(r.object("scope", r.fields["scope"])),
@@ -294,7 +318,7 @@ func checkedRoleRecord[T any](wire any, decode func([]byte) (T, error), texts ..
 
 // ListenerContextID is a listener's context id: the lowercase hex SHA-256 of the JSON array
 // [RoleListenerContextDomain, id, scope, read_only, approve_only, projects, owner,
-// binding_generation], whose domain keeps it apart from every session's context id.
+// binding_generation, on_behalf_of], whose domain keeps it apart from every session's context id.
 func ListenerContextID(identity string, ceiling CanonicalScope) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: listener identity %q is not one subject token", identity)
@@ -317,6 +341,7 @@ func ListenerContextID(identity string, ceiling CanonicalScope) (string, error) 
 	}
 	text = appendJSONString(append(text, ']', ','), ceiling.Owner)
 	text = strconv.AppendUint(append(text, ','), ceiling.BindingGeneration, 10)
+	text = appendJSONString(append(text, ','), ceiling.OnBehalfOf)
 	return plainDigest(string(append(text, ']'))), nil
 }
 
@@ -410,10 +435,12 @@ func readRoleEnvelope(r *recordReader) []byte {
 	return []byte(envelope)
 }
 
-// DecodeRoleSendRequest strictly decodes a role send.
+// DecodeRoleSendRequest strictly decodes a role send. Where the authority alone is at fault, it
+// returns the request that it read, with no Authority, and a *RoleAuthorityError. Any other fault is
+// an ordinary error, also beside a fault of the authority.
 func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	r := readRecord("role send request", raw, RoleServiceRequestMaxBytes)
-	r.keys([]string{"publication_id", "role", "project", "projects", "envelope", "delivery_mode", "authority"})
+	r.keys([]string{"publication_id", "role", "project", "projects", "envelope", "delivery_mode"}, "authority")
 	var request RoleSendRequest
 	r.decode("role", &request.Role, "a string")
 	r.decode("project", &request.Project, "a string")
@@ -424,10 +451,17 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	request.Envelope = readRoleEnvelope(r)
 	request.Projects = readProjects(r, MarkProjectsMax)
 	request.DeliveryMode = r.word("delivery_mode", roleDeliveryModes)
-	request.Authority = readRoleAuthority(r.object("authority", r.fields["authority"]))
 	if err := r.failed(); err != nil {
 		return RoleSendRequest{}, err
 	}
+	if !r.has("authority") {
+		r.fail("missing field authority")
+	}
+	authority := readRoleAuthority(r.object("authority", r.fields["authority"]))
+	if err := r.failed(); err != nil {
+		return request, &RoleAuthorityError{fault: err}
+	}
+	request.Authority = authority
 	return request, nil
 }
 
@@ -471,8 +505,8 @@ func readRoleSendHolder(r *recordReader) *RoleSendHolder {
 	return holder
 }
 
-// DecodeRoleSendAnswer strictly decodes a send answer. A refusal keeps a reason that this build
-// does not know, since it stays a refusal.
+// DecodeRoleSendAnswer strictly decodes a send answer. A refusal and an ended message keep a reason
+// that this build does not know, since the outcome holds all the same.
 func DecodeRoleSendAnswer(raw []byte) (RoleSendAnswer, error) {
 	r := readRecord("role send answer", raw, RoleServiceAnswerMaxBytes)
 	answer := RoleSendAnswer{
@@ -496,6 +530,9 @@ func DecodeRoleSendAnswer(raw []byte) (RoleSendAnswer, error) {
 		}
 	case RoleSendOutcomeUnavailable:
 		required, optional = append(required, "retry_after_ms"), []string{"reason"}
+	case RoleSendOutcomeEnded:
+		answer.Reason = r.text("reason", RoleServiceTextMaxBytes, true)
+		required = append(required, "reason")
 	}
 	r.keys(required, optional...)
 	answer.Holder = readRoleSendHolder(r)
@@ -529,10 +566,12 @@ func setRoleNumber(wire map[string]any, key string, value uint64) {
 	}
 }
 
-// EncodeRoleSendAnswer encodes a send answer. It refuses a refusal reason outside the contract.
+// EncodeRoleSendAnswer encodes a send answer. It refuses a reason of a refusal or of an ended message
+// outside the contract.
 func EncodeRoleSendAnswer(answer RoleSendAnswer) ([]byte, error) {
-	if answer.Outcome == RoleSendOutcomeRefused && !slices.Contains(roleSendRefusals, answer.Reason) {
-		return nil, fmt.Errorf("native: role send answer: %q is no refusal reason", answer.Reason)
+	if answer.Outcome == RoleSendOutcomeRefused && !slices.Contains(roleSendRefusals, answer.Reason) ||
+		answer.Outcome == RoleSendOutcomeEnded && !slices.Contains(roleEndedReasons, answer.Reason) {
+		return nil, fmt.Errorf("native: role send answer: %q is no reason of %s", answer.Reason, answer.Outcome)
 	}
 	wire := map[string]any{"publication_id": answer.PublicationID, "outcome": answer.Outcome}
 	setRoleText(wire, "event_id", answer.EventID)

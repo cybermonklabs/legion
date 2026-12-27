@@ -1,11 +1,19 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import { contextId, type EnvoyContextAuthority, isContextOwner } from "./envoy-native-context";
+import {
+  contextId,
+  type EnvoyContextAuthority,
+  isContextOwner,
+  isOnBehalfOf,
+  ON_BEHALF_OF_RULE,
+  TOKEN_ANSWER_ON_BEHALF_OF_MAX_BYTES,
+} from "./envoy-native-context";
 import { RecordReader } from "./envoy-native-record-reader";
 import { ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
 
 /** The bound of each text field of a token answer, in bytes. */
 export const TOKEN_ANSWER_LIMITS = {
   scope: 64,
+  on_behalf_of: TOKEN_ANSWER_ON_BEHALF_OF_MAX_BYTES,
 } as const;
 
 /**
@@ -25,6 +33,11 @@ export interface TokenAnswer {
   readonly owner?: string;
   /** The session's binding generation, 0 where it has no binding. */
   readonly binding_generation: number;
+  /** Who stands behind the token: `person:<person>`, `service:<service>`,
+   *  `consented:<person>:<sign-in>`, or `<kind>:<identity>` for a program that sends as itself. It is
+   *  one opaque text, which a reader only compares, and personal data, which no log line, metric or
+   *  error holds. */
+  readonly on_behalf_of: string;
 }
 
 export function readProjectKeys(r: RecordReader, max = Number.POSITIVE_INFINITY): string[] {
@@ -42,7 +55,10 @@ export function readProjectKeys(r: RecordReader, max = Number.POSITIVE_INFINITY)
 }
 
 export function readTokenAnswer(r: RecordReader): TokenAnswer {
-  r.keys(["scope", "read_only", "approve_only", "projects", "binding_generation"], ["owner"]);
+  r.keys(
+    ["scope", "read_only", "approve_only", "projects", "binding_generation", "on_behalf_of"],
+    ["owner"]
+  );
   return {
     scope: r.matching(
       "scope",
@@ -55,6 +71,7 @@ export function readTokenAnswer(r: RecordReader): TokenAnswer {
     projects: readProjectKeys(r),
     ...(r.has("owner") ? { owner: r.matching("owner", isContextOwner, "a session's owner") } : {}),
     binding_generation: r.integer("binding_generation"),
+    on_behalf_of: r.matching("on_behalf_of", isOnBehalfOf, ON_BEHALF_OF_RULE),
   };
 }
 
@@ -66,14 +83,19 @@ function writeTokenAnswer(answer: TokenAnswer): string {
     projects: answer.projects,
     ...(answer.owner === undefined ? {} : { owner: answer.owner }),
     binding_generation: answer.binding_generation,
+    on_behalf_of: answer.on_behalf_of,
   });
 }
 
-/** The text of `answer`, which `decodeTokenAnswer` takes back. Throws a TypeError for an answer that
- *  the decoder refuses, an unsorted project list among them. */
+/** The text of `answer`, which `decodeTokenAnswer` takes back. Throws a TypeError that names the rule
+ *  for an answer that the decoder refuses, an unsorted project list among them. */
 export function encodeTokenAnswer(answer: TokenAnswer): string {
   const text = writeTokenAnswer(answer);
-  if (decodeTokenAnswer(text) === undefined) throw new TypeError(`not a token answer: ${text}`);
+  try {
+    readTokenAnswer(RecordReader.parse("token answer", text));
+  } catch (error) {
+    throw new TypeError((error as Error).message);
+  }
   return text;
 }
 
@@ -97,6 +119,7 @@ export function tokenAnswerAuthority(answer: TokenAnswer): EnvoyContextAuthority
     projects: answer.projects,
     owner: answer.owner ?? "",
     binding_generation: answer.binding_generation,
+    on_behalf_of: answer.on_behalf_of,
   };
 }
 

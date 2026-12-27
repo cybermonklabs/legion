@@ -4,7 +4,7 @@
 # must fail: TestAWebhookListenerTakesAHandOverAndStoresItsRoleMessage/as-answered
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -141,7 +141,7 @@
+@@ -144,7 +144,7 @@
  	case config.NATSListener:
  		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID))
  	case config.NATSWebhookListener:

@@ -140,16 +140,18 @@ Everything else goes to standard error, the id among it before the message is se
 
 ```console
 $ envoy-probe role-send --project EXAMPLE --role reviewer
-envoy-probe role-send: sending publish.019b61f0c2a47c1e8f55d0a3b7e94c26 as session example-worker-session
-{"publication_id":"publish.019b61f0c2a47c1e8f55d0a3b7e94c26","outcome":"stored","reason":"","event_id":"019b61f0c5d37e4a9b1c6f2e80d47a35"}
+envoy-probe role-send: sending publish.6a5e0007d684146c0b8148abbd12f177 as session example-worker-session
+{"publication_id":"publish.6a5e0007d684146c0b8148abbd12f177","outcome":"stored","reason":"","event_id":"b5c624654ef311a5642f4b0c54bb3cb9"}
 ```
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | `delivered` or `stored`, and nothing else. |
 | 2 | Nothing was sent: a wrong argument or setting, `--help`, a sign-in that failed, or a session that may not send. An auth service of an earlier release gives no session the right, and the command says to upgrade it. |
-| 3 | The role service answered something else. `outcome` is `refused` with its `reason`; `unavailable`, with the reason `maybe_stored` where nobody can tell whether the message is stored; or `error`, where the service refused the request itself and `reason` is its status and text. |
+| 3 | The role service answered something else. `outcome` is `refused` with its `reason`; `unavailable`, with the reason `maybe_stored` where nobody can tell whether the message is stored; `ended`, where the first message under this id has ended unread, so do not send it again; or `error`, where the service refused the request itself and `reason` is its status and text. |
 | 4 | No answer came: the hub cannot be reached, it has no role service, or the wait of 12 seconds ended, which is 3 seconds longer than the role service waits for a listener. `outcome` is empty. |
+
+`refused` with `forbidden_caller` means that the role service did not take the rights that the session stated, which is a fault of the setup and not of the message: bring this program, the auth service and the role service to releases that know the same members of `authority`.
 
 **A repeat with the same `--id` is the same message.** The stream drops the second copy, and the answer names the event id of the first.
 So after exit 4, or after `unavailable`, send it again with the printed id: the role gets the message once.

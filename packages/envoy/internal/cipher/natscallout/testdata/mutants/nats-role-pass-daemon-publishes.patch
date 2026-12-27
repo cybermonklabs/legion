@@ -3,12 +3,12 @@
 # must fail: TestOnlyAnAllProjectListenerTakesAHandOver/as-answered/daemon
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -148,7 +148,7 @@
+@@ -151,7 +151,7 @@
  		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
  		return grant
  	case config.NATSDaemon:
--		return withServiceSends(natsgrant.Daemon(), natsgrant.RoleDaemon, entry.MachineID)
-+		return withServiceSends(withPublish(natsgrant.Daemon(), []string{native.RolePassSubject}), natsgrant.RoleDaemon, entry.MachineID)
+-		return natsgrant.Daemon()
++		return withPublish(natsgrant.Daemon(), []string{native.RolePassSubject})
  	case config.NATSMeasure:
  		return natsgrant.Measure()
  	case config.NATSJSRead:

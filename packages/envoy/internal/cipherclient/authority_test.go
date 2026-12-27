@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func authorityClient(t *testing.T, authorities ...any) *Client {
 
 func statedAuthority(t *testing.T, project string, generation uint64) json.RawMessage {
 	t.Helper()
-	raw, err := native.EncodeTokenAnswer(native.TokenAnswer{Scope: "named", Projects: []string{project}, Owner: "legion-infra", BindingGeneration: generation})
+	raw, err := native.EncodeTokenAnswer(native.TokenAnswer{Scope: "named", Projects: []string{project}, Owner: "legion-infra", BindingGeneration: generation, OnBehalfOf: "person:ada@example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +43,8 @@ func TestARenewedTokenBringsItsOwnAuthority(t *testing.T) {
 	t.Parallel()
 	client := authorityClient(t, statedAuthority(t, "INFRA", 1), statedAuthority(t, "LEGION", 2))
 	want := map[string]native.TokenAnswer{
-		"token-a": {Scope: "named", Projects: []string{"INFRA"}, Owner: "legion-infra", BindingGeneration: 1},
-		"token-b": {Scope: "named", Projects: []string{"LEGION"}, Owner: "legion-infra", BindingGeneration: 2},
+		"token-a": {Scope: "named", Projects: []string{"INFRA"}, Owner: "legion-infra", BindingGeneration: 1, OnBehalfOf: "person:ada@example.com"},
+		"token-b": {Scope: "named", Projects: []string{"LEGION"}, Owner: "legion-infra", BindingGeneration: 2, OnBehalfOf: "person:ada@example.com"},
 	}
 	first, err := client.Token(context.Background())
 	if err != nil {
@@ -72,7 +73,8 @@ func TestOnlyAUseOfTheAuthorityRefusesAnAnswerWithoutOne(t *testing.T) {
 		none      bool
 	}{
 		{"an auth service of an earlier release", nil, true},
-		{"an authority without its generation", map[string]any{"scope": "named", "read_only": false, "approve_only": false, "projects": []string{}}, false},
+		{"an authority without its generation", map[string]any{"scope": "named", "read_only": false, "approve_only": false, "projects": []string{}, "on_behalf_of": "person:ada@example.com"}, false},
+		{"an authority that says nobody behind it", map[string]any{"scope": "named", "read_only": false, "approve_only": false, "projects": []string{}, "binding_generation": 0}, false},
 		{"an authority that is no object", "named", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -81,6 +83,9 @@ func TestOnlyAUseOfTheAuthorityRefusesAnAnswerWithoutOne(t *testing.T) {
 				t.Fatalf("Token = %+v, %v, want the token: a client that needs no authority goes on", token, err)
 			}
 			authority, err := token.Authority()
+			if err != nil && strings.Contains(err.Error(), "ada@example.com") {
+				t.Errorf("the refusal %q says who is behind the token", err)
+			}
 			if err == nil || errors.Is(err, ErrNoAuthority) != row.none {
 				t.Errorf("Authority = %+v, %v, want an error that is ErrNoAuthority: %t", authority, err, row.none)
 			}

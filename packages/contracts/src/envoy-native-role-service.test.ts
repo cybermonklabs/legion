@@ -17,6 +17,7 @@ import {
   type RoleServiceCaller,
   rolePublisherSourceStatus,
   roleScopeMaySend,
+  roleServiceOnBehalfOf,
   roleSendSubject,
   roleServiceReplyPrefix,
   roleServiceSubject,
@@ -146,6 +147,13 @@ describe("a caller's authority", () => {
     }
     const ceiling = vectors.listener_contexts[0]?.ceiling as CanonicalScope;
     expect(() => listenerContextId("edge.a", ceiling)).toThrow();
+  });
+
+  test("a service's and a listener's on_behalf_of is its vector's", () => {
+    for (const row of vectors.service_on_behalf_of) {
+      const kind = row.kind as Parameters<typeof roleServiceOnBehalfOf>[0];
+      expect(roleServiceOnBehalfOf(kind, row.identity)).toBe(row.on_behalf_of);
+    }
   });
 
   test("a scope permits a send only where its vector says so", () => {

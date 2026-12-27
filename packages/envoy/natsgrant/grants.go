@@ -64,17 +64,12 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		if err != nil {
 			return nil, err
 		}
-		roleDaemon, err := RoleDaemon(id)
-		if err != nil {
-			return nil, err
-		}
 		grants["Listener("+id+")"] = Listener(id)
 		grants["ListenerHost("+id+")"] = ListenerHost(id)
 		grants["WebhookListener("+id+")"] = WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
 		grants["Dispatch("+id+")"] = Dispatch(id)
 		grants["RoleDispatch("+id+")"] = roleDispatch
-		grants["RoleDaemon("+id+")"] = roleDaemon
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
 	}

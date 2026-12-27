@@ -90,7 +90,7 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 			return refuse("publication_id %q is not the envelope's dedupe_key", pass.PublicationID)
 		}
 		if pass.Caller.Kind == native.RoleCallerDaemon {
-			request.Handoff = new(false)
+			request.Keep, request.Handoff = new(false), new(false)
 		}
 		return request, nil, nil
 	}
