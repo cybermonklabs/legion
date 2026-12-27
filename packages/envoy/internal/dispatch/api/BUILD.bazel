@@ -1,9 +1,16 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
+
+# keep
+exports_files(
+    ["artifact_upload_multipart_LICENSE"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
 
 # gazelle:build_tags basebuild
 
@@ -161,8 +168,6 @@ _API_ISOLATED_GROUPS = [
     "text_read_costs",
 ]
 
-# Put one empty file named for each top-level Go test in test_membership/<group>/.
-# The shard exclusions and dedicated parts use the same names.
 _TEST_MEMBERSHIP = {
     group: [
         path.removeprefix("test_membership/" + group + "/")
@@ -1002,18 +1007,36 @@ go_test_part(
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":api_issue_list_filters_test"],
+    deps = [
+        ":api",
+        "//packages/envoy/internal/testcleanup",
+    ],
+)
+
+go_module_seed(
+    name = "counted_walk_seed",
+    testonly = True,
+    flags = [
+        "-trimpath",
+        "-vet=off",
+        "-covermode=atomic",
+        "-coverpkg=" + ",".join([package for package in COUNTED_WALK_PACKAGES if "." not in package]),
+    ],
+    module = "packages/envoy",
+    deps = [":api"],
 )
 
 go_coverage_test_binary(
     name = "api_counted_walk_binary",
     testonly = True,
     srcs = [
+        "spec_form_counted_walk_test.go",
         ":counted_go_srcs",
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
-    memory = 8500,
+    memory = 3000,
+    seed = ":counted_walk_seed",
 )
 
 # keep

@@ -746,7 +746,7 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 
 // NoteActingSession is NoteBrokerToken's session for a token credential that NoteToken noted and
 // that proved no session of its own, where the request names the session the token acts for, on a
-// route that resolves the token's person (api's actingResolvedPerson reads its session parameter,
+// route that resolves the token's person (api's actingPersonOf reads its session parameter,
 // actSessionFromBody its body's actor): the access line writes caller_kind=session
 // caller=<session> credential=<kind>:<id> (token:<owner> or service:<subject>) and Shares charges
 // the session, while Caller keeps returning the token's kind and id, so a search record and a
