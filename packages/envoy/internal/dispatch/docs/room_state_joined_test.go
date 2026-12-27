@@ -135,14 +135,7 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 				heard := listenForDocumentChanges(t, service.store)
 				requireNoAnnouncement(t, service.store, heard, "before the joined transaction")
 
-				seedTree, err := parseInput("Rebuilt.\n")
-				if err != nil {
-					t.Fatalf("parse the rebuilt document: %v", err)
-				}
-				seed, err := encodeDocumentTree(seedTree)
-				if err != nil {
-					t.Fatalf("encode the rebuilt document: %v", err)
-				}
+				seed := rebuiltSeed(t, "Rebuilt.\n")
 				update := paragraphUpdate()
 				versioned := service.persistence.(*PgVersioned)
 				ctx := testwait.Context(t)

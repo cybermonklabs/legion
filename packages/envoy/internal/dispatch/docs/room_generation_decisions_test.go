@@ -110,7 +110,7 @@ func requireSocketEndedAndReloads(t *testing.T, service *Service, serverURL, art
 	t.Helper()
 	awaitCatchUpLane(t, service)
 	requireEnds(t, alice, fmt.Sprintf(
-		"%s: alice's browser socket stayed open after history generation rose (old room still resident)", what))
+		"%s: alice's browser socket stayed open after its history was replaced (old room still resident)", what))
 	reconnected := connectPeer(t, serverURL, artifactID, "alice")
 	if err := reconnected.WaitForText(peerMarkdown, wantMarkdown, roomWait(t)); err != nil {
 		t.Fatalf("%s: reconnected browser did not load new history %q (got %q): %v",
