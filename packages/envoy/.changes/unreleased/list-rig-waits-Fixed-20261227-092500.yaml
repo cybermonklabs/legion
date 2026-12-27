@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Every list test of the listener, and its health test of a cache whose reads cannot complete, now
+  waits until the test's give-up for each NATS answer, instead of ending at the default limits. The
+  session registry's late-write test fails at once when the refused write is made again. The
+  reaper's read-budget test again fails when a pass ends before its budget does.
+time: 2026-12-27T09:25:00Z
+custom:
+    Issue: INFRA-8445
