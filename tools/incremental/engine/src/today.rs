@@ -86,6 +86,8 @@ pub struct Today {
     found: Map<Key, Found>,
     layers: Map<Key, Layer>,
     askers: Numbers<String>,
+    /// The answers that a host gave, in whatever form it writes them.
+    given: Set<Key>,
     began: Option<Moment>,
     /// What the layers did.
     pub counts: Counts,
@@ -155,6 +157,7 @@ impl Today {
     /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled.
     pub fn begin(&mut self, now: Moment) {
         self.found = Map::default();
+        self.given = Set::default();
         self.began = Some(now);
     }
 
@@ -204,12 +207,14 @@ impl Today {
         let mut seen = Map::default();
         for key in self.found.keys() {
             let question = from.store.facts.questions.get(key.1);
-            if World::answers(question) {
+            if World::answers(question) && !self.given.contains(key) {
                 let is_same = from.world.answer(question).as_ref() == Some(&self.found[key].answer);
                 seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
-        let changed = |key: &&Key| self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed;
+        let changed = |key: &&Key| {
+            !self.given.contains(*key) && self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed
+        };
         self.found.keys().filter(changed).copied().collect()
     }
 
@@ -269,6 +274,7 @@ impl Today {
                 return false;
             }
         }
+        self.given.insert((asker, question));
         let before = self.found.insert((asker, question), found.clone());
         let is_open = |before: &Found| before.by_asker && before.answer == Answer::Unknown && found.by_asker;
         before.is_none_or(|before| before.is_as(&found) || is_open(&before))

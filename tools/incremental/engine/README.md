@@ -112,7 +112,8 @@ Your program lives until the engine ends, so it can keep workers warm between re
   A question that the engine answers can also stand alone, and the engine then looks after the run.
   Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
   If the engine cannot tell that it stayed the same during the run, it says so and the unit runs once more.
-  This happens on a first run with a file that was not there, in a directory where the unit writes.
+  This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
+  If the unit makes and removes files in a directory that it lists, ask `dir_without` with their names, or it runs each time.
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
 
 - What comes and goes again while the unit runs is not always seen, if you leave the answer to the engine.
@@ -143,8 +144,9 @@ Use them only if the new result is the same as one from nothing.
 
 An output that is a symbolic link is kept as what it points to.
 
-The engine removes nothing from the project.
-If an older result comes back, what a newer run made besides stays where it is.
+An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
+Elsewhere the engine removes nothing.
+If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
 
 Stop all work at once when your input ends.
 The engine is gone then, and the next one works in the same directory.

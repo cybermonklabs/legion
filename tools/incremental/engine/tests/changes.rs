@@ -1036,3 +1036,73 @@ fn collecting_leaves_a_record_that_was_used_and_the_values_of_each_asker() {
     assert_eq!(names(&scratch.store_dir().join("objects")).len(), 2, "the values of A and of B");
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
 }
+
+#[test]
+fn a_time_limit_while_what_a_process_shares_is_not_said_yet() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(Vec::new(), |_, asked| yes(asked), |name| done(name, Vec::new()));
+    plugin.shared = vec![Asked::Alone(file("start-up"))];
+    let mut engine = scratch.engine(&mut plugin);
+    engine.hold(&[unit("quick"), unit("slow")]).unwrap();
+    engine.start(vec![("quick".to_owned(), Why::NoRecord), ("slow".to_owned(), Why::NoRecord)]).unwrap();
+    engine.event(None).unwrap();
+    assert_eq!(engine.abandon().unwrap(), ["slow"]);
+    engine.close().unwrap();
+    let complete = scratch.store().records("quick")[0].complete.clone();
+    assert!(matches!(&complete, Complete::No(why) if why.contains("before it had said all")), "{complete:?}");
+}
+
+#[test]
+fn a_unit_that_a_host_holds_again_before_its_record_is_made() {
+    for ended in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let mut engine = scratch.engine_of_host();
+        let hold = |engine: &mut Engine| {
+            engine.found(None, vec![(Question::MayKeep("u".to_owned()), found("yes"))]);
+            engine.hold(&[unit("u")]).unwrap();
+        };
+        hold(&mut engine);
+        let ran = || Event::Ran(done("u", vec![Asked::Alone(file("in"))]));
+        if ended {
+            engine.hear(ran()).unwrap();
+        }
+        scratch.write("in", "2");
+        later();
+        hold(&mut engine);
+        if !ended {
+            engine.hear(ran()).unwrap();
+        }
+        engine.finish_all().unwrap();
+        assert_ne!(scratch.store().records("u")[0].complete, Complete::Yes, "it may have read 1");
+    }
+}
+
+#[test]
+fn a_host_that_writes_the_answer_for_a_file_in_its_own_way() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let mut engine = scratch.engine_of_host();
+    let hold = |engine: &mut Engine| {
+        let facts = vec![(Question::MayKeep("u".to_owned()), found("yes")), (file("in"), found("my digest"))];
+        engine.found(None, facts);
+        engine.hold(&[unit("u")]).unwrap().remove(0)
+    };
+    hold(&mut engine);
+    engine.hear(Event::Ran(done("u", vec![got(file("in"), "my digest")]))).unwrap();
+    engine.finish_all().unwrap();
+    assert!(matches!(hold(&mut engine), Verdict::Keep { .. }));
+}
+
+#[test]
+fn an_edit_where_the_clock_of_the_store_is_ahead() {
+    let scratch = Scratch::new();
+    let world = World::new(scratch.path(""));
+    scratch.write("in", "1");
+    later();
+    let ahead = Moment::now(SystemTime::now() + Duration::from_millis(200));
+    assert_eq!(world.since(&file("in"), ahead, false), Since::Same);
+    later();
+    scratch.write("in", "2");
+    assert_eq!(world.since(&file("in"), ahead, false), Since::Changed);
+}

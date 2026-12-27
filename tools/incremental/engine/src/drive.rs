@@ -255,16 +255,16 @@ impl<'a, 'b> Drive<'a, 'b> {
                     self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
                 };
                 let needs = |one: &&Settled| unit.needs.iter().all(|need| is_before(one, need));
-                // Two units can read from each other, so this counts once.
-                let reads = |one: &&Settled| {
-                    let mut reads = self.plan.reads(&unit.unit);
-                    self.twice.contains(&unit.unit) || reads.all(|other| is_before(one, other))
-                };
-                let Some(one) = one.filter(needs).filter(reads) else {
-                    self.twice.insert(unit.unit.clone());
+                let Some(one) = one.filter(needs) else {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 };
+                // Two units can read from each other, so this counts once.
+                let is_read_late = self.plan.reads(&unit.unit).any(|other| !is_before(one, other));
+                if is_read_late && self.twice.insert(unit.unit.clone()) {
+                    self.plan.hold_back(&unit.unit)?;
+                    continue;
+                }
                 let is_good = one.end.is_good();
                 if is_good && unit.makes {
                     self.list(Some(&unit.unit))?;

@@ -355,14 +355,17 @@ impl<'a> Engine<'a> {
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
                 let Candidate { unit, asker, asks, before, standpoint, .. } = candidate;
                 let (turn, number) = (self.turn, withdrawn.number);
-                // A unit that is held again before it ended may run already, since the first time.
-                let is_open = |old: &Held| old.kept.is_none() && !old.ended;
-                if kept.is_some() || !self.held.get(unit).is_some_and(is_open) {
-                    let ended = false;
-                    let held =
-                        Held { asker, standpoint, asks, before, seen, at, turn, number, kept, record, again, ended };
-                    self.held.insert(unit.to_owned(), held);
-                }
+                // A unit that is held again before it has a record may run already, since the first time.
+                let open = self.held.remove(unit).filter(|old| old.kept.is_none() && !old.ended);
+                let held = match open {
+                    Some(old) => Held { kept, record, again, ..old },
+                    None => {
+                        let ended = false;
+                        Held { asker, standpoint, asks, before, seen, at, turn, number, kept, record, again, ended }
+                    }
+                };
+                // What is given out is given out under today's number.
+                self.held.insert(unit.to_owned(), Held { number, ..held });
                 verdicts.push(verdict);
             }
             if self.store.withdrawn()?.number == withdrawn.number {
@@ -761,7 +764,7 @@ impl<'a> Engine<'a> {
         plugin.restart()?;
         let ended: Vec<String> = open.iter().filter(|unit| self.ran.contains_key(*unit)).cloned().collect();
         let open = open.into_iter().filter(|unit| !self.ran.contains_key(unit)).collect();
-        self.finish(ended)?;
+        self.finish(ended, true)?;
         self.facts.clear();
         self.shared.clear();
         Ok(open)
@@ -792,9 +795,6 @@ impl<'a> Engine<'a> {
                         "of {unit} it says that the engine saw it, which only the engine can say"
                     )));
                 }
-                if let Some(held) = self.held.get_mut(&unit).filter(|_| ran.ended != Ended::NotRun) {
-                    held.ended = true;
-                }
                 let mut outputs = BTreeMap::new();
                 if ran.ended == Ended::Done {
                     for (name, output) in &ran.outputs {
@@ -817,7 +817,7 @@ impl<'a> Engine<'a> {
             }
             Event::Done(id) => {
                 let units = self.open.remove(&id);
-                self.finish(units.ok_or_else(|| Error::new(format!("no request has the number {id}")))?)?;
+                self.finish(units.ok_or_else(|| Error::new(format!("no request has the number {id}")))?, false)?;
                 return Ok(Heard::Done(id));
             }
         }
@@ -855,7 +855,7 @@ impl<'a> Engine<'a> {
     /// before something was withdrawn.
     pub fn finish_all(&mut self) -> Result<Vec<String>> {
         let units = self.ran.keys().cloned().collect();
-        self.finish(units)?;
+        self.finish(units, false)?;
         self.shared.clear();
         self.flush()?;
         let number = self.store.withdrawn()?.number;
@@ -867,7 +867,8 @@ impl<'a> Engine<'a> {
 
     /// Makes the records of these units, which all ended. What changed since they were decided makes a record
     /// incomplete, because nobody knows which of the two the run saw.
-    fn finish(&mut self, units: Vec<String>) -> Result<()> {
+    /// `is_cut` says that the plug-in was ended before it had said all.
+    fn finish(&mut self, units: Vec<String>, is_cut: bool) -> Result<()> {
         let mut lists = SharedLists::new();
         let mut ran = Vec::with_capacity(units.len());
         for unit in units {
@@ -877,9 +878,20 @@ impl<'a> Engine<'a> {
             }
         }
         self.ask_again(ran.iter().map(|(ran, _)| ran.unit.as_str()))?;
+        let mut seen = HashMap::new();
         for (ran, outputs) in ran {
-            let changed = self.changed(&ran.unit);
-            let record = self.record(ran, outputs, &mut lists, Some(&changed))?;
+            let changed = self.changed(&ran.unit, &mut seen);
+            let mut short = is_cut.then(|| (ran.clone(), outputs.clone()));
+            let record = match (self.record(ran, outputs, &mut lists, Some(&changed)), short.take()) {
+                (Err(_), Some((mut ran, outputs))) => {
+                    ran.asked.clear();
+                    ran.parts.clear();
+                    ran.shared.clear();
+                    ran.complete = Complete::No("the plug-in was ended before it had said all of it".to_owned());
+                    self.record(ran, outputs, &mut lists, Some(&changed))?
+                }
+                (record, _) => record?,
+            };
             self.keep_later(record);
         }
         if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush() } else { Ok(()) }
@@ -919,9 +931,10 @@ impl<'a> Engine<'a> {
     /// The questions among those of [`Engine::ask_again`] that changed since this unit was decided. What another unit of
     /// this build made since then counts as a change of a known question, because this one may have read it half made. It
     /// does not for a standpoint, which rests on what the unit needs.
-    fn changed(&mut self, unit: &str) -> Set<Key> {
+    /// `seen` has what was found for units that were decided at the same turn.
+    fn changed(&mut self, unit: &str, seen: &mut HashMap<(u64, bool), Map<Key, Since>>) -> Set<Key> {
         let known = self.known_of_plugin(unit);
-        let Some((at, standpoint)) = self.held.get(unit).map(|held| (held.at, held.standpoint)) else {
+        let Some((at, turn, standpoint)) = self.held.get(unit).map(|held| (held.at, held.turn, held.standpoint)) else {
             return Set::default();
         };
         let standpoint = standpoint.map(|note| self.store.facts.notes.get(note).question);
@@ -931,7 +944,8 @@ impl<'a> Engine<'a> {
             let is_standpoint = Some(key.1) == standpoint && key.0.is_none();
             let made = if is_standpoint { Made::All } else { Made::Counts };
             let (today, from) = self.sources();
-            if is_other || today.since(&from, key, at, made, &mut Map::default()) == Since::Changed {
+            let seen = seen.entry((turn, is_standpoint)).or_default();
+            if is_other || today.since(&from, key, at, made, seen) == Since::Changed {
                 changed.insert(key);
             }
         }
@@ -1030,6 +1044,7 @@ impl<'a> Engine<'a> {
         let is_steady =
             |note: &NoteNo| changed.is_some_and(|all| !all.contains(&(None, facts.notes.get(*note).question)));
         let standpoint = held.standpoint.filter(is_steady);
+        self.held.entry(unit.clone()).and_modify(|held| held.ended = true);
         let (maker, id) = (self.maker.clone(), String::new());
         let (took_ms, ended, word) = (ran.took_ms, ran.ended, ran.word);
         Ok(Record {

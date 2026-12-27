@@ -77,7 +77,9 @@ pub struct Moment {
 impl Moment {
     /// The moment that is now, for which the file system gives this time.
     pub fn now(time: SystemTime) -> Self {
-        Self { time, system: SystemTime::now(), clock: Instant::now() }
+        // The project can be on another file system than the one that gave this time, and that one's clock can be ahead.
+        let system = SystemTime::now();
+        Self { time: time.min(system), system, clock: Instant::now() }
     }
 
     /// The earlier of two.
