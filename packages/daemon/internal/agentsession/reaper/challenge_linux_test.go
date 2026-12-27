@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// challengeFor is the challenge a log would issue for this instance at this generation and
-// pending request.
 func challengeFor(i *Instance, drain string, generation, request, cutoff int64) Challenge {
 	return Challenge{
 		DrainID: drain, Cutoff: cutoff, Generation: generation,
@@ -18,18 +16,10 @@ func challengeFor(i *Instance, drain string, generation, request, cutoff int64) 
 // drain issued for one cgroup can never settle a report about another.
 func TestObserveRefusesAnotherInstancesChallenge(t *testing.T) {
 	t.Parallel()
-	first, err := Pin(fakeCgroup(t, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = first.Close() })
-	second, err := Pin(fakeCgroup(t, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = second.Close() })
+	first := pinFake(t, fakeCgroup(t, "0"))
+	second := pinFake(t, fakeCgroup(t, "0"))
 	if first.KernelID == second.KernelID {
-		t.Fatalf("two cgroups share kernel id %d; the test cannot tell them apart", first.KernelID)
+		t.Fatalf("two cgroups share identity %d; the test cannot tell them apart", first.KernelID)
 	}
 	ours := challengeFor(first, "d1", 7, 11, 9)
 	theirs := challengeFor(second, "d2", 7, 11, 9)
@@ -44,15 +34,10 @@ func TestObserveRefusesAnotherInstancesChallenge(t *testing.T) {
 	}
 }
 
-// A challenge names one generation and one pending request. An observer serving a different
-// generation, or asked for a different request, refuses it.
+// A challenge names one generation and one pending request.
 func TestObserveRefusesAStaleGenerationOrRequest(t *testing.T) {
 	t.Parallel()
-	i, err := Pin(fakeCgroup(t, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = i.Close() })
+	i := pinFake(t, fakeCgroup(t, "0"))
 	c := challengeFor(i, "d1", 7, 11, 9)
 	if _, err := i.Observe(c, 8, 11); !errors.Is(err, ErrChallengeBinding) {
 		t.Fatalf("a challenge for generation 7 was used at generation 8: %v", err)
@@ -66,18 +51,34 @@ func TestObserveRefusesAStaleGenerationOrRequest(t *testing.T) {
 	}
 }
 
-// The kernel's own cgroup identity, not the directory inode alone, is what a report binds to.
-func TestPinRecordsTheKernelCgroupIdentity(t *testing.T) {
+// The observation carries the cutoff the log issued, so an altered cutoff is a different
+// observation and the log can reject it.
+func TestObservationCarriesTheIssuedCutoff(t *testing.T) {
 	t.Parallel()
-	i, err := Pin(fakeCgroup(t, "0"))
+	i := pinFake(t, fakeCgroup(t, "0"))
+	issued := challengeFor(i, "d1", 7, 11, 9)
+	got, err := i.Observe(issued, 7, 11)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = i.Close() })
-	if i.KernelID == 0 {
-		t.Fatal("the pinned instance has no kernel cgroup identity")
+	if got.Challenge.Cutoff != 9 {
+		t.Fatalf("the observation carries cutoff %d, want the issued 9", got.Challenge.Cutoff)
 	}
-	if err := i.Check(); err != nil {
-		t.Fatalf("the pinned instance was refused while unchanged: %v", err)
+	altered := issued
+	altered.Cutoff = 10
+	if got.Challenge == altered {
+		t.Fatal("an altered cutoff produced the same observation; the log could not tell them apart")
+	}
+}
+
+// Production Pin refuses a directory that is not a cgroup v2 filesystem, so a fake can never be
+// pinned outside the tests.
+func TestPinRefusesANonCgroupDirectory(t *testing.T) {
+	t.Parallel()
+	if _, err := Pin(fakeCgroup(t, "0")); !errors.Is(err, ErrNotCgroup2) {
+		t.Fatalf("production Pin accepted a directory that is not cgroup v2: %v", err)
+	}
+	if _, err := Pin(t.TempDir()); !errors.Is(err, ErrNotCgroup2) {
+		t.Fatalf("production Pin accepted an ordinary directory: %v", err)
 	}
 }

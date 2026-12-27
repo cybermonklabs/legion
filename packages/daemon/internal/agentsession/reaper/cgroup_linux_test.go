@@ -7,23 +7,9 @@ import (
 	"testing"
 )
 
-// fakeCgroup is a directory shaped like a cgroup: the kernel's files this package reads and
-// writes. It lets the observation's rules be tested without a delegated cgroup subtree.
-func fakeCgroup(t *testing.T, populated string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "cgroup.events"), []byte("populated "+populated+"\nfrozen 0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "cgroup.kill"), nil, 0o200); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-// An instance is pinned by an open directory, and its identity is that directory's inode. A
-// directory put in its place under the same path is a different instance, so a report can never
-// be attributed to it.
+// An instance is pinned by an open directory. A directory put in its place under the same path is
+// a different instance, and so is a symbolic link put there, so a report can never be attributed
+// to either.
 func TestPinnedInstanceRefusesAReplacedDirectory(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -31,13 +17,9 @@ func TestPinnedInstanceRefusesAReplacedDirectory(t *testing.T) {
 	if err := os.Rename(fakeCgroup(t, "0"), path); err != nil {
 		t.Fatal(err)
 	}
-	pinned, err := Pin(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pinned.Close() })
+	pinned := pinFake(t, path)
 	if pinned.KernelID == 0 {
-		t.Fatal("the pinned instance has no kernel identity")
+		t.Fatal("the pinned instance has no identity")
 	}
 	if err := pinned.Check(); err != nil {
 		t.Fatalf("the pinned instance was refused while it was unchanged: %v", err)
@@ -53,37 +35,46 @@ func TestPinnedInstanceRefusesAReplacedDirectory(t *testing.T) {
 	}
 }
 
-// Empty reads the kernel's own answer through the pinned directory, never the path: a populated
-// cgroup is not empty, and an unpopulated one is.
-func TestEmptyReadsThePinnedDirectory(t *testing.T) {
+// A symbolic link at the pinned path is a replacement, however it resolves.
+func TestPinnedInstanceRefusesASymlinkReplacement(t *testing.T) {
 	t.Parallel()
-	busy, err := Pin(fakeCgroup(t, "1"))
-	if err != nil {
+	root := t.TempDir()
+	path := filepath.Join(root, "session")
+	real := fakeCgroup(t, "0")
+	if err := os.Rename(real, path); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = busy.Close() })
+	pinned := pinFake(t, path)
+	moved := filepath.Join(root, "moved")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := pinned.Check(); !errors.Is(err, ErrInstanceChanged) {
+		t.Fatalf("a symbolic link to the original directory passed the identity check: %v", err)
+	}
+}
+
+// Empty reads the kernel's own answer through the pinned directory, never the path.
+func TestEmptyReadsThePinnedDirectory(t *testing.T) {
+	t.Parallel()
+	busy := pinFake(t, fakeCgroup(t, "1"))
 	if empty, err := busy.Empty(); err != nil || empty {
 		t.Fatalf("a populated cgroup read empty=%v, %v", empty, err)
 	}
-	quiet, err := Pin(fakeCgroup(t, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = quiet.Close() })
+	quiet := pinFake(t, fakeCgroup(t, "0"))
 	if empty, err := quiet.Empty(); err != nil || !empty {
 		t.Fatalf("an unpopulated cgroup read empty=%v, %v", empty, err)
 	}
 }
 
-// An observation carries the challenge it was made under. Observe refuses to answer without one,
-// so a cached or pre-drain reading can never be labelled with a drain issued later.
+// Observe refuses to answer without a challenge, so a cached or pre-drain reading can never be
+// labelled with a drain issued later.
 func TestObserveNeedsItsChallengeFirst(t *testing.T) {
 	t.Parallel()
-	pinned, err := Pin(fakeCgroup(t, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pinned.Close() })
+	pinned := pinFake(t, fakeCgroup(t, "0"))
 	if _, err := pinned.Observe(Challenge{}, 7, 11); !errors.Is(err, ErrNoChallenge) {
 		t.Fatalf("an observation was made without a challenge: %v", err)
 	}
