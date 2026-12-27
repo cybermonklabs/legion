@@ -336,7 +336,7 @@ func deploymentStepReport(place int, step, verdict, summary string) string {
 }
 
 func taskOpening(issue record.Issue, at Standing) string {
-	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
+	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase) + at.mergeScope
 }
 
 const ownerAcceptanceGuidance = "\n\nRead the current issue record and decision threads. Read the head named in the task, if there is one. " +
@@ -456,6 +456,7 @@ func (e *Engine) resumeTaskNaming(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		}
 		at.pull = pull
 		at.links = links
+		at.mergeScope = mergerScopeText(s)
 		return resumeText(s.issue, at), "", nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())

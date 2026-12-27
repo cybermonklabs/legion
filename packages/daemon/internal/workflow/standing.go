@@ -29,6 +29,7 @@ type Standing struct {
 	offerHeader                 string
 	phase                       phase.Phase
 	pull, own, pullNotes, links string
+	mergeScope                  string
 	where                       string
 	reports                     priorReports
 }
@@ -432,6 +433,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if at.pull, at.links, err = e.pullRequestText(ctx, tx, s, pr); err != nil {
 		return Standing{}, err
 	}
+	at.mergeScope = mergerScopeText(s)
 	return at, nil
 }
 
@@ -567,21 +569,24 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 
 func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (pull, links string, err error) {
 	works := s.workPhase()
-	var scope string
-	if works == phase.Merging {
-		scope = " Merge scope: task-owned."
-		if s.plan == nil {
-			scope = " Merge scope: issue-wide."
-		}
-	}
 	if !worksLinks(s) {
-		return pullRequestPart(works, own, scopedPulls{}) + scope, "", nil
+		return pullRequestPart(works, own, scopedPulls{}), "", nil
 	}
 	pulls, err := e.issuePullRequests(ctx, tx, s.issue, own)
 	if err != nil {
 		return "", "", err
 	}
-	return pullRequestPart(works, own, pulls) + scope, linkedPart(works, pulls), nil
+	return pullRequestPart(works, own, pulls), linkedPart(works, pulls), nil
+}
+
+func mergerScopeText(s TaskScope) string {
+	if s.workPhase() != phase.Merging {
+		return ""
+	}
+	if s.plan == nil {
+		return " Merge scope: issue-wide."
+	}
+	return " Merge scope: task-owned."
 }
 
 func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error) {

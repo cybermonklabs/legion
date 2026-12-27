@@ -80,14 +80,30 @@ func TestMergerBriefDistinguishesIssueAndTaskDelivery(t *testing.T) {
 			} else {
 				seedAt(t, pool, root, phase.Merging)
 			}
-			brief := resumeOf(t, pool, engine, root.Key)
-			if !strings.Contains(brief, ownPR) {
-				t.Fatalf("the merger's brief did not keep %s: %q", ownPR, brief)
-			}
-			const label = "Merge scope: "
-			_, scope, found := strings.Cut(brief, label)
-			if scope, _, _ := strings.Cut(scope, "."); !found || scope != tc.scope {
-				t.Fatalf("the merger of %s needs %s scope, got %q in %q", root.Key, tc.scope, scope, brief)
+			var initial string
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				s, err := engine.mergingScope(t.Context(), tx, root)
+				if err != nil {
+					return err
+				}
+				at, err := engine.standingPart(t.Context(), tx, s, nil, taskPull{})
+				if err != nil {
+					return err
+				}
+				initial = startTaskOf(record.WaitedStart{
+					StartPull: record.PullRequestSnapshot{Known: true},
+				}, root, at)
+				return nil
+			})
+			for _, brief := range []string{initial, resumeOf(t, pool, engine, root.Key)} {
+				if strings.Count(brief, ownPR) != 1 {
+					t.Fatalf("the merger's brief did not name %s once: %q", ownPR, brief)
+				}
+				const label = "Merge scope: "
+				_, scope, found := strings.Cut(brief, label)
+				if scope, _, _ := strings.Cut(scope, "."); !found || scope != tc.scope {
+					t.Fatalf("the merger of %s needs %s scope, got %q in %q", root.Key, tc.scope, scope, brief)
+				}
 			}
 		})
 	}
