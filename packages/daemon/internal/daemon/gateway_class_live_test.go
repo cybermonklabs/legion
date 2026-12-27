@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -589,9 +590,11 @@ func (r *markLive) caseOverlap(t *testing.T) {
 				r.failAt(t, "case-5", "within-30s", "the pod %s (uid %s) of %s, whose change to %s committed at %s after its launch's last read, does not carry it by %s",
 					name, added.UID, key, gatewayLiveValue(launch.high), stamp(row.at), stamp(row.at.Add(markBound)))
 			}
-			time.Sleep(liveSettle)
-			late := slices.Concat(r.markLines(t, markWrittenLog, name, released), r.markLines(t, markUnneededPrefix, name, released))
-			if len(late) != 0 {
+			var late []markLogLine
+			if testwait.Holds(liveSettle, 500*time.Millisecond, func() bool {
+				late = slices.Concat(r.markLines(t, markWrittenLog, name, released), r.markLines(t, markUnneededPrefix, name, released))
+				return len(late) != 0
+			}) {
 				t.Errorf("the daemon's log names Sandbox %s in %d lines of the mark after the launch's release at %s, a read of the record by the launch after its hold: %v",
 					name, len(late), stamp(released), late)
 			}
@@ -626,10 +629,10 @@ func (r *markLive) caseSuspended(t *testing.T) {
 	if !ok {
 		t.Fatalf("the daemon's log shows no write of %s on Suspended Sandbox %s within 30 seconds of the commit at %s", gatewayLiveHigh, name, stamp(row.at))
 	}
-	time.Sleep(liveSettle)
+	_, appeared := r.pods.await(t, liveSettle, func(e liveEvent) bool { return e.Name == name })
 	after := r.sandbox(t, name)
 	_, err := r.kube.CoreV1().Pods(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
-	if !apierrors.IsNotFound(err) || slices.ContainsFunc(r.pods.all(), func(e liveEvent) bool { return e.Name == name }) {
+	if appeared || !apierrors.IsNotFound(err) {
 		t.Fatalf("a pod %s exists (read: %v) after the promotion of %s, whose Sandbox was Suspended", name, err, key)
 	}
 	r.observe("case=6 issue=%s sandbox=%s uid=%s sent=%s committed=%s written=%s mode=%s template_label=%q template_counter=%s pods=none", key, name, reached.target.SandboxUID,
@@ -763,9 +766,13 @@ func (r *markLive) caseRefused(t *testing.T) {
 	r.unlabelledFor(t, name, liveSettle)
 	sent := r.priorityEvent(t, key, &ownP1, "priority", "resolved_priority")
 	if row, ok := r.awaitRow(t, key, sent); ok {
-		time.Sleep(liveSettle)
-		r.observe("case=8 demotion issue=%s committed=%s lines=%d", key, stamp(row.at),
-			len(slices.Concat(r.markLines(t, markWrittenLog, name, row.at), r.markLines(t, markRefusedLog, name, row.at), r.markLines(t, markUnneededPrefix, name, row.at))))
+		var lines []markLogLine
+		testwait.Holds(liveSettle, 500*time.Millisecond, func() bool {
+			settled := slices.Concat(r.markLines(t, markWrittenLog, name, row.at), r.markLines(t, markUnneededPrefix, name, row.at))
+			lines = slices.Concat(settled, r.markLines(t, markRefusedLog, name, row.at))
+			return len(settled) != 0
+		})
+		r.observe("case=8 demotion issue=%s committed=%s lines=%d", key, stamp(row.at), len(lines))
 	}
 	refused("second promotion", key, name, ownP0)
 	r.unlabelledFor(t, name, liveSettle)
@@ -790,9 +797,11 @@ func (r *markLive) caseRefused(t *testing.T) {
 	if !ok {
 		t.Fatalf("no line of the daemon's names Sandbox %s (uid %s) gone within 30 seconds of its delete at %s", otherName, doomed.UID, stamp(deleting))
 	}
-	time.Sleep(3 * liveSettle)
-	after := slices.DeleteFunc(r.markLines(t, markRefusedLog, otherName, gone.at), func(line markLogLine) bool { return line.fields["uid"] != doomed.UID })
-	if len(after) != 0 {
+	var after []markLogLine
+	if testwait.Holds(3*liveSettle, 500*time.Millisecond, func() bool {
+		after = slices.DeleteFunc(r.markLines(t, markRefusedLog, otherName, gone.at), func(line markLogLine) bool { return line.fields["uid"] != doomed.UID })
+		return len(after) != 0
+	}) {
 		t.Fatalf("the daemon went on writing Sandbox %s (uid %s) after it named it gone at %s: %v", otherName, doomed.UID, stamp(gone.at), after)
 	}
 	r.observe("case=8 deleted sandbox=%s uid=%s deleting=%s gone=%s found=%v refusals_after=0", otherName, doomed.UID, stamp(deleting), stamp(gone.at), gone.fields["found"])
@@ -806,9 +815,11 @@ func (r *markLive) caseRefused(t *testing.T) {
 	if !ok {
 		r.failAt(t, "case-8", "within-30s", "pod %s (uid %s) does not carry %s by %s, 30 seconds after the policy's removal", name, pod.podUID, gatewayLiveHigh, stamp(removed.Add(markBound)))
 	}
-	time.Sleep(liveSettle)
-	landed := slices.DeleteFunc(r.markLines(t, markWrittenLog, name, policyAt), func(line markLogLine) bool { return line.fields["value"] != gatewayLiveHigh })
-	if len(landed) != 1 {
+	var landed []markLogLine
+	if testwait.Holds(liveSettle, 500*time.Millisecond, func() bool {
+		landed = slices.DeleteFunc(r.markLines(t, markWrittenLog, name, policyAt), func(line markLogLine) bool { return line.fields["value"] != gatewayLiveHigh })
+		return len(landed) > 1
+	}) || len(landed) != 1 {
 		t.Fatalf("the daemon's log holds %d lines of a write of %s on %s since the policy stood, want one, for the write that landed: %v", len(landed), gatewayLiveHigh, name, landed)
 	}
 	r.observe("case=8 removed=%s written=%s labelled=%s removal_to_label=%s counter=%v cause=%v", stamp(removed), stamp(landed[0].at), stamp(labelled.At),
@@ -1313,16 +1324,12 @@ func (r *markLive) operatorPost(t *testing.T, path string, body any) (int, []byt
 
 func (r *markLive) until(t *testing.T, limit time.Duration, cond func() bool) bool {
 	t.Helper()
-	deadline := time.Now().Add(limit)
-	for {
-		if cond() {
-			return true
-		}
-		if !time.Now().Before(deadline) || r.ctx.Err() != nil {
-			return false
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+	held := false
+	testwait.Holds(limit, 500*time.Millisecond, func() bool {
+		held = cond()
+		return held || r.ctx.Err() != nil
+	})
+	return held
 }
 
 func (r *markLive) until2(t *testing.T, limit time.Duration, read func() (markLogLine, bool)) (markLogLine, bool) {
@@ -1559,8 +1566,7 @@ func (r *markLive) unlabelledFor(t *testing.T, name string, d time.Duration) {
 	t.Helper()
 	pod, _ := r.keptOf(name)
 	since := time.Now()
-	time.Sleep(d)
-	if seen, ok := r.pods.await(t, 0, func(e liveEvent) bool {
+	if seen, ok := r.pods.await(t, d, func(e liveEvent) bool {
 		return e.Name == name && e.UID == pod.podUID && !e.At.Before(since) && e.Labelled
 	}); ok {
 		t.Fatalf("pod %s (uid %s) carried %s=%q at %s while the policy refuses every change of it", name, pod.podUID, gatewayLiveLabel, seen.Label, stamp(seen.At))
