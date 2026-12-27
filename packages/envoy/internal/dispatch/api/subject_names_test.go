@@ -24,7 +24,8 @@ import (
 // server of its own: a person's comment whose comment.created event the outbox recorded under the
 // session's old-form agent subject, and the same comment recorded under its form under project
 // TEST, as a build that writes the project-token forms records it, beside an event the session
-// wrote, which makes it known.
+// wrote, which makes it known. The catch-up pass (store.CatchUpRecipients) writes the row of
+// event_recipients that the answers read finds it by.
 // GET /api/v1/agents/known and GET /api/v1/agents/{session_id}/answers answer each the same, and
 // the answers list the comment.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
@@ -57,6 +58,9 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			if _, err := database.Pool.Exec(context.Background(), write.statement, write.args...); err != nil {
 				t.Fatalf("plant %s for %s: %v", write.what, form, err)
 			}
+		}
+		if _, err := database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+			t.Fatalf("catch up the recipients of the comment recorded under %s: %v", form, err)
 		}
 		known := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(session), nil, "alice")
 		answers := dispatchRequest(t, handler, http.MethodGet,
