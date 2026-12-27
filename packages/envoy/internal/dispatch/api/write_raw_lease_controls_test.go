@@ -11,10 +11,12 @@ func TestRawForAllRequiresTheReservedBacking(t *testing.T) {
 	const source = `package store
 	import "errors"
 	import "fmt"
+	import "slices"
+	import "sync"
 	import "github.com/jackc/pgx/v5/pgxpool"
 	type LeasePool struct{pool *pgxpool.Pool}
 	func(p *LeasePool)Acquire(ctx any)(*pgxpool.Conn,error){return p.pool.Acquire(ctx)}
-	type LeaseCallers struct{pool LeasePool;shared *pgxpool.Pool}
+	type LeaseCallers struct{pool,spare LeasePool;shared *pgxpool.Pool;mu sync.Mutex;reserved,refused []string}
 	type poolSizes struct{Leases int}
 	type Pool struct{leases,shared *pgxpool.Pool;sizes poolSizes;leaseCallers *LeaseCallers}
 	func(p *Pool)openSeparateLocked(field **pgxpool.Pool,size int,name,app string,hook any)(*pgxpool.Pool,error){return nil,nil}
@@ -26,7 +28,13 @@ func TestRawForAllRequiresTheReservedBacking(t *testing.T) {
 		}
 		return p.leaseCallers,nil
 	}
-	func(c *LeaseCallers)For(name string)(*LeasePool,error){return &c.pool,nil}
+	func(c *LeaseCallers)For(name string)(*LeasePool,error){
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if slices.Contains(c.reserved,name){return nil,errors.New("reserved already")}
+		c.reserved=append(c.reserved,name)
+		return &c.pool,nil
+	}
 	func(c *LeaseCallers)ForAll(names ...string)(*pgxpool.Pool,error){
 		if len(names)==0{return nil,errors.New("reserve the lease pool: no caller named")}
 		for _,name:=range names{if _,err:=c.For(name);err!=nil{return nil,fmt.Errorf("reserve the lease pool for %s: %w",name,err)}}
@@ -36,6 +44,9 @@ func TestRawForAllRequiresTheReservedBacking(t *testing.T) {
 	func other(c *LeaseCallers)*LeaseCallers{return c}
 	func otherCallers(c *LeaseCallers)(*LeaseCallers,error){return c,nil}
 	func change(*string){}
+	func(p *Pool)sharedPair()(*pgxpool.Pool,error){return p.shared,nil}
+	func(c *LeaseCallers)elsewhere()(*pgxpool.Pool,error){return c.shared,nil}
+	func(c *LeaseCallers)another()(LeasePool,error){return c.spare,nil}
 	var _=errors.New
 	var _=fmt.Errorf`
 	for _, row := range []struct {
@@ -46,6 +57,17 @@ func TestRawForAllRequiresTheReservedBacking(t *testing.T) {
 		{name: "other names and messages", old: `for _,name:=range names{if _,err:=c.For(name);err!=nil{return nil,fmt.Errorf("reserve the lease pool for %s: %w",name,err)}}`, replacement: `for _,caller:=range names{if _,failed:=c.For(caller);failed!=nil{return nil,fmt.Errorf("lease %s: %w",caller,failed)}}`, want: true, single: true},
 		{name: "unwrapped refusal", old: `if _,err:=c.For(name);err!=nil{return nil,fmt.Errorf("reserve the lease pool for %s: %w",name,err)}`, replacement: "if _,err:=c.For(name);err!=nil{return nil,err}", want: true, single: true},
 		{name: "zero first", old: "len(names)==0", replacement: "0==len(names)", want: true, single: true},
+		{name: "other reservation message", old: `errors.New("reserved already")`, replacement: `fmt.Errorf("%s has reserved",name)`, want: true, single: true},
+		{name: "nothing reserved", old: "c.reserved=append(c.reserved,name)", replacement: "_=append(c.reserved,name)", single: true},
+		{name: "reservation kept elsewhere", old: "c.reserved=append(c.reserved,name)", replacement: "c.refused=append(c.reserved,name)", single: true},
+		{name: "other name kept", old: "c.reserved=append(c.reserved,name)", replacement: `c.reserved=append(c.reserved,"other")`, single: true},
+		{name: "second reservation of a name", old: `if slices.Contains(c.reserved,name){return nil,errors.New("reserved already")}`, replacement: `if slices.Contains(c.refused,name){return nil,errors.New("reserved already")}`, single: true},
+		{name: "reservation without its lock", old: "c.mu.Lock()", replacement: "c.mu.TryLock()", single: true},
+		{name: "reservation of the spare pool", old: "return &c.pool,nil", replacement: "return &c.spare,nil", single: true},
+		{name: "spare pool returned", old: "return c.pool.pool,nil", replacement: "return c.spare.pool,nil", single: true},
+		{name: "slot replaced by a pair", old: "func(c *LeaseCallers)elsewhere()", replacement: "func(c *LeaseCallers)Swap(){c.pool.pool,_=c.elsewhere()};func(c *LeaseCallers)elsewhere()"},
+		{name: "lease replaced by a pair", old: "func(c *LeaseCallers)another()", replacement: "func(c *LeaseCallers)Swap(){c.pool,_=c.another()};func(c *LeaseCallers)another()"},
+		{name: "opened pool replaced by a pair", old: "if err!=nil{return nil,err}", replacement: "if err!=nil{return nil,err};leases,err=p.sharedPair()"},
 		{name: "shared return", old: "return c.pool.pool,nil", replacement: "return c.shared,nil", single: true},
 		{name: "no reservation", old: "if _,err:=c.For(name);err!=nil", replacement: "if _,err:=unreserved(name);err!=nil", single: true},
 		{name: "empty names allowed", old: `if len(names)==0{return nil,errors.New("reserve the lease pool: no caller named")}`, replacement: `if false{return nil,errors.New("reserve the lease pool: no caller named")}`, single: true},
@@ -73,6 +95,8 @@ func TestRawForAllRequiresTheReservedBacking(t *testing.T) {
 			fixture := newRawGraphFixture()
 			fixture.add(t, "errors", `package errors;func New(string)error{return nil}`, false)
 			fixture.add(t, "fmt", `package fmt;func Errorf(string,...any)error{return nil}`, false)
+			fixture.add(t, "slices", `package slices;func Contains[S ~[]E,E comparable](s S,v E)bool{return false}`, false)
+			fixture.add(t, "sync", `package sync;type Mutex struct{};func(*Mutex)Lock(){};func(*Mutex)Unlock(){};func(*Mutex)TryLock()bool{return false}`, false)
 			fixture.add(t, guardPGX+"/pgxpool", `package pgxpool;type Pool struct{};type Conn struct{};func(*Pool)Acquire(any)(*Conn,error){return nil,nil};func(*Conn)Exec(any,string){}`, false)
 			body := source
 			if row.old != "" {

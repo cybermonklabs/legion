@@ -237,7 +237,10 @@ func (s *writeGuardGraph) txOptions(expr ast.Expr, seen map[*types.Var]bool) []g
 		return []guardTxOptions{{readOnly && !customSQL, readOnly && repeatable}}
 	}
 	v := s.variable(expr)
-	if v == nil || seen[v] {
+	if v == nil {
+		return []guardTxOptions{{}}
+	}
+	if seen[v] {
 		return nil
 	}
 	if seen == nil {
@@ -246,13 +249,18 @@ func (s *writeGuardGraph) txOptions(expr ast.Expr, seen map[*types.Var]bool) []g
 	seen[v] = true
 	defer delete(seen, v)
 	var out []guardTxOptions
+	if s.takeOpaque[v] || len(s.results[v]) != 0 {
+		out = append(out, guardTxOptions{})
+	}
 	for _, value := range s.values[v] {
 		out = append(out, s.txOptions(value, seen)...)
 	}
 	for _, arg := range s.incoming[v] {
-		if arg.value != nil {
-			out = append(out, s.txOptions(arg.value, seen)...)
+		if arg.value == nil {
+			out = append(out, guardTxOptions{})
+			continue
 		}
+		out = append(out, s.txOptions(arg.value, seen)...)
 	}
 	return out
 }

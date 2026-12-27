@@ -119,8 +119,8 @@ func TestSettlerReaderNeedsNoConsumerPermissionAndKeepsRevisionOrder(t *testing.
 		if _, present, err := cold.Head(testwait.Context(t), "acme", "widgets", fmt.Sprint(i+10), sha); err != nil || present {
 			t.Fatalf("%s cold reader: present %t, err %v; want absent", marker, present, err)
 		}
-		if age := cold.maxAge.Load(); age != 0 {
-			t.Fatalf("%s cold absence read MaxAge=%d", marker, age)
+		if !cold.maxAgeAt.IsZero() {
+			t.Fatalf("%s cold absence read MaxAge=%s", marker, cold.maxAge)
 		}
 	}
 	readerScanBarrier(t, conn, admin, creates)

@@ -169,6 +169,13 @@ func makeWriteGuardGraph(graph *lockGraph) *writeGuardGraph {
 					}
 				}
 			case *ast.AssignStmt:
+				for _, lhs := range n.Lhs {
+					if field, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok && guardType(s.info.TypeOf(field.X)) == guardPGX+".TxOptions" {
+						if v := s.variable(field.X); v != nil {
+							s.takeOpaque[v] = true
+						}
+					}
+				}
 				if len(n.Lhs) == len(n.Rhs) {
 					for i, lhs := range n.Lhs {
 						s.bind(lhs, n.Rhs[i])

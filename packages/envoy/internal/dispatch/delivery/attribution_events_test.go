@@ -371,3 +371,45 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 		t.Fatalf("the move once the other writer committed: %v", err)
 	}
 }
+
+func TestAnEventThatKeepsTheRowsReadWaitsForNoIssue(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 74)
+	broker := events.NewBroker()
+	read := withReadInputs(attributedHeadRow(174, &issue, sourceTitleBody))
+	read.CheckedAt = new(time.Now())
+	if err := UpsertPullRequestHead(ctx, pool, broker, read); err != nil {
+		t.Fatalf("store the head's complete read: %v", err)
+	}
+	recorded := len(attributionEvents(t, ctx, pool, issue))
+
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the other writer: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold %s's owner lock: %v", issue, err)
+	}
+	kept := attributedHeadRow(174, nil, sourceNone)
+	kept.keep = &keptRead{digest: *read.readInputs}
+	eventPool, eventPID := oneConnectionPool(t, pool)
+	written := make(chan error, 1)
+	go func() { written <- UpsertPullRequestHead(ctx, eventPool, broker, kept) }()
+	if err, answered := storetest.WaitForQueuedBehind(t, holder, eventPID, written); !answered {
+		t.Fatalf("an event that keeps the row's read waits for %s, whose attribution it cannot move", issue)
+	} else if err != nil {
+		t.Fatalf("write the event that keeps the row's read: %v", err)
+	}
+	var stored *string
+	if err := pool.QueryRow(ctx, `select issue_key from pull_request_heads where repo = $1 and number = $2`, kept.Repo, kept.Number).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored == nil || *stored != issue {
+		t.Fatalf("the row's issue after the event = %v, want the read's %s", stored, issue)
+	}
+	if after := len(attributionEvents(t, ctx, pool, issue)); after != recorded {
+		t.Fatalf("%s carries %d attribution events after the event, want the %d before it", issue, after, recorded)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 func (s *writeGuardGraph) reservedLeaseGroup(f *types.Func) bool {
@@ -47,39 +48,109 @@ func (s *writeGuardGraph) reservesEachLeaseName(stmt ast.Stmt, receiver, names *
 		return false
 	}
 	method := s.called(call.Fun)
-	return guardMethod(method, guardStore+".LeaseCallers", "For") && s.leaseReservationReturnsOwnPool(method)
+	return guardMethod(method, guardStore+".LeaseCallers", "For") && s.reservesOneName(method)
 }
 
-func (s *writeGuardGraph) returnsOwnLeasePool(stmt ast.Stmt, receiver *types.Var) bool {
+func (s *writeGuardGraph) receiverField(expr ast.Expr, receiver *types.Var) *types.Var {
+	field, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok || s.plainVariable(field.X) != receiver {
+		return nil
+	}
+	if v := s.variable(field); v != nil && v.IsField() && v.Pkg() != nil && v.Pkg().Path() == guardStore {
+		return v
+	}
+	return nil
+}
+
+func (s *writeGuardGraph) returnsLeasePool(stmt ast.Stmt, receiver *types.Var, slot func(ast.Expr) ast.Expr) bool {
 	ret, ok := stmt.(*ast.ReturnStmt)
 	if !ok || len(ret.Results) != 2 || !s.info.Types[ret.Results[1]].IsNil() {
 		return false
 	}
-	pool, ok := ast.Unparen(ret.Results[0]).(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	lease, ok := ast.Unparen(pool.X).(*ast.SelectorExpr)
-	field := s.variable(pool)
-	return ok && s.plainVariable(lease.X) == receiver && guardType(s.info.TypeOf(lease)) == guardStore+".LeasePool" &&
-		field != nil && field.IsField() && field.Name() == "pool" && field.Pkg() != nil && field.Pkg().Path() == guardStore
+	lease := s.receiverField(slot(ast.Unparen(ret.Results[0])), receiver)
+	return lease != nil && lease.Name() == "pool" && guardType(lease.Type()) == guardStore+".LeasePool"
 }
 
-func (s *writeGuardGraph) leaseReservationReturnsOwnPool(method *types.Func) bool {
+func (s *writeGuardGraph) returnsOwnLeasePool(stmt ast.Stmt, receiver *types.Var) bool {
+	return s.returnsLeasePool(stmt, receiver, func(result ast.Expr) ast.Expr {
+		pool, ok := result.(*ast.SelectorExpr)
+		if !ok {
+			return nil
+		}
+		field := s.variable(pool)
+		if field == nil || !field.IsField() || field.Name() != "pool" || field.Pkg() == nil || field.Pkg().Path() != guardStore {
+			return nil
+		}
+		return pool.X
+	})
+}
+
+func (s *writeGuardGraph) reservesOneName(method *types.Func) bool {
 	reservation := s.declared[method.Origin()]
-	if reservation == nil || reservation.sig.Recv() == nil || reservation.body == nil || len(reservation.body.List) == 0 {
+	if reservation == nil || reservation.sig.Recv() == nil || reservation.sig.Params().Len() != 1 || reservation.body == nil || len(reservation.body.List) != 5 {
 		return false
 	}
-	ret, ok := reservation.body.List[len(reservation.body.List)-1].(*ast.ReturnStmt)
-	if !ok || len(ret.Results) != 2 || !s.info.Types[ret.Results[1]].IsNil() {
+	receiver, name, steps := reservation.sig.Recv(), reservation.sig.Params().At(0), reservation.body.List
+	guards := func(call *ast.CallExpr, name string) *types.Var {
+		if call == nil || !guardMethod(s.called(call.Fun), "sync.Mutex", name) {
+			return nil
+		}
+		return s.receiverField(s.callReceiver(call), receiver)
+	}
+	locked, ok := steps[0].(*ast.ExprStmt)
+	unlocked, second := steps[1].(*ast.DeferStmt)
+	if !ok || !second {
 		return false
 	}
-	address, ok := ast.Unparen(ret.Results[0]).(*ast.UnaryExpr)
-	if !ok || address.Op != token.AND {
+	lock, _ := ast.Unparen(locked.X).(*ast.CallExpr)
+	if mutex := guards(lock, "Lock"); mutex == nil || mutex != guards(unlocked.Call, "Unlock") {
 		return false
 	}
-	field, ok := ast.Unparen(address.X).(*ast.SelectorExpr)
-	return ok && s.variable(field.X) == reservation.sig.Recv() && guardType(s.info.TypeOf(field)) == guardStore+".LeasePool"
+	taken, ok := steps[2].(*ast.IfStmt)
+	if !ok || taken.Init != nil || taken.Else != nil || !s.refuses(taken.Body, 2, nil) {
+		return false
+	}
+	names := func(expr ast.Expr) *types.Var {
+		call, ok := ast.Unparen(expr).(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 || call.Ellipsis.IsValid() || s.plainVariable(call.Args[1]) != name {
+			return nil
+		}
+		return s.receiverField(call.Args[0], receiver)
+	}
+	held, ok := ast.Unparen(taken.Cond).(*ast.CallExpr)
+	kept, second := steps[3].(*ast.AssignStmt)
+	if !ok || !second || rawFunctionSite(s.called(held.Fun)) != "slices.Contains" || kept.Tok != token.ASSIGN || len(kept.Lhs) != 1 || len(kept.Rhs) != 1 {
+		return false
+	}
+	added, ok := ast.Unparen(kept.Rhs[0]).(*ast.CallExpr)
+	if !ok || s.object(added.Fun) != types.Universe.Lookup("append") {
+		return false
+	}
+	if reserved := names(held); reserved == nil || reserved != names(added) || reserved != s.receiverField(kept.Lhs[0], receiver) {
+		return false
+	}
+	return s.returnsLeasePool(steps[4], receiver, func(result ast.Expr) ast.Expr {
+		address, ok := result.(*ast.UnaryExpr)
+		if !ok || address.Op != token.AND {
+			return nil
+		}
+		return address.X
+	})
+}
+
+func (s *writeGuardGraph) assignments(path string, v *types.Var) (found []*ast.AssignStmt) {
+	for _, source := range s.sources {
+		if source.importPath != path || s.testPackages[source.importPath] {
+			continue
+		}
+		ast.Inspect(source.file, func(n ast.Node) bool {
+			if assign, ok := n.(*ast.AssignStmt); ok && slices.ContainsFunc(assign.Lhs, func(left ast.Expr) bool { return s.variable(left) == v }) {
+				found = append(found, assign)
+			}
+			return true
+		})
+	}
+	return found
 }
 
 func (s *writeGuardGraph) reservedLeaseConstruction() bool {
@@ -132,7 +203,7 @@ func (s *writeGuardGraph) reservedLeaseConstruction() bool {
 		}
 		return true
 	})
-	if opened == nil || len(s.values[opened]) != 0 || len(s.incoming[opened]) != 0 || s.takeOpaque[opened] {
+	if opened == nil || len(s.assignments(guardStore, opened)) != 1 || len(s.incoming[opened]) != 0 || s.takeOpaque[opened] {
 		return false
 	}
 	initialized, valid := false, true
@@ -178,7 +249,7 @@ func (s *writeGuardGraph) reservedLeaseConstruction() bool {
 			}
 			field := s.variable(pair.Key)
 			if field == nil || !field.IsField() || field.Name() != "pool" || field.Pkg() == nil || field.Pkg().Path() != guardStore ||
-				s.variable(pair.Value) != opened || len(s.results[field]) != 0 || len(s.incoming[field]) != 0 || s.takeOpaque[field] {
+				s.variable(pair.Value) != opened || len(s.assignments(guardStore, field)) != 0 || len(s.assignments(guardStore, registryField)) != 0 || s.takeOpaque[field] {
 				valid = false
 				continue
 			}

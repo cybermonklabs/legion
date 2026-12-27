@@ -557,7 +557,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 }
 
-func TestSharedPullRequestHeadRepoReturnsTrailingCompletionError(t *testing.T) {
+func TestSharedPullRequestHeadRepoNamesNoRepositoryOnACompletionError(t *testing.T) {
 	t.Parallel()
 	completionErr := errors.New("query completion failed")
 	q := sharedHeadCompletionQueryer{rows: &sharedHeadCompletionRows{completionErr: completionErr}}

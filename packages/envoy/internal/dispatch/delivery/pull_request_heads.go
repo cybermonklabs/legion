@@ -366,11 +366,8 @@ func markHeadNotStored(err error) error {
 // above), and only where it did: the row's issue is read under its own lock before the write, and
 // the two are compared after it. An incomplete write cannot move an attribution, a write the
 // event-time guard refused changed no row, and a write that stores the issue the row already
-// held moved nothing — none of the three appends anything. On its ordinary path a write that moves
-// the attribution locks and writes the head row before it takes the owner locks of the issues the
-// move is between (writeHeadAttributionAndLinkRead). The duplicate-spelling rekey is an exception
-// when it records a move: rekeyAndDropHead takes the owners in dropMoveEvents before deleting the
-// dropped row and before the main head upsert.
+// held moved nothing — none of the three appends anything. An event that keeps the row's read
+// (keep) moves no attribution either.
 //
 // The write takes, right after the row's advisory lock and before its first write or row lock, the
 // owner lock of every issue its attribution events can name, a dropped row's move included, then
@@ -529,7 +526,7 @@ func captureHeadEventOwners(ctx context.Context, tx pgx.Tx, broker *events.Broke
 			}
 		}
 	}
-	if head.AttributionComplete {
+	if head.AttributionComplete && head.keep == nil {
 		if len(rows) == 0 {
 			before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
 			if err != nil {

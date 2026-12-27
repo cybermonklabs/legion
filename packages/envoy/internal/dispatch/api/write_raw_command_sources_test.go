@@ -141,12 +141,15 @@ func definedCall(stmt ast.Stmt) *ast.CallExpr {
 	return call
 }
 
-func plainArguments(call *ast.CallExpr) bool {
+func plainArguments(call *ast.CallExpr, others ...ast.Expr) bool {
 	plain := true
 	for _, arg := range call.Args {
+		if slices.Contains(others, arg) {
+			continue
+		}
 		ast.Inspect(arg, func(n ast.Node) bool {
 			switch n.(type) {
-			case nil, *ast.Ident, *ast.SelectorExpr, *ast.BasicLit, *ast.ParenExpr:
+			case nil, *ast.Ident, *ast.SelectorExpr, *ast.BasicLit, *ast.ParenExpr, *ast.CompositeLit, *ast.KeyValueExpr:
 			default:
 				plain = false
 			}
@@ -230,7 +233,8 @@ func (s *writeGuardGraph) holdsReadOnlyTransaction(command *lockFunction, run *a
 	}
 	closed, rolledBack := s.deferred(rest[2], conn, guardPGX+".Conn", "Close"), s.deferred(rest[5], tx, guardPGX+".Tx", "Rollback")
 	lowered, ok := ast.Unparen(run.Args[1]).(*ast.CallExpr)
-	if closed == nil || rolledBack == nil || !ok || !guardMethod(s.called(lowered.Fun), guardPGX+".Conn", "PgConn") {
+	if closed == nil || rolledBack == nil || !ok || !guardMethod(s.called(lowered.Fun), guardPGX+".Conn", "PgConn") ||
+		!plainArguments(connect) || !plainArguments(closed) || !plainArguments(begin) || !plainArguments(rolledBack) || !plainArguments(run, run.Args[1]) {
 		return false
 	}
 	loop, ok := rest[6].(*ast.RangeStmt)

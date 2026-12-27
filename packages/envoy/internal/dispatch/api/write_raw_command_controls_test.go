@@ -69,11 +69,20 @@ func Run(ctx any, databaseURL, script string, variables map[string]string, out a
 	statements, err := prepare(script, variables)
 	if err != nil { return err }`, want: true},
 		{name: "writable begin", old: "AccessMode: pgx.ReadOnly", replacement: "AccessMode: pgx.ReadWrite"},
+		{name: "begin options made writable elsewhere", old: "pgx.TxOptions{AccessMode: pgx.ReadOnly}", replacement: "auditOptions", extra: `var auditOptions = pgx.TxOptions{AccessMode: pgx.ReadOnly}
+func init() { auditOptions.AccessMode = pgx.ReadWrite }`},
+		{name: "begin options from a call", old: "pgx.TxOptions{AccessMode: pgx.ReadOnly}", replacement: "auditOptions", extra: `var auditOptions = pgx.TxOptions{AccessMode: pgx.ReadOnly}
+func init() { auditOptions, _ = chosen() }
+func chosen() (pgx.TxOptions, error) { return pgx.TxOptions{AccessMode: pgx.ReadWrite}, nil }`},
 		{name: "ended transaction", old: "defer tx.Rollback(ctx)", replacement: "tx.Rollback(ctx)"},
 		{name: "rollback in a branch", old: "defer tx.Rollback(ctx)", replacement: `if script == "" { defer tx.Rollback(ctx) }`},
 		{name: "transaction handed to a helper", old: "for index, statement := range statements {", replacement: `finish(tx)
 	for index, statement := range statements {`, extra: "func finish(tx pgx.Tx) { tx.Rollback(nil) }"},
-		{name: "transaction handed over in the call", old: "statement, out); err", replacement: "statement, finish(tx)); err", extra: "func finish(tx pgx.Tx) any { return tx.Rollback(nil) }"},
+		{name: "transaction handed over in the call", old: "statement, out); err", replacement: "statement, tx); err"},
+		{name: "connection handed over in the call", old: "statement, out); err", replacement: "statement, conn); err"},
+		{name: "call hidden in an argument", old: "runStatement(ctx, conn.PgConn()", replacement: "runStatement(finish(ctx), conn.PgConn()", extra: "func finish(ctx any) any { return ctx }"},
+		{name: "call hidden in the begin", old: "conn.BeginTx(ctx,", replacement: "conn.BeginTx(finish(ctx),", extra: "func finish(ctx any) any { return ctx }"},
+		{name: "call hidden in the deferred rollback", old: "defer tx.Rollback(ctx)", replacement: "defer tx.Rollback(finish(ctx))", extra: "func finish(ctx any) any { return ctx }"},
 		{name: "transaction ended through an alias", old: "for index, statement := range statements {", replacement: `other := tx
 	other.Rollback(ctx)
 	for index, statement := range statements {`},
@@ -94,14 +103,20 @@ func Run(ctx any, databaseURL, script string, variables map[string]string, out a
 		{name: "begin error cleared in its block", old: `if err != nil { return fmt.Errorf("open the read-only transaction: %w", err) }`, replacement: "if err != nil { err = nil; return err }"},
 		{name: "deferred change of the command error", old: "variables map[string]string, out any) error {", replacement: `variables map[string]string, out any) (failed error) {
 	defer func() { failed = nil }()`},
-		{name: "statement sent after the command returns", old: `if err := runStatement(ctx, conn.PgConn(), statement, out); err != nil {
+		{name: "statement sent after the command returns", old: `	for index, statement := range statements {
+		if err := runStatement(ctx, conn.PgConn(), statement, out); err != nil {
 			return fmt.Errorf("statement %d of %d: %w", index+1, len(statements), err)
-		}`, replacement: `_ = index
-		go runStatement(ctx, conn.PgConn(), statement, out)`},
-		{name: "statement error ignored", old: `if err := runStatement(ctx, conn.PgConn(), statement, out); err != nil {
+		}
+	}`, replacement: `	for _, statement := range statements {
+		go runStatement(ctx, conn.PgConn(), statement, out)
+	}`},
+		{name: "statement error ignored", old: `	for index, statement := range statements {
+		if err := runStatement(ctx, conn.PgConn(), statement, out); err != nil {
 			return fmt.Errorf("statement %d of %d: %w", index+1, len(statements), err)
-		}`, replacement: `_ = index
-		runStatement(ctx, conn.PgConn(), statement, out)`},
+		}
+	}`, replacement: `	for _, statement := range statements {
+		runStatement(ctx, conn.PgConn(), statement, out)
+	}`},
 		{name: "statements from another source", old: "for index, statement := range statements {", replacement: "for index, statement := range others() {", extra: "func others() []statement { return nil }"},
 		{name: "another address connected", old: "store.Connect(ctx, databaseURL,", replacement: "store.Connect(ctx, script,"},
 		{name: "address changed before its use", old: "prepare(script, variables)", replacement: "prepare(edit(&databaseURL), variables)", extra: `func edit(url *string) string { *url = "other"; return "" }`},
@@ -128,7 +143,9 @@ func Run(ctx any, databaseURL, script string, variables map[string]string, out a
 		{name: "missing text control", old: "store.CheckTransactionControl(sql)", replacement: "store.OtherCheck(sql)"},
 		{name: "missing mode refusal", old: "asof.LeavesReadOnly(sql)", replacement: "asof.OtherMode(sql)"},
 		{name: "incomplete scan", old: "!scan.Complete()", replacement: "false"},
-		{name: "unscanned complete check", old: "for next := scan.Next(); next.Kind != asof.End; next = scan.Next() {}", replacement: ""},
+		{name: "unscanned complete check", old: `	for next := scan.Next(); next.Kind != asof.End; next = scan.Next() {}
+	if !scan.Complete() { return fmt.Errorf("delivery audit: cannot read the complete SQL statement") }`, replacement: `	if !scan.Complete() { return fmt.Errorf("delivery audit: cannot read the complete SQL statement") }
+	for next := scan.Next(); next.Kind != asof.End; next = scan.Next() {}`},
 		{name: "control error cleared", old: "if err := store.CheckTransactionControl(sql); err != nil { return err }", replacement: "if err := store.CheckTransactionControl(sql); err != nil { err = nil; return err }"},
 		{name: "early nil", old: `	scan := asof.Tokens(sql)
 	for next := scan.Next(); next.Kind != asof.End; next = scan.Next() {}
