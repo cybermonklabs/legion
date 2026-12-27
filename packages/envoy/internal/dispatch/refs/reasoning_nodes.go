@@ -124,9 +124,10 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 }
 
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string, reader *placementReader) string {
-	owner := `split_part(` + idExpr + `, '#', 1)`
+	owner, resultReadable := `split_part(`+idExpr+`, '#', 1)`, ""
 	if reader != nil {
 		documentIssue = reader.documentIssue
+		resultReadable = ` and ` + resultSourceReadable(idExpr, reader.seen, reader.viewer) + ` and ` + VisibleKind(ResultNodeKind, idExpr, reader.seen)
 	}
 	var items, blocks strings.Builder
 	for _, item := range itemKinds {
@@ -145,7 +146,7 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
 			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
-			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + `)` +
+			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + resultReadable + `)` +
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end
@@ -274,9 +275,8 @@ func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 		pinnedReadable = `
 			and ` + documentReadable("pinned_document", reader.seen, reader.viewer)
 		if reader.riskPlacement != "" {
-			riskBlock := reader.riskBlock(kindExpr, idExpr)
 			pinnedReadable += `
-			and (not ` + riskBlock + ` or ` + unhiddenKind(BlockNodeKind, idExpr, reader.seen) + `)`
+			and (not ` + reader.riskBlock(kindExpr, idExpr) + ` or ` + unhiddenKind(BlockNodeKind, idExpr, reader.seen) + `)`
 		}
 	}
 	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
@@ -310,7 +310,7 @@ func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 				when ` + kindExpr + ` = '` + graphstore.KindArtifact + `'
 					or exists (select 1 from document_blocks held_block where held_block.node_id = ` + idExpr + held + `)
 				then case when exists (select 1 from artifact_retirements r where r.artifact_id = pinned_document.id) then ` + last + ` end
-				else ` + indexedBelowSQL("pinned_document.id", removedAtSQL("pinned_document.id", block)) + `
+				else ` + removedBlockPinSQL("pinned_document.id", block) + `
 			end as version
 		) pinned_at
 		where ` + kindExpr + ` in ('` + graphstore.KindArtifact + `', '` + BlockNodeKind + `')
@@ -396,7 +396,11 @@ var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes).
 var placedReasoningKinds = []string{graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk}
 
 func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	return loadPlacedReasoningNodes(ctx, q, who, kind, ids, nil, nil, nodes)
+	reader, err := readerAccess(who)
+	if err != nil {
+		return err
+	}
+	return loadPlacedReasoningNodes(ctx, q, who, kind, ids, nil, reader, nodes)
 }
 
 func placementJoins(alias string, reader *placementReader) string {
@@ -424,12 +428,13 @@ func placedOnBlock(gone string) string {
 func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, ids []string, placement *placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
 	args := []any{StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who)}
 	var placing *placementReader
-	kept := placementKept("$3")
+	kept, readable := placementKept("$3"), everyRowTrue
 	if reader != nil {
 		placing = &placementReader{seen: "$4", viewer: readerArgument(binder(&args), *reader)}
 		if kind == graphstore.KindRisk {
 			placing.riskPlacement = `true`
 		}
+		readable = storeSourceReadable(kind)("held.id", "$4", placing.viewer)
 		kept = `pinned.version is not null or (placed_parent.state_held is distinct from $3 and ` + placing.parentHeld(`placed.to_kind`, `placed.to_id`) + `)`
 	}
 	issue := standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, placing)
@@ -438,11 +443,12 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 	}
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
-		       case when `+kept+` then placed.to_kind end,
-		       case when `+kept+` then placed.to_id end,
-		       `+issue+`, `+pinnedParentColumns("pinned")+`
+		       case when placed_kept.kept then placed.to_kind end,
+		       case when placed_kept.kept then placed.to_id end,
+		       `+issue+`, `+readable+`, `+pinnedParentColumns("pinned")+`
 		from graph_nodes held
 		`+placementJoins("held", placing)+`
+		cross join lateral (select `+kept+` as kept offset 0) placed_kept
 		where `+heldNodesWhere(kind), args...)
 	if err != nil {
 		return fmt.Errorf("load %s nodes: %w", kind, err)
@@ -454,9 +460,10 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 		var madeAt time.Time
 		var project, parentKind, parentID *string
 		var body string
+		var readable bool
 		var pinned pinnedParent
 		if err := rows.Scan(append([]any{&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &body,
-			&parentKind, &parentID, &node.IssueKey}, pinned.targets()...)...); err != nil {
+			&parentKind, &parentID, &node.IssueKey, &readable}, pinned.targets()...)...); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan %s node: %w", kind, err)
 		}
@@ -472,7 +479,9 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 			return err
 		}
 		one := placedNode{node: resolvedNode{GraphNode: node, text: body}}
-		if parentKind != nil && parentID != nil {
+		if !readable {
+			one.node.IssueKey = nil
+		} else if parentKind != nil && parentID != nil {
 			one.parentKind, one.parentID = standingAddressKind(*parentKind, *parentID), *parentID
 			one.pinned, one.version = pinned.parent(*parentID)
 		}
@@ -506,22 +515,19 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 	}
 	var parents map[[2]string]resolvedNode
 	if len(lookups) > 0 {
-		registry := nodeRegistry
-		if placement != nil || reader != nil {
-			scope := &listScope{viewer: reader}
-			if placement != nil {
-				blocks := placement.blocks()
-				scope.moved = &blocks
-			}
-			registry = scope.registry()
+		scope := &listScope{viewer: reader, placement: true}
+		if placement != nil {
+			blocks := placement.blocks()
+			scope.moved = &blocks
 		}
 		var err error
-		if parents, err = resolveNodesWith(ctx, q, who, true, noScopes, lookups, registry); err != nil {
+		if parents, err = resolveNodesWith(ctx, q, who, true, noScopes, lookups, scope.registry()); err != nil {
 			return err
 		}
 	}
-	for _, one := range placed {
-		node := one.node
+	for index := range placed {
+		one := &placed[index]
+		node := &one.node
 		switch {
 		case one.parentKind == "":
 		case one.pinned != nil:
@@ -533,7 +539,18 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 				node.Parent = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
 			}
 		}
-		nodes[[2]string{node.Kind, node.ID}] = node
+	}
+	if reader != nil {
+		named := make([]*model.GraphNode, len(placed))
+		for index := range placed {
+			named[index] = &placed[index].node.GraphNode
+		}
+		if err := withholdNodesUnreadNames(ctx, q, who, *reader, "placed items", named); err != nil {
+			return err
+		}
+	}
+	for _, one := range placed {
+		nodes[[2]string{one.node.Kind, one.node.ID}] = one.node
 	}
 	return nil
 }

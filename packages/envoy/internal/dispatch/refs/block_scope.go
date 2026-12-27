@@ -16,6 +16,7 @@ import (
 
 type blockScope struct {
 	alone     bool
+	placement bool
 	documents []string
 }
 
@@ -24,9 +25,10 @@ func blockScopeOf(ids []string) blockScope {
 }
 
 type listScope struct {
-	viewer *model.Viewer
-	moved  *blockScope
-	placed map[string]placedParents
+	viewer    *model.Viewer
+	moved     *blockScope
+	placed    map[string]placedParents
+	placement bool
 }
 
 type placedParents []string
@@ -41,12 +43,13 @@ func (s *listScope) registry() map[string]nodeKind {
 	}
 	loaders := map[string]nodeLoader{}
 	viewer, moved := s.viewer, s.moved
-	if viewer != nil || moved != nil {
+	if viewer != nil || moved != nil || s.placement {
 		loaders[BlockNodeKind] = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			scope := blockScopeOf(ids)
 			if moved != nil {
 				scope = *moved
 			}
+			scope.placement = s.placement
 			return loadBlockNodesIn(ctx, q, who, ids, scope, viewer, nodes)
 		}
 	}
@@ -170,14 +173,16 @@ func blockStoreAddress(block string) string {
 
 func shownBlockAddress(block, seen string, viewer func() string) string {
 	return `(case when ` + blockStoreAddress(block) + ` = ` + block + `.node_id then ` + block + `.node_id
-			when coalesce((select bool_or(` + documentBlockReadable("holder", seen, viewer) + `) from document_blocks holder
-				where ` + blockHeldAt("holder", block+`.node_id`) + `), true) then ` + block + `.node_id
+			when coalesce((select bool_or(` + documentBlockReadable("holder", seen, viewer) + `) from ` + blocksHeldAt("holder", block+`.node_id`) + `), true) then ` + block + `.node_id
 			else ` + blockStoreAddress(block) + ` end)`
 }
 
-func blockHeldAt(block, address string) string {
-	return `(` + block + `.node_kind = '` + BlockNodeKind + `' and ` + block + `.node_address = ` + address + `
-					or ` + block + `.node_address is null and ` + block + `.node_id = ` + address + `)`
+func blocksHeldAt(block, address string) string {
+	return `(select ` + block + `.* from document_blocks ` + block + `
+					where ` + block + `.node_kind = '` + BlockNodeKind + `' and ` + block + `.node_address = ` + address + `
+				union all
+				select ` + block + `.* from document_blocks ` + block + `
+					where ` + block + `.node_address is null and ` + block + `.node_id = ` + address + `) ` + block
 }
 
 func loaderAdmits(block, document, address, alone, documents string) string {

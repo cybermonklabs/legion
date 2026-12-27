@@ -738,20 +738,45 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		s.mention(reply.kind, reply.id, "ACME-1", s.at(134+at))
 	}
 	fixture.reservedDocument, fixture.movedDocument, fixture.replies = document, moving, replies
+	hiddenDocument := referencedByHiddenDocument("the document reserved-md reserved for alice", reservedForAlice, document, s.written[document]...)
+	hiddenDocument.removal = append(hiddenDocument.removal, referencedByBlockPlacementRemoval(graphstore.KindRisk, documentRisk, documentBlock))
+	hiddenPinned := referencedByHiddenDocument("the document pinned-md reserved for alice", reservedForAlice, pinned, s.written[pinned]...)
+	hiddenPinned.removal = append(hiddenPinned.removal, referencedByBlockPlacementRemoval(graphstore.KindRisk, pinnedRisk, pinnedBlock))
+	hiddenLens := referencedByHiddenNode("the lens "+lens+" reserved for alice", reservedForAlice, graphstore.KindLens, lens)
+	for _, source := range []struct{ kind, id string }{
+		{StoredKindOf(graphstore.KindLensBlock), lensFinding},
+		{graphstore.KindRisk, lensRisk},
+	} {
+		hiddenLens.removal = append(hiddenLens.removal, referencedByRemoval{`
+			delete from graph_tuples
+			where from_kind = $1 and from_id = $2 and kind = 'part_of' and to_kind = $3 and to_id = $4`,
+			[]any{source.kind, source.id, graphstore.KindLens, lens}})
+	}
 	fixture.items = append(fixture.items,
-		referencedByHiddenDocument("the document reserved-md reserved for alice", reservedForAlice, document, s.written[document]...),
-		referencedByHiddenDocument("the document pinned-md reserved for alice", reservedForAlice, pinned, s.written[pinned]...),
-		referencedByHiddenNode("the lens "+lens+" reserved for alice", reservedForAlice, graphstore.KindLens, lens),
+		hiddenDocument,
+		hiddenPinned,
+		hiddenLens,
 		referencedByHiddenBlock("the block "+publicBlock+" reserved for alice", reservedForAlice, public, "b1", s.written[public]...),
 		referencedByHiddenBlock("the block "+movingKey+"#b1 reserved for alice", reservedForAlice, moving, "b1"),
-		referencedByItem{name: "the comment " + head + " reserved for alice", hidden: reservedForAlice, removal: referencedByHiddenItemBlocks(ItemComment, head)},
+		referencedByItem{name: "the comment " + head + " reserved for alice", hidden: reservedForAlice,
+			removal: append(referencedByHiddenItemBlocks(ItemComment, head), referencedByBlockPlacementRemoval(graphstore.KindRisk, blockRisk, headBlock))},
 		referencedByItem{name: "the ask " + ask + " reserved for alice", hidden: reservedForAlice, removal: referencedByHiddenItemBlocks(ItemAsk, ask)},
 		referencedByItem{name: "the message " + message + " reserved for alice", hidden: reservedForAlice,
 			removal: referencedByHiddenItemBlocks(ItemMessage, message)},
 		referencedByHiddenNode("the page of the session reserved for alice", reservedForAlice, graphstore.KindPage, sessionPage),
 		referencedByHiddenNode("the page of the role reserved for alice", reservedForAlice, graphstore.KindPage, rolePage))
 	for _, row := range fixture.reservedRows[5:9] {
-		fixture.items = append(fixture.items, referencedByHiddenNode(row.what, reservedForAlice, StoredKindOf(row.kind), row.id))
+		hidden := referencedByHiddenNode(row.what, reservedForAlice, StoredKindOf(row.kind), row.id)
+		switch row.id {
+		case findingRow:
+			hidden.removal = append(hidden.removal, referencedByBlockPlacementRemoval(graphstore.KindRisk, findingRisk, findingRow))
+		case reservedRisk:
+			hidden.removal = append(hidden.removal, referencedByRemoval{`
+				delete from graph_tuples
+				where from_kind = $1 and from_id = $2 and kind = 'part_of' and to_kind = $3 and to_id = $4`,
+				[]any{graphstore.KindLens, riskLens, graphstore.KindRisk, reservedRisk}})
+		}
+		fixture.items = append(fixture.items, hidden)
 	}
 }
 

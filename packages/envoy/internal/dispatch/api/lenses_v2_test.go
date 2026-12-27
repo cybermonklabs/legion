@@ -362,7 +362,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 			}
 
 			spy := &lensReadQueryer{inner: rig.database.Pool}
-			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, chain[0].Address, true)
+			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, chain[0].Address, true)
 			if err != nil {
 				t.Fatalf("readLenses whole chain: %v", err)
 			}
@@ -403,7 +403,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	rig := newReasoningRig(t)
 	chain := rig.invokeChain(rig.paragraph, 60, false)
 	want := invokedAddresses(chain)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	batches := (len(chain) + lensReadBatch - 1) / lensReadBatch
 
 	spy := &lensReadQueryer{inner: rig.database.Pool}
@@ -427,7 +427,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 			t.Errorf("the whole-chain read of %d lenses sent %d %s, want %d", len(chain), got, family.name, family.want)
 		}
 	}
-	if bound := 3 + 5*batches; len(spy.statements) > bound {
+	if bound := 4 + 6*batches; len(spy.statements) > bound {
 		t.Errorf("the whole-chain read of %d lenses sent %d statements, want at most %d:\n%s",
 			len(chain), len(spy.statements), bound, strings.Join(spy.statements, "\n----\n"))
 	}

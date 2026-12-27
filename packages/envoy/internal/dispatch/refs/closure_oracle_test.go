@@ -320,6 +320,9 @@ func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfManyBlocks(t *testing.
 
 func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, issueKey string) string {
 	t.Helper()
+	if who.Viewer == nil {
+		who = recordedReader(t, q, who)
+	}
 	want, err := main2847aebbClosure(t, ctx, q, who, issueKey, closureOrigins)
 	if err != nil {
 		t.Fatalf("main's read of %s for %s: %v", issueKey, edgeReaderName(who), err)

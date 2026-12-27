@@ -118,6 +118,7 @@ func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[st
 	plants := seedReferencesPlants(t, database.Pool, "SHAPE-1")
 	reads := map[string][2]References{}
 	for _, who := range readers {
+		who = recordedReader(t, database.Pool, who)
 		main, err := main2847aebbClosure(t, ctx, database.Pool, who, "SHAPE-1", closureOrigins)
 		if err != nil {
 			t.Fatalf("main's read for %s: %v", edgeReaderName(who), err)

@@ -55,7 +55,14 @@ The three share one module, which pins their dependency versions, and one image;
   A comment's ask reserved for its author that holds no block and is anchored to a document the reader may read adds nothing for a reader it is reserved from, on the page and in the whole read alike.
   A comment's ask the reader may not read, on the comment's own issue and holding no block, valid anchor or owner, gives that issue's spec in the ask's place, on the page and in the whole read alike.
   A chosen document that no row holds also ends the choice with no document, on the page and in the whole read alike.
-  The page supplies its viewer to the node loaders; ordinary whole-graph reads keep their own scope contract.
+  Every read that places a risk, lens or finding supplies its request's viewer.
+  A missing viewer refuses that read, while the server's own reads use `model.ServerReader`.
+  Only readable supporting rows choose the placed node's parent, parent version and issue key.
+  Pages choose the block lookup's one-block or several-block form from the whole read's readable placements.
+  Several readable documents can hold a placed block's old address, and every read names the same one, though the table states no order.
+  A block looked up alone takes a document that moved away before the one at the address, the oldest block row first.
+  A block looked up with others takes the document at the address, or else the oldest moved document that a looked-up address reaches.
+  Rows of one age go by document id.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 

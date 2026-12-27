@@ -23,6 +23,8 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	ctx := context.Background()
 	pool := fixture.database.Pool
 	reader, author := privateNodeReader(), privateNodeAuthor()
+	reader.Viewer = model.ServerViewer
+	author.Viewer = model.ServerViewer
 	other := createInteractionIssue(t, fixture.handler, "OTHR", "Another issue", "# Spec\n\nElsewhere.\n")
 	var otherSpec string
 	if err := pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, other.PrimaryArtifactID).Scan(&otherSpec); err != nil {

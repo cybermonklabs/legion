@@ -15,12 +15,17 @@ import (
 const placedParentTag = "placed parent"
 
 func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, page *ReferencedByPage) error {
-	type name struct {
-		kind, id string
-	}
-	nodes := []*model.GraphNode{&page.Node}
+	nodes := make([]*model.GraphNode, 1, len(page.Edges)+1)
+	nodes[0] = &page.Node
 	for index := range page.Edges {
 		nodes = append(nodes, &page.Edges[index].Node)
+	}
+	return withholdNodesUnreadNames(ctx, q, who, viewer, page.Node.ID, nodes)
+}
+
+func withholdNodesUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, subject string, nodes []*model.GraphNode) error {
+	type name struct {
+		kind, id string
 	}
 	parentOf := func(node *model.GraphNode) name {
 		return name{standingAddressKind(node.Parent.Kind, node.Parent.ID), node.Parent.ID}
@@ -62,7 +67,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 		select '`+placedParentTag+`', p.id from unnest($4::text[]) as p (id)
 		where not coalesce(`+placedReadable+`, false)`, args...)
 	if err != nil {
-		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)
+		return fmt.Errorf("read which nodes of %s name nodes %s may not read: %w", subject, who.ID, err)
 	}
 	unread, unreadPlaced := map[name]bool{}, map[string]bool{}
 	var unreadName name
@@ -74,7 +79,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)
+		return fmt.Errorf("read which nodes of %s name nodes %s may not read: %w", subject, who.ID, err)
 	}
 	for _, node := range nodes {
 		if node.Parent != nil && (unread[parentOf(node)] || placedOnABlock(node) && unreadPlaced[node.Parent.ID]) {

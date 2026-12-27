@@ -367,7 +367,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 }
 
 func graphReads(ctx context.Context, database *store.Store, linked, listed string) []graphReadFamily {
-	who := model.Actor{Kind: "user", ID: "alice"}
+	who := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})

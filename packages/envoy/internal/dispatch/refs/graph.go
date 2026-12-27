@@ -1590,15 +1590,25 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 	if owned != "" {
 		owned = "\n\t\t\t\tand " + owned
 	}
-	address, admitted, order := "d.node_id", "", ""
+	address, order, standing := "d.node_id", "", ""
+	var viewer func() string
 	if reader != nil {
-		viewer := readerArgument(binder(&args), *reader)
-		address, admitted = shownBlockAddress("d", "$2", viewer), documentBlockReadable("d", "$2", viewer)
+		viewer = readerArgument(binder(&args), *reader)
+		address = shownBlockAddress("d", "$2", viewer)
 		order = "\n\t\torder by d.node_id, " + blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
 	}
+	if scope.placement {
+		first := "a.standing desc"
+		if scope.alone {
+			first = "a.standing"
+		}
+		standing = ", a.ref_key = split_part(d.node_id, '#', 1) as standing"
+		order = "\n\t\torder by d.node_id, " + first + ", d.created_at, d.artifact_id, d.block_id"
+	}
 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
-	if reader == nil {
-		admitted = visible
+	admitted := visible
+	if reader != nil || scope.placement {
+		admitted = documentBlockReadable("d", "$2", viewer)
 	}
 	if planned {
 		args = plannedWithValues(args)
@@ -1608,7 +1618,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
-			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
+			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary`+standing+`
 			from artifacts a where a.id = d.artifact_id`+owned+`
 				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
 			limit 1
@@ -1660,7 +1670,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		}
 		setStored(&node, stored)
 		key := [2]string{"block", nodeID}
-		if _, shown := nodes[key]; shown && reader != nil {
+		if _, shown := nodes[key]; shown && order != "" {
 			continue
 		}
 		nodes[key] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}

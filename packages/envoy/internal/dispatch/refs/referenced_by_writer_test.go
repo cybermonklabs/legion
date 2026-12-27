@@ -425,7 +425,7 @@ func requireWrittenLinks(t *testing.T, seed writtenLinkSeed) {
 	t.Helper()
 	ctx := context.Background()
 	for _, written := range seed.cases {
-		whole, err := Edges(ctx, seed.database.Pool, privateAuthor, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})
+		whole, err := Edges(ctx, seed.database.Pool, recordedReader(t, seed.database.Pool, privateAuthor), Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})
 		if err != nil {
 			t.Fatalf("read the whole list of %s: %v", written.issue, err)
 		}

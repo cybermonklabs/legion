@@ -2,9 +2,15 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -54,28 +60,6 @@ func unreservedBlockNode(address string) referencedByItem {
 		removal: []referencedByRemoval{{`update graph_nodes set visibility = 'project' where kind = 'block' and id = $1`, []any{address}}}}
 }
 
-// Each part of a row of the pages that is read through another item answers each reader what R3
-// answers (referencedByR3): read only from the items the reader may read. Every list is a risk's
-// mention of the issue, the risk placed on a block, and alice reads every item, bob none reserved
-// for her. The lists: three risks placed on the address a readable document reuses after a
-// document reserved for alice moved away, on a readable block, and on the address a document
-// reserved for alice reuses after a readable one moved away, so each parent is read from the
-// readable rows at its address and the moved readable block, not one the scope's documents own, is
-// no parent of bob's; one risk on an address a readable document left and a document reserved for
-// alice reuses, its id sorting first, whose parent is the readable block for bob and whose issue
-// key, read from the document at that address, none for him; a risk on the address a document
-// reserved for alice still holds after it moved away and a readable document since removed from
-// its version 3, pinned for bob to that document's version 2; a risk on the address of a block,
-// reserved for alice, that a readable document removed, pinned to its version 2 for alice and
-// answering bob no parent, version or issue key, the reservation staying on the block's node after
-// its row is gone; a risk on the address a readable document's block left when the block index
-// moved it and a readable document's block reserved for alice holds now, which answers bob no
-// parent and no issue key, since the reserved block holds that address now and the moved block
-// only its old node id; a risk on a block of a comment reserved for alice, which answers bob
-// neither the block nor the comment's issue key read through it; a lens placed on that comment
-// itself, which answers bob no issue key read from the comment; and a finding of a readable lens
-// placed on a risk, reserved for alice, that is placed on an issue, which answers bob no issue key
-// read through the risk. Each list is read at 20 rows a page.
 func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -156,8 +140,18 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 	s.storeTuple(storedFinding, finding, graphstore.TuplePartOf, graphstore.KindLens, riskLens, s.at(72))
 	s.mention(graphstore.KindLensBlock, finding, "ACME-14", s.at(72))
 	s.commit()
+	for _, target := range []struct {
+		issue string
+		node  Target
+	}{
+		{"ACME-12", Target{Kind: graphstore.KindRisk, ID: "55555555-5555-4555-8555-555555555612"}},
+		{"ACME-13", Target{Kind: graphstore.KindLens, ID: lens}},
+		{"ACME-14", Target{Kind: graphstore.KindLensBlock, ID: finding}},
+	} {
+		requirePlacedReadsMatchPages(t, database.Pool, target.issue, target.node)
+	}
 
-	requirePartsAnswerR3(t, partsSeed{database: database, items: items, cases: []partsCase{
+	cases := []partsCase{
 		{"three risks on a reused address, a readable block and an address a reserved document reuses", "ACME-6"},
 		{"a risk on an address a readable document left and a reserved document reuses", "ACME-7"},
 		{"a risk on an address a reserved moved document holds and a readable document removed", "ACME-9"},
@@ -166,7 +160,176 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 		{"a risk on a block of a comment reserved for alice", "ACME-12"},
 		{"a lens on a comment reserved for alice", "ACME-13"},
 		{"a finding of a lens on a risk reserved for alice", "ACME-14"},
-	}})
+	}
+	for _, reader := range []referencedByReader{referencedByAlice, referencedByBob} {
+		t.Run(reader.name+"/ordinary whole read matches pages", func(t *testing.T) {
+			for _, read := range cases {
+				t.Run(read.name, func(t *testing.T) {
+					query := referencedByQueryFor(read.issue, ReferencedByHeader, reader)
+					whole := referencedByOracle(t, database.Pool, reader.actor(), query)
+					requirePagesJoinTo(t, context.Background(), database.Pool, reader.actor(), query, 20, whole)
+				})
+			}
+		})
+	}
+	requirePartsLookupShapes(t, database)
+	requirePartsAnswerR3(t, partsSeed{database: database, items: items, cases: cases})
+}
+
+type partsLookup struct {
+	id, block string
+	held      []string
+	open      *partsOpen
+}
+
+type partsOpen struct {
+	form, ref string
+	version   int
+}
+
+var (
+	partsReservedDocuments = []string{"ACME-62/reused-md", "ACME-64/left-md", "ACME-71/reused-md", "ACME-92/pinned-md"}
+	partsReservedBlocks    = []string{"ACME-101/kept-md#b1", "ACME-111/rehomed-md#b1"}
+)
+
+func partsAnswerForBob(node model.GraphNode, block string) model.GraphNode {
+	if node.Parent != nil {
+		named, _, _ := strings.Cut(strings.NewReplacer("dispatch://", "", "/artifact/", "/").Replace(node.Parent.Ref), "#")
+		if slices.Contains(partsReservedDocuments, named) || slices.Contains(partsReservedBlocks, node.Parent.ID) {
+			node.Parent, node.ParentVersion = nil, nil
+		}
+	}
+	addressed, _, _ := strings.Cut(block, "#")
+	if slices.Contains(partsReservedDocuments, addressed) || slices.Contains(partsReservedBlocks, block) {
+		node.IssueKey = nil
+	}
+	return node
+}
+
+func requirePartsLookupShapes(t *testing.T, database *store.Store) {
+	t.Helper()
+	artifact := func(issue, slug string) string { return "dispatch://" + issue + "/artifact/" + slug + "#b-b1" }
+	cases := []partsLookup{
+		{id: "55555555-5555-4555-8555-555555555661", block: "ACME-61/reused-md#b1",
+			held: []string{artifact("ACME-62", "reused-md"), artifact("ACME-61", "reused-md")},
+			open: &partsOpen{form: "alone", ref: artifact("ACME-61", "reused-md")}},
+		{id: "55555555-5555-4555-8555-555555555662", block: "ACME-63/other-md#b1"},
+		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1",
+			held: []string{artifact("ACME-65", "left-md"), artifact("ACME-64", "left-md")}},
+		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1",
+			held: []string{artifact("ACME-73", "reused-md"), artifact("ACME-71", "reused-md")}},
+		{id: "55555555-5555-4555-8555-555555555691", block: "ACME-91/pinned-md#b1",
+			open: &partsOpen{form: "alone and in a batch", ref: artifact("ACME-91", "pinned-md") + "@v2", version: 2}},
+		{id: "55555555-5555-4555-8555-555555555610", block: "ACME-101/kept-md#b1"},
+		{id: "55555555-5555-4555-8555-555555555611", block: "ACME-111/rehomed-md#b1",
+			held: []string{artifact("ACME-112", "rehomed-md"), artifact("ACME-111", "rehomed-md")}},
+	}
+	registry := main2847aebbRegistry(refstest.Main2847aebbClosure(t))
+	rows := make([]edgeRow, len(cases))
+	targets := make([]Target, len(cases))
+	for at, read := range cases {
+		targets[at] = Target{Kind: graphstore.KindRisk, ID: read.id}
+		rows[at] = edgeRow{otherKind: graphstore.KindRisk, otherID: read.id}
+	}
+	for _, reader := range []referencedByReader{referencedByAlice, referencedByBob, referencedByAllAlice, referencedByAllBob} {
+		t.Run(reader.name+"/one node and batched nodes", func(t *testing.T) {
+			ctx := context.Background()
+			batch, err := Nodes(ctx, database.Pool, reader.actor(), targets)
+			if err != nil {
+				t.Fatalf("read the batched risks: %v", err)
+			}
+			mainBatch, err := main2847aebbResolve(ctx, database.Pool, reader.actor(), true, rows, registry)
+			if err != nil {
+				t.Fatalf("read main 2847aebb's batched risks: %v", err)
+			}
+			for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+				for _, issue := range []string{"ACME-6", "ACME-7", "ACME-9", "ACME-10", "ACME-11"} {
+					query := referencedByQueryFor(issue, surface, reader)
+					whole := referencedByOracle(t, database.Pool, reader.actor(), query)
+					count, err := ReferencedByCount(ctx, database.Pool, reader.actor(), query)
+					if err != nil {
+						t.Fatalf("count %s: %v", issue, err)
+					}
+					for _, size := range []int{1, 20} {
+						joined, pages := joinPages(t, ctx, database.Pool, reader.actor(), query, size)
+						observation, err := json.Marshal(struct {
+							Issue   string              `json:"issue"`
+							Surface ReferencedBySurface `json:"surface"`
+							Size    int                 `json:"size"`
+							Whole   []Edge              `json:"whole"`
+							Joined  []Edge              `json:"joined"`
+							Pages   []ReferencedByPage  `json:"pages"`
+							Count   int                 `json:"count"`
+						}{issue, surface, size, whole.edges, joined, pages, count})
+						if err != nil {
+							t.Fatalf("encode the list shapes: %v", err)
+						}
+						t.Logf("risk list shapes: %s", observation)
+					}
+				}
+			}
+			for at, read := range cases {
+				t.Run(read.id, func(t *testing.T) {
+					node, found, err := Node(ctx, database.Pool, reader.actor(), graphstore.KindRisk, read.id, true)
+					if err != nil || !found {
+						t.Fatalf("read the single risk: found %t, error %v", found, err)
+					}
+					other, batched := batch[Target{Kind: graphstore.KindRisk, ID: read.id}]
+					if !batched {
+						t.Fatalf("the batch omits risk %s", read.id)
+					}
+					shapes, err := json.Marshal([]model.GraphNode{node, other})
+					if err != nil {
+						t.Fatalf("encode the single and batched risks: %v", err)
+					}
+					t.Logf("single and batched risk: %s", shapes)
+					mainAlone, err := main2847aebbResolve(ctx, database.Pool, reader.actor(), true, rows[at:at+1], registry)
+					if err != nil {
+						t.Fatalf("read main 2847aebb's single risk: %v", err)
+					}
+					for _, form := range []struct {
+						name      string
+						got, main model.GraphNode
+					}{
+						{"alone", node, mainAlone[[2]string{graphstore.KindRisk, read.id}].GraphNode},
+						{"in a batch", other, mainBatch[[2]string{graphstore.KindRisk, read.id}].GraphNode},
+					} {
+						requirePartsLookup(t, reader, read, form.name, form.got, form.main)
+					}
+				})
+			}
+		})
+	}
+}
+
+func requirePartsLookup(t *testing.T, reader referencedByReader, read partsLookup, form string, got, main model.GraphNode) {
+	t.Helper()
+	if main.ID != read.id {
+		t.Fatalf("main 2847aebb answers no risk %s %s", read.id, form)
+	}
+	addressReserved := reader.who.ID != privateAuthor.ID && slices.Contains(partsReservedBlocks, read.block)
+	if form == "alone" && read.held != nil && !addressReserved {
+		if main.Parent == nil || !slices.Contains(read.held, main.Parent.Ref) {
+			t.Fatalf("main 2847aebb reads the risk %s alone with %s; the seed means one of %v", read.id, parentLine(main), read.held)
+		}
+		t.Logf("main 2847aebb reads the risk %s alone with %s, the order %s", read.id, main.Parent.Ref, read.held[0])
+		main.Parent = &model.NodeParent{Kind: main.Parent.Kind, ID: main.Parent.ID, Ref: read.held[0]}
+	}
+	want := main
+	if reader.who.ID != privateAuthor.ID {
+		want = partsAnswerForBob(main, read.block)
+		if read.open != nil && strings.Contains(read.open.form, form) {
+			t.Logf("open: %s reads the risk %s %s with %s where main 2847aebb gives %s", reader.name, read.id, form, parentLine(got), parentLine(main))
+			want.Parent, want.ParentVersion = &model.NodeParent{Kind: BlockNodeKind, ID: read.block, Ref: read.open.ref}, nil
+			if read.open.version != 0 {
+				want.ParentVersion = &read.open.version
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s reads the risk %s %s with %s, version %s, key %s, want %s, version %s, key %s\n%#v\n%#v", reader.name, read.id, form,
+			parentLine(got), versionLine(got), keyLine(got), parentLine(want), versionLine(want), keyLine(want), got, want)
+	}
 }
 
 // The block a document's own mention of the issue stores its excerpt from, where the document holds

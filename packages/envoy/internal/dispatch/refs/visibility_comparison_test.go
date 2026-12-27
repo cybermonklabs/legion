@@ -295,7 +295,7 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		read func(t *testing.T, who model.Actor, kind, stored, id string) bool
 	}{
 		{"the loader's read (Node)", true, func(t *testing.T, who model.Actor, kind, _, id string) bool {
-			_, found, err := Node(ctx, tx, who, kind, id, true)
+			_, found, err := Node(ctx, tx, recordedReader(t, tx, who), kind, id, true)
 			if err != nil {
 				t.Fatalf("read %s %s: %v", kind, id, err)
 			}
