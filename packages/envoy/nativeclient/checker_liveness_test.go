@@ -486,6 +486,34 @@ func TestTheInvariantCheckerFindsAFailedWriteWithNoRetry(t *testing.T) {
 	wantFailure(t, failures(), fmt.Sprintf("holds position writes [%d] for their retry with no write timer armed", w.Write))
 }
 
+func TestTheInvariantCheckerJudgesARetriedWriteAsItFirstWent(t *testing.T) {
+	t.Parallel()
+	for _, changed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the same record", true: "another record"}[changed], func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			failures := recordFailures(r)
+			r.settle()
+			repeats := r.armedAt(r.live(r.liveCopy(3, 2)), nativeclient.TimerRepeats)
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			loss := one[nativeclient.ReportGap](t, r.tailOK(r.subscribe(), streamB, 4))
+			w := one[nativeclient.WritePosition](t, r.fire(nativeclient.TimerRepeats, repeats))
+			at := r.armedAt(r.step(nativeclient.PositionWriteFailed{Now: r.now, Context: r.ctx, Write: w.Write}), nativeclient.TimerWrite)
+			r.host(loss.Ticket, nativeclient.HostApplied)
+			if view := r.view(); view.Activated || view.MailboxStreamID != streamB {
+				t.Fatalf("view %+v, want the new stream's before its activation", view)
+			}
+			r.now = at
+			r.stepWriting(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: nativeclient.TimerWrite, Context: r.ctx}}, func(p *native.NativePosition) { p.ReadSeq -= map[bool]uint64{true: 1}[changed] })
+			if !changed {
+				wantNoFailure(t, failures())
+				return
+			}
+			wantFailure(t, failures(), fmt.Sprintf("sent write %d again with another record", w.Write))
+		})
+	}
+}
+
 // The activation rule takes its floor, its exemption and its restore boundary from the position
 // before a step and the tail answers, not from the machine's position after the step: each case
 // drives a real pair change that a machine fault breaks inside that step. A pair change that
