@@ -2876,12 +2876,20 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 
 func TestAFileThatStillSetsBlockerMergeEndsWaitLoadsWithOneWarningAndReadsNothingFromIt(t *testing.T) {
 	t.Parallel()
-	without, err := Load(writeConfigFile(t, minimalFile), noEnv)
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	load := func(body string) (Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path, noEnv)
+	}
+	without, err := load(minimalFile)
 	if err != nil || without.Warnings != nil {
 		t.Fatalf("Load without blocker_merge_ends_wait = warnings %q, %v; want the file to load with no warning", without.Warnings, err)
 	}
 	for _, value := range []string{"true", "false"} {
-		cfg, err := Load(writeConfigFile(t, minimalFile+"blocker_merge_ends_wait: "+value+"\n"), noEnv)
+		cfg, err := load(minimalFile + "blocker_merge_ends_wait: " + value + "\n")
 		if err != nil {
 			t.Fatalf("Load with blocker_merge_ends_wait: %s = %v; want it to load with a warning, since R20 keeps an earlier release's legion.yaml loading through the in-place upgrade", value, err)
 		}
