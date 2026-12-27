@@ -257,7 +257,7 @@ const report = {
   limits: [
     "Four small workloads, one run for each cell and one model. The runs show what each program does at one fault, not how often, and no difference in quality or cost.",
     "The Rivet server is one process with its storage on a local directory. Rivet's production shape is several instances and a bucket.",
-    "Each fault on a tool call falls after its effect has arrived and before its answer. A program whose model does not send again comes out clean at that point. If the fault fell before the arrival, that program would lose the effect.",
+    "Each fault on a tool call falls after its effect has arrived and before its answer. A program whose model does not send again comes out clean at that point. If the fault fell before the arrival, that program could lose the effect.",
     "The daemon of today does not send a task again while it can read that the first turn ended. The second send shows what Oh My Pi itself does with one.",
     "In a move of today's program, the driver starts the new copy, and the daemon's note tells it that the old process ended, which is not so.",
     "Oh My Pi ran as on its first launch, without the lock that a relaunched session holds. An old copy that holds it was not tested.",

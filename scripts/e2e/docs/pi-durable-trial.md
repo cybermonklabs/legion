@@ -25,7 +25,7 @@ The programs are Pi Durable and its control: Oh My Pi for the three issues, whic
 In `restart` and `move`, the fault falls while the counter holds the answer to an effect that it has already counted.
 In `ranges` it falls in the model call that follows the first tool result.
 The effect of an interrupted call has therefore always arrived.
-A program whose model does not send again comes out clean here, and would lose the effect if the fault fell before the arrival.
+A program whose model does not send again comes out clean here, and could lose the effect if the fault fell before the arrival.
 Rivet moves an actor by itself.
 For Oh My Pi the driver does what the daemon and its launcher do: it starts the program on the other machine until the session's lock lets it in, and sends the task again with the daemon's own relaunch note.
 For the answer loop it starts a second daemon there, which goes on from its store, and sends nothing again.
