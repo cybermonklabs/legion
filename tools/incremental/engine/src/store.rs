@@ -206,16 +206,18 @@ impl Store {
     }
 
     /// The units that make something that each of these units asked about by its path when it ran: its needs that a plug-in
-    /// may not know. `made` gives the unit that makes each path.
+    /// may not know. Every record of a unit counts, since a decision can use an older one. `made` gives each path with a unit
+    /// that makes it.
     pub fn reads(
         &self,
         units: &[Unit],
-        made: impl FnOnce() -> BTreeMap<PathBuf, String>,
+        made: impl FnOnce() -> BTreeSet<(PathBuf, String)>,
         place: impl Fn(&str) -> PathBuf,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let mut asked: Map<&String, Vec<(PathBuf, bool)>> = Map::default();
         for unit in units {
-            let notes = self.records(&unit.unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let records = self.records(&unit.unit).iter().chain(self.older(&unit.unit));
+            let notes = records.flat_map(|record| &record.notes).flat_map(|list| list.iter());
             let questions: HashSet<u32> = notes.map(|note| self.facts.notes.get(*note).question).collect();
             let paths = questions.into_iter().filter_map(|question| match self.facts.questions.get(question) {
                 Question::File(path) | Question::Link(path) => Some((place(path), false)),
@@ -235,13 +237,17 @@ impl Store {
             return reads;
         }
         let made = made();
-        let by_path: HashMap<&Path, &String> = made.iter().map(|(path, unit)| (&**path, unit)).collect();
+        let mut by_path: HashMap<&Path, Vec<&String>> = HashMap::new();
+        for (path, unit) in &made {
+            by_path.entry(path).or_default().push(unit);
+        }
         for (unit, paths) in asked {
             let mut makers = BTreeSet::new();
             for (path, below) in &paths {
-                makers.extend(path.ancestors().filter_map(|path| by_path.get(path).copied()));
+                makers.extend(path.ancestors().filter_map(|path| by_path.get(path)).flatten().copied());
                 if *below {
-                    let in_it = made.range(path.clone()..).take_while(|(one, _)| one.starts_with(path));
+                    let in_it =
+                        made.range((path.clone(), String::new())..).take_while(|(one, _)| one.starts_with(path));
                     makers.extend(in_it.map(|(_, unit)| unit));
                 }
             }

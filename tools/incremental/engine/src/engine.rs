@@ -336,22 +336,23 @@ impl<'a> Engine<'a> {
         self.settled.get(unit).map(|one| &one.outputs)
     }
 
-    /// The units that make something that each of these units asked about by its path when it ran, as far as the newest
-    /// results of all these units say what each makes.
+    /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
+    /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
     pub fn reads<'u>(
         &self,
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let made = || {
-            let mut made = BTreeMap::new();
+            let mut made = BTreeSet::new();
             for unit in makers {
-                let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
-                for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
+                let records = self.store.records(unit).iter().chain(self.store.older(unit));
+                let done = records.filter(|record| record.ended == Ended::Done);
+                for kept in done.flat_map(|record| record.outputs.values()) {
                     if let Kept::Path(path, _) = kept
                         && let Some(at) = self.world.places().at(path)
                     {
-                        made.insert(at, unit.to_owned());
+                        made.insert((at, unit.to_owned()));
                     }
                 }
             }
