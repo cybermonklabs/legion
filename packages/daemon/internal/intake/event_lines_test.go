@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -123,9 +121,6 @@ func answerLinesOnFixedNames(t *testing.T) {
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
-	spec.WatchedWorkflows = []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
-	}
 	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -135,9 +130,7 @@ func answerLinesOnFixedNames(t *testing.T) {
 	dispatch, github := dispatchConsumerName(spec.Project), githubConsumerName(spec.Project)
 	nextTerm := watchTerms(t, js, dispatch)
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
-	run := publish(t, js, "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule",
-		watchedRunEnvelope(t, "watched-run-succeeded", map[string]any{
-			"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml", "event": "schedule", "conclusion": "success", "run_id": "71"}))
+	run := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	waitGivenUp(t, pool, dispatch, failing.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, failing)
