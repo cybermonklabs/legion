@@ -297,6 +297,30 @@ type CgroupRetired struct {
 	Cutoff     int64  `json:"cutoff"`
 }
 
+// EvidenceSettled is written by the log alone, once every obligation of the session on one
+// executor incarnation through CoveredThrough is discharged. It is the one record that ends the
+// session's wait on that incarnation; a ticketed processes_ended or a no-fork close never does.
+type EvidenceSettled struct {
+	Incarnation
+	CoveredThrough int64         `json:"covered_through"`
+	Basis          EvidenceBasis `json:"basis"`
+}
+
+// EvidenceBasis is the widest scope among the evidence an EvidenceSettled rests on.
+type EvidenceBasis string
+
+const (
+	// BasisGenerations: no covered generation was lost; each ended by its own report or close.
+	BasisGenerations EvidenceBasis = "generations"
+	// BasisSessionCgroup: a lost generation is covered by the session cgroup's evidence.
+	BasisSessionCgroup EvidenceBasis = "session_cgroup"
+)
+
+// Valid reports whether b is one of the bases above.
+func (b EvidenceBasis) Valid() bool {
+	return b == BasisGenerations || b == BasisSessionCgroup
+}
+
 type EvidenceAsked struct {
 	RequestSeq int64         `json:"request_seq"`
 	Unresolved []Incarnation `json:"unresolved"`
