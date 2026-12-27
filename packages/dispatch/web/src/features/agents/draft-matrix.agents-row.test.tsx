@@ -383,7 +383,8 @@ for (const held of HELD) {
 
 async function leaveTheAgentsPageAndComeBack(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("link", { name: "Inbox" }));
-  await waitFor(() => expect(screen.queryByRole("region", { name: "Agents" })).toBe(null));
+  await screen.findByRole("region", { name: "Inbox" });
+  expect(screen.queryByRole("region", { name: "Agents" })).toBe(null);
   await user.click(screen.getByRole("button", { name: "Open navigation" }));
   await user.click(await screen.findByRole("link", { name: /^Agents/ }));
 }
