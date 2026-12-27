@@ -166,7 +166,7 @@ func TestACarriedPlanPreparesTheReaderAndTellsItsArchitect(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
-		planTask{id: "reader", steps: []string{"tester:read"}, agents: []claim.Agent{"tester"}, needs: []string{"input"}, state: record.TaskWaiting})
+		planTask{id: "reader", steps: []string{"tester:read"}, agents: []claim.Agent{"tester"}, needs: []string{"input"}, state: record.TaskWaiting, merges: true})
 	earlier := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
 	if earlier == nil {
 		t.Fatal("the old generation has no retained plan")

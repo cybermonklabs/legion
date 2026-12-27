@@ -38,6 +38,7 @@ import {
   stepCopy,
   taskReportStepCopy,
 } from "./handoff-record";
+import { startObservationOf } from "./legion-claim-core";
 import { type TaskReportIdentity, TaskReportStore } from "./task-report-store";
 
 export interface ClaimCapability {
@@ -471,10 +472,12 @@ export function legionToolDescription(host: {
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
-    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
-    "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
-    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
-    "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
+    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no pull request of its task ` +
+    "open or merged at its commit (HANDOFF_NO_PULL_REQUEST: the daemon keeps the report and records the refusal, and your step ends once, " +
+    "when Dispatch records a pull request of your task open or merged at that commit; so push the commit to your task's branch " +
+    "(`legion/<issue>` for the task that holds the issue's own branch), open the pull request there if none is open, and end this turn " +
+    "without completing again. A change that needs no commit ends its step when its report names the commit its run started from. " +
+    "When the branch's open pull request stands at another head, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
     '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
     'commit, `jj -R <copy> git fetch`, then, if it succeeds, `jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'`, and complete again with your report\'s `head` set to it; ' +
     "when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
@@ -984,5 +987,6 @@ async function completeHandoff(
     ...rating,
     ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
     ...(args.failed_tasks === undefined ? {} : { failedTasks: args.failed_tasks }),
+    ...(await startObservationOf(process.env)),
   });
 }

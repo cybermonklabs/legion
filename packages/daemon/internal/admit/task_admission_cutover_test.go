@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -191,6 +192,14 @@ func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T)
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
 		key, record.OutboxKindDispatchStatus).Scan(&writes); err != nil || writes != 0 {
 		t.Fatalf("the keyed admission queued %d ordinary status writes: %v", writes, err)
+	}
+	starts := convergeStarts(t, pool, key)
+	roles := make([]claim.Role, 0, len(starts))
+	for _, start := range starts {
+		roles = append(roles, start.role)
+	}
+	if !slices.Equal(roles, []claim.Role{claim.RoleArchitect}) {
+		t.Fatalf("the task admission of %s queued starts for %v, want the architect's alone", key, roles)
 	}
 }
 

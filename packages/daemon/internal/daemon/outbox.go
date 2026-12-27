@@ -1566,9 +1566,13 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("plan record executor has no Dispatch client")
 	}
+	decisions, err := r.planMergeDecisions(ctx, row.Issue, payload)
+	if err != nil {
+		return fmt.Errorf("read the merge decisions of the plan record %s of %s: %w", payload.ID, row.Issue, err)
+	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, MergesSeparately: decisions[task.ID]}
 		if task.Attesters != nil {
 			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
@@ -1583,6 +1587,30 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 		return fmt.Errorf("write the plan record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
+}
+
+func (r *outbox) planMergeDecisions(ctx context.Context, issue string, payload record.PlanRecord) (map[string]*bool, error) {
+	return store.ReadOnly(ctx, r.pool, "read the merge decisions of a plan record", func(ctx context.Context, tx pgx.Tx) (map[string]*bool, error) {
+		stored, err := r.records.Plan(ctx, tx, issue, payload.Generation)
+		if err != nil || stored == nil || !recordsPlanVersion(payload, stored.Version) {
+			return nil, err
+		}
+		decisions := make(map[string]*bool, len(payload.Tasks))
+		for _, task := range payload.Tasks {
+			if _, held := stored.TaskOf(task.ID); held {
+				decisions[task.ID] = new(stored.TaskMerges(task.ID))
+			}
+		}
+		return decisions, nil
+	})
+}
+
+func recordsPlanVersion(payload record.PlanRecord, version record.PlanVersion) bool {
+	if payload.PlanDocument == nil {
+		return payload.Source == record.PlanSourceDefault && version.Source == record.PlanSourceDefault
+	}
+	return payload.Source == record.PlanSourceOwner && version.Source == record.PlanSourceOwner &&
+		version.ArtifactID == payload.PlanDocument.ArtifactID && version.Version == payload.PlanDocument.Version
 }
 
 var errAttestationNoStep = errors.New("the attestation names no step record: no run of its step raised its entry")
