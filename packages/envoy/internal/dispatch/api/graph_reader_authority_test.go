@@ -288,3 +288,42 @@ func TestWarmGraphReadsRecheckTheServedRevisionAndParent(t *testing.T) {
 	}
 	observe(updated, true)
 }
+
+func TestDecisionKeepsDistinctDocumentAndGraphTargets(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	req := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	key := r.issue.Key
+	agentUploadAs(t, r.handler, key, "notes.md", ":::requirement{#legacy}\nKeep the heading.\n:::\n", nil)
+	document := "dispatch://" + key + "/artifact/notes-md#b-legacy"
+	tie := func(targets string) {
+		t.Helper()
+		agentUploadAs(t, r.handler, key, "choices.md", ":::decision{#both shaped=\""+targets+"\"}\nKeep both.\n:::\n", nil)
+	}
+	entry := func() decisionEntry {
+		t.Helper()
+		return requireEntry(t, readEntries(t, r.handler, key), "the shared decision", "block:"+key+"/choices-md#both")
+	}
+	tie(document + " " + req.Address)
+	id := strings.TrimPrefix(req.Address, "dispatch://requirement/")
+	block := key + "/notes-md#legacy"
+	first := entry()
+	legacy, native := shapedLink(t, first, block), shapedLink(t, first, id)
+	if len(first.Shaped) != 2 || legacy.To.Ref != document || legacy.TextChangedEvent == nil ||
+		native.To.Ref != req.Address || native.To.Text != "Retain ten rows after reload" || native.ChangedSinceTie ||
+		native.TextChangedAt == nil || native.CreatedVersion == 0 || native.To.Document != "" {
+		t.Fatalf("mixed targets lost their text, identity or change history: %+v", first.Shaped)
+	}
+	const changed = "Show the first five rows."
+	createConversationNode(t, r, r.asAlice, map[string]any{"op": "text", "node": req.Address, "text": changed})
+	next := entry()
+	edited := shapedLink(t, next, id)
+	if len(next.Shaped) != 2 || edited.To.Text != changed || !edited.ChangedSinceTie ||
+		!edited.CreatedAt.Equal(native.CreatedAt) || shapedLink(t, next, block).ChangedSinceTie {
+		t.Fatalf("editing one target changed the other or replaced the tie: %+v", next.Shaped)
+	}
+	tie(document)
+	if got := shapedTargets(entry()); !slices.Equal(got, []string{block}) {
+		t.Fatalf("a retracted tie survived the document edit: %v", got)
+	}
+}
