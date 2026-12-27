@@ -3,10 +3,12 @@ package telemetry_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -443,6 +445,7 @@ func scratchNewYear(t *testing.T, store *telemetrytest.Store) {
 		got := store.Query(t, telemetrytest.Admin, "SELECT status = 'Scheduled' AND next_refresh_time > toDateTime('2027-01-02 00:00:00') FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'")
 		return got, got == "1"
 	})
+	time.Sleep(3 * time.Second)
 	t.Logf("FORCED after New Year: %s", store.Query(t, telemetrytest.Admin, next))
 	if err := admin.Exec(t.Context(), "SYSTEM TEST VIEW events."+timelineRefresh+" UNSET FAKE TIME"); err != nil {
 		t.Fatal(err)
@@ -463,6 +466,36 @@ func TestScratchNewYearEvery(t *testing.T) {
 	unknownMigrationCase(t, scratchHoldEveryAndWait, scratchSplit, scratchMove)
 }
 
-func TestScratchNewYearAfter(t *testing.T) {
+func TestScratchNewYearHeld(t *testing.T) {
 	unknownMigrationCase(t, holdTimelineRefreshes, scratchSplit, scratchMove)
+}
+
+// TestScratchScheduleBack holds the timeline's refresh in each of three ways, refreshes it on request,
+// gives it its own 30-second schedule back and reads how long the next refresh takes to end. It starts
+// just after a slot of that schedule, so a refresh that waits for the next slot waits most of 30 s.
+func TestScratchScheduleBack(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	const last = "SELECT toUnixTimestamp(last_success_time) FROM system.view_refreshes WHERE database = 'events' AND view = '" + timelineRefresh + "'"
+	for _, hold := range []string{"EVERY 1 YEAR", "EVERY 50 YEAR", "AFTER 1 YEAR"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+timelineRefresh+" MODIFY REFRESH "+hold+" APPEND"); err != nil {
+			t.Fatal(err)
+		}
+		if hold != "EVERY 50 YEAR" {
+			testwait.Until(t, "the start of a 30-second slot", func() (string, bool) {
+				at := time.Now().Unix() % 30
+				return fmt.Sprint(at), at < 3
+			})
+		}
+		refreshTimeline(t, store)
+		before := store.Query(t, telemetrytest.Admin, last)
+		time.Sleep(1100 * time.Millisecond)
+		scheduleTimelineRefresh(t, store)
+		start := time.Now()
+		testwait.Until(t, "the scheduled refresh to end", func() (string, bool) {
+			got := store.Query(t, telemetrytest.Admin, last)
+			return got, got != before
+		})
+		t.Logf("FORCED held with %s: the refresh of the real schedule ended after %s", hold, time.Since(start).Round(10*time.Millisecond))
+	}
 }
