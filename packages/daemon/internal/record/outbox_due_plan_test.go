@@ -171,22 +171,25 @@ func TestTheStateLanesListReadsOnlyItsHeadOverABacklog(t *testing.T) {
 
 // The overdue gauge's hold_released_at must stay out of the pick order: a row is picked by the
 // time it is due, and a stamp written when a pause or a slot mark released it would otherwise
-// reorder the queue behind the gauge's back.
+// reorder the queue behind the gauge's back. The project's list and one issue's list are separate
+// statements with separate sorts, and the daemon drains a lane through the issue's, so both are
+// driven here: a stamp that reordered either one would move work.
 func TestTheHoldReleaseTimeDoesNotChangePickOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
+	const issue = "LEGION-208"
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	queue := func(issue string, due time.Time) int64 {
+	queue := func(due time.Time) int64 {
 		t.Helper()
 		var id int64
 		must(t, st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, next_at, attempts, last_error)
 			values ('wait_due', $1, '{}'::jsonb, $2, 0, '') returning id`, issue, due).Scan(&id))
 		return id
 	}
-	first := queue("LEGION-208", now.Add(-time.Hour))
-	second := queue("LEGION-209", now.Add(-time.Minute))
+	first := queue(now.Add(-time.Hour))
+	second := queue(now.Add(-time.Minute))
 	later, earlier := now, now.Add(-time.Minute)
 	for _, stamps := range []struct {
 		name          string
@@ -202,14 +205,23 @@ func TestTheHoldReleaseTimeDoesNotChangePickOrder(t *testing.T) {
 			where id in ($1, $2)`, first, second, stamps.first, stamps.second); err != nil {
 			t.Fatal(err)
 		}
-		var rows []OutboxRow
-		inTx(t, st, func(tx pgx.Tx) {
-			var err error
-			rows, err = records.DueRows(ctx, tx, "LEGION", "", nil, now)
-			must(t, err)
-		})
-		if len(rows) != 2 || rows[0].ID != first || rows[1].ID != second {
-			t.Errorf("%s: due rows = %v; want row %d, due first, before row %d", stamps.name, rows, first, second)
+		for _, list := range []struct {
+			name  string
+			issue string
+			kinds []OutboxKind
+		}{
+			{"the project's due rows", "", nil},
+			{"the lane's due rows of one issue", issue, LaneKinds(LaneLifecycle)},
+		} {
+			var rows []OutboxRow
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				rows, err = records.DueRows(ctx, tx, "LEGION", list.issue, list.kinds, now)
+				must(t, err)
+			})
+			if len(rows) != 2 || rows[0].ID != first || rows[1].ID != second {
+				t.Errorf("%s with %s = %v; want row %d, due first, before row %d", list.name, stamps.name, rows, first, second)
+			}
 		}
 	}
 }
