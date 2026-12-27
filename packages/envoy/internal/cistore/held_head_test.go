@@ -275,7 +275,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r.record(finishedChecks(h)...)
 		r.record(actionsSuites(h)...)
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key()); err != nil {
+		if err := r.store.markOverflowed(h.key(), getState(t, r.store, h.owner, h.repo, h.number, h.sha).Generation); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)

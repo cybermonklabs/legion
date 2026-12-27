@@ -492,7 +492,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 		h := head{"example-org", "example-repo", "52", "5e1d000000000000000000000000000000000052"}
 		r.record(h.check("deploy", 9601, "in_progress", "", "2026-11-30T01:01:00Z"))
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key()); err != nil {
+		if err := r.store.markOverflowed(h.key(), getState(t, r.store, h.owner, h.repo, h.number, h.sha).Generation); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)

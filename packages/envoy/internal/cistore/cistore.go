@@ -2852,21 +2852,17 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // published's Others, SettledDigest and SettledUnheld are what the head's other records held in the
 // settlement, a digest of what it reported, and the runs it reported that no record held any more
 // (headReport), so a later change to one, or the return of such a run, settles this record again
-// (reviewHead). The loss of a record is neither. A record that a write enlarged since that read, so that
-// the mark would leave it past its bound, is refused with bus.ErrTooLarge and left as it was.
+// (reviewHead). The loss of a record is neither. Where a write enlarged the record since that read, so that
+// the mark would leave it past its bound, it is stopped instead (editOrStop), and the answer is bus.ErrTooLarge.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
-	_, marked, err := s.casState(key, func(state *State) (bool, error) {
-		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
-			return false, nil
-		}
-		state.settle(published)
-		return true, recordBound(key, state)
-	})
-	return marked, err
+	marked, refused, err := s.editOrStop(key, func(state *State) bool {
+		return state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt)
+	}, func(state *State) { state.settle(published) })
+	return marked, cmp.Or(err, refused)
 }
 
 func (s *State) settle(published State) {
@@ -2900,9 +2896,9 @@ func sameMergeWindowRuns(a, b State) bool {
 	return true
 }
 
-func (s *Store) markOverflowed(key string) error {
+func (s *Store) markOverflowed(key string, generation uint64) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Overflowed {
+		if state.Overflowed || state.Generation != generation {
 			return false, nil
 		}
 		state.Overflowed = true

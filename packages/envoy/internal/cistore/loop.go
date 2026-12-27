@@ -697,7 +697,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
-			if err := store.markOverflowed(key); err != nil {
+			if err := store.markOverflowed(key, state.Generation); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
@@ -725,7 +725,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	marked, err := store.MarkSettled(key, state)
 	if errors.Is(err, bus.ErrTooLarge) {
 		logger.Error("checks head stopped: its record has no room for its settlement", slog.String("sha", state.SHA), slog.String("error", err.Error()))
-		err = store.markOverflowed(key)
+		return publishEnded
 	}
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))

@@ -389,22 +389,19 @@ func (s *Store) reviewHead(key string, row cachedRecord) error {
 	if !news && report.runsWhole == own.RunsWhole && report.others.equal(own.Others) {
 		return nil
 	}
-	_, _, err = s.casState(key, func(st *State) (bool, error) {
-		if st.SettledEmitted != own.SettledEmitted || st.Generation != own.Generation || st.Overflowed {
-			return false, nil
-		}
+	_, refused, err := s.editOrStop(key, func(st *State) bool {
+		return st.SettledEmitted == own.SettledEmitted && st.Generation == own.Generation && !st.Overflowed
+	}, func(st *State) {
 		st.Others, st.RunsWhole = report.others, st.RunsWhole && report.runsWhole
 		if news {
 			rearm(st)
 			st.LastEventAt = s.clock.Now().UnixMilli()
 		}
-		return true, recordBound(key, st)
 	})
-	if !errors.Is(err, bus.ErrTooLarge) {
-		return err
+	if err == nil && refused != nil {
+		s.logger.Error("checks head stopped: its record has no room for what its other records hold", slog.String("sha", own.SHA), slog.String("error", refused.Error()))
 	}
-	s.logger.Error("checks head stopped: its record has no room for what its other records hold", slog.String("sha", own.SHA), slog.String("error", err.Error()))
-	return s.markOverflowed(key)
+	return err
 }
 
 // HeadListing is GitHub's whole answer for one head: its check runs, those of them the verdict rule keeps off the record

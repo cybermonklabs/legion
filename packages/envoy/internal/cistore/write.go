@@ -298,6 +298,27 @@ func boundsRefusal(key string, record, settlement int) error {
 	return nil
 }
 
+// editOrStop applies edit to the record while current holds of it. Where the record would then pass its bound, it stops
+// the head in the same write instead and gives the refusal, since a stop written on its own could land on a newer record
+// that fits. The stop ends the record's claim, so it leaves the record no larger than its last write did.
+func (s *Store) editOrStop(key string, current func(*State) bool, edit func(*State)) (edited bool, refused, err error) {
+	_, written, err := s.casState(key, func(st *State) (bool, error) {
+		refused = nil
+		if !current(st) {
+			return false, nil
+		}
+		kept := *st
+		edit(st)
+		err := recordBound(key, st)
+		if errors.Is(err, bus.ErrTooLarge) {
+			*st, refused, err = kept, err, nil
+			st.Overflowed, st.Claim = true, nil
+		}
+		return true, err
+	})
+	return written && refused == nil, refused, err
+}
+
 func recordBound(key string, st *State) error {
 	record, err := encodeRecord(st)
 	if err != nil {

@@ -2696,6 +2696,23 @@ func TestOnlyAListingMakesKnownWhatALostRecordHeld(t *testing.T) {
 	}
 }
 
+func (r *missedRig) through(t *testing.T, call func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	if err := testwait.Until(t, "the call to end, its retry's pause included", func() (err error, ended bool) {
+		r.fake.Advance(time.Millisecond)
+		select {
+		case err = <-done:
+			return err, true
+		default:
+			return nil, false
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	other := head{"Example-Org", "Example-Repo", h.number, h.sha}
@@ -2706,22 +2723,7 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 		}
 		return r.store.reviewHead(key, cachedOf(st, 1, ""))
 	}
-	through := func(t *testing.T, r *missedRig, call func() error) {
-		t.Helper()
-		done := make(chan error, 1)
-		go func() { done <- call() }()
-		if err := testwait.Until(t, "the call to end, its retry's pause included", func() (err error, ended bool) {
-			r.fake.Advance(time.Millisecond)
-			select {
-			case err = <-done:
-				return err, true
-			default:
-				return nil, false
-			}
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+
 	reviewAt := func(t *testing.T, r *missedRig, at, reviewed string) {
 		r.store.casHook = func(written string) {
 			if written == at {
@@ -2750,7 +2752,7 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 		{"between its writes to a whole record and an incomplete one", h, true, func(t *testing.T, r *missedRig, list func() error) {
 			remember(t, r)
 			reviewAt(t, r, other.key(), h.key())
-			through(t, r, list)
+			r.through(t, list)
 		}},
 		{"between its writes to two incomplete records", h, true, func(t *testing.T, r *missedRig, list func() error) {
 			remember(t, r)
@@ -2758,12 +2760,12 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 			r.settle(h)
 			r.settle(h)
 			reviewAt(t, r, h.key(), other.key())
-			through(t, r, list)
+			r.through(t, list)
 		}},
 		{"between its writes to a record made again and the one that remembers it", other, true, func(t *testing.T, r *missedRig, list func() error) {
 			remake(t, r)
 			reviewAt(t, r, h.key(), h.key())
-			through(t, r, list)
+			r.through(t, list)
 		}},
 		{"begun before it and written after it", h, false, func(t *testing.T, r *missedRig, list func() error) {
 			remake(t, r)
@@ -2773,7 +2775,7 @@ func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			through(t, r, func() error { return review(r, h.key()) })
+			r.through(t, func() error { return review(r, h.key()) })
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2896,6 +2898,71 @@ func TestASettlementIsMarkedOnlyInARecordItStillFits(t *testing.T) {
 				size, maxRecordBytes, published, left.SettledEmitted, left.Overflowed)
 		}
 	})
+}
+
+func TestARefusedWriteStopsOnlyTheRecordItSized(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	grow := func(st *State) {
+		st.SuiteFacts = map[string]SuiteFacts{"777": {Name: strings.Repeat("x", 100_000)}}
+	}
+	for _, tc := range []struct {
+		name    string
+		at      func(st State) bool
+		refused func(t *testing.T, r *missedRig)
+	}{
+		{"as its settlement is marked", func(st State) bool { return st.Claim != nil }, func(t *testing.T, r *missedRig) {
+			publish := r.claimed(h)
+			r.pub.beforePublish = func() {
+				r.pub.beforePublish = nil
+				r.put(h, grow)
+			}
+			r.through(t, func() error { publish(); return nil })
+		}},
+		{"as its publication is refused", func(st State) bool { return st.Claim != nil }, func(t *testing.T, r *missedRig) {
+			r.put(h, grow)
+			publish := r.claimed(h)
+			r.through(t, func() error { publish(); return nil })
+		}},
+		{"as a review keeps what another record holds", func(State) bool { return true }, func(t *testing.T, r *missedRig) {
+			r.put(h, grow)
+			r.through(t, func() error {
+				st, _, _, _, err := leaderRecord(context.Background(), r.store.kv(), h.key())
+				if err != nil {
+					return err
+				}
+				return r.store.reviewHead(h.key(), cachedOf(st, 1, ""))
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			r.record(passedAppRun(h))
+			r.put(h, func(st *State) {
+				st.Statuses = map[string]Status{"filler": {Context: "filler", State: "success", Description: strings.Repeat("x", 150_000)}}
+			})
+			siblingOf(t, r, func(st *State) { st.Checks = filledChecks(2000, 100) })
+			landed := false
+			r.store.casHook = func(key string) {
+				st, _, _, _, err := leaderRecord(context.Background(), r.store.kv(), key)
+				if err != nil || key != h.key() || len(st.SuiteFacts) == 0 || !tc.at(st) {
+					return
+				}
+				landed, r.store.casHook = true, nil
+				r.put(h, func(st *State) { st.Statuses, st.Claim = nil, nil; bumpGeneration(st) })
+			}
+			tc.refused(t, r)
+			if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); !landed || after.Overflowed {
+				t.Fatalf("a newer record that fits landed %t beside the refused write and stands overflowed %t, want it left to settle", landed, after.Overflowed)
+			}
+			if logged := r.logs.String(); strings.Contains(logged, "checks head stopped") {
+				t.Fatalf("a head left to settle is logged as stopped: %s", logged)
+			}
+			r.settle(h)
+			if sum, settled := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !settled || len(sum.CheckRunDetails) != 101 {
+				t.Fatalf("the newer record settled %t with %d runs, want its own and the 100 of the other record", settled, len(sum.CheckRunDetails))
+			}
+		})
+	}
 }
 
 func TestTheSizeCheckedIsTheSizeAVerifiedSettlementLeaves(t *testing.T) {
