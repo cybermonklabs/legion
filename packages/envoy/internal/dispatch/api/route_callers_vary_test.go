@@ -44,6 +44,15 @@ var callerValueChecks = []callerValueCheck{
 		witness: callerMounted{mount: "GET /api/v2/reference-rows"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("session") }), v.built.target)
+		},
+		unvaried: func(t *testing.T, v callerVary) string {
+			_, raw, _ := strings.Cut(v.built.send.target, "?")
+			query, _ := url.ParseQuery(raw)
+			issue := callerSend{method: http.MethodGet, target: "/api/v2/issues/" + strings.TrimPrefix(query.Get("to"), "dispatch://")}
+			if reply := v.w.send(t, v.mount, v.kind.present(t, v.w, issue, v.built.target)); reply.status == http.StatusNotFound {
+				return "the caller may not read the issue the query names, which GET /api/v2/issues/{key} answers 404, so the read answers 404 whatever session the query names"
+			}
+			return ""
 		}},
 	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
