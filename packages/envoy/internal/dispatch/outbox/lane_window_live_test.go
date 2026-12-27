@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestAnOldServerGetsNoFastBatchOnThe210Image(t *testing.T) {
+func TestAnOldServerGetsNoFastBatchOnA210Server(t *testing.T) {
 	t.Parallel()
 	binary := os.Getenv("TESTNATS_SERVER_2_10_29")
 	if binary == "" {
