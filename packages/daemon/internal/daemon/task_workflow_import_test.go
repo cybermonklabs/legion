@@ -10,13 +10,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -458,5 +466,302 @@ func TestTaskWorkflowImportRecoversAnExactPositionalReportReceipt(t *testing.T) 
 				t.Fatalf("receipt = %+v, error %v, want the original conflict", kept, err)
 			}
 		})
+	}
+}
+
+func TestTaskWorkflowImportRecapturesEarlierWritesOnceAfterRollback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_import_after_rollback"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := slices.IndexFunc(all, func(m migrations.Migration) bool { return strings.HasSuffix(m.Name, "_task_workflow_imports.up.sql") })
+	if cut < 1 {
+		t.Fatal("missing workflow import migration")
+	}
+	applyMigrationsByHand(t, st, all[:cut])
+	const issue, other = "LEGION-208", "LEGION-209"
+	const insert = `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $1, 'Unstarted work', 'admitted', 1, 'todo', 'A', 1)`
+	if _, err := st.Pool().Exec(ctx, insert, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read := func(key string) store.TaskWorkflowImportStage {
+		t.Helper()
+		stage, err := store.ReadTaskWorkflowImport(ctx, st.Pool(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stage
+	}
+	initial := read(issue)
+	if initial.ID == "" || initial.Payload != nil || string(initial.Tasks) != "[]" || read(other).ID != "" {
+		t.Fatalf("want one unsealed issue without a plan, got %+v", initial)
+	}
+	back, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, back); err != nil {
+		t.Fatal(err)
+	}
+	const worker = "legion-legion-legion-208-implementer"
+	const branch = "legion/LEGION-208"
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, insert, other); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: issue, Generation: 1, Task: "change", State: record.TaskRunning, Branch: branch,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, BlockText: "Change the parser."}
+		step := record.PlanStep{Issue: issue, Generation: 1, Task: task.Task, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}
+		if err := putLegacyPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		return putLegacyStepRun(ctx, tx, version, branch, legacyStepRun{Step: step, Claim: worker, StartedAt: version.GivenAt, Starts: 1, Mark: record.RunOpen})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var run string
+	if err := st.Pool().QueryRow(ctx, `select record->>'id' from step_starts where issue = $1 and place = 1`, issue).Scan(&run); err != nil || run == "" {
+		t.Fatalf("read original run %q: %v", run, err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(issue); got.ID != initial.ID || got.Imported || bytes.Equal(got.Tasks, initial.Tasks) || read(other).ID == "" {
+		t.Fatalf("missing new issue or stale plan after reapply: %+v", got)
+	}
+	var mu sync.Mutex
+	var inputs []dispatch.TaskWorkflowImport
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input dispatch.TaskWorkflowImport
+		if r.Method != http.MethodPut || r.URL.Path != "/api/v2/issues/"+issue+"/workflow/import" ||
+			json.NewDecoder(r.Body).Decode(&input) != nil || input.Plan == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		inputs = append(inputs, input)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
+	}))
+	t.Cleanup(server.Close)
+	boot := func() {
+		t.Helper()
+		w := workflowRuntime{pool: st.Pool(), engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+		if err := w.prepareTaskWorkflow(ctx, issue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	boot()
+	acknowledged := read(issue)
+	if !acknowledged.Imported || acknowledged.ID != initial.ID || len(acknowledged.Payload) == 0 {
+		t.Fatalf("missing receipt for %s: %+v", initial.ID, acknowledged)
+	}
+	boot()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(inputs) != 1 || inputs[0].ID != initial.ID || len(inputs[0].Plan.Tasks) != 1 || inputs[0].Plan.Tasks[0].ID != "change" ||
+		len(inputs[0].Attempts) != 1 || inputs[0].Attempts[0].ID != run || !inputs[0].Attempts[0].Current {
+		t.Fatalf("want one import of the earlier writer's current run %s: %+v", run, inputs)
+	}
+	plan := inputs[0].Plan.WorkflowPlan
+	plan.Tasks = []dispatch.WorkflowTask{inputs[0].Plan.Tasks[0].WorkflowTask}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Plan: &plan}
+	if _, err := retainedReportsForRollback(snapshot, acknowledged); err != nil {
+		t.Fatalf("original plan is representable: %v", err)
+	}
+	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: "790ee46f-50b0-4d1d-a655-95c4cd76d289", Task: "change", TeamRun: inputs[0].Attempts[0].TeamRun}}
+	if _, err := retainedReportsForRollback(snapshot, acknowledged); err == nil || !strings.Contains(err.Error(), "no original positional attempt") {
+		t.Fatalf("earlier writer accepted a new native attempt: %v", err)
+	}
+}
+
+func TestTaskWorkflowContinuesEarlierTesterAfterReceipt(t *testing.T) {
+	t.Parallel()
+	t.Run("same live tester", func(t *testing.T) { continueEarlierTester(t, "") })
+	t.Run("completed before upgrade", func(t *testing.T) { continueEarlierTester(t, "pass") })
+	t.Run("failure still in the outbox", func(t *testing.T) { continueEarlierTester(t, "fail") })
+}
+
+func continueEarlierTester(t *testing.T, verdict string) {
+	t.Helper()
+	ctx := t.Context()
+	st, err := testpg.OpenStore(ctx, testpg.Clone(t, "legion_continued_tester"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	const issue, worker = "LEGION-208", "legion-legion-legion-208-tester"
+	const session = "session-0123456789abcdef"
+	const earlier = "930e5ff0-d98a-40fe-9429-d34dc1ebc66b"
+	const plan = "77410003-7534-4386-8a08-7db4791af53d"
+	const imported = "d2cbb0d9-efa5-422c-97fc-efa925902197"
+	const head = "0123456789012345678901234567890123456789"
+	team, err := store.ReserveImportedTaskTeam(ctx, st.Pool(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq)
+		values ($1,$1,'LEGION','Test the parser','testing',1,'in_progress','A',1)`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports (issue,project,import_id,generation,tasks,legacy,payload,receipt,imported_at)
+		values ($1,'LEGION',$2,1,'[{"id":"default","legacy_task":"default","legacy_place":2,"generation":1,"type":"testing","role":"tester"}]',
+		'{"runs":[]}',jsonb_build_object('import_id',$2::uuid,'plan',jsonb_build_object('id',$3::uuid,'generation',1,'source','default',
+		'tasks','[{"id":"default","role":"tester","type":"testing"}]'::jsonb),'attempts',jsonb_build_array(jsonb_build_object('id',$4::uuid,'task','build','team_run',$5::uuid))),
+		jsonb_build_object('import_id',$2::uuid,'plan_id',$3::uuid),now())`, issue, imported, plan, earlier, team); err != nil {
+		t.Fatal(err)
+	}
+	frozen := func() string {
+		t.Helper()
+		var value string
+		if err := st.Pool().QueryRow(ctx, `select row(import_id,legacy,payload,receipt,imported_at)::text from task_workflow_imports where issue = $1`, issue).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := frozen()
+	back, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, back); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: issue, Generation: 1, Task: "default", State: record.TaskRunning,
+			Branch: "legion/LEGION-208", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, BlockText: "Test the parser."}
+		step := record.PlanStep{Issue: issue, Generation: 1, Task: task.Task, Position: 2, Role: "tester", Type: "testing", Agent: "tester"}
+		if err := putLegacyPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		if err := putLegacyStepRun(ctx, tx, version, task.Branch, legacyStepRun{Step: step, Claim: worker, Entry: record.RunEntry{Entry: 7},
+			StartedAt: version.GivenAt, Starts: 1, Mark: record.RunOpen, StartCommit: head}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into claims (token,project,tree,issue,role,generation,session,session_file,state,
+			launch_failures,prompt_failures,prompt_retires,uncertain_streak,serving_generation,served_entry,given_entry)
+			values ($1,'legion',$2,$2,'tester',3,$3,'','working',0,0,0,0,1,7,7)`, worker, issue, session)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := st.Pool().QueryRow(ctx, `select record->>'id' from step_starts where issue = $1 and place = 2`, issue).Scan(&id); err != nil || id == "" {
+		t.Fatalf("read earlier tester's ID: %q, %v", id, err)
+	}
+	const handoff = "16f985ae-c262-4d3e-9679-936571906083"
+	if verdict != "" {
+		if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, entry, step_task, step_place, verdict, handoff_commit,
+			handoff_record, handoff_version, handoff_report, handoff_session, summary, completed_at)
+			values ($1,'tester',$2,7,'default',2,$3,$4,$5,1,'{}',$6,'Tested the parser.',now())`, issue, worker, verdict, head, handoff, session); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Pool().Exec(ctx, `update step_starts set run = 'ended', end_commit = $2 where issue = $1`, issue, head); err != nil {
+			t.Fatal(err)
+		}
+		if verdict == "fail" {
+			if _, err := st.Pool().Exec(ctx, `insert into outbox (issue,kind,payload,attempts,next_at,last_error)
+				select issue,'step_record',record || jsonb_build_object('report',$2::text,'result','failed','session',$3::text,
+				'ended_at',now(),'endCommit',$4::text,'returned_to',1),0,now(),'' from step_starts where issue = $1`, issue, handoff, session, head); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := st.Pool().Exec(ctx, `update step_starts set record = record || jsonb_build_object('report',$2::text,
+			'result','passed','session',$3::text,'ended_at',now(),'endCommit',$4::text) where issue = $1`, issue, handoff, session, head); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Pool().Exec(ctx, `update claims set state = 'idle' where token = $1`, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	facts := report.Facts{Summary: "Tested the parser.", Commit: head, Body: "{}", Verdict: "pass"}
+	if verdict == "" {
+		if ok, err := store.StageLegacyTaskWorkflowReport(ctx, st.Pool(), issue, worker, session, 3, facts); err != nil || !ok {
+			t.Fatalf("stage tester report before adoption: %t, %v", ok, err)
+		}
+	}
+	var mu sync.Mutex
+	var bodies [][]byte
+	var reports int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/issues/" + issue + "/workflow/import/continuation":
+			body, err := io.ReadAll(r.Body)
+			var input struct{ Attempt dispatch.TaskImportAttempt `json:"attempt"` }
+			if err != nil || json.Unmarshal(body, &input) != nil || input.Attempt.ID != id || input.Attempt.TeamRun != team ||
+				len(input.Attempt.Launches) != 1 || input.Attempt.Launches[0].Number != 3 || input.Attempt.Launches[0].Session != session {
+				t.Errorf("wrong continuation lookup: %s, %v", body, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if verdict != "" {
+				got := input.Attempt.Report
+				if got == nil || got.Launch != 3 || got.Session != session || got.Verdict != verdict || got.Commit != head ||
+					got.HandoffID != handoff || got.Body != "{}" || verdict == "fail" && (got.ReturnTo == nil || *got.ReturnTo != 1) {
+					t.Errorf("lost completed tester report: %+v", got)
+				}
+			}
+			bodies = append(bodies, body)
+			if len(bodies) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"import_id": imported, "plan_id": plan, "run": id})
+		case "/api/v2/issues/" + issue + "/runs/" + id + "/report":
+			var got report.Submission
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(bodies) != 2 || !got.Facts.SameAs(facts) || got.Session != session || got.Launch != 3 {
+				t.Errorf("wrong original tester report: %+v, %v", got, err)
+			}
+			reports++
+			_ = json.NewEncoder(w).Encode(report.Receipt{ID: "df8c2618-bb97-419a-a437-19a0e137701f", Issue: issue, Run: id, Session: session, Launch: 3, Facts: facts, Status: report.Accepted})
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	boot := func() error {
+		w := workflowRuntime{pool: st.Pool(), bootStore: st, engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+		return w.prepareTaskWorkflow(ctx, issue)
+	}
+	if err := boot(); err == nil {
+		t.Fatal("lost continuation reply left the issue free to launch")
+	}
+	for range 2 {
+		if err := boot(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	wantReports := 1
+	if verdict != "" {
+		wantReports = 0
+		var n int
+		if err := st.Pool().QueryRow(ctx, `select count(*) from task_agent_launches where attempt = $1`, id).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("a completed earlier tester was rebound to %d live launches: %v", n, err)
+		}
+	}
+	if len(bodies) != 2 || !bytes.Equal(bodies[0], bodies[1]) || reports != wantReports || before != frozen() {
+		t.Fatalf("lost immutable input or duplicated work: %d continuation calls, %d reports", len(bodies), reports)
 	}
 }

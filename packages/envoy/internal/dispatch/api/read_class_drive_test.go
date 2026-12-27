@@ -112,6 +112,8 @@ var readRowDrives = map[string]rowDrive{
 	},
 	"GET /api/v2/projects/{key}/labels": {target: "/api/v2/projects/$project/labels",
 		statement: statementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
+	"GET /api/v2/projects/{key}/rank-order": {target: "/api/v2/projects/$project/rank-order",
+		statement: statementOf(`\bselect\s+array\(select\s+key\s+from\s+issues\s+where\s+project_key\s*=\s*\$1\s+and\s+status\s*<>\s*all\(`)},
 	outsideTaskGrantsReadRow: {
 		target:       "/api/v2/projects/$outsideExecutor/outside-task-grants",
 		statement:    statementOf(`\bfrom\s+workflow_task_attempts\s+a\s+join\s+workflow_task_slots\s+t\b.*\bwhere\s+a\.team_project\s*=\s*\$1\b`),

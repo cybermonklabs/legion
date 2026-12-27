@@ -108,6 +108,17 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       branch: "legion/DSP-1",
       head: "1".repeat(40),
     }),
+  writePersonWait: (client) => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    return Promise.allSettled([
+      client.writePersonWait("DSP-1", id, {
+        ask_id: "00000000-0000-4000-8000-000000000002",
+        ask_revision: 8,
+        deadline: AT.asOf,
+      }),
+      client.writePersonWait("DSP-1", id, { answer_event_id: 12, disposition: "received" }),
+    ]);
+  },
   reportWorkflowRun: (client) =>
     client.reportWorkflowRun("DSP-1", "00000000-0000-4000-8000-000000000001", {
       launch: 1,

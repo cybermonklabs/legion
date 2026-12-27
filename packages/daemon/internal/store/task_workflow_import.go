@@ -34,13 +34,15 @@ func (e *InvalidLegacyTaskReport) Error() string { return e.Refusal.Message }
 var legacyStepNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
 
 type TaskWorkflowImportStage struct {
-	ID            string
-	Generation    int64
-	Tasks         json.RawMessage
-	Legacy        json.RawMessage
-	PreparedBasis json.RawMessage
-	Payload       json.RawMessage
-	Imported      bool
+	PendingRun     string
+	PendingRequest json.RawMessage
+	ID             string
+	Generation     int64
+	Tasks          json.RawMessage
+	Legacy         json.RawMessage
+	PreparedBasis  json.RawMessage
+	Payload        json.RawMessage
+	Imported       bool
 }
 
 type LegacyTaskRun struct {
@@ -238,6 +240,7 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 		if prior, found := ended[write.ID]; found &&
 			(prior.ambiguous || *prior.Result != *write.Result || legacyText(prior.EndCommit) != legacyText(write.EndCommit) ||
 				legacyText(prior.Report) != legacyText(write.Report) || legacyText(prior.Session) != legacyText(write.Session) ||
+				!sameLegacyReturn(prior.ReturnedTo, write.ReturnedTo) ||
 				!sameLegacyPull(prior.LegacyCompletionPull, write.LegacyCompletionPull)) {
 			ended[write.ID] = completion{legacyStepCompletion: write, ambiguous: true}
 			continue
@@ -249,10 +252,10 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 		run := &runs[i]
 		write, found := ended[run.Record.ID]
 		if !found || write.ambiguous || run.State != "ended" || run.Kind != "step" || run.Record.Result != "" ||
-			run.StartedAt == nil || write.StartedAt == nil || !run.StartedAt.Equal(*write.StartedAt) ||
+			run.StartedAt == nil || write.StartedAt == nil || run.StartedAt.UnixMicro() != write.StartedAt.UnixMicro() ||
 			write.EndedAt.Before(*run.StartedAt) || write.Generation != uint64(run.Generation) ||
 			write.Task != run.Task || write.Kind != run.Kind || write.Step != run.Place || write.Role != run.Role ||
-			write.Agent != run.Claim || *write.Result != "passed" || write.EndCommit == nil ||
+			write.Agent != run.Claim || (*write.Result != "passed" && (*write.Result != "failed" || run.Role != "tester")) || write.EndCommit == nil ||
 			!commitid.Valid(run.EndCommit) || *write.EndCommit != run.EndCommit {
 			continue
 		}
@@ -265,11 +268,16 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 			run.PRNumber, run.PRRepo = target.Number, target.Repo
 		}
 		run.Record.EndedAt, run.Record.Result, run.Record.EndCommit = write.EndedAt, *write.Result, *write.EndCommit
+		run.Record.ReturnTo = write.ReturnedTo
 		run.Record.Session, run.Record.Model, run.Record.Report = legacyText(write.Session), legacyText(write.Model), legacyText(write.Report)
 	}
 	s.Runs = runs
 	s.endedReportsNormalized = true
 	return s, nil
+}
+
+func sameLegacyReturn(a, b *int) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 func legacyText(s *string) string {
@@ -430,8 +438,9 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
 	return ReadOnly(ctx, pool, "read the staged task workflow", func(ctx context.Context, tx pgx.Tx) (TaskWorkflowImportStage, error) {
 		var stage TaskWorkflowImportStage
-		err := tx.QueryRow(ctx, `select import_id::text, generation, tasks, legacy, payload, imported_at is not null
-			from task_workflow_imports where issue = $1`, issue).Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported)
+		err := tx.QueryRow(ctx, `select import_id::text, generation, tasks, legacy, payload, imported_at is not null,
+			coalesce(pending_run::text, ''), pending_request from task_workflow_recovery where issue = $1`, issue).
+			Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported, &stage.PendingRun, &stage.PendingRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 		}
@@ -442,7 +451,8 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read issues still owing task import or a report receipt", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select issue from task_workflow_imports i where project = $1 and
-			(imported_at is null or exists (select 1 from task_workflow_import_reports r where r.issue = i.issue and r.receipt is null))
+			(imported_at is null or exists (select 1 from task_workflow_import_reports r where r.issue = i.issue and r.receipt is null)
+				or exists (select from task_workflow_continuations c where c.issue = i.issue and c.receipt is null))
 			order by issue`, project)
 		if err != nil {
 			return nil, err
@@ -648,7 +658,9 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var legacy, tasks, payload json.RawMessage
 		var issueGeneration int64
-		err := tx.QueryRow(ctx, `select legacy, tasks, payload, generation from task_workflow_imports where issue = $1 for update`, issue).
+		err := tx.QueryRow(ctx, `select r.legacy, r.tasks,
+			case when r.pending_run is null then r.payload end, r.generation
+			from task_workflow_imports i join task_workflow_recovery r using (issue) where i.issue = $1 for update of i`, issue).
 			Scan(&legacy, &tasks, &payload, &issueGeneration)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -890,8 +902,8 @@ func completeAssignedReviewReport(ctx context.Context, pool TxPool, issue string
 				continue
 			}
 			if _, err := tx.Exec(ctx, `update step_starts set run = 'ended', end_commit = $8
-				where issue = $1 and generation = $2 and task = $3 and kind = 'step' and place = $4
-				  and starts = $5 and claim = $6 and entry = $7 and run = 'open'`,
+				where issue = $1 and generation = $2 and task = $3 and kind = 'step'
+				  and attempt = row($4::integer, $5::bigint)::retained_attempt and claim = $6 and entry = $7 and run = 'open'`,
 				issue, run.Generation, run.Task, run.Place, run.Starts, run.Claim, run.Entry, receipt.Commit); err != nil {
 				return err
 			}
@@ -901,5 +913,61 @@ func completeAssignedReviewReport(ctx context.Context, pool TxPool, issue string
 			return err
 		}
 		return fmt.Errorf("the historical report of %s names no imported reviewer entry", issue)
+	})
+}
+
+// KeepTaskContinuation freezes the earlier writer's launch before Dispatch can receive it.
+func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, request json.RawMessage) (json.RawMessage, error) {
+	var kept json.RawMessage
+	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `update task_workflow_continuations c set request = coalesce(c.request, $4::jsonb)
+			from task_workflow_imports i where i.issue = $1 and i.import_id = $2::uuid and c.issue = i.issue
+			and c.run = $3::uuid and i.imported_at is not null and c.legacy = $5::jsonb returning c.request`,
+			issue, stage.ID, stage.PendingRun, request, stage.Legacy).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskWorkflowImportSourceChanged
+		}
+		return err
+	})
+	return kept, err
+}
+
+// CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
+func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess, receipt json.RawMessage) error {
+	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var same bool
+		err := tx.QueryRow(ctx, `update task_workflow_continuations c set receipt = coalesce(c.receipt, $5::jsonb)
+			from task_workflow_imports i where i.issue = $1 and i.import_id = $2::uuid and c.issue = i.issue
+			and c.run = $3::uuid and c.request = $4::jsonb returning c.receipt = $5::jsonb`,
+			issue, stage.ID, stage.PendingRun, stage.PendingRequest, receipt).Scan(&same)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return ErrTaskWorkflowImportSourceChanged
+		}
+		if p == nil {
+			return nil
+		}
+		if p.Attempt != stage.PendingRun || p.Issue != issue || p.Generation != p.Launch {
+			return ErrTaskWorkflowImportSourceChanged
+		}
+		tag, err := tx.Exec(ctx, `insert into task_agent_launches as kept
+			(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
+			select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $4, $8::uuid, c.locator
+			from claims c join task_issue_custody t on t.issue = c.issue and t.team_run = $8::uuid
+			where c.issue = $1 and c.token = $6 and c.session = $7 and c.generation = $4
+			and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
+				and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $4))
+			on conflict (issue, attempt, launch) do update set binding_id = kept.binding_id
+			where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
+				= ($2, $5::uuid, $6, $7, $4, $8::uuid)`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrTaskWorkflowImportSourceChanged
+		}
+		return nil
 	})
 }

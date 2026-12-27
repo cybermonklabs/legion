@@ -41,6 +41,34 @@ create trigger task_workflow_import_reports_tree_fence after insert or update or
 create trigger task_workflow_import_reports_truncate_fence before truncate on task_workflow_import_reports
   for each statement execute function legion_tree_fence();
 
+create table task_workflow_continuations (
+  issue text not null references task_workflow_imports(issue) on delete cascade,
+  run uuid not null,
+  legacy jsonb not null,
+  captured_at timestamptz not null default statement_timestamp(),
+  request jsonb,
+  receipt jsonb,
+  primary key (issue, run)
+);
+create trigger task_workflow_continuations_tree_fence after insert or update or delete on task_workflow_continuations
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger task_workflow_continuations_truncate_fence before truncate on task_workflow_continuations
+  for each statement execute function legion_tree_fence();
+
+create view task_workflow_recovery as
+select i.issue, i.project, i.import_id, i.generation, i.tasks, coalesce(latest.legacy, i.legacy) as legacy,
+  case when kept.attempts is null then i.payload else jsonb_set(i.payload, '{attempts}',
+    coalesce(i.payload->'attempts', '[]'::jsonb) || kept.attempts) end as payload,
+  i.receipt, i.imported_at, owed.run as pending_run, owed.request as pending_request
+from task_workflow_imports i
+left join lateral (select c.legacy from task_workflow_continuations c where c.issue = i.issue
+  order by c.captured_at desc, c.run limit 1) latest on true
+left join lateral (select jsonb_agg(c.request->'attempt' order by c.captured_at, c.run) as attempts
+  from task_workflow_continuations c where c.issue = i.issue and c.receipt is not null) kept on true
+left join lateral (select c.run, c.request from task_workflow_continuations c where c.issue = i.issue and c.receipt is null
+  order by c.captured_at, c.run limit 1) owed on true;
+
+create function capture_task_workflow_imports() returns void language sql as $capture$
 with active as (
   select i.*
   from issues i
@@ -49,6 +77,10 @@ with active as (
     or exists (select 1 from plan_tasks t where t.issue = i.key
       and (t.generation = 0 and t.state in ('waiting', 'running', 'held', 'stopped')
         or t.generation = i.generation and t.state = 'stopped'))
+), inactive as (
+  delete from task_workflow_imports stale where stale.payload is null and stale.receipt is null and stale.imported_at is null
+    and not exists (select from task_workflow_import_reports r where r.issue = stale.issue)
+    and not exists (select from active i where i.key = stale.issue)
 ), roles as (
   select t.issue, t.generation, t.task, t.block_id, t.needs, t.block_text, t.merges,
     coalesce((to_jsonb(t)->>'does_not_merge')::boolean, false) as does_not_merge,
@@ -109,8 +141,7 @@ with active as (
         )))
   ) attestation
   group by n.issue
-)
-insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+), captured(issue, project, import_id, generation, tasks, legacy) as materialized (
 select i.key, i.project, md5(jsonb_build_array('task-workflow-import', i.project, i.key, i.generation)::text)::uuid,
   i.generation, coalesce(graph.tasks, '[]'), jsonb_build_object(
   'issue', to_jsonb(i),
@@ -148,4 +179,38 @@ select i.key, i.project, md5(jsonb_build_array('task-workflow-import', i.project
       'agent_message', 'step_record', 'plan_record', 'dispatch_status'
     )), '[]')
 )
-from active i left join graph on graph.issue = i.key;
+from active i left join graph on graph.issue = i.key
+), continued as (
+  insert into task_workflow_continuations (issue, run, legacy)
+  select i.issue, (r.record->>'id')::uuid, c.legacy
+  from captured c join task_workflow_imports i using (issue, generation, project)
+  join step_starts r on r.issue = i.issue and r.generation = i.generation
+  join plan_tasks t on t.issue = r.issue and t.generation = r.generation and t.task = r.task
+  left join claims worker on worker.token = r.claim and worker.issue = r.issue
+  where i.imported_at is not null and i.receipt->>'import_id' = i.import_id::text
+    and i.receipt->>'plan_id' = i.payload->'plan'->>'id'
+    and r.kind = 'step' and r.starts > 0 and r.entry > 0 and r.record->>'id' <> ''
+    and ((r.run = 'open' and t.state = 'running' and t.running_kind = 'step' and worker.session <> ''
+    and worker.state not in ('failed', 'retired') and worker.generation > 0
+    and worker.process_ended_generation is distinct from worker.generation
+    and ((worker.serving_generation = r.generation and case when worker.role = r.role then worker.served_entry
+      else (worker.role_entries->r.role->>'served')::bigint end = r.entry)
+      or exists (select from pending_task_deliveries d where d.claim_token = r.claim and d.confirmed_at is not null
+        and d.generation = r.generation and (d.entry = r.entry or d.phase_assignment_entry = r.entry))))
+      or (r.run = 'ended' and r.role = 'tester' and exists (select from phases p
+        where p.issue = r.issue and p.step_task = r.task and p.step_place = r.place and p.entry = r.entry
+          and p.role = r.role and p.claim = r.claim and p.completed_at >= r.started_at and p.handoff_session <> ''
+          and p.handoff_record <> '' and p.handoff_version > 0 and p.verdict in ('pass', 'fail'))))
+    and not exists (select from jsonb_array_elements(i.payload->'attempts') a where a->>'id' = r.record->>'id')
+    and not exists (select from jsonb_array_elements(i.legacy->'runs') a where a->'record'->>'id' = r.record->>'id')
+  on conflict (issue, run) do nothing
+)
+insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+select * from captured
+on conflict (issue) do update set project = excluded.project, generation = excluded.generation,
+  import_id = excluded.import_id, tasks = excluded.tasks, legacy = excluded.legacy
+where task_workflow_imports.payload is null and task_workflow_imports.receipt is null and task_workflow_imports.imported_at is null
+  and not exists (select from task_workflow_import_reports r where r.issue = task_workflow_imports.issue);
+$capture$;
+
+select capture_task_workflow_imports();

@@ -362,7 +362,7 @@ func onlyBasisSignOffStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseReq
 	var runs, matching int
 	if err := pool.QueryRow(t.Context(), `select count(*),
 		count(*) filter (where run = 'open' and starts = 1 and entry = $2 and task = 'default' and role = 'implementer')
-		from step_starts where issue = $1 and generation = 1 and kind = 'retro'`, basisAncestor, start.Entry).Scan(&runs, &matching); err != nil {
+		from retained_runs where issue = $1 and generation = 1 and kind = 'retro'`, basisAncestor, start.Entry).Scan(&runs, &matching); err != nil {
 		t.Fatalf("read the ancestor's retro runs: %v", err)
 	}
 	if runs != 1 || matching != 1 {

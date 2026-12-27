@@ -442,6 +442,39 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	return []TaskDependencyResult{*closed}, nil
 }
 
+func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q store.Queryer) error {
+	reader := newDependencyResultsReader(q)
+	reader.workflows[w.Issue] = w
+	for _, task := range w.Plan.Tasks {
+		slot := w.Slot(task.TaskKey())
+		if slot == nil || slot.Cancelled || !w.Plan.SeparatelyMerges(task) {
+			continue
+		}
+		slot.DeliveryReady = new(false)
+		attempt := w.TaskResultAttempt(slot)
+		if attempt == nil || attempt.Report == nil {
+			continue
+		}
+		if attempt.PassStands && attempt.Report.Commit == "" &&
+			attempt.ResultPullRequest() == nil && task.PullRequest == 0 {
+			stands, err := reader.attemptInputsStand(ctx, w, attempt)
+			if err != nil {
+				return err
+			}
+			if stands {
+				*slot.DeliveryReady = true
+				continue
+			}
+		}
+		proof, err := reader.protectedTaskFinalization(ctx, w, attempt)
+		if err != nil {
+			return err
+		}
+		*slot.DeliveryReady = proof != nil
+	}
+	return nil
+}
+
 func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*TaskDependencyResult, error) {
 	stands, err := r.taskDeliveryStands(ctx, workflow, attempt)
 	if err != nil || !stands {

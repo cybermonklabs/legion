@@ -625,6 +625,16 @@ const (
 	ChangeMoved   = "moved"
 )
 
+type RankOrderClient interface {
+	RankOrder(ctx context.Context, project string) (RankOrder, error)
+}
+
+type RankOrder struct {
+	Project  string   `json:"project"`
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys"`
+}
+
 type DeliveryRankAnswer struct {
 	Decision *RankDecision
 	Unread   *RankUnread

@@ -644,14 +644,14 @@ insert into issue_plans (issue, generation, version, source, artifact_id, given_
 	('LEGION-208', 1, 1, 'owner', 'plan', 'architect', now()),
 	('LEGION-208', 2, 1, 'owner', 'plan', 'architect', now()),
 	('LEGION-209', 2, 1, 'owner', 'plan', 'architect', now());
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch) values
-	('LEGION-208', 1, 'old', 1, 'old run', 'running', 'step', 1, 'legion/LEGION-208.old'),
-	('LEGION-208', 2, 'sdk', 1, 'sdk', 'running', 'step', 1, 'legion/LEGION-208.sdk'),
-	('LEGION-208', 2, 'docs', 1, 'docs', 'running', 'step', 1, 'legion/LEGION-208.docs.2'),
-	('LEGION-208', 2, 'own', 1, 'issue branch', 'running', 'step', 1, 'legion/LEGION-208'),
-	('LEGION-208', 2, 'blank', 1, 'no branch', 'running', 'step', 1, ''),
-	('LEGION-208', 2, 'finished', 1, 'finished', 'done', '', 0, 'legion/LEGION-208.finished'),
-	('LEGION-209', 2, 'child', 1, 'child work', 'running', 'step', 1, 'legion/LEGION-209.child');
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, progress, branch) values
+	('LEGION-208', 1, 'old', 1, 'old run', 'running', 'step', row(1, '{}'::integer[], 0), 'legion/LEGION-208.old'),
+	('LEGION-208', 2, 'sdk', 1, 'sdk', 'running', 'step', row(1, '{}'::integer[], 0), 'legion/LEGION-208.sdk'),
+	('LEGION-208', 2, 'docs', 1, 'docs', 'running', 'step', row(1, '{}'::integer[], 0), 'legion/LEGION-208.docs.2'),
+	('LEGION-208', 2, 'own', 1, 'issue branch', 'running', 'step', row(1, '{}'::integer[], 0), 'legion/LEGION-208'),
+	('LEGION-208', 2, 'blank', 1, 'no branch', 'running', 'step', row(1, '{}'::integer[], 0), ''),
+	('LEGION-208', 2, 'finished', 1, 'finished', 'done', '', row(0, '{}'::integer[], 0), 'legion/LEGION-208.finished'),
+	('LEGION-209', 2, 'child', 1, 'child work', 'running', 'step', row(1, '{}'::integer[], 0), 'legion/LEGION-209.child');
 `)
 	ctx := t.Context()
 	for _, tc := range []struct {

@@ -57,6 +57,7 @@ export const PHASE_OPS = [
   "request_backward_move",
   "ready_for_update",
   "declare_wait",
+  "acknowledge_wait",
   "read_build",
   "report_defect",
 ] as const;
@@ -182,12 +183,20 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .optional(),
     }),
     operation("declare_wait", {
-      waiting_on: requiredString("declare_wait", "waiting_on"),
+      waiting_on: requiredString("declare_wait", "waiting_on").optional(),
+      wait_id: z.string().uuid().optional(),
+      ask_id: z.string().uuid().optional(),
+      ask_revision: z.number().int().positive().optional(),
       wake_at: rfc3339String(
         "declare_wait",
         "wake_at",
         "declare_wait's wake_at must be an RFC 3339 time with seconds"
       ),
+    }),
+    operation("acknowledge_wait", {
+      wait_id: z.string().uuid(),
+      answer_event_id: z.number().int().positive().optional(),
+      deadline_event_id: z.number().int().positive().optional(),
     }),
     operation("handoff_complete", {
       summary: requiredString("handoff_complete", "summary"),
@@ -399,6 +408,10 @@ export function legionToolDescription(host: {
   return (
     "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
     (host.before ?? "") +
+    "For a worker wait, use declare_wait with waiting_on and wake_at. " +
+    "For a person wait, the architect sends declare_wait with wait_id (a new UUID), ask_id, ask_revision and wake_at. " +
+    "Copy the ask ID and revision from the issue workflow. Use the same wait_id on retry. " +
+    "On wake, send acknowledge_wait with wait_id and the answer_event_id or deadline_event_id from the task. " +
     "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
@@ -605,6 +618,15 @@ export async function readBuild(runtime: {
   };
 }
 
+async function architectDispatch(runtime: PhaseOpRuntime): Promise<DispatchClient> {
+  if (runtime.claim.role !== "architect") {
+    throw new Error("Only the architect of this issue can declare or acknowledge a person wait.");
+  }
+  const dispatch = await runtime.dispatch?.();
+  if (!dispatch) throw new Error("Dispatch is not configured for this session.");
+  return dispatch;
+}
+
 export async function executePhaseOp(
   runtime: PhaseOpRuntime,
   input: unknown
@@ -625,6 +647,21 @@ export async function executePhaseOp(
       return { record: await recordFrom(daemon, claim, issue) };
     }
     case "declare_wait": {
+      const { ask_id, ask_revision, wait_id } = args;
+      if (ask_id !== undefined || ask_revision !== undefined || wait_id !== undefined) {
+        if (ask_id === undefined || ask_revision === undefined || wait_id === undefined) {
+          throw new Error("A person wait requires ask_id, ask_revision and wait_id together.");
+        }
+        const dispatch = await architectDispatch(runtime);
+        const wait = await dispatch.writePersonWait(
+          claim.issue,
+          wait_id,
+          { ask_id, ask_revision, deadline: args.wake_at },
+          runtime.restart?.signal
+        );
+        return { wait };
+      }
+      if (!args.waiting_on) throw new Error("declare_wait requires waiting_on for a worker wait");
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
@@ -634,6 +671,23 @@ export async function executePhaseOp(
       });
       await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;
+    }
+    case "acknowledge_wait": {
+      const { answer_event_id, deadline_event_id } = args;
+      if ((answer_event_id === undefined) === (deadline_event_id === undefined)) {
+        throw new Error("Send exactly one of answer_event_id or deadline_event_id with wait_id.");
+      }
+      const dispatch = await architectDispatch(runtime);
+      const wait = await dispatch.writePersonWait(
+        claim.issue,
+        args.wait_id,
+        {
+          disposition: "received",
+          ...(answer_event_id === undefined ? { deadline_event_id } : { answer_event_id }),
+        },
+        runtime.restart?.signal
+      );
+      return { wait };
     }
     case "handoff_complete": {
       const named = args.issue?.trim() ?? "";

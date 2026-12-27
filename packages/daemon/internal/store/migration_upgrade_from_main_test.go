@@ -418,9 +418,9 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 			},
 			check: func(t *testing.T, store *Store) {
-				const steps = `select row(issue, role, handoff_commit, entry, step_task, step_place)::text from phases order by issue, role`
+				const steps = `select row(issue, role, handoff_commit, entry, step_task, step_place)::text from retained_phases order by issue, role`
 				if got, want := rowsAsText(t, store, steps), []string{`(LEGION-208,implementer,abc123,3,default,2)`}; !slices.Equal(got, want) {
-					t.Errorf("the phases rows after the upgrade (issue, role, handoff_commit, entry, step_task, step_place) = %v, want %v: the row it held, on the implementer's step of the default task", got, want)
+					t.Errorf("the retained_phases rows after the upgrade (issue, role, handoff_commit, entry, step_task, step_place) = %v, want %v: the row it held, on the implementer's step of the default task", got, want)
 				}
 			},
 		},

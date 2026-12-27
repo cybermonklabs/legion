@@ -32,6 +32,7 @@ const (
 
 func runPlanRolesWayBack(t *testing.T, store *Store) {
 	t.Helper()
+	restorePositionalStorage(t, store)
 	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, planRolesVersion, planRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of %s before %s's: %v", planRolesMigration, ownerStepsMigration, err)
 	}

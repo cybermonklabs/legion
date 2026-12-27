@@ -351,6 +351,8 @@ func Quiet(e model.Event) bool {
 		if rankCaused(e.Payload) {
 			return true
 		}
+	case "project.updated":
+		return rankOrderOnly(e.Payload)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -496,6 +498,18 @@ func rankCaused(payload any) bool {
 		cause, _ := update["cause"].(map[string]any)
 		kind, _ := cause["kind"].(string)
 		return kind == model.IssueEventCauseRank
+	default:
+		return false
+	}
+}
+
+func rankOrderOnly(payload any) bool {
+	switch update := payload.(type) {
+	case model.ProjectRankOrderEventPayload:
+		return true
+	case map[string]any:
+		names, _ := update["changed"].([]any)
+		return len(names) == 1 && names[0] == model.ProjectRankOrderField
 	default:
 		return false
 	}

@@ -104,7 +104,7 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 				var got string
 				if err := pool.QueryRow(ctx, `select concat_ws('|', handoff_commit, handoff_record, handoff_version,
 						handoff_session, completed_at)
-					from phases where (issue, step_task, step_place, role, claim) = ($1, $2, $3, $4, $5)`,
+					from retained_phases where (issue, step_task, step_place, role, claim) = ($1, $2, $3, $4, $5)`,
 					key, task, place, role, token).Scan(&got); err != nil {
 					t.Fatalf("read the reviewer's handoff: %v", err)
 				}

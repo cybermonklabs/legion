@@ -283,6 +283,42 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 	return nil
 }
 
+func (a *operation) applyRankOrder(ctx context.Context, tx pgx.Tx, order intake.RankOrder) (bool, error) {
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return false, err
+	}
+	state, err := a.store.RankState(ctx, tx, a.project)
+	if err != nil {
+		return false, err
+	}
+	if d := state.Decision; d != nil && d.Committed != nil {
+		if order.Revision < d.Committed.Revision || order.Revision == d.Committed.Revision &&
+			(state.Unread == nil || !slices.Equal(order.Keys, d.Committed.Keys)) {
+			return false, nil
+		}
+	}
+	decision := &record.RankDecision{Project: order.Project, Setting: record.BoardRankAlone,
+		Committed: &record.CommittedOrder{Revision: order.Revision, Keys: order.Keys}}
+	if err := a.putRankState(ctx, tx, record.RankState{Decision: decision}); err != nil {
+		return false, err
+	}
+	r := &a.rank
+	serial := r.serial()
+	afterCommit(ctx, func() {
+		r.mu.Lock()
+		if serial > r.published {
+			r.published, r.pending = serial, intake.RankAsk{}
+			r.outstanding, r.journal = intake.RankAsk{}, nil
+			r.accepted, r.decision = serial, decision
+		}
+		r.mu.Unlock()
+		if r.wake != nil {
+			r.wake()
+		}
+	})
+	return true, nil
+}
+
 func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.RankDecisionRead) (bool, error) {
 	r := &a.rank
 	r.mu.Lock()
@@ -294,6 +330,9 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	state, err := a.store.RankState(ctx, tx, a.project)
 	if err != nil {
 		return false, err
+	}
+	if state.Decision != nil && state.Decision.Committed != nil && state.Unread == nil {
+		return false, nil
 	}
 	answer, refused, stale := fact.Answer, fact.Unread, ""
 	switch {

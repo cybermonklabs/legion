@@ -149,6 +149,25 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 	return issues, nil
 }
 
+func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, error) {
+	var response struct {
+		Project  string      `json:"project"`
+		Revision *int64      `json:"revision"`
+		Keys     []string    `json:"keys"`
+		Unread   *RankUnread `json:"unread"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v2/projects/"+url.PathEscape(project)+"/rank-order", nil, &response); err != nil {
+		return RankOrder{}, err
+	}
+	if response.Unread != nil {
+		return RankOrder{}, fmt.Errorf("Dispatch could not read the committed order of %s (%s): %s", project, response.Unread.Code, response.Unread.Reason)
+	}
+	if response.Project != project || response.Keys == nil || response.Revision == nil || *response.Revision < 0 {
+		return RankOrder{}, fmt.Errorf("Dispatch returned an invalid committed order for %s", project)
+	}
+	return RankOrder{Project: project, Revision: *response.Revision, Keys: response.Keys}, nil
+}
+
 func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error) {
 	if returned == nil {
 		returned = []string{}

@@ -40,7 +40,7 @@ func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string, readAs
 		return WorkflowPeople{}, err
 	}
 	for _, wait := range people.Waits {
-		if wait.Answered == nil || wait.AcknowledgedEventID != nil || wait.Declared == nil {
+		if !wait.Current || wait.Answered == nil || wait.AcknowledgedEventID != nil || wait.Declared == nil {
 			continue
 		}
 		seq := int64(wait.Answered.Seq)

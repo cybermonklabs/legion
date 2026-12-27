@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,7 @@ import (
 type taskHintRead struct {
 	hint            intake.IssueHint
 	discoverOutside bool
+	refreshRank     bool
 	complete        []func(error)
 }
 
@@ -82,9 +84,13 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	if pending == nil {
 		pending = &pendingTaskIssue{}
 	}
-	discoverOutside := hint.Kind == report.TaskDependencyChangedEvent && claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
+	local := claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
+	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
+	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
+		hint.Kind == "issue.pull_request_attribution_changed")
 	if hint.Reload && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
+		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
 			pending.reload.hint = hint
 		}
@@ -98,7 +104,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 		q.mu.Unlock()
 		return false
 	}
-	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside}
+	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, refreshRank: refreshRank}
 	if complete != nil {
 		item.complete = append(item.complete, complete)
 	}
@@ -109,9 +115,21 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 			if pending.reload == item {
 				pending.reload = nil
 			}
-			current, discoverOutside := item.hint, item.discoverOutside
+			current, discoverOutside, refreshRank := item.hint, item.discoverOutside, item.refreshRank
 			q.mu.Unlock()
 			ctx = pg.ForConcurrentWorker(ctx)
+			if q.ready != nil {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-q.ready:
+				}
+			}
+			if refreshRank && q.work.admission != nil {
+				if err := q.work.readRankOrder(ctx); err != nil {
+					return err
+				}
+			}
 			err := q.reconcile(ctx, current)
 			if discoverOutside && ctx.Err() == nil {
 				err = errors.Join(err, q.discoverOutsideGrants(ctx, current.Issue))
@@ -151,13 +169,6 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 }
 
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
-	if q.ready != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-q.ready:
-		}
-	}
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -1110,6 +1121,10 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var orderErr error
+	if q.work.admission != nil {
+		orderErr = q.work.readRankOrder(ctx)
+	}
 	kept := make(map[string]int64, len(listed))
 	for _, issue := range listed {
 		if issue.HandedOver && issue.Status != "done" && !dispatch.Parked(issue.Status) {
@@ -1153,7 +1168,7 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 		delete(kept, issue.Key)
 		q.offerRosterIssue(ctx, issue.Key, revision)
 	}
-	return errors.Join(ctx.Err(), err)
+	return errors.Join(ctx.Err(), err, orderErr)
 }
 
 func (q *taskIssueQueue) outsideGrants(ctx context.Context) ([]dispatch.OutsideTaskGrant, error) {
@@ -1273,6 +1288,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.scheduleTaskWaits(ctx, snapshot, team); err != nil {
 		return err
 	}
+	if err := w.reconcilePersonWaits(ctx, snapshot); err != nil {
+		return err
+	}
 	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 	if err != nil {
 		return err
@@ -1283,7 +1301,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
-	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team)
+	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
 	if w.admission != nil && facts.Runnable && waitingOn != "" {
 		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
 		if err != nil {
@@ -1326,7 +1344,7 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 	})
 }
 
-func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
+func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string, now time.Time) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	closed := snapshot.Status == "done"
 	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
@@ -1338,7 +1356,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
-		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
+		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot, now),
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
 		SelectedWork:   selectedTaskWork(snapshot),
@@ -1381,7 +1399,7 @@ func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispat
 		return false, err
 	}
 	local.admitted = true
-	facts, _, _ := taskGraphInputs(snapshot, local, team)
+	facts, _, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
 		return action.Kind == taskgraph.Launch
 	}), nil
@@ -1394,24 +1412,16 @@ func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
 	return snapshot.PlanTask.Attempt
 }
 
-func awaitingIssueAnswer(snapshot dispatch.WorkflowSnapshot) bool {
-	if snapshot.People == nil {
-		return false
-	}
-	return slices.ContainsFunc(snapshot.People.Waits, func(wait dispatch.WorkflowWait) bool {
-		return wait.Current && wait.AskID != "" && wait.TaskKey == nil && wait.Attempt == nil && wait.Answered == nil
-	})
-}
-
 func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
 	if snapshot.Plan == nil {
 		return nil
 	}
 	type taskAttempt struct{ task, attempt string }
-	finished := make(map[taskAttempt]bool)
-	for _, attempt := range snapshot.Attempts {
+	finished := make(map[taskAttempt]*dispatch.WorkflowAttempt)
+	for i := range snapshot.Attempts {
+		attempt := &snapshot.Attempts[i]
 		if attempt.Current && attempt.PassStands {
-			finished[taskAttempt{attempt.TaskKey, attempt.ID}] = true
+			finished[taskAttempt{attempt.TaskKey, attempt.ID}] = attempt
 		}
 	}
 	if snapshot.People != nil {
@@ -1431,7 +1441,13 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			continue
 		}
 		slot := slots[task.ID]
-		done := !slot.Ready && !slot.LaunchReady && finished[taskAttempt{slot.Key, slot.Attempt}]
+		attempt := finished[taskAttempt{slot.Key, slot.Attempt}]
+		// Older Dispatch versions omit the selected delivery decision.
+		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
+		if slot.DeliveryReady != nil {
+			deliveryReady = *slot.DeliveryReady
+		}
+		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
 		if child := slot.Child; child != nil {
 			done = !child.Open && child.Status == "done"
 		}

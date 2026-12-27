@@ -939,6 +939,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
 	case record.WaitDue:
+		if value.DeclarationEvent != 0 {
+			return r.personWaitDue(ctx, row.Issue, value)
+		}
 		if handled, err := r.taskWaitDue(ctx, row, value); handled || err != nil {
 			return err
 		}
@@ -2670,29 +2673,39 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 		payload.FreshSession || payload.Relaunch || payload.RuleResume || payload.Readmission != nil {
 		return false, nil
 	}
-	mapped, err := store.ReadOnly(ctx, r.pool, "read the imported task of an older worker start", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var mapped bool
+	ready, err := store.ReadOnly(ctx, r.pool, "read the imported task of an older worker start", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var ready bool
 		err := tx.QueryRow(ctx, `
-			select exists (
-				select 1 from task_workflow_imports i
-				where i.issue = $1 and i.generation = $2::bigint and i.imported_at is not null
-					and i.receipt->>'import_id' = i.import_id::text
-					and i.receipt->>'plan_id' = i.payload->'plan'->>'id'
-					and exists (
-						select 1 from jsonb_array_elements(i.legacy->'outbox') archived
-						where archived->'id' = to_jsonb($3::bigint) and archived->>'kind' = 'supervise' and archived->'payload' = $4::jsonb
-					)
-					and 1 = (
-						select count(*) from jsonb_array_elements(i.tasks) source
-						join lateral jsonb_array_elements(i.payload->'plan'->'tasks') selected
-							on selected->>'id' = source->>'id' and selected->>'role' = source->>'role'
-						where source->'generation' = to_jsonb($2::bigint) and source->>'legacy_task' = $5 and source->>'role' = $6
-					)
-			)`, row.Issue, int64(payload.Generation), row.ID, row.Payload, payload.PlanTask, string(payload.Role)).Scan(&mapped)
-		return mapped, err
+			select i.imported_at is not null and i.pending_run is null
+				and (i.receipt->>'import_id' = i.import_id::text) is true
+				and (i.receipt->>'plan_id' = i.payload->'plan'->>'id') is true
+				and not exists (select from task_workflow_import_reports r where r.issue = i.issue and r.receipt is null)
+				and 1 = (
+					select count(*) from jsonb_array_elements(i.tasks) source
+					join lateral jsonb_array_elements(i.payload->'plan'->'tasks') selected
+						on selected->>'id' = source->>'id' and selected->>'role' = source->>'role'
+					where source->'generation' = to_jsonb($2::bigint) and source->>'legacy_task' = $5 and source->>'role' = $6
+						and (not (i.legacy ? 'runs') or exists (
+							select from jsonb_array_elements(i.legacy->'runs') run
+							where run->'generation' = source->'generation' and run->>'task' = $5 and run->>'kind' = 'step'
+								and run->'place' = source->'legacy_place' and run->'entry' = to_jsonb($7::bigint)
+								and ($8::text = '' or run->>'claim' = $8)))
+				)
+			from task_workflow_recovery i
+			where i.issue = $1 and i.generation = $2::bigint and exists (
+				select from jsonb_array_elements(i.legacy->'outbox') archived
+				where archived->'id' = to_jsonb($3::bigint) and archived->>'kind' = 'supervise' and archived->'payload' = $4::jsonb
+			)`, row.Issue, int64(payload.Generation), row.ID, row.Payload, payload.PlanTask, string(payload.Role), payload.Entry, string(payload.Claim)).Scan(&ready)
+		return ready, err
 	})
-	if err != nil || !mapped {
-		return false, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	if !ready {
+		return true, wait.Routine(wait.Errorf("archived start %d waits for the task import and reports of %s", row.ID, row.Issue))
 	}
 	if r.readAffectedIssue == nil {
 		return true, errors.New("outbox has no current issue reader for an imported worker start")
@@ -2892,7 +2905,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
-				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue)
+				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue, r.now())
 				if err != nil {
 					return err
 				}
@@ -3325,11 +3338,11 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 
 func ordinaryFirstArchitectStart(issue record.Issue, payload record.SuperviseRequest) bool {
 	return issue.Phase == phase.Admitted && payload.Role == claim.RoleArchitect && payload.Phase == "" &&
-		payload.Readmission == nil && payload.Awaiting == nil && payload.WakeKind == "" && !payload.News &&
+		payload.Readmission == nil && payload.Awaiting == nil && payload.WaitID == "" && payload.WakeKind == "" && !payload.News &&
 		!payload.AfterSignOff && payload.RetroRun == 0
 }
 
-func firstArchitectAdmissionStopped(ctx context.Context, client any, issue record.Issue) (stopped, native bool, err error) {
+func firstArchitectAdmissionStopped(ctx context.Context, client any, issue record.Issue, now time.Time) (stopped, native bool, err error) {
 	reader, ok := client.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	})
@@ -3354,6 +3367,9 @@ func firstArchitectAdmissionStopped(ctx context.Context, client any, issue recor
 	}
 	if current.Revision < issue.LastDispatchSeq || current.Status == "todo" || current.Status == "" {
 		return false, true, wait.Routine(wait.Errorf("the first architect of %s is awaiting current Dispatch admission", issue.Key))
+	}
+	if awaitingIssueAnswer(current, now) {
+		return false, true, wait.Routine(wait.Errorf("the architect of %s is waiting on its declared ask", issue.Key))
 	}
 	return false, true, nil
 }

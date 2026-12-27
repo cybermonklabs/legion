@@ -27,6 +27,7 @@ type TaskSlot struct {
 	ReleaseID              string                 `json:"release_id,omitempty"`
 	ClosedAt               *time.Time             `json:"closed_at,omitempty"`
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
+	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
 	CancelReason           *string                `json:"cancel_reason"`
 	Ready                  bool                   `json:"ready"`
@@ -249,6 +250,9 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 			w.dependencies = make(map[string]resolvedTaskDependencies)
 		}
 		w.derive()
+		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
+			return nil, err
+		}
 	}
 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
 		held.Current = w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled

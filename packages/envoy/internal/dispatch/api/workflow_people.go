@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,7 @@ type workflowIssueAsk struct {
 type workflowIssueWait struct {
 	ID                  string                              `json:"id"`
 	AskRevision         int                                 `json:"ask_revision"`
+	Deadline            *time.Time                          `json:"deadline,omitempty"`
 	TaskKey             *string                             `json:"task_key"`
 	Attempt             *string                             `json:"attempt" format:"uuid"`
 	Declared            workflowstore.WorkflowPeopleSource  `json:"declared"`
@@ -42,7 +44,7 @@ func workflowIssueAsks(people workflowstore.WorkflowPeople) []workflowIssueAsk {
 		row := workflowIssueAsk{WorkflowAsk: ask}
 		if wait, ok := current[ask.ID]; ok && wait.AskRevision == ask.Revision {
 			row.Wait = &workflowIssueWait{
-				ID: wait.ID, AskRevision: wait.AskRevision, Declared: *wait.Declared,
+				ID: wait.ID, AskRevision: wait.AskRevision, Declared: *wait.Declared, Deadline: wait.Deadline,
 				Answered: wait.Answered, Answer: wait.Answer, AcknowledgedEventID: wait.AcknowledgedEventID,
 			}
 		}
@@ -87,9 +89,10 @@ func workflowPeopleSession(caller model.Actor) string {
 }
 
 type workflowWaitAcknowledgement struct {
-	AnswerEvent int64                 `json:"answer_event_id,omitempty" minimum:"1"`
-	Disposition string                `json:"disposition,omitempty" enum:"received,superseded"`
-	TaskWait    *report.TaskWaitProof `json:"task_wait,omitempty"`
+	AnswerEvent   int64                 `json:"answer_event_id,omitempty" minimum:"1"`
+	DeadlineEvent int64                 `json:"deadline_event_id,omitempty" minimum:"1"`
+	Disposition   string                `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskWait      *report.TaskWaitProof `json:"task_wait,omitempty"`
 }
 
 var errWorkflowWaitAuthority = errorf(apicode.RoleHolderForbidden, "this wait can be written only by the issue's current architect using its proven session")
@@ -175,19 +178,27 @@ func (s *server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.AskID = ask.String()
+	if request.Deadline != nil {
+		if request.Deadline.IsZero() {
+			writeError(w, r, apicode.InvalidAsk, "the deadline must name a time")
+			return
+		}
+		request.Deadline = new(request.Deadline.UTC().Truncate(time.Microsecond))
+	}
 	s.writeWorkflowWait(w, r, func(writer workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error) {
-		return s.declareWorkflowWait(writer, input)
+		return s.declareWorkflowWait(writer, input, request.Deadline)
 	})
 }
 
-func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowstore.WorkflowWaitDeclaration) (workflowstore.WorkflowWait, *model.Event, error) {
+func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowstore.WorkflowWaitDeclaration, deadline *time.Time) (workflowstore.WorkflowWait, *model.Event, error) {
 	ctx, tx := writer.ctx, writer.tx
 	held, err := workflowstore.ReadWorkflowWait(ctx, tx, writer.issue, writer.id)
 	if err == nil {
-		if held.AskID == input.AskID && held.AskRevision == input.AskRevision {
+		sameTime := held.Deadline == nil && deadline == nil || held.Deadline != nil && deadline != nil && held.Deadline.Equal(*deadline)
+		if held.AskID == input.AskID && held.AskRevision == input.AskRevision && sameTime {
 			return held, nil, nil
 		}
-		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the wait id already declares another ask revision")
+		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the wait id already declares another ask revision or deadline")
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return workflowstore.WorkflowWait{}, nil, err
@@ -205,9 +216,14 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if ask.Revision != input.AskRevision {
 		return workflowstore.WorkflowWait{}, nil, errorf(apicode.AskEdited, "the ask is at another revision")
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(writer.issue).event("workflow.wait.declared", writer.actor, map[string]any{
-		"wait_id": writer.id, "ask_id": input.AskID, "ask_revision": input.AskRevision,
-	}))
+	if ask.State == "resolved" {
+		return workflowstore.WorkflowWait{}, nil, errorf(apicode.AskNotOpen, "the ask was closed before the declaration")
+	}
+	payload := map[string]any{"wait_id": writer.id, "ask_id": input.AskID, "ask_revision": input.AskRevision}
+	if deadline != nil {
+		payload["deadline"] = deadline
+	}
+	event, err := s.appendEvent(ctx, tx, issueOwner(writer.issue).event("workflow.wait.declared", writer.actor, payload))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}
@@ -231,15 +247,15 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 func (s *server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[workflowWaitAcknowledgement](r)
 	if input.TaskWait != nil {
-		if input.AnswerEvent != 0 || input.Disposition != "" {
+		if input.AnswerEvent != 0 || input.DeadlineEvent != 0 || input.Disposition != "" {
 			writeError(w, r, apicode.InvalidAsk, "settle a task wait or acknowledge an ask answer")
 			return
 		}
 		s.writeTaskWorkflowWait(w, r, *input.TaskWait, nil)
 		return
 	}
-	if input.AnswerEvent <= 0 || (input.Disposition != "received" && input.Disposition != "superseded") {
-		writeError(w, r, apicode.InvalidAsk, "the receipt needs a positive answer event id and a received or superseded disposition")
+	if (input.AnswerEvent > 0) == (input.DeadlineEvent > 0) || (input.Disposition != "received" && input.Disposition != "superseded") {
+		writeError(w, r, apicode.InvalidAsk, "name either the answer event or the deadline declaration and a received or superseded disposition")
 		return
 	}
 	s.writeWorkflowWait(w, r, func(writer workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error) {
@@ -256,8 +272,17 @@ func (s *server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}
-	if held.Answered == nil || held.Answered.ID != input.AnswerEvent {
-		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the answer event does not match the event owed by this wait")
+	payload := map[string]any{"wait_id": writer.id, "disposition": input.Disposition}
+	if input.DeadlineEvent > 0 {
+		if held.Declared == nil || held.Declared.ID != input.DeadlineEvent || held.Deadline == nil || held.Answered != nil || s.clock().Now().Before(*held.Deadline) {
+			return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the declaration does not match a due deadline for this wait")
+		}
+		payload["deadline_event_id"] = input.DeadlineEvent
+	} else {
+		if held.Answered == nil || held.Answered.ID != input.AnswerEvent {
+			return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the answer event does not match the event owed by this wait")
+		}
+		payload["answer_event_id"] = input.AnswerEvent
 	}
 	if held.AcknowledgedEventID != nil {
 		if held.Disposition == input.Disposition {
@@ -265,9 +290,10 @@ func (s *server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 		}
 		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the wait answer already has another disposition")
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(writer.issue).event("workflow.wait.acknowledged", writer.actor, map[string]any{
-		"wait_id": writer.id, "answer_event_id": input.AnswerEvent, "disposition": input.Disposition,
-	}))
+	if !held.Current && input.Disposition != "superseded" {
+		return workflowstore.WorkflowWait{}, nil, errorf(apicode.IssueChanged, "the declaration is no longer current")
+	}
+	event, err := s.appendEvent(ctx, tx, issueOwner(writer.issue).event("workflow.wait.acknowledged", writer.actor, payload))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}

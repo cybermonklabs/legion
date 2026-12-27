@@ -8,8 +8,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -54,16 +58,34 @@ func TestImportedWorkerStartWaitsForTheCurrentTaskRead(t *testing.T) {
 		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
 		select $1, 'LEGION', 'a14636ce-54a0-4696-a656-8022d6d9bc70', 1,
 		  '[{"id":"converted-test-a","generation":1,"legacy_task":"a","legacy_place":2,"role":"tester"}]'::jsonb,
-		  jsonb_build_object('outbox', jsonb_build_array(to_jsonb(o))),
+		  jsonb_build_object('outbox', jsonb_build_array(to_jsonb(o)), 'runs',
+		    (select jsonb_agg(to_jsonb(r) - 'attempt') from retained_runs r where r.issue = o.issue and r.run = 'open')),
 		  '{"import_id":"a14636ce-54a0-4696-a656-8022d6d9bc70","plan":{"id":"998a471d-b93f-4d7e-a643-1c20c096783b","generation":1,"source":"owner","tasks":[{"id":"converted-test-a","role":"tester"}]}}'::jsonb,
 		  '{"import_id":"a14636ce-54a0-4696-a656-8022d6d9bc70","plan_id":"998a471d-b93f-4d7e-a643-1c20c096783b"}'::jsonb,
 		  $3
 		from outbox o where o.id = $2`, reconcileRoot, mappedRow.ID, at); err != nil {
 		t.Fatalf("record acceptance of the old tester's exact task import: %v", err)
 	}
+	st := openOutboxStore(t, r.pool)
+	native := newIssueRig(t)
+	native.sup.store, native.sup.deps.Store = st, st
+	const task = "converted-test-a"
+	take, err := st.ReserveTaskTake(t.Context(), reconcileRoot, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(t.Context(), take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &archivedStartAuthority{team: take.TeamRun}
+	w := &workflowRuntime{pool: r.pool, bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: native.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: reconcileRoot, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Current: true,
+			Definition: dispatch.WorkflowTask{ID: task, Role: "tester", Type: "testing"}}}}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	var reads int
 	readUnavailable := errors.New("the current task snapshot is unavailable")
-	r.runner.readAffectedIssue = func(_ context.Context, key string) error {
+	r.runner.readAffectedIssue = func(ctx context.Context, key string) error {
 		if key != reconcileRoot {
 			t.Errorf("the queued row read %s, want %s", key, reconcileRoot)
 		}
@@ -71,12 +93,43 @@ func TestImportedWorkerStartWaitsForTheCurrentTaskRead(t *testing.T) {
 		if reads == 1 {
 			return readUnavailable
 		}
-		return nil
+		return w.launchSelectedTask(ctx, snapshot, slot)
 	}
 	var delivered []core.EffectID
 	r.runner.owedDelivered = func(_ context.Context, _ string, id core.EffectID, _ time.Time) error {
 		delivered = append(delivered, id)
 		return nil
+	}
+	assertPending := func(reason string) {
+		t.Helper()
+		if err := r.runner.runRow(t.Context(), mappedRow); err != nil {
+			t.Fatalf("run the archived row while %s: %v", reason, err)
+		}
+		if _, found := r.sup.Machine(mapped); found || len(r.rt.CallsOf("Spawn")) != 0 || len(delivered) != 0 || reads != 0 {
+			t.Fatalf("while %s: mapped worker exists %t, runtime %v, retired obligations %v, reads %d", reason, found, r.rt.Methods(), delivered, reads)
+		}
+		if row, found := outboxRowOf(t, r.pool, mappedRow.ID); !found || row.ID != mappedRow.ID {
+			t.Fatalf("lost archived start %d while %s", mappedRow.ID, reason)
+		}
+		if _, err := r.pool.Exec(t.Context(), `update outbox set next_at = $2 where id = $1`, mappedRow.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.pool.Exec(t.Context(), `update task_workflow_imports set receipt = null, imported_at = null where issue = $1`, reconcileRoot); err != nil {
+		t.Fatal(err)
+	}
+	assertPending("the import is unacknowledged")
+	if _, err := r.pool.Exec(t.Context(), `update task_workflow_imports set imported_at = now(),
+		receipt = jsonb_build_object('import_id', import_id, 'plan_id', payload->'plan'->>'id') where issue = $1`, reconcileRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(t.Context(), `insert into task_workflow_import_reports (issue, attempt, launch, session, facts)
+		values ($1, '166e011c-ad46-4c4d-8bc7-7989301e4d29', 1, 'original', '{}')`, reconcileRoot); err != nil {
+		t.Fatal(err)
+	}
+	assertPending("the retained report is unacknowledged")
+	if _, err := r.pool.Exec(t.Context(), `update task_workflow_import_reports set receipt = '{"status":"accepted"}' where issue = $1`, reconcileRoot); err != nil {
+		t.Fatal(err)
 	}
 	if err := r.runner.runRow(t.Context(), mappedRow); err != nil {
 		t.Fatalf("run the mapped row with Dispatch unavailable: %v", err)
@@ -126,4 +179,24 @@ func TestImportedWorkerStartWaitsForTheCurrentTaskRead(t *testing.T) {
 	if _, found := outboxRowOf(t, r.pool, mappedRow.ID); found {
 		t.Fatalf("mapped row %d remained after its current issue read succeeded", mappedRow.ID)
 	}
+	if err := w.launchSelectedTask(t.Context(), snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	launch, found, err := st.LatestTaskLaunch(t.Context(), reconcileRoot, task, custodyTestAttempt)
+	if err != nil || !found || launch.ProcessGeneration == 0 || launch.Launch != 1 || len(native.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("native tester after handoff and replay: launch %+v, found %t, error %v, calls %v", launch, found, err, native.rt.Methods())
+	}
+}
+
+type archivedStartAuthority struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	team string
+}
+
+func (c *archivedStartAuthority) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != reconcileRoot || attempt != custodyTestAttempt || number != 1 || binding.TeamRun != c.team || binding.BindingID == "" || binding.ReadinessRevision != 6 {
+		return report.Confirmation{}, errors.New("confirmation did not identify the original tester's task")
+	}
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
 }

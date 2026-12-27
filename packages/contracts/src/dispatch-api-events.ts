@@ -245,7 +245,16 @@ export type DispatchEvent =
       readonly type: "project.created";
       readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
     })
-  | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.updated";
+      readonly payload: Project & {
+        readonly changed?: readonly string[];
+        readonly rank_order?: {
+          readonly revision: number;
+          readonly keys: readonly string[];
+        };
+      };
+    })
   | (DispatchEventBase & {
       readonly type: "github_repository.invalidated";
       readonly payload: GitHubRepositoryInvalidatedPayload;
@@ -626,15 +635,18 @@ export type DispatchEvent =
         readonly wait_id: string;
         readonly ask_id: string;
         readonly ask_revision: number;
+        readonly deadline?: string;
       };
     })
   | (DispatchEventBase & {
       readonly type: "workflow.wait.acknowledged";
       readonly payload: {
         readonly wait_id: string;
-        readonly answer_event_id: number;
         readonly disposition: "received" | "superseded";
-      };
+      } & (
+        | { readonly answer_event_id: number; readonly deadline_event_id?: never }
+        | { readonly deadline_event_id: number; readonly answer_event_id?: never }
+      );
     });
 
 export type EventType = DispatchEvent["type"];

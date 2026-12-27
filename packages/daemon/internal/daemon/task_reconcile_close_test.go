@@ -127,6 +127,13 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		{"only cancelled work", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Cancelled, s.Tasks[1].Cancelled = true, true }},
 		{"unstarted", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Attempt = "" }},
 		{"active", func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Report, s.Attempts[0].PassStands = nil, false }},
+		{"current pass without required delivery", func(s *dispatch.WorkflowSnapshot) {
+			s.Plan.Tasks[0].Merges = new(true)
+		}},
+		{"implicit merge with unresolved delivery", func(s *dispatch.WorkflowSnapshot) {
+			s.Tasks[0].DeliveryReady = new(false)
+			s.Attempts[0].Delivered = true
+		}},
 		{"check waiting", func(s *dispatch.WorkflowSnapshot) {
 			s.Attempts[1].Decision, s.Attempts[1].PassStands = "waiting", false
 		}},
@@ -163,6 +170,9 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	}
 	ready := settled()
 	ready.Revision = 12
+	ready.Plan.Tasks[0].Merges = new(true)
+	ready.Attempts[0].Delivered = true
+	ready.Tasks[0].DeliveryReady = new(true)
 	if err := read(ready, 12, http.StatusConflict, "CLOSE_CHILD_OPEN"); err != nil {
 		t.Fatalf("Dispatch's recorded refusal should settle this read: %v", err)
 	}

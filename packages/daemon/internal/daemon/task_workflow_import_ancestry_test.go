@@ -283,19 +283,19 @@ func seedAncestryImport(t *testing.T, st *store.Store, branch, work, review, hel
 	exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ($1, 1, 1, 'default', '', 'legion', $2)`, ancestryImportIssue, started)
 	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, block_id, does_not_merge,
-			state, running_kind, position, needs, branch, passed_head, joined_head, join_attempt, step_wait, step_wait_since,
+			state, running_kind, progress, needs, branch, passed_head, joined_head, join_attempt, step_wait, step_wait_since,
 			legacy_join_evidence, joined_inputs)
-		values ($1, 1, 'a', 1, 'Implement a.', 'block-a', true, 'done', 'step', 1, '{}', 'main', $2, $2, 0, '', null, '', '{}'),
-		       ($1, 1, 'c', 1, 'Check a.', 'block-c', true, 'done', 'step', 1, '{a}', 'audit', $3, $3, 0, '', null, '', '{}'),
-		       ($1, 1, 'd', 1, 'Join the work and review.', 'block-d', true, 'running', 'step', 1, '{a,c}', $4, '', $5,
+		values ($1, 1, 'a', 1, 'Implement a.', 'block-a', true, 'done', 'step', row(1, '{}'::integer[], 0), '{}', 'main', $2, $2, 0, '', null, '', '{}'),
+		       ($1, 1, 'c', 1, 'Check a.', 'block-c', true, 'done', 'step', row(1, '{}'::integer[], 0), '{a}', 'audit', $3, $3, 0, '', null, '', '{}'),
+		       ($1, 1, 'd', 1, 'Join the work and review.', 'block-d', true, 'running', 'step', row(1, '{}'::integer[], 0), '{a,c}', $4, '', $5,
 		        2, 'join', $6, 'archived', jsonb_build_object('a', $2::text, 'c', $3::text))`,
 		ancestryImportIssue, work, review, branch, held, started.Add(4*time.Second))
-	exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-		values ($1, 1, 'a', 1, 'implementer', 'implementation', '', 'implementer'),
-		       ($1, 1, 'c', 1, 'reviewer', 'review', '', 'reviewer'),
-		       ($1, 1, 'd', 1, 'implementer', 'implementation', '', 'implementer')`, ancestryImportIssue)
-	exec(`insert into step_starts (issue, generation, task, kind, place, starts, entry, started_at, claim, role, branch, run, end_commit, record)
-		select $1, generation, task, kind, place, starts, entry, started_at, claim, role, branch, run, end_commit, record
+	exec(`insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent)
+		values ($1, 1, 'a', row(1, false), 'implementer', 'implementation', '', 'implementer'),
+		       ($1, 1, 'c', row(1, false), 'reviewer', 'review', '', 'reviewer'),
+		       ($1, 1, 'd', row(1, false), 'implementer', 'implementation', '', 'implementer')`, ancestryImportIssue)
+	exec(`insert into step_starts (issue, generation, task, kind, attempt, entry, started_at, claim, role, branch, run, end_commit, record)
+		select $1, generation, task, kind, row(place, starts)::retained_attempt, entry, started_at, claim, role, branch, run, end_commit, record
 		from jsonb_to_recordset($2::jsonb->'runs') as saved(generation bigint, task text, kind text, place int, starts bigint,
 			entry bigint, started_at timestamptz, claim text, role text, branch text, run text, end_commit text, record jsonb)`,
 		ancestryImportIssue, legacy)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -101,6 +102,14 @@ func requireListedEligibility(t *testing.T, handler http.Handler, what, dependen
 		dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)).Admission
 	if got == nil || got.Eligible != eligible || !slices.Equal(got.BlockedBy, unmet) {
 		t.Errorf("%s: workflow admission of %s is %+v, want eligible %t and blocked_by %#v", what, dependent, got, eligible, unmet)
+	}
+	for read, got := range map[string]model.IssueEligibility{
+		"issue": readTestIssue(t, handler, dependent).IssueEligibility,
+		"list":  listedIssue(t, handler, "/api/v1/issues?project="+legionProjectOf(dependent), dependent).IssueEligibility,
+	} {
+		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
+			t.Errorf("%s: %s eligibility of %s is %+v, want eligible %t and unmet_blockers %#v", what, read, dependent, got, eligible, unmet)
+		}
 	}
 }
 

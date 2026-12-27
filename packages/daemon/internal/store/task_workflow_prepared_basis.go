@@ -25,19 +25,19 @@ func readTaskImportPreparedBasis(ctx context.Context, tx pgx.Tx, issue string, g
 		select tree, generation, repo, github_repo, default_branch from issues
 		where key = $1 and generation = $2%s
 	), task as materialized (
-		select t.* from plan_tasks t where t.issue = $1 and t.generation = $2 order by t.task%s
+		select t.* from retained_tasks t where t.issue = $1 and t.generation = $2 order by t.task%s
 	), step as materialized (
-		select s.* from plan_steps s where s.issue = $1 and s.generation = $2 order by s.task, s.position%s
+		select s.* from retained_roles s where s.issue = $1 and s.generation = $2 order by s.task, s.position%s
 	), run as materialized (
-		select r.* from step_starts r where r.issue = $1 and r.generation = $2 order by r.task, r.kind, r.place, r.starts%s
+		select r.* from retained_runs r where r.issue = $1 and r.generation = $2 order by r.task, r.kind, r.place, r.starts%s
 	), pull as materialized (
 		select p.number, p.repo, p.branch, p.generation, p.state, p.head_sha from pull_requests p
 		where p.issue = $1 order by p.repo, p.number%s
 	)
 	select jsonb_build_object('issue', to_jsonb(i),
-		'tasks', (select jsonb_agg(to_jsonb(t) order by t.task) from task t),
+		'tasks', (select jsonb_agg(to_jsonb(t) - 'progress' order by t.task) from task t),
 		'steps', (select jsonb_agg(to_jsonb(s) order by s.task, s.position) from step s),
-		'runs', (select jsonb_agg(to_jsonb(r) order by r.task, r.kind, r.place, r.starts) from run r),
+		'runs', (select jsonb_agg(to_jsonb(r) - 'attempt' order by r.task, r.kind, r.place, r.starts) from run r),
 		'pull_requests', (select jsonb_agg(to_jsonb(p) order by p.repo, p.number) from pull p))
 	from own i`, clause, clause, clause, clause, clause)
 	var basis json.RawMessage

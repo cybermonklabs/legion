@@ -37,6 +37,10 @@
         "string"
       ]
     },
+    "deadline": {
+      "format": "date-time",
+      "type": "string"
+    },
     "declared": {
       "$ref": "#/components/schemas/WorkflowPeopleSource"
     },

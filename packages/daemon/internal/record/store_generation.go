@@ -218,14 +218,14 @@ func runStatements(where, phases string) []string {
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
 			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, review_decision = null, direct_review = null where " + where,
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
-		"delete from phases where " + phases + " and (issue, role, step_task, step_place) not in " +
-			"(select distinct on (issue, role) issue, role, step_task, step_place from phases where " + phases +
+		"delete from retained_phases where " + phases + " and (issue, role, step_task, step_place) not in " +
+			"(select distinct on (issue, role) issue, role, step_task, step_place from retained_phases phases where " + phases +
 			" order by issue, role, " + rowNowOrder("phases") + ")",
 		"update step_starts set entry_task = '', given_task = '', given_pull_known = false, given_pull_repo = '', given_pull_number = 0 where " +
 			where + " and (entry_task <> '' or given_task <> '')",
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '', " +
 			"backward_moves = '{}'::jsonb, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
-			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
+			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, source = default where " + phases,
 	}
 }
 

@@ -2274,6 +2274,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   acceptMessageDelivery: "api",
   nameArtifactVersion: "api",
   reportWorkflowRun: null,
+  writePersonWait: null,
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };

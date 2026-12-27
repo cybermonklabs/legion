@@ -25,6 +25,7 @@ type WorkflowWait struct {
 	ID                  string                `json:"id"`
 	Link                string                `json:"link"`
 	Current             bool                  `json:"current"`
+	Deadline            *time.Time            `json:"deadline,omitempty"`
 	Declared            *WorkflowPeopleSource `json:"declared"`
 	Answered            *WorkflowPeopleSource `json:"answered"`
 	Answer              *model.AskAnswer      `json:"answer"`
@@ -44,12 +45,14 @@ const workflowWaitsSQL = `
 	)
 	select w.id::text, w.ask_id::text, w.ask_revision,
 	       origin.id is not null and w.next_declaration is null and later_revision.seq is null,
+	       (origin.payload->>'deadline')::timestamptz,
 	       origin.id, origin.seq, origin.created_at, origin.actor,
 	       decision.id, decision.seq, decision.created_at, decision.actor,
 	       decision.payload->'answer', decision.payload->'resolution',
 	       ack.id, ack.seq, ack.created_at, ack.actor, coalesce(ack.payload->>'disposition', '')
 	from declarations w
 	left join events origin on origin.id = w.declaration_event and origin.issue_key = $1
+	  and origin.type = 'workflow.wait.declared' and origin.payload->>'wait_id' = w.id::text
 	left join lateral (
 		select e.seq from events e where e.issue_key = $1 and e.payload->>'id' = w.ask_id::text
 		  and e.type in ` + WorkflowAskRevisionEventsSQL + ` and e.created_at is not null and e.seq > w.ask_revision
@@ -64,19 +67,21 @@ const workflowWaitsSQL = `
 			   and (e.type = 'ask.resolved' or e.actor->>'id' = e.payload->'answer'->>'user')
 			   and e.seq > w.ask_revision and (later_revision.seq is null or e.seq < later_revision.seq)
 			   and (w.next_declaration is null or e.id < w.next_declaration)
-			 order by e.id desc limit 1)
+			   and (origin.payload->>'deadline' is null or e.created_at <= (origin.payload->>'deadline')::timestamptz))
 			union all
 			(select e.id, e.seq, e.created_at, e.actor, e.payload from events e
 			 where e.issue_key = $1 and e.payload->>'ask_id' = w.ask_id::text and e.created_at is not null
 			   and e.type = 'comment.created' and e.actor->>'kind' = 'user' and e.payload->>'ask_waiting_on' = 'agent'
 			   and e.seq > w.ask_revision and (later_revision.seq is null or e.seq < later_revision.seq)
 			   and (w.next_declaration is null or e.id < w.next_declaration)
-			 order by e.seq desc limit 1)
+			   and (origin.payload->>'deadline' is null or e.created_at <= (origin.payload->>'deadline')::timestamptz))
 		) matching
-		order by matching.seq desc limit 1
+		order by case when origin.payload->>'deadline' is not null then matching.seq end, matching.seq desc limit 1
 	) decision on true
 	left join events ack on ack.id = w.acknowledged_event and ack.issue_key = $1
-	  and ack.payload->>'answer_event_id' = decision.id::text
+	  and ack.type = 'workflow.wait.acknowledged' and ack.payload->>'wait_id' = w.id::text
+	  and (ack.payload->>'answer_event_id' = decision.id::text
+	       or (decision.id is null and ack.payload->>'deadline_event_id' = origin.id::text))
 	where ($2::uuid is null or w.id = $2)
 	order by w.declaration_event`
 
@@ -95,6 +100,7 @@ func workflowWaitsOf(ctx context.Context, q store.Queryer, issue string, id *str
 		var originAt, answerAt, ackAt *time.Time
 		var origin, responder, acknowledger *model.Actor
 		if err := rows.Scan(&wait.ID, &wait.AskID, &wait.AskRevision, &wait.Current,
+			&wait.Deadline,
 			&originID, &originSeq, &originAt, &origin, &answerID, &answerSeq, &answerAt, &responder,
 			&answer, &wait.Resolution, &ackID, &ackSeq, &ackAt, &acknowledger, &wait.Disposition); err != nil {
 			return nil, fmt.Errorf("read a declared wait of %s: %w", issue, err)

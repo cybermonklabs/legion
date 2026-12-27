@@ -122,7 +122,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := tx.Exec(context.Background(), `update step_starts set record = $7
+					if _, err := tx.Exec(context.Background(), `update retained_runs set record = $7
 						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 						run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 						t.Fatal(err)
@@ -324,7 +324,7 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := tx.Exec(ctx, `update step_starts set record = $7
+					if _, err := tx.Exec(ctx, `update retained_runs set record = $7
 						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 						historical.Ref.Issue(), int64(historical.Ref.Generation()), seed.task, historical.Ref.Kind(),
 						historical.Ref.Position(), historical.Ref.Starts(), body); err != nil {
