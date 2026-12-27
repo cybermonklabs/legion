@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		List: listBounds{Default: searchDefaultLimit, Max: searchMaxLimit},
 		Refusals: listRefusals(queryProjectMalformedRefusal, numberProjectMalformedRefusal, issueStatusInvalidRefusal,
-			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal, searchItemsNotFilledRefusal,
+			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal,
 			apicode.Refusal{Condition: apicode.SearchResultsQueryInvalid, Code: apicode.InvalidQuery}),
 	}
 })
