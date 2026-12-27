@@ -28,7 +28,7 @@ for pair in "$@"; do
   line_logs[$line_fixture]=$(cat "${pair#*=}/nogo.log") || { echo "nogocheck: no nogo log of $line_fixture to read" >&2; exit 1; }
   echo "$line_fixture's nogo log:"
   printf '%s\n' "${line_logs[$line_fixture]}"
-  grep -q -E "(^|/)$package/$line_fixture/anchor.go:4:[0-9]+: self-assignment" <<<"${line_logs[$line_fixture]}" ||
+  grep -q -E "(^|/)$package/$line_fixture/z_anchor.go:4:[0-9]+: self-assignment" <<<"${line_logs[$line_fixture]}" ||
     { echo "nogocheck: nogo's log of $line_fixture lacks its anchor's self-assignment, so what else it lacks says nothing" >&2; exit 1; }
 done
 echo
