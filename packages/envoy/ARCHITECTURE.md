@@ -35,7 +35,7 @@ The three share one module, which pins their dependency versions, and one image;
   The reader owns a subscription before it can deliver, and a replacement's remote confirmation never holds ordinary readiness or accounting.
   Final accounting uses the unmodified client's subscription count and overflow-status history; only uncertain overflow permits a conservative received-minus-taken-minus-queued bound after count access ends.
   A rising bound spoils every still-undecided minute since the last successful sample, including time elapsed before the actual observation; a failed read never moves that interval's start.
-  A proved no-new-overflow close adds no drop; its excluded discards must fit the README's five cases and unchanged loss limits.
+  A proved no-new-overflow close adds no drop; its excluded discards must fit the README's five cases and its loss limits.
   The fifth case covers an independent current-connection miss of the same event under an accepted loss, never a replacement-caused miss or a longer unreported span.
   A failed terminal fence leaves each minute unproved through final event and drop accounting and connection close, including a minute entered while that work waits.
   Its diagnostics name only minutes that intersect that connection's actual current interval.

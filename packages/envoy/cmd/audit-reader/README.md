@@ -203,7 +203,7 @@ The minute in which a reader dies has no heartbeat, and neither has a minute in 
 A route that breaks between two servers of the hub hides each one's events from the readers on the other.
 
 A frame discarded after subscription closure is not a channel overflow when the saved-count rule above excludes new overflow.
-Each such loss is inside a written gap, within the accepted seconds at its start, in a minute without counting coverage, independently read by the current connection, or independently missed by that connection under an accepted loss.
+Each such loss is inside a written gap, within the accepted seconds at a gap's start, in a minute without counting coverage, independently read by the current connection, or independently missed by that connection under an accepted loss.
 The fifth case requires the current connection to miss the same event with or without the replacement: a route lost between two hub servers, or a case within the limits above.
 It covers neither a miss caused by the replacement nor a longer span that no line shows.
 The permitted non-counting minutes are those before the first whole reading minute, withheld for an existing failed proof, with zero reads or at least one drop, or ending after the fixed stop.
