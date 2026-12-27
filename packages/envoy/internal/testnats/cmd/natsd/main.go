@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -35,6 +36,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
 	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
+	clickHouseDurable := flags.Bool("clickhouse-durable", false, "with -envoy-stream, create ClickHouse's consumer on the stream, as a listener does; a Dispatch that stops waits 5 s for a consumer that is missing")
 	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	help := func() { flags.PrintDefaults() }
@@ -47,6 +49,9 @@ func run(args []string) error {
 	}
 	if (*envoyStream || *privateProjects) && *calloutDir != "" {
 		return errors.New("-envoy-stream and -private-projects cannot be used with -callout-keys")
+	}
+	if *clickHouseDurable && !*envoyStream {
+		return errors.New("-clickhouse-durable needs -envoy-stream")
 	}
 	host, release, err := listenHost(opts.Host, *claimFor)
 	if err != nil {
@@ -104,17 +109,19 @@ func run(args []string) error {
 			}
 			streamName = config.Name
 		}
-		if *privateProjects {
-			conn, err := nats.Connect(srv.ClientURL())
-			if err != nil {
+		if *clickHouseDurable {
+			if err := withJetStream(srv.ClientURL(), func(js nats.JetStreamContext) error {
+				durable := bus.ClickHouseDurableConfig()
+				_, err := js.AddConsumer(streamName, &durable)
 				return err
+			}); err != nil {
+				return fmt.Errorf("create %s on %s: %w", bus.ClickHouseDurable, streamName, err)
 			}
-			js, err := conn.JetStream()
-			if err == nil {
-				err = bustest.ProvisionPrivateProjects(js, 1)
-			}
-			conn.Close()
-			if err != nil {
+		}
+		if *privateProjects {
+			if err := withJetStream(srv.ClientURL(), func(js nats.JetStreamContext) error {
+				return bustest.ProvisionPrivateProjects(js, 1)
+			}); err != nil {
 				return err
 			}
 			fmt.Println("natsd: provisioned KV_envoy_private_projects")
@@ -128,6 +135,19 @@ func run(args []string) error {
 		return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 	}
 	return nil
+}
+
+func withJetStream(url string, do func(nats.JetStreamContext) error) error {
+	conn, err := nats.Connect(url)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		return err
+	}
+	return do(js)
 }
 
 func listenHost(requested string, claimFor int) (string, func(), error) {
