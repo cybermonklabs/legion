@@ -317,6 +317,7 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 			m, err := runDispatch(t, args, true)
 			require.Error(t, err)
 			requireInputError(t, err, row.input)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.input)
 			require.NotContains(t, err.Error(), "example-pass")
 			require.NotContains(t, strings.ToUpper(err.Error()), seed)
 			for _, r := range m.Registrations() {

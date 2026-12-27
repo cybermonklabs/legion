@@ -1119,7 +1119,7 @@ Timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI rec
 Each loop runs once per period across the servers.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
@@ -1472,10 +1472,11 @@ files and configuration that its servers will use:
    `text_trees` partition ensure at boot: where `migrate`'s ensure failed, the first store at its
    version makes a missing partition whenever that store comes, which for a row-writing background
    loop can be before the server is ready, and the display tree fill, which it starts once it is
-   ready, repairs a pending one. Once its readiness gate opens it runs the parent status repair
-   again, beside the boot repairs, so it reopens a listed issue that a server of the earlier list
-   closed over an open one before that run; one closed after it waits for the next start or
-   `migrate` run.
+   ready, repairs a pending one. Once its readiness gate opens, a server whose roles include `worker`
+   runs the parent status repair again, beside the boot repairs, so it reopens a listed issue that a
+   server of the earlier list closed over an open one before that run; one closed after it, such as
+   by an `api` server that stops after the workers rolled, waits for the next start of a server
+   whose roles include `worker` or the next `migrate` run.
    It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
    dist has no `index.html`, before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
@@ -1586,7 +1587,7 @@ that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 
-Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
+Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
 server is registered. Three run in order on one lease-pool connection, each under a lease of its
@@ -1626,7 +1627,8 @@ server that takes over after another dies starts from what is left.
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
-  closed after this run waits for the next start or `migrate` run.
+  closed after this run waits for the next start of a server whose roles include `worker` or the
+  next `migrate` run.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll

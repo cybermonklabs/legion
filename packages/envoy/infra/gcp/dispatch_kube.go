@@ -932,7 +932,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
 	if s.migrateStep {
-		jobName := "migrate-" + s.hostname
+		jobName := dispatchMigrateJobName(s)
 		migrate := containers[len(containers)-1]
 		migrate.Command = pulumi.StringArray{pulumi.String(dispatchCommand), pulumi.String("migrate")}
 		jobPod := appPod(migrate)
@@ -1070,6 +1070,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	return uids, nil
+}
+
+func dispatchMigrateJobName(s dispatchSettings) string {
+	return "migrate-" + s.hostname
 }
 
 func dispatchMigrateJobWait(seconds int) string {

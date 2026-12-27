@@ -1201,10 +1201,10 @@ type Background struct {
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
-	// every process runs on its own reservation of the lease pool and its listener hub's wake on
-	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
-	// change of the state of a `before_merge` check at an open head, or at a head an open pull
-	// request has left.
+	// each process whose roles include worker runs on its own reservation of the lease pool and its
+	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
+	// check.state_changed event for each change of the state of a `before_merge` check at an open
+	// head, or at a head an open pull request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
@@ -1517,8 +1517,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
+	routes := s.routes()
+	s.resultsRefusal = resultsOnlyRefusal(routes)
+	s.deploysRefusal = deploysOnlyRefusal(routes)
+	s.approveRefusal = approveOnlyRefusalFor(routes)
 	if set.Has(roles.API) {
-		s.mountRouteTable(mux)
+		s.mountRouteTable(mux, routes)
 	}
 	if set.Has(roles.Rooms) {
 		s.mountDocumentSocket(mux)
@@ -1529,8 +1533,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	return s
 }
 
-func (s *server) mountRouteTable(mux RouteMux) {
-	routes := s.routes()
+func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a
 		// write nothing judged, so the table is refused rather than mounted (project_scope.go).
@@ -1558,12 +1561,6 @@ func (s *server) mountRouteTable(mux RouteMux) {
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
-	// The route table carries both lists and the introspection routes the server will mount.
-	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
-	// refused a table it does not map onto; the refusal's wording is read from those rows.
-	s.resultsRefusal = resultsOnlyRefusal(routes)
-	s.deploysRefusal = deploysOnlyRefusal(routes)
-	s.approveRefusal = approveOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -3166,7 +3163,7 @@ func deploysOnlyRefusal(routes []apiRoute) string {
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
 // the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
 // then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
-// It is built once from the rows the server mounts (register), so it names every such route a
+// It is built once from the rows of the route table (register), so it names every such route a
 // running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
 // of the results list is a /api/v1 route.
 func resultsOnlyRefusal(routes []apiRoute) string {

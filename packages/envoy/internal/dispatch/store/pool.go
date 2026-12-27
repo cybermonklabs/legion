@@ -117,12 +117,11 @@ type Pool struct {
 
 // NewPool wraps an open pgx pool with all roles, whose separate pools open at the default sizes.
 func NewPool(pool *pgxpool.Pool) *Pool {
-	return &Pool{
-		pool:        pool,
-		roles:       roles.All,
-		poolSizes:   PoolSizes{}.effective(roles.All),
-		baseAppName: pool.Config().ConnConfig.RuntimeParams["application_name"],
+	wrapped := &Pool{pool: pool, roles: roles.All, poolSizes: PoolSizes{}.effective(roles.All)}
+	if pool != nil {
+		wrapped.baseAppName = pool.Config().ConnConfig.RuntimeParams["application_name"]
 	}
+	return wrapped
 }
 
 func (p *Pool) Sizes() PoolLimits { return p.poolSizes.limits() }
@@ -666,10 +665,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
 //
-// Nothing counts the callers by hand. Each caller of a process's roles reserves one of these
-// connections by name before the server starts any of its loops, whether or not this configuration
-// runs that loop (LeaseCallers.For, cmd/dispatch/startup_leases.go), and the server refuses to
-// serve unless the reservations are exactly the callers its roles declare (LeaseCallers.Complete).
+// Each caller of a process's roles reserves one of these connections by name before the server
+// starts any of its loops, whether or not this configuration runs that loop (LeaseCallers.For,
+// cmd/dispatch/startup_leases.go), and the server refuses to serve unless the reservations are exactly the callers its roles declare (LeaseCallers.Complete).
 // So a leased loop or a hold added without a declared caller, and a declared caller that reserves
 // nothing, stops the process at its start rather than leaving a renewal to wait behind a pass that
 // runs for minutes.

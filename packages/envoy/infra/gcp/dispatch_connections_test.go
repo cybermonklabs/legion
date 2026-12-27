@@ -38,9 +38,7 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
 		require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes{}), dispatchRoleDemand(mask, nil), word)
-	}
-	for _, mask := range []roles.Set{roles.Of(roles.API, roles.Rooms), roles.Of(roles.Worker), roles.All} {
-		t.Run(mask.String(), func(t *testing.T) {
+		t.Run(word, func(t *testing.T) {
 			for i, row := range &dispatchPoolTable {
 				if !row.configurable || mask&row.roles == 0 {
 					continue
