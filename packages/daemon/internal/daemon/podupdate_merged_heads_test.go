@@ -23,7 +23,7 @@ var madeWithNoRecord = sandbox.PodContract{Pod: podUpdatePod}
 
 func mergedHeadsRound() string {
 	return runtime.BreakingDrift + fmt.Sprintf("pod %s was made before workspace-merged-heads (contract %d), and the issue's record names 1 merged head(s)",
-		podUpdatePod, api.DaemonAPIWorkspaceMergedHeads())
+		podUpdatePod, api.DaemonAPIWorkspaceMergedHeads()) + awaitedRoundMark
 }
 
 func TestAPodBelowTheMergedHeadsEntryIsReplacedWhereItsRecordNamesAMergedHead(t *testing.T) {
@@ -131,7 +131,7 @@ func TestAFailedReadOfTheMergedHeadsReadsThePodAsUnread(t *testing.T) {
 		readable()
 		rig.tick()
 		c := rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-		if !strings.Contains(c.UpdateReasons, podUpdateDrift) || !strings.Contains(c.UpdateReasons, strings.TrimPrefix(mergedHeadsRound(), runtime.BreakingDrift)) {
+		if !strings.Contains(c.UpdateReasons, podUpdateDrift) || !strings.Contains(c.UpdateReasons, strings.TrimSuffix(strings.TrimPrefix(mergedHeadsRound(), runtime.BreakingDrift), awaitedRoundMark)) {
 			t.Errorf("the round once the heads can be read records reasons %q, want the account's and the merged heads'", c.UpdateReasons)
 		}
 	})
@@ -151,35 +151,4 @@ func TestAFailedReadOfTheMergedHeadsReadsThePodAsUnread(t *testing.T) {
 			t.Errorf("the sweep logged %v, want no read of the merged heads for a pod at the entry", failed)
 		}
 	})
-}
-
-func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.T) {
-	t.Parallel()
-	member := queuedRole(claim.RoleImplementer)
-	member.round, member.reasons = podUpdateRound, imageDrift
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
-	recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
-
-	rig.tick()
-	rig.awaitPosted(claim.RoleImplementer)
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != mergedHeadsRound() {
-		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, mergedHeadsRound())
-	}
-}
-
-func TestABootReadingByIssueGivesNoMergedHeadsKindWhereTheRecordNamesNone(t *testing.T) {
-	t.Parallel()
-	member := queuedRole(claim.RoleImplementer)
-	member.round, member.reasons = podUpdateRound, imageDrift
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
-
-	rig.tick()
-	rig.awaitPosted(claim.RoleImplementer)
-	if c := rig.claimOf(claim.RoleImplementer); strings.Contains(c.UpdateReasons, "workspace-merged-heads") || runtime.Breaks(c.UpdateReasons) {
-		t.Errorf("the round after the boot reading = %q reasons %q, want no merged-heads reason and none that breaks the pod: the issue's record names no merged head", c.UpdateRound, c.UpdateReasons)
-	}
 }

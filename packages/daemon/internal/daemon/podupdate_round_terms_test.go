@@ -14,7 +14,7 @@ import (
 
 const (
 	termsOnRecord = runtime.BreakingDrift + "account default, now legion-worker"
-	termsRestated = runtime.BreakingDrift + "account default, now legion-worker-restated"
+	termsRestated = runtime.BreakingDrift + "account default, now legion-worker-restated" + awaitedRoundMark
 )
 
 func onRecord(role podUpdateRole) podUpdateRole {
@@ -24,8 +24,8 @@ func onRecord(role podUpdateRole) podUpdateRole {
 
 func (r *podUpdateRig) restated() {
 	r.t.Helper()
-	r.s.podUpdateBootMu.Lock()
-	defer r.s.podUpdateBootMu.Unlock()
+	r.s.podUpdateRestatedMu.Lock()
+	defer r.s.podUpdateRestatedMu.Unlock()
 	r.s.podUpdateRestated = map[string]string{podUpdateRound: termsRestated}
 }
 

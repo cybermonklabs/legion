@@ -190,7 +190,7 @@ func (r *fleetRig) tick() {
 			claims[i].Locator = nil
 		}
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	r.s.reconcilePodUpdates(r.ctx, withPodsAwaited(r.t, r.rt, claims))
 }
 
 func (r *fleetRig) podless(issue string) {

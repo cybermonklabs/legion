@@ -96,9 +96,9 @@ func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 			}
 			rig.wantCheckerAwaitsUncharged("the minute's retry of " + tc.name)
 
-			rig.tick()
+			rig.walk()
 			opened := rig.awaitRound(tc.member, podUpdateRound)
-			if opened.UpdateReasons != checkerRolesDrift || runtime.Breaks(opened.UpdateReasons) {
+			if opened.UpdateReasons != checkerRolesDrift+awaitedRoundMark || runtime.Breaks(opened.UpdateReasons) {
 				t.Errorf("the round records reasons %q, want %q read through the waiting checker, with no mark of a drift that breaks",
 					opened.UpdateReasons, checkerRolesDrift)
 			}
@@ -275,28 +275,47 @@ func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role c
 	return row, err
 }
 
-func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
+func TestARoundThatAClaimsWaitOpenedGoesOnOnceTheWaitIsForgotten(t *testing.T) {
 	t.Parallel()
-	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
-	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-
-	next := rig.restart()
-	for _, token := range next.tokens {
-		next.rt.ScriptPodDrift(token)
-		next.rt.ScriptPodRepository(token, podUpdateRepo)
+	opened := func(t *testing.T) (*podUpdateRig, int) {
+		t.Helper()
+		rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
+		rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
+		rig.walk()
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+		rig.walk()
+		return rig, rig.askedOf(claim.RoleImplementer)
 	}
-	next.sweepsSettled(1)
-	next.awaitClaim(claim.RoleImplementer, "the round ended at the restart's first reading", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-
-	next.refuseRoleThePodLacks(checkerRole)
-	next.refusedFirstLaunch(checkerRole)
-	next.sweepsSettled(2)
-	opened := next.awaitRound(claim.RoleImplementer, podUpdateRound)
-	if opened.UpdateReasons != checkerRolesDrift {
-		t.Errorf("the round opened again records reasons %q, want %q read through the waiting checker", opened.UpdateReasons, checkerRolesDrift)
+	goesOn := func(t *testing.T, rig *podUpdateRig, asked int) {
+		t.Helper()
+		if awaited := rig.claimOf(checkerRole).AwaitsPod; awaited != nil {
+			t.Fatalf("the checker waits on %+v, want its wait forgotten: this case needs a round whose wait is unknown", awaited)
+		}
+		for range 3 {
+			rig.clock.advance(time.Minute)
+			rig.walk()
+		}
+		c := rig.claimOf(claim.RoleImplementer)
+		if c.UpdateRound != podUpdateRound || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(podUpdateStart) {
+			t.Errorf("the implementer records round %q opened at %v, want the round %s of %s", c.UpdateRound, c.UpdateOpenedAt, podUpdateRound, podUpdateStart)
+		}
+		if again := rig.askedOf(claim.RoleImplementer); asked != 1 || again != asked {
+			t.Errorf("the implementer was asked %d times, then %d times in all, want once", asked, again)
+		}
 	}
+	t.Run("by a restart of the daemon", func(t *testing.T) {
+		t.Parallel()
+		rig, asked := opened(t)
+		goesOn(t, rig.restart(), asked)
+	})
+	t.Run("by a try that fails for another cause", func(t *testing.T) {
+		t.Parallel()
+		rig, asked := opened(t)
+		late := func(context.Context) error { return errors.New("the GitHub credential is late") }
+		rig.rt.OnResume, rig.rt.OnSpawn = late, late
+		rig.retryLaunch()
+		goesOn(t, rig, asked)
+	})
 }
 
 func TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk(t *testing.T) {

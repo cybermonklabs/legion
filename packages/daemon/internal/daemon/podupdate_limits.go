@@ -139,6 +139,7 @@ func (s *supervision) podUpdateOpenings(byIssue map[string][]supervise.Claim, pr
 
 func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round, reasons string, now time.Time) {
 	sweep.charge(issue)
+	s.forgetEndedRound(issue)
 	s.podUpdateMu.Lock()
 	defer s.podUpdateMu.Unlock()
 	if s.podUpdateOpened == nil {

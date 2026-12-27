@@ -67,6 +67,7 @@ type podUpdateRole struct {
 	serving    uint64
 	given      int64
 	agent      claim.Role
+	older      bool
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -144,6 +145,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		if role.round != "" {
 			opened := podUpdateStart
 			c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt = role.round, role.reasons, &opened
+			if !role.older && olderRound(role.reasons) {
+				c.UpdateReasons += awaitedRoundMark
+			}
 			if role.repository != "" {
 				c.UpdateRepository = ghrepo.MustParse(role.repository)
 			}
@@ -292,20 +296,54 @@ func breaking(texts ...string) []runtime.DriftReason {
 }
 
 func recordedReasons(texts ...string) string {
-	return runtime.DriftReasons(breaking(texts...)).String()
+	return runtime.DriftReasons(breaking(texts...)).String() + awaitedRoundMark
 }
 
 func (r *podUpdateRig) worker() context.Context {
 	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
+// tick sweeps claims among which a launch waits for each issue's pod, so a drift opens its round.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
+	r.s.reconcilePodUpdates(r.ctx, withPodsAwaited(r.t, r.rt, claims))
+}
+
+// sweepUnsettled sweeps the claims as they are, and does not wait for what it posts.
+func (r *podUpdateRig) sweepUnsettled() {
+	r.t.Helper()
+	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
+	if err != nil {
+		r.t.Fatalf("read the claims for the sweep: %v", err)
+	}
 	r.s.reconcilePodUpdates(r.ctx, claims)
+}
+
+func (r *podUpdateRig) walk() {
+	r.t.Helper()
+	r.sweepUnsettled()
+	r.settleAll()
+}
+
+func withPodsAwaited(t *testing.T, rt *fake.Runtime, claims []supervise.Claim) []supervise.Claim {
+	t.Helper()
+	awaited := map[string]bool{}
+	for _, c := range claims {
+		if pod := podOf(c.Locator); pod != "" && !awaited[c.Issue] {
+			awaited[c.Issue] = true
+			token := mustClaimToken(t, c.Issue, "waiter")
+			rt.ScriptPodRepository(token, podUpdateRepo)
+			claims = append(claims, supervise.Claim{
+				Token: token, Project: c.Project, Tree: c.Tree, Issue: c.Issue, Role: "waiter", State: supervise.StateLaunching,
+				AwaitsPod: podUpdateLocator(token, c.Issue, pod), AwaitsPodSince: podUpdateStart,
+			})
+		}
+	}
+	return claims
 }
 
 func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
@@ -1338,7 +1376,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
 			continue
 		}
-		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))
+		seeded := breaking(cmp.Or(strings.TrimSuffix(c.UpdateReasons, awaitedRoundMark), podUpdateDrift))
 		rt.ScriptPodDrift(c.Token, seeded...)
 		rt.ScriptIssuePodDrift(podUpdateIssue, seeded...)
 	}

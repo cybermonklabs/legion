@@ -123,8 +123,8 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 			rig.tick()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				c := rig.awaitRound(role, podUpdateRound)
-				if c.UpdateReasons != tc.want {
-					t.Errorf("the %s's round records reasons %q, want %q", role, c.UpdateReasons, tc.want)
+				if want := tc.want + awaitedRoundMark; c.UpdateReasons != want {
+					t.Errorf("the %s's round records reasons %q, want %q", role, c.UpdateReasons, want)
 				}
 				if strings.Contains(c.UpdateReasons, runtime.BreakingDrift) || runtime.Breaks(c.UpdateReasons) {
 					t.Errorf("the %s's round records reasons %q, want no mark of a drift that breaks", role, c.UpdateReasons)
@@ -160,66 +160,29 @@ func TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns(t *testing
 	rig.awaitReplacement(1, "once a turn of the implementer pushed the commit and the round opened again")
 }
 
-func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
+func TestAnOlderRoundThatAStartWaitsForGoesOn(t *testing.T) {
 	t.Parallel()
-	member := readyWorker(claim.RoleImplementer)
-	member.round, member.reasons = podUpdateRound, "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
-	rig := podBuiltBeforeChecker(t, member)
-	image := driftOf(runtime.DriftImage)
-	rig.driftsBy(image)
-	rig.startWaits(checkerRole, checkerWaits, true)
-	rig.sweepsSettled(2)
-
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
-		t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q, with no mark of a drift that breaks",
-			c.UpdateRound, c.UpdateReasons, podUpdateRound, want)
-	}
-	if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 {
-		t.Errorf("the sweep ended the round as one over drift that drains: %v", ended)
-	}
-}
-
-func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T) {
-	t.Parallel()
-	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
-	image := driftOf(runtime.DriftImage)
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	for _, tc := range []struct {
 		name   string
 		member podUpdateRole
-		read   func(*podUpdateRig)
 	}{
-		{name: "by the issue", member: queuedRole(claim.RoleImplementer),
-			read: func(r *podUpdateRig) { r.tick() }},
-		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
-			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil {
-				r.t.Fatalf("the launch's reading of the round: %v", err)
-			}
-		}},
+		{name: "over a pod a claim records", member: readyWorker(claim.RoleImplementer)},
+		{name: "over a pod no claim records", member: queuedRole(claim.RoleImplementer)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			member := tc.member
-			member.round, member.reasons = podUpdateRound, olderReasons
-			rig := podBuiltBeforeChecker(t, member)
+			rig := podBuiltBeforeChecker(t, inOlderRound(tc.member, olderDraining))
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			rig.rt.ScriptIssuePodDrift(podUpdateIssue, image)
+			rig.driftsBy(driftOf(runtime.DriftImage))
 			rig.startWaits(checkerRole, checkerWaits, true)
-			tc.read(rig)
-			rig.awaitPosted(claim.RoleImplementer)
+			rig.walk()
 
-			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 {
-				t.Errorf("the reading ended the round as one over drift that drains: %v", ended)
+			c := rig.claimOf(claim.RoleImplementer)
+			if want := olderDraining + awaitedRoundMark; c.UpdateRound != podUpdateRound || c.UpdateReasons != want {
+				t.Errorf("the implementer records round %q for %q, want the open round %s kept for %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, want)
 			}
-			for _, kept := range rig.launchKeptBecause(claim.RoleImplementer) {
-				if strings.Contains(kept, "keep working under") {
-					t.Errorf("the launch kept the pod %q, want no keep for drift that drains: a start waits on the pod", kept)
-				}
-			}
-			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
-				t.Errorf("the implementer records round %q for %q, want its reasons written again as %q, with no mark of a drift that breaks",
-					c.UpdateRound, c.UpdateReasons, want)
+			if c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(podUpdateStart) {
+				t.Errorf("the round opened at %v, want the opening it had, %s", c.UpdateOpenedAt, podUpdateStart)
 			}
 		})
 	}
@@ -378,49 +341,6 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
-	t.Parallel()
-	member := queuedRole(claim.RoleImplementer)
-	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
-	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
-	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{
-		lacks:      map[claim.Role]string{"implementer-2": podUpdatePod},
-		slotsDrift: func(string, string) (runtime.DriftReasons, error) { return runtime.DriftReasons{slot}, nil },
-	}}, member)
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.startWaitsClaim(claim.RoleImplementer, second, implementerWaits, true)
-	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
-	rig.tick()
-	rig.awaitPosted(claim.RoleImplementer)
-	c := rig.claimOf(claim.RoleImplementer)
-	waitReason := waitingStartReason("implementer-2", claim.RoleImplementer, claim.RoleImplementer, runtime.PodLack{Slot: true}, podUpdatePod)
-	for _, want := range []string{slot.Text, waitReason} {
-		if !strings.Contains(c.UpdateReasons, want) {
-			t.Errorf("the boot reading records reasons %q, want it to name %q", c.UpdateReasons, want)
-		}
-	}
-	if c.UpdateRound != podUpdateRound || runtime.Breaks(c.UpdateReasons) {
-		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over drift that only drains", c.UpdateRound, c.UpdateReasons, podUpdateRound)
-	}
-}
-
-func TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason(t *testing.T) {
-	t.Parallel()
-	const critic = claim.Role("critic")
-	made := belowReviewCommits(podUpdatePod)
-	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
-	member := queuedRole(critic)
-	member.round, member.reasons = podUpdateRound, reason.Text
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, member)
-	_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
-	rig.tick()
-	rig.awaitIssueReplacement("the review role's round found open at the boot")
-	rig.awaitRound(critic, "")
 }
 
 func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t *testing.T) {

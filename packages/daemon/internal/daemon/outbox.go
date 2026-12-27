@@ -2359,6 +2359,10 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.updateAskLeftRound(row, payload, token, current)
 		return nil
 	}
+	if supervise.IsPodRound(payload.Round) && olderRound(view.UpdateReasons) {
+		return wait.Errorf("the ask of round %s for the %s of %s waits until a sweep ends the round, which an earlier release opened, or goes on with it",
+			payload.Round, payload.Role, row.Issue)
+	}
 	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
 		return r.publishToRole(ctx, row, record.UpdateAskKey(token, row.ID, row.CreatedAt), topic, payload.Role, payload.Message(row.Issue),
 			"outbox update ask finished undelivered: no live session holds the role", fields...)

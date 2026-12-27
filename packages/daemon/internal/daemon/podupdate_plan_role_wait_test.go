@@ -186,7 +186,7 @@ func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
 				t.Fatalf("a pod made at %s lacks no review commits, so the case proves nothing", made.Recorded)
 			}
 			for _, role := range []claim.Role{claim.RoleImplementer, "critic"} {
-				if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text {
+				if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text+awaitedRoundMark {
 					t.Errorf("the %s records round %q for %q, want the round %s for %q", role, c.UpdateRound, c.UpdateReasons, podUpdateRound, reason.Text)
 				}
 			}
@@ -194,13 +194,10 @@ func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
 	}
 }
 
-func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.T) {
+func TestAnOlderRoundIsNotDecidedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.T) {
 	t.Parallel()
-	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	image := driftOf(runtime.DriftImage)
-	slot := claim.Agent(claim.RoleImplementer)
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles,
-		Text: waitingStartReason(slot, checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
+	want := olderDraining + awaitedRoundMark
 	for _, tc := range []struct {
 		name   string
 		member podUpdateRole
@@ -209,37 +206,41 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
 		{"by issue", queuedRole(claim.RoleImplementer), func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			member := tc.member
-			member.round, member.reasons = podUpdateRound, olderReasons
-			rig := podBuiltBeforeChecker(t, member)
+			rig := podBuiltBeforeChecker(t, inOlderRound(tc.member, olderDraining))
 			tc.drift(rig)
 			rig.startWaitsClaim(checkerRole, rig.tokens[claim.RoleImplementer], checkerWaits, true)
 			read := rig.s.planRole
 			rig.s.planRole = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 				return record.PlanRole{}, false, errors.New("the store did not answer")
 			}
-			rig.sweepsSettled(3)
-			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != olderReasons {
-				t.Fatalf("after sweeps that could not read the plan, the implementer records round %q for %q, want the round %s kept open for %q",
-					c.UpdateRound, c.UpdateReasons, podUpdateRound, olderReasons)
+			rig.clockAt(podUpdateBound.Add(time.Minute))
+			for range 3 {
+				rig.walk()
 			}
-			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
-				t.Fatalf("the sweeps wrote %d lines that end the boot round, want none while the plan cannot be read", len(ended))
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != olderDraining {
+				t.Fatalf("after sweeps that could not read the plan, the implementer records round %q for %q, want the round %s kept open for %q",
+					c.UpdateRound, c.UpdateReasons, podUpdateRound, olderDraining)
+			}
+			if ended := loggedMessages(t, rig.logs.String(), olderRoundEndsLine); len(ended) != 0 {
+				t.Fatalf("the sweeps wrote %d lines that end the older round, want none while the plan cannot be read", len(ended))
+			}
+
+			if notices := rig.notices(); len(notices) != 1 || notices[0].Update == nil || notices[0].Update.Round != podUpdateRound {
+				t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice of round %s", notices, podUpdateRound)
 			}
 
 			rig.s.planRole = read
-			rig.sweepsSettled(1)
+			rig.walk()
 			if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
 				t.Errorf("once the plan reads, the implementer records reasons %q, want the round's reasons written again as %q, with no mark of a drift that breaks",
 					c.UpdateReasons, want)
 			}
-			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
-				t.Errorf("the sweep wrote %d lines that end the boot round, want none: a start waits on the pod", len(ended))
+			if ended := loggedMessages(t, rig.logs.String(), olderRoundEndsLine); len(ended) != 0 {
+				t.Errorf("the sweep wrote %d lines that end the older round, want none: a start waits on the pod", len(ended))
 			}
 		})
 	}

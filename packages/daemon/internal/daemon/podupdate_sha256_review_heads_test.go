@@ -63,18 +63,3 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 		})
 	}
 }
-
-func TestABootReadingGivesAPodBelowTheSHA256ReviewHeadsEntryTheReviewersWait(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}})
-	waiting := waitingOn(t, claim.RoleReviewer, podUpdatePod, podUpdateRound, true)
-	waiting.ReviewLaunchHead = strings.Repeat("d", 64)
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
-	reader := rig.s.runtime.(runtime.IssuePodDriftReader)
-	reasons, err := rig.s.bootIssuePodDrift(rig.ctx, reader, podUpdateIssue, []supervise.Claim{waiting}, podUpdateRound, podUpdatePod, nil)
-	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(podUpdatePod)}
-	if err != nil || !slices.Contains(reasons, reason) {
-		t.Fatalf("the boot reading = %+v, %v; want the reason %+v", reasons, err, reason)
-	}
-}

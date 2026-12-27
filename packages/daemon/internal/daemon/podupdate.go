@@ -63,12 +63,11 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 		}
 		return nil
 	}
-	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
 	defer s.finishPodOpeningHolds(ctx, byIssue)
 	s.forgetLaunchRounds(byIssue)
 	s.reviewRolePods.keepOnly(byIssue)
-	s.forgetBootRounds(byIssue)
+	s.forgetRestatedRounds(byIssue)
 	var replacements []podReplacement
 	for _, issue := range issues {
 		if ctx.Err() != nil {
@@ -122,7 +121,8 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 }
 
 func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, sweep *podUpdateSweep, clock roundClock) *podReplacement {
-	if sweep.ended[issue] != "" {
+	if ended := sweep.ended[issue]; ended != "" {
+		s.postRoundEnds(group, ended)
 		group = sweep.asEnded(issue, group)
 		if openPodRound(group) == "" {
 			return nil
@@ -156,7 +156,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.endRoundOverAGonePod(ctx, issue, group, open, pod)
 		return nil
 	}
-	if drift.reading == podRead && (drift.recordUnread || drift.plans.err() != nil) && !drift.reasons.OpensRound() && open != "" && s.bootRoundUnread(group, open) {
+	holds := s.reviewRolePods.held(issue, pod)
+	began := waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)
+	awaited := podAwaited(group, pod, began)
+	older := open != "" && olderRound(s.roundTerms(group, open))
+	if drift.reading == podRead && drift.plans.err() != nil && older && !awaited {
 		drift.reading = podUnread
 	}
 	if drift.reading != podRead {
@@ -166,27 +170,20 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		}
 		return nil
 	}
-	if open != "" && s.bootRoundUnread(group, open) {
-		if !drift.reasons.OpensRound() {
-			s.endRoundOverDrainingDrift(issue, group, open, pod, drift.reasons)
-			s.takeBootRound(open)
-			return nil
-		}
-		s.restateRoundReasons(issue, group, open, drift.reasons)
-		s.takeBootRound(open)
-	}
-	if !drift.recordUnread && !drift.reasons.Breaks() {
-		delete(s.podOpeningHolds, issue)
-	}
-	if open == "" && !drift.reasons.OpensRound() {
+	if older && !s.olderRoundGoesOn(issue, group, open, pod, awaited) {
 		return nil
 	}
-	holds := s.reviewRolePods.held(issue, pod)
+	if !awaited || !drift.recordUnread && !drift.reasons.Breaks() {
+		delete(s.podOpeningHolds, issue)
+	}
+	if open == "" && (!awaited || !drift.reasons.OpensRound()) {
+		return nil
+	}
 	if open == "" && !drift.reasons.Breaks() {
 		if drift.plans.err() != nil {
 			return nil
 		}
-		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds), clock.now)
+		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, began, clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens over it this sweep for the starts and claims that wait on it",
@@ -199,7 +196,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			return nil
 		}
 	}
-	terms := drift.reasons.String()
+	terms := drift.reasons.String() + awaitedRoundMark
 	told, live := s.liveGroup(group)
 	if open != "" {
 		terms, repository := s.roundTerms(group, open), roundRepository(group, open)
@@ -223,8 +220,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			}
 			return nil
 		}
-		holder := podWaitHeld{pod: pod, holder: "the replacement repository read", at: clock.now,
-			since: waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)}
+		holder := podWaitHeld{pod: pod, holder: "the replacement repository read", at: clock.now, since: began}
 		s.tellWaitOnce(ctx, issue, pod, holder, waiters,
 			func(waiters []podWaiter) string {
 				return podWaitLead(issue, pod, waiters) +
@@ -236,8 +232,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		if drift.reasons.Breaks() {
 			s.tellPodOpeningHeld(ctx, issue, pod, drift.reasons, openingNeedsCache, step.cacheWait, clock)
 		}
-		holder := podWaitHeld{pod: pod, holder: "the replacement repository cache", at: clock.now,
-			since: waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)}
+		holder := podWaitHeld{pod: pod, holder: "the replacement repository cache", at: clock.now, since: began}
 		s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, drift.plans, holds),
 			func(waiters []podWaiter) string {
 				return podWaitLead(issue, pod, waiters) +
@@ -252,106 +247,71 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	return nil
 }
 
-const roundOpensLine = "supervise: an update round opens over this issue's pod for drift that breaks it or that a start waits on"
+const roundOpensLine = "supervise: an update round opens over this issue's pod, which a role waits for"
 
-const roundEndsOverDrainingDriftLine = "supervise: the update round open at the daemon's boot is over drift its pod's roles keep working under; it ends with no replacement and the pod keeps working"
-
-func (s *supervision) noteBootRounds(claims []supervise.Claim) {
-	s.podUpdateBootMu.Lock()
-	defer s.podUpdateBootMu.Unlock()
-	if s.podUpdateBootSwept {
-		return
-	}
-	s.podUpdateBootSwept = true
-	s.podUpdateBootRounds = map[string]bool{}
-	for _, c := range claims {
-		if supervise.IsPodRound(c.UpdateRound) && !keepsItsTermsAtBoot(c.UpdateReasons) {
-			s.podUpdateBootRounds[c.UpdateRound] = true
-		}
-	}
+func podAwaited(group []supervise.Claim, pod string, began time.Time) bool {
+	return !began.IsZero() || slices.ContainsFunc(group, func(c supervise.Claim) bool {
+		return c.Locator == nil && c.AwaitsPod != nil && podOf(c.AwaitsPod) == pod
+	})
 }
 
-func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) bool {
-	if keepsItsTermsAtBoot(roundReasons(group, round)) {
-		return false
-	}
-	s.podUpdateBootMu.Lock()
-	defer s.podUpdateBootMu.Unlock()
-	return !s.podUpdateBootSwept || s.podUpdateBootRounds[round]
-}
-
-func keepsItsTermsAtBoot(reasons string) bool {
-	return controllerAskedRound(reasons) || runtime.Breaks(reasons)
-}
+const awaitedRoundMark = "; a role waits for a new pod"
 
 func controllerAskedRound(reasons string) bool {
 	return reasons == requestedPodUpdateReasons
 }
 
-func (s *supervision) takeBootRound(round string) bool {
-	s.podUpdateBootMu.Lock()
-	defer s.podUpdateBootMu.Unlock()
-	if !s.podUpdateBootRounds[round] {
+func olderRound(reasons string) bool {
+	return !controllerAskedRound(reasons) && !strings.HasSuffix(reasons, awaitedRoundMark)
+}
+
+const olderRoundEndsLine = "supervise: an earlier release opened this update round, and no role waits for the pod; the round ends with no replacement and the pod keeps working"
+
+func (s *supervision) olderRoundGoesOn(issue string, group []supervise.Claim, round, pod string, awaited bool) bool {
+	reasons := roundReasons(group, round)
+	if !awaited {
+		s.log.Info(olderRoundEndsLine, "issue", issue, "round", round, "pod", pod, "reasons", reasons)
+		s.endPodUpdates(issue, group, round)
 		return false
 	}
-	delete(s.podUpdateBootRounds, round)
+	s.restateRound(issue, group, round, reasons+awaitedRoundMark)
 	return true
 }
 
-func (s *supervision) forgetBootRounds(byIssue map[string][]supervise.Claim) {
-	s.podUpdateBootMu.Lock()
-	defer s.podUpdateBootMu.Unlock()
-	recorded := func(round string) bool {
-		for _, group := range byIssue {
-			if slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.UpdateRound == round }) {
-				return true
-			}
-		}
-		return false
-	}
-	for round := range s.podUpdateBootRounds {
-		if !recorded(round) {
-			delete(s.podUpdateBootRounds, round)
+func (s *supervision) forgetRestatedRounds(byIssue map[string][]supervise.Claim) {
+	s.podUpdateRestatedMu.Lock()
+	defer s.podUpdateRestatedMu.Unlock()
+	recorded := map[string]bool{}
+	for _, group := range byIssue {
+		for _, c := range group {
+			recorded[c.UpdateRound] = true
 		}
 	}
-	for round := range s.podUpdateRestated {
-		if !recorded(round) {
-			delete(s.podUpdateRestated, round)
-		}
-	}
+	maps.DeleteFunc(s.podUpdateRestated, func(round, _ string) bool { return !recorded[round] })
 }
 
-func (s *supervision) endRoundOverDrainingDrift(issue string, group []supervise.Claim, round, pod string, reasons runtime.DriftReasons) {
-	s.log.Info(roundEndsOverDrainingDriftLine, "issue", issue, "round", round, "pod", pod,
-		"kinds", reasons.Kinds(), "reasons", reasons.String(), "terms", roundReasons(group, round))
-	s.endPodUpdates(issue, group, round)
-}
+const restateRoundLine = "supervise: an update round that an earlier release opened goes on; its reasons are written again"
 
-const restateRoundLine = "supervise: the update round open at the daemon's boot goes on over drift that breaks its pod; its reasons are written again with the marker of a drift that breaks"
-
-func (s *supervision) restateRoundReasons(issue string, group []supervise.Claim, round string, reasons runtime.DriftReasons) string {
-	terms := reasons.String()
-	s.log.Info(restateRoundLine, "issue", issue, "round", round, "kinds", reasons.Kinds(),
-		"was", roundReasons(group, round), "reasons", terms)
-	s.podUpdateBootMu.Lock()
+func (s *supervision) restateRound(issue string, group []supervise.Claim, round, reasons string) {
+	s.log.Info(restateRoundLine, "issue", issue, "round", round, "was", roundReasons(group, round), "reasons", reasons)
+	s.podUpdateRestatedMu.Lock()
 	if s.podUpdateRestated == nil {
 		s.podUpdateRestated = map[string]string{}
 	}
-	s.podUpdateRestated[round] = terms
-	s.podUpdateBootMu.Unlock()
+	s.podUpdateRestated[round] = reasons
+	s.podUpdateRestatedMu.Unlock()
 	for _, c := range group {
 		if !memberOf(c, round) {
 			continue
 		}
-		s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: terms, Restate: true})
+		s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: reasons, Restate: true})
 	}
-	return terms
 }
 
 func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
-	s.podUpdateBootMu.Lock()
+	s.podUpdateRestatedMu.Lock()
 	terms := s.podUpdateRestated[round]
-	s.podUpdateBootMu.Unlock()
+	s.podUpdateRestatedMu.Unlock()
 	return cmp.Or(terms, roundReasons(group, round))
 }
 
@@ -1233,10 +1193,8 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if !recordsRound(group, round) {
 		return false, nil
 	}
-	if s.bootRoundUnread(group, round) {
-		if keep, why := s.bootReadingAtLaunch(ctx, issue, group, round, podUID); keep {
-			return s.keepAtLaunch(issue, round, token, why)
-		}
+	if olderRound(s.roundTerms(group, round)) {
+		return s.keepAtLaunch(issue, round, token, "an earlier release opened the round, and the next sweep ends it or goes on with it")
 	}
 	if s.sweepEnded(issue, round) {
 		return s.keepAtLaunch(issue, round, token, "the sweep has ended the round, and its end has not reached every member yet")
@@ -1310,71 +1268,6 @@ func (s *supervision) keepAtLaunch(issue, round string, token claim.Token, why s
 		"issue", issue, "round", round, "claim", token, "reason", why)
 	return false, nil
 }
-
-func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, group []supervise.Claim, round, podUID string) (bool, string) {
-	reader, ok := s.runtime.(runtime.IssuePodDriftReader)
-	if !ok {
-		return true, "the round was open at the daemon's boot, and its pod's drift cannot be read at a launch"
-	}
-	waiting, err := s.startsWaitingForPod(ctx)
-	if err != nil {
-		return true, "the round was open at the daemon's boot, and the starts that wait for its pod cannot be read: " + err.Error()
-	}
-	reasons, err := s.bootIssuePodDrift(ctx, reader, issue, group, round, podUID, waiting[issue])
-	switch {
-	case err != nil:
-		return true, "the round was open at the daemon's boot, and its pod's drift cannot be read: " + err.Error()
-	case !reasons.OpensRound():
-		return true, "the round was open at the daemon's boot over drift its pod's roles keep working under; the first sweep that reads it ends it with no replacement"
-	}
-	s.restateRoundReasons(issue, group, round, reasons)
-	s.takeBootRound(round)
-	return false, ""
-}
-
-func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart) (runtime.DriftReasons, error) {
-	roles := groupRoles(group)
-	reasons, err := reader.IssuePodDrift(ctx, issue, pod, roles)
-	if err != nil {
-		return nil, err
-	}
-	slotReasons, err := s.planSlotsDrift(ctx, issue, pod)
-	if err != nil {
-		return nil, err
-	}
-	reasons = reasons.Union(slotReasons...)
-	plans := s.readPodPlanRoles(ctx, issue, waiting, roles)
-	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
-	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, roles, plans)...)
-	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
-	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
-	if err != nil {
-		return nil, err
-	}
-	reasons = reasons.Union(merged...)
-	built := roundRepository(group, round)
-	recorded, read := s.recordedLeft(ctx, issue, built)
-	if !read && !reasons.OpensRound() {
-		return nil, errBootRecordUnread
-	}
-	if !recorded.IsZero() {
-		reasons = reasons.Union(runtime.DriftReason{Kind: runtime.DriftRepository, Text: repositoryReason(built, recorded)})
-	}
-	if err := plans.err(); err != nil {
-		if !reasons.OpensRound() {
-			return nil, fmt.Errorf("%w: %w", errBootPlanUnread, err)
-		}
-		if ctx.Err() == nil {
-			s.log.Warn("supervise: read by the issue the plan's role of a start that waits on this issue's pod or of a claim of the issue, for the first reading of an update round open at the daemon's boot; the round goes on over its other reasons, without those that role decides, and the next sweep reads the plan again",
-				"issue", issue, "round", round, "error", err)
-		}
-	}
-	return reasons, nil
-}
-
-var errBootRecordUnread = errors.New("the repository this issue's record holds cannot be read, so whether the issue has left the pod's repository is unknown")
-
-var errBootPlanUnread = errors.New("the plan's role of a start that waits on this issue's pod, or of a claim of the issue, cannot be read, so whether that start or claim waits on the pod is unknown")
 
 func (s *supervision) sweepEnded(issue, round string) bool {
 	s.podUpdateEndedMu.Lock()
@@ -1598,12 +1491,11 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 			return nil
 		}
 		if read {
-			terms, decided := s.podlessBootReading(ctx, issue, group, round, sandboxPod, waiting, clock)
-			if decided {
+			if olderRound(s.roundTerms(group, round)) && !s.podlessOlderRoundGoesOn(ctx, issue, group, round, sandboxPod, waiting, clock) {
 				return nil
 			}
 			_, live := s.liveGroup(group)
-			if replace := s.replacementByIssue(issue, live, round, sandboxPod, cmp.Or(terms, s.roundTerms(group, round)), clock); replace != nil {
+			if replace := s.replacementByIssue(issue, live, round, sandboxPod, s.roundTerms(group, round), clock); replace != nil {
 				return replace
 			}
 		}
@@ -1619,37 +1511,21 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 	return nil
 }
 
-func (s *supervision) podlessBootReading(ctx context.Context, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart, clock roundClock) (string, bool) {
-	reader, ok := s.runtime.(runtime.IssuePodDriftReader)
-	if !ok || !s.bootRoundUnread(group, round) {
-		return "", false
-	}
-	reasons, err := s.bootIssuePodDrift(ctx, reader, issue, group, round, pod, waiting)
-	switch {
-	case errors.Is(err, runtime.ErrPodGone):
-		s.endRoundOverAGonePod(ctx, issue, group, round, pod)
-		s.takeBootRound(round)
-		return "", true
-	case err != nil:
+func (s *supervision) podlessOlderRoundGoesOn(ctx context.Context, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart, clock roundClock) bool {
+	plans := s.readPodPlanRoles(ctx, issue, waiting, groupRoles(group))
+	awaited := podAwaited(group, pod, waitBegan(s.runtime, issue, pod, group, waiting, plans, s.reviewRolePods.held(issue, pod)))
+	if err := plans.err(); err != nil && !awaited {
 		if ctx.Err() != nil {
-			return "", true
+			return false
 		}
-		s.log.Error("supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it",
+		s.log.Error("supervise: read whether a role waits for the pod of an update round that an earlier release opened; nothing is decided of the round until a sweep reads it",
 			"issue", issue, "round", round, "error", err)
 		if lateRoundUntold(group, round, clock) {
-			told := s.noticeGroup(group)
-			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), clock)
+			s.tellUnreadPod(ctx, issue, s.noticeGroup(group), round, pod, s.roundTerms(group, round), clock)
 		}
-		return "", true
+		return false
 	}
-	if reasons.OpensRound() {
-		terms := s.restateRoundReasons(issue, group, round, reasons)
-		s.takeBootRound(round)
-		return terms, false
-	}
-	s.endRoundOverDrainingDrift(issue, group, round, pod, reasons)
-	s.takeBootRound(round)
-	return "", true
+	return s.olderRoundGoesOn(issue, group, round, pod, awaited)
 }
 
 func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, clock roundClock) {
@@ -1961,11 +1837,15 @@ func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []su
 func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round string) {
 	s.forgetLaunchRound(issue, round)
 	s.keepEndedRound(issue, round)
+	s.postRoundEnds(group, round)
+}
+
+func (s *supervision) postRoundEnds(group []supervise.Claim, round string) {
 	for _, c := range group {
 		if !memberOf(c, round) {
 			continue
 		}
-		s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+		s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round, Opened: c.UpdateOpenedAt})
 	}
 }
 
@@ -1976,6 +1856,12 @@ func (s *supervision) keepEndedRound(issue, round string) {
 		s.podUpdateEnded = map[string]string{}
 	}
 	s.podUpdateEnded[issue] = round
+}
+
+func (s *supervision) forgetEndedRound(issue string) {
+	s.podUpdateEndedMu.Lock()
+	defer s.podUpdateEndedMu.Unlock()
+	delete(s.podUpdateEnded, issue)
 }
 
 func (s *supervision) endedRounds(byIssue map[string][]supervise.Claim, prune bool) map[string]string {

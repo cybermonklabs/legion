@@ -217,6 +217,9 @@ The daemon starts your process again on the new pod, in this same session. %[4]s
 type PodUpdateEnded struct {
 	Claim claim.Token
 	Round string
+	// Opened, where it is set, limits the end to the round that opened then: a later round over
+	// the same pod has the same id.
+	Opened *time.Time
 }
 
 type RoundHoldReleased struct {
@@ -2229,7 +2232,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		if m.claim.UpdateRound != open.Round || m.claim.UpdateReasons == open.Reasons {
 			return nil
 		}
-		m.log.Info("supervise: this claim's open update round goes on at the daemon's boot over drift that breaks its pod; its reasons are written again",
+		m.log.Info("supervise: this claim's open update round goes on; its reasons are written again",
 			"round", open.Round, "was", m.claim.UpdateReasons, "reasons", open.Reasons)
 		m.claim.UpdateReasons = open.Reasons
 		return m.persist(ctx)
@@ -2301,8 +2304,17 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 			"ended", ended.Round, "round", m.claim.UpdateRound)
 		return nil
 	}
+	if ended.Opened != nil && !sameMoment(m.claim.UpdateOpenedAt, *ended.Opened) {
+		m.log.Info("supervise: the end posted for this claim is of an earlier round over the same pod; it decides nothing",
+			"ended", ended.Round, "endedOpened", *ended.Opened, "opened", m.claim.UpdateOpenedAt)
+		return nil
+	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)
 	return m.leaveRound(ctx)
+}
+
+func sameMoment(opened *time.Time, stored time.Time) bool {
+	return opened != nil && opened.Truncate(time.Microsecond).Equal(stored.Truncate(time.Microsecond))
 }
 
 func (m *Machine) leaveRound(ctx context.Context) error {
