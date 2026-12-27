@@ -18,7 +18,6 @@ Do not replace the row or key to avoid that wait: marker recovery first finds a 
 
 Rolling Dispatch back removes availability of the new route but requires no database change.
 Already stored escaped comments remain inert and readable by the earlier receiver.
-The enlarged comment's daemon author cannot edit it through an earlier receiver when its submitted source exceeds that receiver's ordinary limits; the correction waits for a compatible receiver.
 Deletion remains author-only and has no body-size bound.
 
 Rolling the daemon back to a comment-posting build without the notice route restores ordinary comment sending and its size-refusal risk for enlarged queued bodies.

@@ -91,10 +91,17 @@ Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the firs
 A later `Start` in the same binary, for example under `-test.count`, clears the store.
 The `clickhouse` service starts empty and each test applies its migrations.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
-Production migrations keep the syncs that make acknowledged rows survive a crash.
+Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
 A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
 A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
+The stop of a server counts in its test's time limit, and nothing reads a single server after its test has ended, so its stop is a kill.
+A service that restores a state gets `SIGTERM`, on which `run-clickhouse.sh` kills the server and waits for it.
+After a test, the runner under `bazel test` signals only the launcher; a kill of the launcher would leave an in-memory server's directory in `/dev/shm`, and the server itself to Bazel, which kills what a target leaves running.
+When the target's own time limit ends the test, the runner kills the launcher, so there an in-memory server's directory does stay in `/dev/shm`.
+In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
+The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
+The two replicas get `SIGTERM` after a test; a test that stops or kills one of them names the signal itself.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
 The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
 The seeded write times come from their fixed read times.

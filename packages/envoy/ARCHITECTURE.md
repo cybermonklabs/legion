@@ -36,7 +36,6 @@ The three share one module, which pins their dependency versions, and one image;
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
-  Failed item-body parses are kept by source digest in a one-mebibyte verdict cache only when the element bound is independent of the installed schema; hits still split the submitted source and return no shared tree or block slice.
   One exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so two processes can rank differently during a move to BM25.
@@ -57,6 +56,16 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
+
+- Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
+  The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
+  Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry, and the code rule `internal/lint/callerreads` holds that: it names each function that may resolve the caller, the gate, a layer before or around it, or the one read of what the admitted caller does not carry, and the functions that may call it.
+  An entry permits only the direct context-key and credential-verifier reads it lists; a call-only entry permits none.
+  A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
+  An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
+  Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
+  The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
+  Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
@@ -138,8 +147,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer the daemon's public body bridge exposes for acceptance.
   Raw input meets ordinary item and canonical request bounds before the receiver adds escapes and an optional bounded artifact-refusal sentence.
   Generated source uses the ordinary comment transaction and is checked for delivering parties and decision blocks before any write.
-  The proven daemon author can correct its own unanchored root issue comments under a single sent-request byte limit, with no block or unit count, while keeping decision-block, reference and author-only rules.
-  Because a daemon's own notice edit has only that byte limit, no reader of a stored comment may rest on the ordinary block count or block size.
+  The escapes come after the raw text is checked, so a stored notice can pass the ordinary block count and block size, and no reader of a stored comment may rest on either.
+  An edit of a stored notice keeps the ordinary limits of every comment, so its author can shorten or delete one that is past them.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

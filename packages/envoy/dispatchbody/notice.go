@@ -107,8 +107,6 @@ func CheckNoticeRequest(body, session string) error {
 const (
 	noticeRefusalPrefix = "\n\nDispatch refused the full list that this comment links, with status "
 	noticeRefusalCode   = " and code "
-	// NoticeRefusalBytes is the byte length of the longest refusal sentence with its separator.
-	NoticeRefusalBytes = len(noticeRefusalPrefix) + len("599") + len(noticeRefusalCode) + 128 + len(".")
 )
 
 // AppendNoticeRefusal inserts the fixed supplementary sentence before the final row marker.

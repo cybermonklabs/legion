@@ -42,9 +42,8 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	if !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
@@ -191,52 +190,30 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input editCommentInput
-	limit := commentEditReadLimit(r, jsonBodyLimit)
-	raw, err := readJSONBody(r, &input, limit.Bytes, limit.TooLarge)
-	if err != nil {
+	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	logUndeclaredMembers(r, &input, raw)
 	actor, ok := s.correctionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input, nil, raw)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
-func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch, raw []byte) {
+func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	input.Body = pmdoc.LineFeeds(input.Body)
-	var bound error
-	if int64(len(raw)) > maxJSONRequestBytes {
-		bound = errJSONTooLarge
-	}
 	if strings.TrimSpace(input.Body) == "" {
-		if bound != nil {
-			s.writeHandlerError(w, r, bound)
-		} else {
-			writeError(w, r, apicode.InvalidComment, "comment body is required")
-		}
+		writeError(w, r, apicode.InvalidComment, "comment body is required")
 		return
 	}
-	var ordinary *apiError
-	if bound == nil {
-		ordinary = blockBoundError(itemblocks.Check("body", input.Body))
-		if ordinary != nil {
-			bound = ordinary
-		}
-	}
-	needsAllowance := bound != nil
-	if needsAllowance {
-		sizeOnly := int64(len(raw)) > maxJSONRequestBytes || ordinary != nil && ordinary.code == apicode.CapExceeded
-		if _, _, daemon := s.noticeDaemonCredential(r); !sizeOnly || !daemon {
-			s.writeHandlerError(w, r, bound)
-			return
-		}
+	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	var parties commentParties
 	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
-	if !needsAllowance && input.Blocks != nil && input.BaseRevision == nil && match == nil {
+	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
@@ -248,31 +225,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	var comment model.Comment
-	if needsAllowance {
-		comment, err = s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !s.permitsNoticeEdit(r, actor, comment) {
-			s.writeHandlerError(w, r, bound)
-			return
-		}
-		if refusal := blockBoundError(itemblocks.CheckDecisionBlocks("body", input.Body)); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		if input.Blocks != nil && input.BaseRevision == nil && match == nil {
-			writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
-			return
-		}
-	} else {
-		var ok bool
-		comment, ok = s.lockedCommentForCorrection(w, r, tx, actor, "edit")
-		if !ok {
-			return
-		}
+	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
+	if !ok {
+		return
 	}
 	if match != nil {
 		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
@@ -368,6 +323,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
 		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
@@ -522,7 +478,10 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	if action == "accept" {
-		r = s.withDocumentWriter(r)
+		var ok bool
+		if r, ok = s.withDocumentWriter(w, r); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {

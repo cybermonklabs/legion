@@ -81,13 +81,6 @@ func TestAppendNoticeRefusalUsesOneBoundedSentence(t *testing.T) {
 	if err != nil || appended != raw+sentence+suffix {
 		t.Fatalf("AppendNoticeRefusal = %q, %v", appended, err)
 	}
-	longest, err := AppendNoticeRefusal(raw+suffix, ArtifactRefusal{Status: 599, Code: strings.Repeat("Z", 128)})
-	if err != nil {
-		t.Fatalf("AppendNoticeRefusal longest = %v", err)
-	}
-	if added := len(longest) - len(raw+suffix); added != NoticeRefusalBytes {
-		t.Fatalf("longest refusal sentence added %d bytes, want NoticeRefusalBytes=%d", added, NoticeRefusalBytes)
-	}
 	for _, refusal := range []ArtifactRefusal{{400, "A"}, {599, strings.Repeat("Z", 128)}} {
 		if err := refusal.Validate(); err != nil {
 			t.Errorf("valid refusal %#v = %v", refusal, err)

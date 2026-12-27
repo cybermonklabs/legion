@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/comments/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Edit a comment's body: its author alone (403 " +
 			"NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own " +
@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"base_revision, or, where base_revision is the comment's current revision, blocks naming an id the comment " +
 			"does not hold, naming one twice, or giving a from outside the body, inside a character or out of order " +
 			"(blocks sent at another base_revision are not checked, and the ids follow the text), 400 CAP_EXCEEDED " +
-			"past a bound, 404 COMMENT_NOT_FOUND." + noticeEditDescription,
+			"past a bound, 404 COMMENT_NOT_FOUND.",
 		Handler:  s.editCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editCommentInput{}},

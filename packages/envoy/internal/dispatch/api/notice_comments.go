@@ -71,9 +71,6 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -83,12 +80,20 @@ func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	provenProject, scoped := s.callerProject(r)
+	provenProject, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if scoped && provenProject != project {
 		s.writeHandlerError(w, r, outsideProjectScopeError(provenProject))
 		return
 	}
-	session, proved := s.callerSession(r)
+	session, proved, err := s.callerSession(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if !scoped || !proved || session != legionDaemonSessionPrefix+project {
 		writeError(w, r, apicode.NoticeDaemonRequired, "only the credential-proven daemon of this issue's project can post a notice")
 		return

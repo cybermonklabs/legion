@@ -24,9 +24,6 @@ type slowWriteArm struct {
 }
 
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input slowWriteInput
 	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -76,7 +73,11 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			if arm.refuseNotice {
-				project, _ := s.callerProject(r)
+				project, _, err := s.callerProject(r)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
 				s.writeHandlerError(w, r, outsideProjectScopeError(project))
 				return
 			}

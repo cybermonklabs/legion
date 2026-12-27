@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +
 			"its author alone (403 NOT_AUTHOR), over the body its editor read: " +
@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 " +
 			"CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND. Otherwise this is the edit PATCH " +
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
-			"A process of a build that has no body route answers this method 404 NO_ROUTE." + noticeEditDescription,
+			"A process of a build that has no body route answers this method 404 NO_ROUTE.",
 		Handler:  s.putCommentBodyV2,
 		Resource: "body", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},

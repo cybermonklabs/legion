@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/writes/_test/slow",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightDeployment,
 	Description: "Test hook: {method, path, delay_ms, refuse_notice} delays every keyed run of that method and path by delay_ms after its key is claimed, on the handler's own context. " +
 		"refuse_notice is accepted only for POST /api/v2/issues/<key>/notice-comments and makes its keyed run answer a stored 403 PROJECT_SCOPE. " +

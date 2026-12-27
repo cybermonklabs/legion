@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -760,54 +761,51 @@ func TestASearchPageHoldsAHitWithOneLongBlock(t *testing.T) {
 	caller := newBrokerCaller(t)
 	rig.broker.Says("search-daemon", liveDaemonTokenOf(caller.jkt, "SRCH"))
 	issue := createInteractionIssue(t, rig.handler, "SRCH", "Instrument survey", "Body text.")
+
+	const consonants = "bcdfghjklmnpqrtv"
+	const paragraphs, wordsEach, addressesEach, shortItems = 30, 3000, 140, 7600
+	var list strings.Builder
+	list.Grow(1 << 20)
+	list.WriteString("- wibbleflorp\n\n")
+	var word [8]byte
+	for paragraph := range paragraphs {
+		list.WriteString("- ")
+		for at := range wordsEach {
+			n := paragraph*wordsEach + at
+			for pos := 7; pos >= 0; pos-- {
+				word[pos] = consonants[n&15]
+				n >>= 4
+			}
+			list.Write(word[:])
+			list.WriteByte(' ')
+		}
+		list.WriteString("\n\n- " + strings.Repeat("<dispatch://role/a> ", addressesEach) + "\n\n")
+	}
+	list.WriteString(strings.Repeat("- a\n", shortItems))
+	raw := list.String() + "\n```\ncode\n\n<!-- legion-outbox:7 -->"
+	stored := strings.ReplaceAll(raw, "dispatch://", `dispatch\://`)
+	if parts, whole := len(itemblocks.Split(raw)), len(itemblocks.Split(stored)); parts <= 2 || whole != 2 {
+		t.Fatalf("the raw text has %d blocks and the stored one %d, want more than 2 and the list with its code", parts, whole)
+	}
 	posted := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", "search-daemon", map[string]any{
-		"body":  "A notice.\n\n<!-- legion-outbox:7 -->",
+		"body":  raw,
 		"actor": model.Actor{Kind: "session", ID: "legion-daemon:SRCH"},
 	}))
 	if posted.Code != http.StatusCreated {
-		t.Fatalf("post notice: status=%d body=%s", posted.Code, posted.Body.String())
+		t.Fatalf("post notice: status=%d body=%.300s", posted.Code, posted.Body.String())
 	}
 	notice := decodeBody[model.Comment](t, posted)
-
-	const consonants = "bcdfghjklmnpqrtv"
-	var words strings.Builder
-	words.Grow(90000 * 9)
-	var word [8]byte
-	for i := range 90000 {
-		if i > 0 {
-			words.WriteByte(' ')
-		}
-		n := i
-		for pos := 7; pos >= 0; pos-- {
-			word[pos] = consonants[n&15]
-			n >>= 4
-		}
-		words.Write(word[:])
-	}
-	longBody := "wibbleflorp " + words.String()
-	refusedCreate := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", "search-daemon", map[string]any{
-		"body":  longBody + "\n\n<!-- legion-outbox:8 -->",
-		"actor": model.Actor{Kind: "session", ID: "legion-daemon:SRCH"},
-	}))
-	if refusedCreate.Code != http.StatusBadRequest {
-		t.Fatalf("notice-comments on 90,000-word block: status=%d body=%s, want 400", refusedCreate.Code, refusedCreate.Body.String())
-	}
-	edited := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/comments/"+notice.ID, "search-daemon", map[string]any{
-		"body":  longBody,
-		"actor": model.Actor{Kind: "session", ID: "legion-daemon:SRCH"},
-	}))
-	if edited.Code != http.StatusOK {
-		t.Fatalf("daemon edit storing 90,000-word block: status=%d body=%s", edited.Code, edited.Body.String())
+	if notice.Body != stored {
+		t.Fatalf("the notice is stored with %d bytes, want the %d expected ones", len(notice.Body), len(stored))
 	}
 	var block string
 	if err := rig.database.Pool.QueryRow(context.Background(),
-		`select block_id from comment_block_texts where comment_id = $1 order by revision desc limit 1`, notice.ID).Scan(&block); err != nil {
+		`select block_id from comment_block_texts where comment_id = $1 order by length(text) desc limit 1`, notice.ID).Scan(&block); err != nil {
 		t.Fatalf("read long comment block id: %v", err)
 	}
-	var vectorErr error
-	if _, vectorErr = rig.database.Pool.Exec(context.Background(),
-		`select to_tsvector('english', search_text(text)) from comment_block_texts where comment_id = $1`, notice.ID); vectorErr == nil {
-		t.Fatal("uncut 90,000-word block fit in one tsvector, so this fixture does not exercise the Postgres limit")
+	if _, err := rig.database.Pool.Exec(context.Background(),
+		`select to_tsvector('english', search_text(text)) from comment_block_texts where comment_id = $1 and block_id = $2`, notice.ID, block); err == nil {
+		t.Fatal("the uncut block fits in one tsvector, so this notice does not exercise the Postgres limit")
 	}
 
 	otherComment := searchComment(t, rig.handler, issue.Key, "alice", "A remark about the wibbleflorp that stands.")

@@ -100,9 +100,6 @@ func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 }
 
 func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireCommentV2(w, r, id) {
 		return
@@ -124,7 +121,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	match, named := ifMatchOf(r)
@@ -138,7 +135,7 @@ func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, editCommentInput{Body: input.Body, Actor: input.Actor, Blocks: input.Blocks}, &match, v2BodyBytes(r))
+	s.editCommentAs(w, r, actor, editCommentInput{Body: input.Body, Actor: input.Actor, Blocks: input.Blocks}, &match)
 }
 
 func commentBodyPrecondition(ctx context.Context, tx pgx.Tx, comment model.Comment, match ifMatch) (commentBodyV2, error) {
