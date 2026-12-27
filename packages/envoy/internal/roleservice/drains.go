@@ -43,9 +43,9 @@ func unreadPendingStart(_ context.Context, key string) pendingAdmissionStart {
 	return pendingAdmissionStart{key: key, err: errPendingStartUnread}
 }
 
-func pendingNoticeStart(slot rolelease.PendingSlot, start pendingAdmissionStart, record rolelease.SendRecord, readErr error) rolelease.NoticeStart {
-	begun := rolelease.NoticeStartOf(slot, start.record, start.err)
-	current := rolelease.NoticeStartOf(slot, record, readErr)
+func pendingNoticeStart(role, project string, slot rolelease.PendingSlot, start pendingAdmissionStart, record rolelease.SendRecord, readErr error) rolelease.NoticeStart {
+	begun := rolelease.NoticeStartOf(role, project, slot, start.record, start.err)
+	current := rolelease.NoticeStartOf(role, project, slot, record, readErr)
 	if begun.Gone && !current.Gone {
 		return rolelease.NoticeStart{Unaddressed: current.Unaddressed}
 	}
@@ -153,7 +153,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 		if named != key {
 			return nil
 		}
-		present := rolelease.NoticeStartOf(slot, record, readErr)
+		present := rolelease.NoticeStartOf(role, project, slot, record, readErr)
 		if readErr != nil && !present.Gone {
 			return readErr
 		}
@@ -163,7 +163,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 		if installed == nil {
 			installed = &slot
 		}
-		notice := pendingNoticeStart(slot, start, record, readErr)
+		notice := pendingNoticeStart(role, project, slot, start, record, readErr)
 		decided := rolelease.DecidedRecord{Key: key, Read: entry}
 		var evidence *rolelease.MailboxCopy
 		if !present.Gone {
@@ -194,7 +194,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 			var dead *rolelease.MailboxCopy
 			var last uint64
 			dead, last, err = pendingFind(ctx, e.cfg.Notifications, subject, func(c rolelease.MailboxCopy) (bool, error) {
-				stored, err := rolelease.FindDeadLetter(in, []rolelease.MailboxCopy{c})
+				stored, err := rolelease.FindDeadLetter(in, present, []rolelease.MailboxCopy{c})
 				return stored != nil, err
 			})
 			if err != nil {
@@ -214,13 +214,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 					if err != nil {
 						return err
 					}
-					switch letter.SenderRouting.Kind {
-					case native.DeadLetterUnknownKind:
-					case string(rolelease.CallerDispatch), string(rolelease.CallerDaemon):
-						noticeSubject = letter.SenderRouting.Subject
-					default:
-						noticeSubject, _ = bus.KeptSessionSubject(project, letter.SenderRouting.SessionID)
-					}
+					noticeSubject = letter.SenderRouting.Subject
 				}
 				if noticeSubject != "" {
 					progress.Notice, err = e.pendingNoticeEvidence(ctx, noticeSubject, slot, present)
@@ -249,7 +243,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 				if err != nil {
 					return err
 				}
-				verified, err := rolelease.FindDeadLetter(in, []rolelease.MailboxCopy{copy})
+				verified, err := rolelease.FindDeadLetter(in, present, []rolelease.MailboxCopy{copy})
 				if err != nil || verified == nil || copy.Sequence != ack.Sequence || copy.StreamID != ack.StreamID {
 					return fmt.Errorf("%w: dead-letter acknowledgement is not the refused copy", rolelease.ErrCopyUnverified)
 				}

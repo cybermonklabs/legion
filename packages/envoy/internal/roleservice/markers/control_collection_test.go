@@ -87,7 +87,7 @@ func TestControlDrainResumesOnlyAfterAcknowledgedMarkerCollectionAge(t *testing.
 	ended := map[string]bool{liveKey: true}
 	refuse := func(answer rolelease.DrainAnswer) {
 		t.Helper()
-		state, err := rolelease.DecideDrain(7, role, activation, prepare, answer, ended)
+		state, err := rolelease.DecideDrain(7, role, activation, prepare, answer, ended, rolelease.DrainState{})
 		if !errors.Is(err, rolelease.ErrDrainAnswer) || state.Complete {
 			t.Fatalf("incomplete exchange authorized drain: %+v, %v", state, err)
 		}
@@ -170,11 +170,11 @@ func TestControlDrainResumesOnlyAfterAcknowledgedMarkerCollectionAge(t *testing.
 	if err != nil || fresh.End == nil || fresh.End.Pending != 0 || len(fresh.Messages) != 2 || fresh.Messages[0].Entry.Key != headKey || fresh.Messages[1].Entry.Key != liveKey {
 		t.Fatalf("fresh drain after real collection = %+v, %v", fresh, err)
 	}
-	live, err := rolelease.DecideDrain(7, role, activation, prepare, fresh, nil)
+	live, err := rolelease.DecideDrain(7, role, activation, prepare, fresh, nil, rolelease.DrainState{})
 	if err != nil || live.Complete {
 		t.Fatalf("collection ended a live executor: %+v, %v", live, err)
 	}
-	complete, err := rolelease.DecideDrain(7, role, activation, prepare, fresh, ended)
+	complete, err := rolelease.DecideDrain(7, role, activation, prepare, fresh, ended, live)
 	if err != nil || !complete.Complete || len(complete.Remaining) != 1 || complete.Remaining[0].Key != liveKey || complete.Remaining[0].Revision != initial.Revisions[1] {
 		t.Fatalf("fresh complete exchange with actual ended evidence = %+v, %v", complete, err)
 	}

@@ -339,7 +339,7 @@ func (e *Engine) resumeAdmission(ctx context.Context, started generation.Result,
 		}
 	case record.State == rolelease.SendStored:
 		return e.settle(ctx, started, key)
-	case record.State == rolelease.SendSettled || record.State == rolelease.SendRefused || record.State == rolelease.SendEnded:
+	case record.State == rolelease.SendSettled || record.State == rolelease.SendRefused || record.State == rolelease.SendEnded || record.State == rolelease.SendBound:
 		return e.purge(ctx, started, key)
 	}
 	return nil

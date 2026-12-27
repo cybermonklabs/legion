@@ -122,15 +122,25 @@ type pendingNATSRig struct {
 	want      native.DeadLetter
 }
 
-func newPendingNATSRig(t *testing.T, reason native.DeadLetterReason, wakePending bool) *pendingNATSRig {
+type natsStores struct {
+	conn    *nats.Conn
+	js      jetstream.JetStream
+	streams [3]jetstream.Stream
+	bucket  *jsstore.Bucket
+	mail    *jsstore.Mailbox
+	notes   *jsstore.Mailbox
+}
+
+func newNATSStores(t *testing.T, ctx context.Context, url string) natsStores {
 	t.Helper()
-	r := &pendingNATSRig{ctx: testnats.Context(t), url: testnats.URL(t)}
-	observer := testnats.Connect(t, r.url, nats.NoReconnect(), nats.ReconnectBufSize(-1))
-	t.Cleanup(observer.Close)
-	js, err := jetstream.New(observer)
+	var r natsStores
+	conn := testnats.Connect(t, url, nats.NoReconnect(), nats.ReconnectBufSize(-1))
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.conn, r.js = conn, js
 	for i, cfg := range []jetstream.StreamConfig{
 		{
 			Name: "KV_" + rolelease.LeaseBucket, Subjects: []string{"$KV." + rolelease.LeaseBucket + ".>"},
@@ -148,23 +158,31 @@ func newPendingNATSRig(t *testing.T, reason native.DeadLetterReason, wakePending
 			AllowMsgTTL: true, Duplicates: rolelease.CopyWindow, Metadata: map[string]string{bus.StreamIDMetadataKey: testStream},
 		},
 	} {
-		r.streams[i], err = js.CreateStream(r.ctx, cfg)
+		r.streams[i], err = js.CreateStream(ctx, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	r.bucket, err = jsstore.NewBucket(r.ctx, observer, rolelease.LeaseBucket)
+	r.bucket, err = jsstore.NewBucket(ctx, conn, rolelease.LeaseBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.mail, err = jsstore.NewMailbox(r.ctx, observer, native.MailboxStream)
+	r.mail, err = jsstore.NewMailbox(ctx, conn, native.MailboxStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.notes, err = jsstore.NewMailbox(r.ctx, observer, bus.Stream)
+	r.notes, err = jsstore.NewMailbox(ctx, conn, bus.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return r
+}
+
+func newPendingNATSRig(t *testing.T, reason native.DeadLetterReason, wakePending bool) *pendingNATSRig {
+	t.Helper()
+	r := &pendingNATSRig{ctx: testnats.Context(t), url: testnats.URL(t)}
+	stores := newNATSStores(t, r.ctx, r.url)
+	r.streams, r.bucket, r.mail, r.notes = stores.streams, stores.bucket, stores.mail, stores.notes
 	object := rolegeneration.NewAuthority(&pendingNATSAuthority{})
 	if _, err := object.Create(r.ctx, rolegeneration.Body{Generation: 1, RecoveryID: "bootstrap", State: rolegeneration.Moving}); err != nil {
 		t.Fatal(err)
@@ -310,7 +328,15 @@ func (r *pendingNATSRig) seed(t *testing.T, reason native.DeadLetterReason, wake
 	}
 	r.apply(t, mark)
 	read, record = r.record(t)
-	answer, err := rolelease.AnswerSendRetry(r.key, read, rolelease.SendRetry{Projects: []string{"INFRA"}}, time.Now().UTC())
+	held, err := rolelease.ReadRoleRecord(r.ctx, r.bucket, 1, record.Role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := rolelease.ReadOwner(r.ctx, r.bucket, held, r.key, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := rolelease.AnswerSendRetry(r.key, read, rolelease.SendRetry{Projects: []string{"INFRA"}, Lease: held, Owner: owner}, time.Now().UTC())
 	if err != nil || answer.Step != rolelease.RetryPersistAnswer || answer.Write == nil {
 		t.Fatalf("anchor stored admission answer = %+v, %v", answer, err)
 	}

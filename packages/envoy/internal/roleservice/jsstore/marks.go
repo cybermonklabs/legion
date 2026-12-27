@@ -309,7 +309,7 @@ func (r *MarksReader) marksIdentity(ctx context.Context) (string, time.Time, err
 }
 
 func (r *MarksReader) reconciled(ctx context.Context) (native.MarksReconciled, uint64, error) {
-	answer, err := r.connection.request(ctx, &nats.Msg{Subject: "$JS.API.DIRECT.GET." + fanoutStream + "." + reconciledSubject})
+	answer, err := r.connection.read(ctx, &nats.Msg{Subject: "$JS.API.DIRECT.GET." + fanoutStream + "." + reconciledSubject})
 	if err != nil {
 		return native.MarksReconciled{}, 0, err
 	}
@@ -372,7 +372,7 @@ type marksLeaderHistory struct {
 }
 
 func (r *MarksReader) leaderHistory(ctx context.Context) (marksLeaderHistory, error) {
-	answer, err := r.connection.request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.INFO." + r.marks.stream})
+	answer, err := r.connection.read(ctx, &nats.Msg{Subject: "$JS.API.STREAM.INFO." + r.marks.stream})
 	if err != nil {
 		return marksLeaderHistory{}, err
 	}

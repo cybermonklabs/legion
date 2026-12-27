@@ -163,53 +163,61 @@ func (e *Engine) resumeAction(ctx context.Context, started generation.Result, ke
 	return e.execute(step, started, key, rolelease.CausePass)
 }
 
-func (e *Engine) actionEvidence(ctx context.Context, key string, record rolelease.SendRecord) (rolelease.ActionRead, error) {
-	found := rolelease.ActionRead{CapturedAt: e.cfg.Clock.Now()}
+// ActionEvidence reads everywhere that the open legacy action of record, the SEND record at key, can
+// have landed: its binding on the notification stream, and every copy on its target that carries its
+// digest or its message id. now is the time at which the caller begins the read. The position is the
+// last one that the whole read reached: the stream's end as its leader gave it before the first of
+// these reads. A read that ends early, or meets a message that it cannot attribute, is an error.
+func ActionEvidence(ctx context.Context, notifications Mailbox, key string, record rolelease.SendRecord, now time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+	found := rolelease.ActionRead{CapturedAt: now}
+	fail := func(err error) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+		return rolelease.ActionRead{}, rolelease.StreamPosition{}, err
+	}
 	action, err := recordedActionRequest(key, record)
 	if err != nil {
-		return found, err
+		return fail(err)
+	}
+	info, err := notifications.Info(ctx)
+	if err != nil {
+		return fail(err)
 	}
 	bindingSubject := roleturn.BindingSubject(action.PublicationDigest)
-	stored, err := e.cfg.Notifications.Last(ctx, bindingSubject)
+	stored, err := notifications.Last(ctx, bindingSubject)
 	if err == nil {
 		if stored.Subject != bindingSubject || stored.Sequence == 0 || stored.StoredAt.IsZero() {
-			return found, rolelease.ErrCopyUnverified
+			return fail(rolelease.ErrCopyUnverified)
 		}
 		binding, err := rolelease.DecodeFenceBinding(stored.Body)
 		if err != nil {
-			return found, err
+			return fail(err)
 		}
 		if binding.Digest != action.PublicationDigest {
-			return found, rolelease.ErrCopyUnverified
+			return fail(rolelease.ErrCopyUnverified)
 		}
 		if binding.Copy != nil {
-			if _, err := e.verifyBoundCopy(ctx, action, *binding.Copy); err != nil && !errors.Is(err, rolelease.ErrNotFound) {
-				return found, err
+			if _, err := verifyBoundCopy(ctx, notifications, action, *binding.Copy); err != nil && !errors.Is(err, rolelease.ErrNotFound) {
+				return fail(err)
 			}
 		}
 		found.Binding = &binding
 	} else if !errors.Is(err, rolelease.ErrNotFound) {
-		return found, err
-	}
-	info, err := e.cfg.Notifications.Info(ctx)
-	if err != nil {
-		return found, err
+		return fail(err)
 	}
 	var after uint64
 	for {
 		if err := ctx.Err(); err != nil {
-			return found, err
+			return fail(err)
 		}
-		page, err := e.cfg.Notifications.Copies(ctx, action.Target, after, scanPage)
+		page, err := notifications.Copies(ctx, action.Target, after, scanPage)
 		if err != nil {
-			return found, err
+			return fail(err)
 		}
 		if len(page) > scanPage {
-			return found, rolelease.ErrCopyUnverified
+			return fail(rolelease.ErrCopyUnverified)
 		}
 		for _, copy := range page {
 			if copy.Subject != action.Target || copy.StreamID != info.StreamID || copy.Sequence <= after || copy.Sequence > native.JSONSequenceMax || copy.StoredAt.IsZero() {
-				return found, rolelease.ErrCopyUnverified
+				return fail(rolelease.ErrCopyUnverified)
 			}
 			after = copy.Sequence
 			stamp := header(copy.Headers, native.HeaderPublicationDigest)
@@ -223,7 +231,7 @@ func (e *Engine) actionEvidence(ctx context.Context, key string, record roleleas
 			}
 			same := sameActionEnvelope(action, copy.Body)
 			if own && (!same || !matchingID) {
-				return found, rolelease.ErrCopyUnverified
+				return fail(rolelease.ErrCopyUnverified)
 			}
 			found.Copies = append(found.Copies, rolelease.EvidenceCopy{
 				Copy:  rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt, KeepUntil: copy.StoredAt.Add(rolelease.CopyWindow)},
@@ -232,7 +240,7 @@ func (e *Engine) actionEvidence(ctx context.Context, key string, record roleleas
 		}
 		if len(page) < scanPage {
 			found.Complete = true
-			return found, nil
+			return found, rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}, nil
 		}
 	}
 }
@@ -255,7 +263,7 @@ func (e *Engine) endOldAction(ctx context.Context, started generation.Result, ke
 		if err != nil || held.State != rolelease.RecordAbsent {
 			return err
 		}
-		evidence, err := e.actionEvidence(ctx, key, record)
+		evidence, reached, err := ActionEvidence(ctx, e.cfg.Notifications, key, record, e.cfg.Clock.Now())
 		if err != nil {
 			return err
 		}
@@ -266,11 +274,14 @@ func (e *Engine) endOldAction(ctx context.Context, started generation.Result, ke
 				return err
 			}
 		}
-		decision, err := rolelease.DecideAct(record, rolelease.ExecutionEvidence{Binding: evidence.Binding, Copies: evidence.Copies})
-		if err != nil {
+		decision, err := rolelease.DecideAct(record, rolelease.ExecutionEvidence{Binding: evidence.Binding, Copies: evidence.Copies, Read: reached})
+		if err != nil && !errors.Is(err, rolelease.ErrReadBehind) {
 			return err
 		}
 		settlement := rolelease.ActionSettlement{Forward: forward}
+		if record.Action.Kind == rolelease.ActionForward && decision.Binding != nil && decision.Binding.Copy != nil {
+			settlement.DuplicateAt = &evidence.CapturedAt
+		}
 		if record.Action.Kind == rolelease.ActionKeep && (decision.Step == rolelease.ActOwnCopy || decision.Binding != nil && decision.Binding.Kind != rolelease.BindingRefused) {
 			settlement.WakeID, err = randomID()
 			if err != nil {
@@ -328,7 +339,7 @@ func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.R
 		if err != nil {
 			return err
 		}
-		start := rolelease.NoticeStartOf(slot, record, nil)
+		start := rolelease.NoticeStartOf(record.Role, record.Project, slot, record, nil)
 		publish, marker, err := e.pendingMarker(ctx, record.Role, record.Project, *slot.Notice, nil, start)
 		if err != nil {
 			return err
@@ -397,7 +408,7 @@ func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.R
 			}
 			storedNotice = *notice
 		}
-		batch, err := rolelease.DischargeNotice(key, read, lease, *marker, storedNotice)
+		batch, err := rolelease.DischargeNotice(key, read, lease, info.StreamID, *marker, storedNotice)
 		if err != nil || batch == nil {
 			return err
 		}
@@ -415,7 +426,7 @@ func (e *Engine) settleAction(ctx context.Context, started generation.Result, ke
 		if err != nil {
 			return err
 		}
-		forwarded, err := e.verifyBoundCopy(ctx, action, *record.Copy)
+		forwarded, err := verifyBoundCopy(ctx, e.cfg.Notifications, action, *record.Copy)
 		if err != nil {
 			if errors.Is(err, rolelease.ErrNotFound) || errors.Is(err, rolelease.ErrCopyUnverified) {
 				return nil

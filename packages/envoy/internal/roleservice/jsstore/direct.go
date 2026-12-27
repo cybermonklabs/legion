@@ -33,6 +33,15 @@ func (b *Bucket) direct(ctx context.Context, keys []string) (directPage, error) 
 	if err != nil {
 		return directPage{}, err
 	}
+	for {
+		page, err := b.directTry(ctx, keys, body)
+		if !errors.Is(err, errSilent) {
+			return page, err
+		}
+	}
+}
+
+func (b *Bucket) directTry(ctx context.Context, keys []string, body []byte) (directPage, error) {
 	conn := b.connection.conn
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
@@ -45,7 +54,7 @@ func (b *Bucket) direct(ctx context.Context, keys []string) (directPage, error) 
 	}
 	page := directPage{entries: make(map[string]rolelease.Entry, len(keys))}
 	for {
-		msg, err := replies.NextMsgWithContext(ctx)
+		msg, err := b.connection.next(ctx, replies)
 		if err != nil {
 			return directPage{}, err
 		}

@@ -2,6 +2,7 @@ package jsstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Mailbox reads copies at the stream leader and binds their coordinates to the stream identity
@@ -43,15 +45,23 @@ func NewMailbox(attempt context.Context, conn *nats.Conn, stream string) (*Mailb
 }
 
 func (m *Mailbox) info(ctx context.Context) (rolelease.MailboxInfo, error) {
-	page, err := m.connection.info(ctx, m.stream, "", 0)
+	page, id, err := m.identified(ctx)
 	if err != nil {
 		return rolelease.MailboxInfo{}, err
 	}
+	return rolelease.MailboxInfo{StreamID: id, FirstSequence: page.State.FirstSeq, LastSequence: page.State.LastSeq}, nil
+}
+
+func (m *Mailbox) identified(ctx context.Context) (streamPage, string, error) {
+	page, err := m.connection.info(ctx, m.stream, "", 0)
+	if err != nil {
+		return streamPage{}, "", err
+	}
 	id := page.Config.Metadata[bus.StreamIDMetadataKey]
 	if id == "" {
-		return rolelease.MailboxInfo{}, fmt.Errorf("jsstore: stream %s has no %s metadata", m.stream, bus.StreamIDMetadataKey)
+		return streamPage{}, "", fmt.Errorf("jsstore: stream %s has no %s metadata", m.stream, bus.StreamIDMetadataKey)
 	}
-	return rolelease.MailboxInfo{StreamID: id, FirstSequence: page.State.FirstSeq, LastSequence: page.State.LastSeq}, nil
+	return page, id, nil
 }
 
 func (m *Mailbox) sameHistory(ctx context.Context) error {
@@ -73,6 +83,103 @@ func (m *Mailbox) Info(ctx context.Context) (rolelease.MailboxInfo, error) {
 	}
 	defer done()
 	return m.info(ctx)
+}
+
+// RecoveryRecord returns the stream's present identity where the leader's same answer holds a
+// recovery record that gave the stream that identity, and "" where it holds none. A record of
+// another identity is an older recovery's and counts as none. It takes a present identity other than
+// the one captured at construction, since a recovery is what changes it.
+func (m *Mailbox) RecoveryRecord(ctx context.Context) (string, error) {
+	ctx, done, err := m.connection.begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	page, id, err := m.identified(ctx)
+	if err != nil {
+		return "", err
+	}
+	value, held := page.Config.Metadata[topology.RecoveryMetadataPrefix+id]
+	if !held {
+		return "", nil
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(value), &record); err != nil || record == nil {
+		return "", fmt.Errorf("jsstore: the recovery record of stream %s for identity %s is no JSON object", m.stream, id)
+	}
+	return id, nil
+}
+
+// Subjects returns, sorted, each subject that filter matches and that holds a retained message, from
+// every page of the leader's subject listing. Other messages may be appended meanwhile. A subject that
+// appears, or a message that leaves the stream, between two pages can move the subjects under the page
+// offsets, so the listing is then read again from its first page while ctx lasts. A short or
+// inconsistent page, and an identity other than the one captured at construction, are errors.
+func (m *Mailbox) Subjects(ctx context.Context, filter string) ([]string, error) {
+	if err := bus.CheckFilterSubject(filter); err != nil {
+		return nil, err
+	}
+	ctx, done, err := m.connection.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	for {
+		subjects, stable, err := m.listSubjects(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		if stable {
+			return subjects, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (m *Mailbox) listSubjects(ctx context.Context, filter string) ([]string, bool, error) {
+	var subjects []string
+	var first streamPage
+	var left uint64
+	for {
+		page, err := m.connection.info(ctx, m.stream, filter, len(subjects))
+		if err != nil {
+			return nil, false, err
+		}
+		if id := page.Config.Metadata[bus.StreamIDMetadataKey]; id != m.streamID {
+			return nil, false, fmt.Errorf("jsstore: stream %s identity changed from %s to %q during this attempt", m.stream, m.streamID, id)
+		}
+		if page.State.Messages == nil || *page.State.Messages > page.State.LastSeq {
+			return nil, false, fmt.Errorf("jsstore: the subject listing of stream %s states no valid message count", m.stream)
+		}
+		gone := page.State.LastSeq - *page.State.Messages
+		if len(subjects) == 0 {
+			first, left = page, gone
+		} else if page.Total != first.Total || !page.Created.Equal(first.Created) || gone != left {
+			return nil, false, nil
+		}
+		if page.Total < 0 || page.Total > 0 && page.Offset != len(subjects) || len(page.State.Subjects) > page.Total-len(subjects) {
+			return nil, false, fmt.Errorf("jsstore: incomplete or inconsistent subject page of stream %s", m.stream)
+		}
+		for subject, count := range page.State.Subjects {
+			if count == 0 || !bus.SubjectContains(filter, subject) {
+				return nil, false, fmt.Errorf("jsstore: unexpected subject %s in the leader's listing of %s", subject, filter)
+			}
+			subjects = append(subjects, subject)
+		}
+		if len(subjects) == page.Total {
+			break
+		}
+		if len(page.State.Subjects) == 0 {
+			return nil, false, fmt.Errorf("jsstore: subject page of stream %s stopped at %d of %d", m.stream, len(subjects), page.Total)
+		}
+	}
+	slices.Sort(subjects)
+	if len(slices.Compact(slices.Clone(subjects))) != len(subjects) {
+		return nil, false, fmt.Errorf("jsstore: the subject listing of stream %s names a subject twice", m.stream)
+	}
+	return subjects, true, nil
 }
 
 // Get returns the leader-stored copy at sequence, or ErrNotFound. It preserves the stored body,
@@ -164,10 +271,7 @@ func (m *Mailbox) Copies(ctx context.Context, subject string, after uint64, limi
 	}
 	var copies []rolelease.MailboxCopy
 	for len(copies) < limit && after < tail.Sequence {
-		msg, err := m.connection.get(ctx, m.stream, getRequest{Sequence: after + 1, Next: subject})
-		if errors.Is(err, rolelease.ErrNotFound) {
-			msg, err = m.connection.get(ctx, m.stream, getRequest{Sequence: after + 1, Next: subject})
-		}
+		msg, err := m.connection.nextStored(ctx, m.stream, subject, after+1)
 		if errors.Is(err, rolelease.ErrNotFound) {
 			read, _, readErr := m.connection.readSubject(ctx, m.stream, subject, 0)
 			if readErr != nil {
@@ -229,7 +333,7 @@ func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolel
 	if err := literal(publish.Subject); err != nil {
 		return rolelease.Published{}, err
 	}
-	if publish.Kind == rolelease.WriteSendCopy && publish.StopAt.IsZero() {
+	if publish.Stopped(time.Now()) {
 		return rolelease.Published{}, rolelease.ErrCopyStopped
 	}
 	headers := make(nats.Header, len(publish.Headers)+2)
@@ -261,7 +365,7 @@ func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolel
 	}
 	backoff := time.Second
 	for {
-		if !publish.StopAt.IsZero() && !time.Now().Before(publish.StopAt) {
+		if publish.Stopped(time.Now()) {
 			return rolelease.Published{}, rolelease.ErrCopyStopped
 		}
 		if publish.ExpectLastSubjectSequence != nil && *publish.ExpectLastSubjectSequence == 0 {

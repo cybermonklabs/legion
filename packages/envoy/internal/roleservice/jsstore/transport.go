@@ -85,6 +85,52 @@ func (c *connection) request(ctx context.Context, msg *nats.Msg) (*nats.Msg, err
 	return answer, nil
 }
 
+const readTryFloor = 300 * time.Millisecond
+
+func oneTry(ctx context.Context) (context.Context, context.CancelFunc) {
+	limit := rolelease.ReadTryLimit
+	if deadline, bounded := ctx.Deadline(); bounded {
+		half := time.Until(deadline) / 2
+		if half < readTryFloor {
+			return context.WithCancel(ctx)
+		}
+		limit = min(limit, half)
+	}
+	return context.WithTimeout(ctx, limit)
+}
+
+var errSilent = errors.New("jsstore: no answer within one try")
+
+func silence(ctx, try context.Context, err error) error {
+	if err != nil && try.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("%w: %w", errSilent, err)
+	}
+	return err
+}
+
+func (c *connection) try(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	try, cancel := oneTry(ctx)
+	defer cancel()
+	answer, err := c.request(try, msg)
+	return answer, silence(ctx, try, err)
+}
+
+func (c *connection) read(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	for {
+		answer, err := c.try(ctx, msg)
+		if !errors.Is(err, errSilent) {
+			return answer, err
+		}
+	}
+}
+
+func (c *connection) next(ctx context.Context, replies *nats.Subscription) (*nats.Msg, error) {
+	try, cancel := oneTry(ctx)
+	defer cancel()
+	msg, err := replies.NextMsgWithContext(try)
+	return msg, silence(ctx, try, err)
+}
+
 func (c *connection) send(ctx context.Context, msg *nats.Msg) error {
 	if err := c.attempt.Err(); err != nil {
 		return err
@@ -137,7 +183,7 @@ func (c *connection) info(ctx context.Context, stream, filter string, offset int
 	if err != nil {
 		return streamPage{}, err
 	}
-	msg, err := c.request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.INFO." + stream, Data: body})
+	msg, err := c.read(ctx, &nats.Msg{Subject: "$JS.API.STREAM.INFO." + stream, Data: body})
 	if err != nil {
 		return streamPage{}, err
 	}
@@ -187,7 +233,7 @@ func (g *guardRequests) ConnectedClusterName() string {
 }
 
 func (g *guardRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	msg, err := g.connection.request(ctx, &nats.Msg{Subject: subject, Data: data})
+	msg, err := g.connection.read(ctx, &nats.Msg{Subject: subject, Data: data})
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +278,7 @@ func (c *connection) get(ctx context.Context, stream string, req getRequest) (st
 	if err != nil {
 		return storedMessage{}, err
 	}
-	msg, err := c.request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.MSG.GET." + stream, Data: body})
+	msg, err := c.read(ctx, &nats.Msg{Subject: "$JS.API.STREAM.MSG.GET." + stream, Data: body})
 	if err != nil {
 		return storedMessage{}, err
 	}
@@ -253,6 +299,15 @@ func (c *connection) get(ctx context.Context, stream string, req getRequest) (st
 		return storedMessage{}, errors.New("jsstore: leader message answer is incomplete")
 	}
 	return *answer.Message, nil
+}
+
+func (c *connection) nextStored(ctx context.Context, stream, subject string, from uint64) (storedMessage, error) {
+	req := getRequest{Sequence: from, Next: subject}
+	msg, err := c.get(ctx, stream, req)
+	if errors.Is(err, rolelease.ErrNotFound) {
+		msg, err = c.get(ctx, stream, req)
+	}
+	return msg, err
 }
 
 type publishAck struct {

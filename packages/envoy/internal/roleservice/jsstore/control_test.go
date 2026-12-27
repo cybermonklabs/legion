@@ -125,7 +125,7 @@ func TestControlDrainUsesOneCompleteOrderedExchange(t *testing.T) {
 	if answer.End == nil || *answer.End != (rolelease.DrainEnd{Pending: 0, Last: 8}) {
 		t.Fatalf("terminal evidence = %+v, want actual EOB pending 0 last 8", answer.End)
 	}
-	open, err := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, nil)
+	open, err := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, nil, rolelease.DrainState{})
 	if err != nil || open.Complete || len(open.Remaining) != 0 {
 		t.Fatalf("live executors authorized drain: %+v, %v", open, err)
 	}
@@ -133,7 +133,7 @@ func TestControlDrainUsesOneCompleteOrderedExchange(t *testing.T) {
 	for _, key := range f.live {
 		ended[key] = true
 	}
-	complete, err := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, ended)
+	complete, err := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, ended, open)
 	if err != nil || !complete.Complete || len(complete.Remaining) != 3 {
 		t.Fatalf("complete exchange with ended executors = %+v, %v", complete, err)
 	}
@@ -176,7 +176,7 @@ func TestControlDrainRequiresPreparedHead(t *testing.T) {
 			if name == "wrong activation" {
 				activation = strings.Repeat("b", 32)
 			}
-			state, err := rolelease.DecideDrain(7, controlDrainRole, activation, prepare, answer, controlDrainEnded(f))
+			state, err := rolelease.DecideDrain(7, controlDrainRole, activation, prepare, answer, controlDrainEnded(f), rolelease.DrainState{})
 			if !errors.Is(err, rolelease.ErrDrainAnswer) || state.Complete {
 				t.Fatalf("%s authorized drain: %+v, %v", name, state, err)
 			}
@@ -244,7 +244,7 @@ func TestControlDrainRejectsIncompleteWireEvidence(t *testing.T) {
 					t.Fatalf("terminal evidence changed: %+v, wire pending %d last %d", answer.End, pending, last)
 				}
 			}
-			state, decisionErr := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, controlDrainEnded(f))
+			state, decisionErr := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, controlDrainEnded(f), rolelease.DrainState{})
 			if decisionErr == nil || state.Complete {
 				t.Fatalf("partial exchange authorized drain despite transport error %v: %+v, %v", err, state, decisionErr)
 			}
@@ -270,7 +270,7 @@ func TestControlDrainRejectsJoinedExchanges(t *testing.T) {
 	if len(answer.Messages) != 10 || answer.Messages[5].Previous != 0 {
 		t.Fatalf("joined exchanges were rewritten into one chain: %+v", answer)
 	}
-	state, decisionErr := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, controlDrainEnded(f))
+	state, decisionErr := rolelease.DecideDrain(7, controlDrainRole, controlDrainActivation, f.prepare, answer, controlDrainEnded(f), rolelease.DrainState{})
 	if decisionErr == nil || state.Complete || calls.Load() != 1 {
 		t.Fatalf("joined exchanges authorized drain: %+v, decision %v, transport %v, calls %d", state, decisionErr, err, calls.Load())
 	}

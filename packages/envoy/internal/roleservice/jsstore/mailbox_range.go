@@ -175,7 +175,7 @@ func (m *Mailbox) rangeEvidence(ctx context.Context, through uint64) (mailboxRan
 }
 
 func (c *connection) detailedInfo(ctx context.Context, stream string) (mailboxRangePage, error) {
-	msg, err := c.request(ctx, &nats.Msg{
+	msg, err := c.read(ctx, &nats.Msg{
 		Subject: "$JS.API.STREAM.INFO." + stream, Data: []byte(`{"deleted_details":true}`),
 	})
 	if err != nil {

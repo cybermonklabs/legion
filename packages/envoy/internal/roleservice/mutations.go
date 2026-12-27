@@ -494,7 +494,11 @@ func (e *Engine) receipt(ctx context.Context, caller Caller, role string, reques
 		scan = decision.Scan
 		switch decision.Help {
 		case rolelease.HelpScan:
-			if scan, err = rolelease.ScanPrefix(ctx, e.cfg.Mailbox, scan, scanPage); err != nil {
+			lease, err := read.Record()
+			if err != nil {
+				return pending, unavailableError(err)
+			}
+			if scan, err = e.scanPrefix(ctx, lease, scan); err != nil {
 				return pending, unavailableError(err)
 			}
 			continue
