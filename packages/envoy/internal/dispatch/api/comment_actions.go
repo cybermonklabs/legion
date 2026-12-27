@@ -304,15 +304,18 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		addedMentions = append(addedMentions, mentionForTarget(target, "steer"))
 	}
-	allMentions := append(slices.Clone(existingMentions), addedMentions...)
-	slices.SortFunc(allMentions, func(a, b model.Mention) int {
-		return strings.Compare(a.Target, b.Target)
-	})
 	editedAt, err := ledger.Now(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	for index := range addedMentions {
+		addedMentions[index].AddedAt = &editedAt
+	}
+	allMentions := append(slices.Clone(existingMentions), addedMentions...)
+	slices.SortFunc(allMentions, func(a, b model.Mention) int {
+		return strings.Compare(a.Target, b.Target)
+	})
 	if err := queueExec(ledger, `
 		update comments
 		set body = $2, edited_at = $3

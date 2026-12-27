@@ -64,14 +64,25 @@ export function replyParentOf(
   return posts.find((post) => post.id === target.id);
 }
 
-export function agentThreadOf(root: {
-  readonly mentions?: readonly { readonly target: string }[] | null;
-}): ReplyTarget["thread"] {
-  const mentions = root.mentions ?? [];
-  const [only] = mentions;
-  return mentions.length === 1 && only !== undefined
-    ? { delivery: "steer", target: only.target }
-    : undefined;
+interface Mentioning {
+  readonly mentions?: readonly { readonly added_at?: string; readonly target: string }[] | null;
+  readonly send_key_form?: "comment" | "message" | null;
+}
+
+/**
+ * The parties a reply to `post` goes to. A post in the message form goes by the mentions it was
+ * written with, since an edit never gave a message a target; any other comment by all it has now.
+ */
+export function replyTargets(post: Mentioning): readonly string[] {
+  return (post.mentions ?? []).flatMap((mention) =>
+    post.send_key_form === "message" && mention.added_at !== undefined ? [] : [mention.target]
+  );
+}
+
+/** Whom a reply in the thread of `root` goes to when it names nobody. */
+export function agentThreadOf(root: Mentioning): ReplyTarget["thread"] {
+  const [target, ...others] = replyTargets(root);
+  return target === undefined || others.length > 0 ? undefined : { delivery: "steer", target };
 }
 
 export type ListedReplies = ReadonlyMap<string, ListedReply>;

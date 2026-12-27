@@ -215,6 +215,7 @@ RELEASE_ONE_PARTS = {
         "TestAnOlderPluginsMessageReplyToADirectPostIsStored",
         "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
         "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
+        "TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith",
         "TestTheCommentRelayMarksAPersonsDirectSendOnly",
     ],
     "acceptances_and_answer_routes": [

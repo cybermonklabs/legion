@@ -1216,6 +1216,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne",
     "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
     "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",
+    "TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds",
     "TestAnIntentPastItsBoundIsFailedAndNeverSent",
     "TestAnAnswerThatMeetsABaseProcessReachesReleaseOne",
     "TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase",

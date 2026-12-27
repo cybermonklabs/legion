@@ -230,7 +230,7 @@ var Reached = []Function{
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
 // rule must see.
 var ReadsThroughAPool = []Function{
-	{"internal/dispatch/api/comment_delivery.go", "server.retryCommentMention"},
+	{"internal/dispatch/api/messages.go", "server.threadDelivery"},
 }
 
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that

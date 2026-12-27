@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A mention in `CommentSchema` can carry `added_at`, the time of the edit that added it, absent on
+  one the comment was written with. An older Dispatch sends none, and no comment event carries it.
+time: 2026-12-27T10:15:00Z
+custom:
+    Issue: INFRA-9373

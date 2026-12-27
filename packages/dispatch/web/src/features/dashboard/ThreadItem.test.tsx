@@ -190,13 +190,22 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
   }
 });
 
-test("a reply into an agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+test("a reply into an agent thread that begins with /btw goes as BTW to the mention the root was written with", async () => {
   const user = userEvent.setup();
   const target = `session:${PLANNER.id}`;
   const read: CommentRead = {
     comment: {
       ...comment("c-agent", "Run the checks.", BEFORE, { id: READER, kind: "user" }),
-      mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+      send_key_form: "message",
+      mentions: [
+        { delivery: "steer", session_id: PLANNER.id, target },
+        {
+          added_at: "2026-10-12T00:30:00Z",
+          delivery: "steer",
+          session_id: "later",
+          target: "session:later",
+        },
+      ],
     },
     replies: [comment("c-agent-1", "They pass.", AFTER, PLANNER)],
   };

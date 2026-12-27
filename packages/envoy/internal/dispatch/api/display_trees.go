@@ -310,13 +310,25 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	return read
 }
 
+// mentionRead is a mention in a comment's read: AddedAt is there only on one an edit added, so a
+// page tells the party a post was written to from one it was given later.
+type mentionRead struct {
+	model.Mention
+	AddedAt *time.Time `json:"added_at,omitempty"`
+}
+
 type shapedComment struct {
 	model.Comment
+	Mentions   []mentionRead            `json:"mentions"`
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
+	c.Mentions = make([]mentionRead, len(c.Comment.Mentions))
+	for index, mention := range c.Comment.Mentions {
+		c.Mentions[index] = mentionRead{Mention: mention, AddedAt: mention.AddedAt}
+	}
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
 	reader.body(&c.BodyTree, c.Comment.Body)
 }

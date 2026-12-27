@@ -132,7 +132,7 @@ func (s *server) postMessage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	s.createStoredMessage(ctx, "A-1")
 	s.recordPendingMessageDelivery(ctx)
-	_, _ = s.retryCommentMention(ctx)
+	_, _ = s.threadDelivery(ctx)
 }
 
 // createStoredMessage holds the plant, a bare write on the shared pool, as its first statement.
@@ -143,7 +143,7 @@ func (s *server) createStoredMessage(ctx context.Context, issueKey string) {
 
 func (s *server) recordPendingMessageDelivery(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) retryCommentMention(ctx context.Context) (string, error) {
+func (s *server) threadDelivery(ctx context.Context) (string, error) {
 	return "", s.pool.QueryRow(ctx, "select route from messages where id = $1")
 }
 

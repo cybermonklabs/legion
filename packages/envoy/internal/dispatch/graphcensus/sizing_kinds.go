@@ -611,7 +611,7 @@ var sizingWritesWith = `
 		        or c.replies_to_block is not null) as replies,
 		       c.moved, c.issue_key is not null as threaded, c.broadcast_id,
 		       c.moved and case when c.issue_key is null then c.direct_session_id is not null or c.carried_role is not null
-		                        else (select count(*) from comment_mentions n where n.comment_id = c.id
+		                        else (select count(*) from comment_mentions n where n.comment_id = c.id and n.added_at is null
 		                              and (n.target like 'session:%' or n.target like 'role:%')) = 1 end as targeted,
 		       c.carried_role is not null and c.direct_session_id is not null as owner_moved,
 		       (` + authoredLink("c.author") + `) is not null as authored,

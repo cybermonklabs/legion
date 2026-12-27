@@ -284,7 +284,7 @@ type messageThreadPage struct {
 var messageThreadPageQuery = `
  with roots as (
   select c.id, c.author, c.created_at,
-   (select count(*) from comment_mentions m where m.comment_id = c.id) = 1 as targeted
+   (select count(*) from comment_mentions m where m.comment_id = c.id and m.added_at is null) = 1 as targeted
   from comments c
   where c.issue_key = $1 and c.reply_to is null and c.ask_id is null and c.anchor is null
    and ($6 = '' or not (c.author->>'kind' = 'session' and c.author->>'id' = $7))

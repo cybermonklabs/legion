@@ -677,7 +677,43 @@ test("a Reply on a person's comment after one on an agent's takes the agent's me
   expect(draft).toBe("");
 });
 
-test("a reply into an agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+test("a Reply in a message-form thread whose first post only an edit gave a mention names nobody", async () => {
+  const user = userEvent.setup();
+  const createComment = stub(
+    spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Thanks"))
+  );
+  reads.comments.push(
+    commentRecord("comment-3", ALICE, "Run the relay checks", {
+      send_key_form: "message",
+      mentions: [
+        {
+          added_at: "2026-10-12T00:30:00Z",
+          delivery: "steer",
+          session_id: "later",
+          target: "session:later",
+        },
+      ],
+    })
+  );
+  const root = outline();
+  const page = renderPage(
+    {},
+    {
+      ...root,
+      children: [...root.children, commentNode("comment-3", ALICE, "Run the relay checks")],
+    }
+  );
+  await page.press(user, "comment-3", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  await user.keyboard("Thanks{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  expect(createComment.mock.calls[0]?.slice(0, 2)).toEqual([
+    KEY,
+    { body: "Thanks", reply_to: "comment-3" },
+  ]);
+});
+
+test("a reply into an agent thread that begins with /btw goes as BTW to the mention the root was written with", async () => {
   const user = userEvent.setup();
   const target = `session:${PLANNER.id}`;
   const createComment = stub(
@@ -685,7 +721,16 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the root
   );
   reads.comments.push(
     commentRecord("comment-3", ALICE, "Run the relay checks", {
-      mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+      send_key_form: "message",
+      mentions: [
+        { delivery: "steer", session_id: PLANNER.id, target },
+        {
+          added_at: "2026-10-12T00:30:00Z",
+          delivery: "steer",
+          session_id: "later",
+          target: "session:later",
+        },
+      ],
     })
   );
   const root = outline();

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An edit that gives a thread's first post another mention changes nobody's replies: a person's
+  reply through a message route that names no target, the `target` a message read gives, a Retry
+  through a message route and the `person` filter of the message threads go by the one mention the
+  post was written with, and by none where it was written with none or several. A Retry through a
+  message route of a post with no target answers 404. The web app's replies follow the same rule in
+  a thread whose first post has the message form, and still name every mention of any other comment.
+  A comment read gives `added_at` on each mention an edit added; no event and no delivery frame
+  does.
+time: 2026-12-27T10:15:00Z
+custom:
+    Issue: INFRA-9373
