@@ -678,7 +678,7 @@ test("a Reply on a person's comment after one on an agent's takes the agent's me
   expect(draft).toBe("");
 });
 
-test("a Reply in a message-form thread whose first post only an edit gave a mention names nobody", async () => {
+test("a Reply in the thread of an old message whose mention only an edit gave names nobody", async () => {
   const user = userEvent.setup();
   const createComment = stub(
     spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Thanks"))
