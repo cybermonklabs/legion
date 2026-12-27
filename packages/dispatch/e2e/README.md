@@ -65,7 +65,7 @@ publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 Before starting Dispatch with a caller-supplied bus, provision its notification stream and private-projects bucket, or start test `natsd` with `-envoy-stream -clickhouse-durable -private-projects` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
-On a stream without ClickHouse's consumer, which a listener creates, a Dispatch that stops waits 5 s for it.
+`-clickhouse-durable` creates ClickHouse's consumer, as a listener does: a Dispatch that stops waits for that consumer (`githubrateevents.ShutdownGrace`) where it is missing.
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
@@ -393,8 +393,8 @@ server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
 build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), the template is that
-archive, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder` and
-`e2e_firefox_alone` start so. Either way the server runs with
+archive, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_chromium_bus`,
+`e2e_embedder` and `e2e_firefox_alone` start so. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
