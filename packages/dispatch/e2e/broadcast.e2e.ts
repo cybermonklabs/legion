@@ -21,6 +21,7 @@ import {
   listBroadcasts,
   replyToDirectPost,
 } from "./api";
+import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
@@ -84,6 +85,7 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     await expect(composer.getByText("Excluded: Reviewer (does not advertise Send)")).toBeVisible();
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 3 of 4 selected" })
@@ -187,6 +189,7 @@ test("a broadcast written as a numbered list renders as a list on the broadcast 
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(body);
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
@@ -308,7 +311,8 @@ test("a session that goes away before the send is excluded by the server and nam
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("/btw Report status.");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     const send = composer.getByRole("button", { name: "Send to 3" });
     await expect(send).toBeEnabled();
     await setSessionRecord(observer.session_id, "absent");
@@ -362,7 +366,8 @@ test("a broadcast reaches sessions the listener's list has dropped while their r
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("/btw Report status.");
+    await pickFromList(listTrigger(composer, "Delivery mode"), "BTW");
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
     for (const session of [planner, tester]) {
@@ -619,6 +624,7 @@ test("the Broadcast notice on a short screen makes no unnamed Tab stop @firefox"
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     const notice = composer.locator("p").filter({ hasText: /^Excluded: / });
     await expect(notice, "the composer draws no Excluded line").toBeVisible();
     await expect(

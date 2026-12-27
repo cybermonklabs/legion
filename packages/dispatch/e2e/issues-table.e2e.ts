@@ -558,13 +558,12 @@ test("no two of the broadcast composer, Pending changes and the update banner me
   const [, refused] = await Promise.all([
     (async () => {
       await setLiveSessions([
-        ...titles.map((title, index) => ({
-          ...listedSession(
+        ...titles.map((title, index) =>
+          listedSession(
             `01a04731-0c07-7000-8000-0000000001${String(index).padStart(2, "0")}`,
             title
-          ),
-          capabilities: ["aside", "btw", "steer"],
-        })),
+          )
+        ),
         listedSession(endedSession, "Ended"),
       ]);
       await seedUnreadReply(endedSession);
@@ -602,6 +601,10 @@ test("no two of the broadcast composer, Pending changes and the update banner me
         {
           name: "the message box",
           control: broadcast.getByRole("textbox", { name: "Broadcast message" }),
+        },
+        {
+          name: "Delivery mode",
+          control: listTrigger(broadcast, "Delivery mode"),
         },
         ...namedButtons(broadcast, ["Send to 3"]),
         {

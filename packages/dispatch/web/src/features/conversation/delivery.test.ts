@@ -8,6 +8,7 @@ import {
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
+  broadcastDelivery,
   type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
@@ -156,6 +157,18 @@ test("a plain message is a Send unless every addressed session takes Aside and o
   expect(plainDelivery([[]])).toBe("steer");
 });
 
+test("a broadcast is a BTW unless every selected session takes Aside and one refuses BTW", () => {
+  const omp = ["aside", "btw", "steer"];
+  const claude = ["aside"];
+  expect(broadcastDelivery([])).toBe("btw");
+  expect(broadcastDelivery([omp])).toBe("btw");
+  expect(broadcastDelivery([claude])).toBe("aside");
+  expect(broadcastDelivery([omp, claude])).toBe("aside");
+  expect(broadcastDelivery([claude, []])).toBe("aside");
+  expect(broadcastDelivery([[]])).toBe("btw");
+  expect(broadcastDelivery([claude, ["steer"]])).toBe("btw");
+});
+
 test("a session's delivery modes are the listed capabilities that are modes, in list order, once", () => {
   expect(deliveryModesOf([])).toEqual([]);
   expect(deliveryModesOf(["future-capability"])).toEqual([]);
@@ -176,4 +189,16 @@ test("the no-delivery-mode line says why an empty list and a list of unknown cap
 test("a list that holds a delivery mode gives no no-delivery-mode line", () => {
   expect(noDeliveryLine(["aside"])).toBeUndefined();
   expect(noDeliveryLine(["future-capability", "steer"])).toBeUndefined();
+});
+
+test("a list with no delivery mode does not decide a plain message's or a broadcast's mode", () => {
+  const omp = ["aside", "btw", "steer"];
+  const claude = ["aside"];
+  const unknown = ["future-capability"];
+  expect(plainDelivery([claude, unknown])).toBe(plainDelivery([claude]));
+  expect(plainDelivery([omp, unknown])).toBe(plainDelivery([omp]));
+  expect(plainDelivery([unknown])).toBe(plainDelivery([]));
+  expect(broadcastDelivery([claude, unknown])).toBe(broadcastDelivery([claude]));
+  expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
+  expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
 });

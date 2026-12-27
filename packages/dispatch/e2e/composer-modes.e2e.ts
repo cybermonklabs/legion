@@ -6,7 +6,6 @@ import {
   type Composer,
   type ComposerModeRow,
 } from "../web/src/__tests__/composer-modes";
-import type { BroadcastCreated } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { agentRow, type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
@@ -31,7 +30,6 @@ import { asUser } from "./users";
 
 const SESSIONS: readonly FakeSession[] = [
   { session_id: "ses_first", title: "Kestrel" },
-  { session_id: "ses_second", title: "Osprey" },
   { session_id: "ses_aside", title: "Heron" },
 ].map(({ session_id, title }) => ({
   capabilities: [...(COMPOSER_SESSION_MODES[`session:${session_id}`] ?? [])],
@@ -58,11 +56,10 @@ interface World {
 
 interface Driver {
   readonly seed?: (world: World, row: ComposerModeRow) => Promise<World>;
-  readonly copies?: true;
   readonly linksMention?: true;
   readonly answers?: true;
   readonly outline?: true;
-  readonly send: (page: Page, world: World, row: ComposerModeRow) => Promise<readonly string[]>;
+  readonly send: (page: Page, world: World, row: ComposerModeRow) => Promise<string>;
 }
 
 interface StoredPost {
@@ -84,31 +81,18 @@ async function storedPost(id: string): Promise<StoredPost> {
   };
 }
 
-function expectedPosts(driver: Driver, world: World, row: ComposerModeRow): StoredPost[] {
-  const attempts = (targets: readonly string[]) =>
-    row.mode === "none" ? [] : targets.map((target) => ({ delivery: row.mode, target }));
+function expectedPost(driver: Driver, world: World, row: ComposerModeRow): StoredPost {
   const mentions = [...row.mentions].sort();
-  const replyTo = driver.answers === true ? world.root : null;
-  if (driver.copies === true) {
-    return mentions.map((target) => ({
-      attempts: attempts([target]),
-      body: row.storedBody,
-      mentions: [target],
-      replyTo,
-    }));
-  }
   const links = driver.linksMention === true ? row.mentions.map((one) => sessionOf(one)) : [];
-  return [
-    {
-      attempts: attempts(mentions),
-      body: [
-        row.storedBody,
-        ...links.map((session) => `[@${session.title}](dispatch://agent/${session.session_id})`),
-      ].join(" "),
-      mentions,
-      replyTo,
-    },
-  ];
+  return {
+    attempts: row.mode === "none" ? [] : mentions.map((target) => ({ delivery: row.mode, target })),
+    body: [
+      row.storedBody,
+      ...links.map((session) => `[@${session.title}](dispatch://agent/${session.session_id})`),
+    ].join(" "),
+    mentions,
+    replyTo: driver.answers === true ? world.root : null,
+  };
 }
 
 async function write(field: Locator, row: ComposerModeRow, linksMention: boolean): Promise<void> {
@@ -125,7 +109,7 @@ async function posted(
   path: string,
   row: ComposerModeRow,
   press: () => Promise<void>
-): Promise<readonly string[]> {
+): Promise<string> {
   await expect(
     listTrigger(page, "Delivery mode"),
     "a mode control beside the composer"
@@ -142,10 +126,6 @@ async function posted(
   );
   await press();
   const response = await answered;
-  if (path === "/api/v1/broadcasts") {
-    const created: BroadcastCreated = await response.json();
-    return (created.recipients ?? []).map((copy) => copy.message.id);
-  }
   const answer: unknown = await response.json();
   if (
     typeof answer !== "object" ||
@@ -155,7 +135,7 @@ async function posted(
   ) {
     throw new Error(`POST ${path} answered no post: ${JSON.stringify(answer)}`);
   }
-  return [answer.id];
+  return answer.id;
 }
 
 function seeded<T>(value: T | null, what: string): T {
@@ -189,31 +169,18 @@ async function openAgentRow(
   return { card, field };
 }
 
-async function openCompose(
-  page: Page,
-  targets: readonly string[],
-  issue?: World["issue"]
-): Promise<Locator> {
+async function openCompose(page: Page, session: FakeSession): Promise<Locator> {
   await page.goto("/");
   await page.getByRole("button", { exact: true, name: "New message" }).click();
   const dialog = page.getByRole("dialog", { name: "New message" });
   await listTrigger(dialog, "Recipients").click();
   const list = page.getByRole("listbox", { name: "Recipients options" });
-  for (const target of targets) {
-    const option = list.getByRole("option", { exact: true, name: sessionOf(target).title });
-    // Dispatch's copy of the listener's list is up to 5 s old.
-    await expect(option).toBeVisible({ timeout: 30_000 });
-    await option.click();
-  }
+  const option = list.getByRole("option", { exact: true, name: session.title });
+  // Dispatch's copy of the listener's list is up to 5 s old.
+  await expect(option).toBeVisible({ timeout: 30_000 });
+  await option.click();
   await page.keyboard.press("Escape");
   await expect(list).toHaveCount(0);
-  if (issue !== undefined) {
-    await dialog.getByRole("button", { name: /^Choose issue/ }).click();
-    await page
-      .getByRole("listbox", { name: "Issue options" })
-      .getByRole("option", { exact: true, name: `${issue.key} · ${issue.title}` })
-      .click();
-  }
   return dialog;
 }
 
@@ -239,22 +206,6 @@ const DRIVERS: Record<Composer, Driver> = {
       await field.fill(row.body);
       return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
         field.press("Control+Enter")
-      );
-    },
-  },
-  broadcast: {
-    copies: true,
-    send: async (page, _world, row) => {
-      await openAgents(page);
-      for (const target of row.mentions) {
-        await page
-          .getByRole("checkbox", { name: `Select ${sessionOf(target).title} for broadcast` })
-          .check();
-      }
-      const region = page.getByRole("region", { name: "Broadcast" });
-      await region.getByRole("textbox", { name: "Broadcast message" }).fill(row.body);
-      return posted(page, "/api/v1/broadcasts", row, () =>
-        region.getByRole("button", { name: `Send to ${row.mentions.length}` }).click()
       );
     },
   },
@@ -308,29 +259,10 @@ const DRIVERS: Record<Composer, Driver> = {
   "Inbox compose, one recipient": {
     send: async (page, _world, row) => {
       const session = sessionOf(row.mentions[0]);
-      const dialog = await openCompose(page, row.mentions);
+      const dialog = await openCompose(page, session);
       await dialog.getByRole("textbox", { name: "Comment" }).fill(row.body);
       return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
         dialog.getByRole("button", { exact: true, name: "Send" }).click()
-      );
-    },
-  },
-  "Inbox compose, two recipients and an issue": {
-    send: async (page, world, row) => {
-      const dialog = await openCompose(page, row.mentions, world.issue);
-      await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(row.body);
-      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, row, () =>
-        dialog.getByRole("button", { name: `Send to ${row.mentions.length}` }).click()
-      );
-    },
-  },
-  "Inbox compose, two recipients and no issue": {
-    copies: true,
-    send: async (page, _world, row) => {
-      const dialog = await openCompose(page, row.mentions);
-      await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(row.body);
-      return posted(page, "/api/v1/broadcasts", row, () =>
-        dialog.getByRole("button", { name: `Send to ${row.mentions.length}` }).click()
       );
     },
   },
@@ -399,18 +331,12 @@ for (const rows of groups()) {
       await page.setViewportSize({ height: 900, width: 1440 });
       const messageRoutes = messageRouteRequests(page);
       for (const row of rows) {
-        const ids = await driver.send(page, world, row);
+        const id = await driver.send(page, world, row);
         await expect
-          .poll(
-            async () => {
-              const posts = await Promise.all(ids.map(storedPost));
-              return posts.sort((one, other) =>
-                (one.mentions[0] ?? "").localeCompare(other.mentions[0] ?? "")
-              );
-            },
-            { message: `${named} sending ${JSON.stringify(row.body)}: the posts Dispatch stored` }
-          )
-          .toEqual(expectedPosts(driver, world, row));
+          .poll(() => storedPost(id), {
+            message: `${named} sending ${JSON.stringify(row.body)}: the post Dispatch stored`,
+          })
+          .toEqual(expectedPost(driver, world, row));
       }
       expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
     } finally {

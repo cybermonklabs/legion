@@ -311,12 +311,13 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await issueOption(dialog, world.host).click();
       const comment = dialog.getByRole("textbox", { name: "Broadcast message" });
       await walkBox(comment, world);
+      await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
       await expectRow(
         comment,
         "broadcast",
         "comment",
         () => dialog.getByRole("button", { exact: true, name: "Send to 2" }).click(),
-        { mode: "steer", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
+        { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
       );
     },
     extraSessions: [BROADCAST_RECIPIENT],

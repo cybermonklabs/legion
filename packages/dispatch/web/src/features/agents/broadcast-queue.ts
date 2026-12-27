@@ -19,6 +19,7 @@ export interface BroadcastSend {
   readonly input: BroadcastRequest;
   readonly key: string;
   readonly selected: readonly string[];
+  readonly picked: boolean;
 }
 
 interface Broadcast {
@@ -114,10 +115,10 @@ export function broadcastRows(rows: readonly Write[]): BroadcastSendRow[] {
   for (const row of rows) {
     const write = ofKind(row, broadcastSend);
     if (write === undefined) continue;
-    const { input, pressed, selected } = write.detail;
+    const { input, picked, pressed, selected } = write.detail;
     const base = {
       id: write.id,
-      send: { input, key: write.key, pressed, selected },
+      send: { input, key: write.key, picked, pressed, selected },
       signingOutElsewhere: write.signingOutElsewhere,
       submittedAt: write.pressedAt,
     };
@@ -147,7 +148,7 @@ export function enqueueBroadcast(writes: Writes, send: BroadcastSend): void {
   writes
     .run({
       ...broadcastWrite(send),
-      detail: { input: send.input, picked: true, pressed, selected: send.selected },
+      detail: { input: send.input, picked: send.picked, pressed, selected: send.selected },
       kind: broadcastSend,
     })
     .catch(() => {});

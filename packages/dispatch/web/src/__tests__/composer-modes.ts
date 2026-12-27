@@ -3,9 +3,10 @@
  * body, `/btw x`, `/aside x` or `x`, with and without a mention. A leading `/btw` or `/aside` picks
  * the delivery mode of a post that mentions someone, and the token leaves the stored body; a plain
  * body is a Send, or an Aside where the session takes no Send, and the box then says so. A post with
- * no mention makes no attempt, so its body is stored as typed, the token with it. A direct post, a
- * broadcast copy and the compose dialog's posts always mention their recipients, so only the
- * conversation composer has rows without a mention.
+ * no mention makes no attempt, so its body is stored as typed, the token with it. A direct post and
+ * the compose dialog's posts always mention their recipient, so only the conversation composer has
+ * rows without a mention. The box for several recipients has no rows: its Delivery mode control
+ * picks the mode, and a command in front of its text is text.
  *
  * It is the composers' browser rows' and unit rows' one table, kept here rather than in `e2e/`
  * since `web/tsconfig.test.json` refuses a unit test's import of a browser-test source (TS6307).
@@ -20,10 +21,7 @@ export type Composer =
   | "Agents page reply"
   | "Inbox agent thread reply"
   | "Threads view reply in an agent thread"
-  | "broadcast"
-  | "Inbox compose, one recipient"
-  | "Inbox compose, two recipients and no issue"
-  | "Inbox compose, two recipients and an issue";
+  | "Inbox compose, one recipient";
 
 /** The delivery mode of each attempt a post makes, or `none` for a post that makes none. */
 export type ComposerMode = "btw" | "aside" | "steer" | "none";
@@ -43,14 +41,12 @@ export interface ComposerModeRow {
 }
 
 const FIRST = "session:ses_first";
-const SECOND = "session:ses_second";
 const ASIDE_ONLY = "session:ses_aside";
 
 /** The delivery modes that each session of the table takes, by its target. */
 export const COMPOSER_SESSION_MODES: Readonly<Record<string, readonly string[]>> = {
   [ASIDE_ONLY]: ["aside"],
   [FIRST]: ["aside", "btw", "steer"],
-  [SECOND]: ["aside", "btw", "steer"],
 };
 
 /** The three bodies typed in composer to a post that mentions mentions. */
@@ -95,8 +91,5 @@ export const COMPOSER_MODES: readonly ComposerModeRow[] = [
   ...slashRows("Agents page reply", [FIRST]),
   ...slashRows("Inbox agent thread reply", [FIRST]),
   ...slashRows("Threads view reply in an agent thread", [FIRST]),
-  ...slashRows("broadcast", [FIRST, SECOND]),
   ...oneSessionRows("Inbox compose, one recipient"),
-  ...slashRows("Inbox compose, two recipients and no issue", [FIRST, SECOND]),
-  ...slashRows("Inbox compose, two recipients and an issue", [FIRST, SECOND]),
 ];

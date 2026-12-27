@@ -139,10 +139,6 @@ function parseDelivery(body: string): { body: string; delivery: DeliveryCapabili
   return { body, delivery: "steer" };
 }
 
-export function commandedBody(body: string, delivery: DeliveryCapability): string {
-  return delivery === "steer" ? body : `${DELIVERY_COMMANDS[delivery]} ${body}`;
-}
-
 export interface DeliveryPlan {
   readonly body: string;
   readonly delivery: DeliveryCapability | undefined;

@@ -361,9 +361,16 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
       sessions.map((agent) => agent.title)
     );
     await pickIssue(page, issue);
-    await expect(listTrigger(dialog, "Delivery mode")).toHaveCount(0);
+    const mode = listTrigger(dialog, "Delivery mode");
+    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
+    await mode.click();
+    await page
+      .getByRole("listbox", { name: "Delivery mode options" })
+      .getByRole("option", { exact: true, name: "Aside" })
+      .click();
+    await expect(mode).toHaveAccessibleName("Delivery mode Aside");
     const commentBody = "Write the release notes here.";
-    await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(`/aside ${commentBody}`);
+    await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(commentBody);
     const commentPath = `/api/v1/issues/${issue.key}/comments`;
     writes.length = 0;
     const postedComment = answerTo(page, "POST", commentPath);
@@ -537,7 +544,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     const stalledLine = (await stateOf(page, stalled.session_id).textContent()) ?? "";
     expect(stalledLine, "the unresponsive recipient's line").not.toContain("stopped");
     expect(stalledLine, "the unresponsive recipient's line").not.toContain("Not running");
-    await expect(listTrigger(dialog, "Delivery mode")).toHaveCount(0);
+    await expect(listTrigger(dialog, "Delivery mode")).toBeVisible();
     const broadcastBox = dialog.getByRole("textbox", { name: "Broadcast message" });
     await expect(broadcastBox).toBeVisible();
     const picker = dialog.getByRole("button", { name: /^Choose issue/ });
@@ -829,6 +836,8 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await dialog
       .getByRole("textbox", { name: "Broadcast message" })
       .fill("Freeze at five, please.");
+    const mode = listTrigger(dialog, "Delivery mode");
+    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await page.route("**/api/v1/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
@@ -837,10 +846,16 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     });
     const broadcastAnswer = answerTo(page, "POST", "/api/v1/broadcasts");
     await dialog.getByRole("button", { name: "Send to 2" }).click();
+    await expect(mode).toHaveAttribute("aria-disabled", "true");
+    await mode.click({ force: true });
+    await page.keyboard.press("ArrowDown");
     await frameAndTask(page);
-    await expect(dialog.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(
-      "Freeze at five, please."
-    );
+    await expect(mode).toHaveAttribute("aria-disabled", "true");
+    expect(
+      await mode.getAttribute("aria-expanded"),
+      "the held Delivery mode list after a click and ArrowDown"
+    ).toBe("false");
+    await expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await (await broadcastAnswer).finished();
     await page.unroute("**/api/v1/broadcasts");
 

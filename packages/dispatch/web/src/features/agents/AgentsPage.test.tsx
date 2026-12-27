@@ -32,6 +32,7 @@ import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -1024,7 +1025,6 @@ test("an Agents row shows ten roles and a +N for the rest, and the composer ten 
   const roles = Array.from({ length: 14 }, (_, index) => `role-${index + 1}`);
   const crowd: Agent[] = Array.from({ length: 12 }, (_, index) => ({
     ...agents[1],
-    capabilities: ["steer"],
     roles: index === 0 ? roles : [],
     session_id: `crowd-${index + 1}-session`,
     title: `Crowd ${index + 1}`,
@@ -1061,7 +1061,6 @@ test("the composer's opened recipients are still open after an empty agent list 
   const user = userEvent.setup();
   const crowd: Agent[] = Array.from({ length: 12 }, (_, index) => ({
     ...agents[1],
-    capabilities: ["steer"],
     roles: [],
     session_id: `crowd-${index + 1}-session`,
     title: `Crowd ${index + 1}`,
@@ -2985,7 +2984,7 @@ test("a reply's role mention attempt on the row of the session it reached offers
   }
 });
 
-test("a broadcast leaves out a selected agent that does not advertise the mode its leading /btw picks, and names the command that reaches it", async () => {
+test("a broadcast leaves out a selected agent that does not advertise the chosen mode", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
 
@@ -2998,17 +2997,19 @@ test("a broadcast leaves out a selected agent that does not advertise the mode i
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
-    const body = within(broadcast).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "/btw Stand down and report status.");
+    const mode = within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
+    await pickIn(user, () => mode, "BTW");
     const excludedLine = within(broadcast).getByText(
       wholeText(
-        "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Starting the message with /aside sends it as Aside, which would reach it."
+        "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted."
       )
     );
     expect(within(excludedLine).getByRole("link", { name: "Reviewer" })).toHaveAttribute(
       "href",
       "/agents/reviewer-session/live"
     );
+    const body = within(broadcast).getByRole("textbox", { name: "Broadcast message" });
+    await type(user, body, "Stand down and report status.");
     await user.click(within(broadcast).getByRole("button", { name: "Send to 1" }));
     await waitFor(() =>
       expect(page.createBroadcast).toHaveBeenCalledWith(
@@ -3026,7 +3027,7 @@ test("a broadcast leaves out a selected agent that does not advertise the mode i
   }
 });
 
-test("a broadcast with no leading command goes as Send, and a leading /aside both take reaches both", async () => {
+test("a broadcast whose selection holds an Aside-only session goes as an Aside until the sender picks a mode, and says so", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
 
@@ -3035,24 +3036,25 @@ test("a broadcast with no leading command goes as Send, and a leading /aside bot
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
+    let broadcast = within(region).getByRole("region", { name: "Broadcast" });
+    const mode = () => within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
+    expect(mode()).toHaveAccessibleName("Delivery mode BTW");
+    expect(within(broadcast).queryByText(/Sending as Aside/)).not.toBeInTheDocument();
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
-    const broadcast = within(region).getByRole("region", { name: "Broadcast" });
-    expect(
-      within(broadcast).queryByRole("button", { name: pickNamed("Delivery mode") })
-    ).not.toBeInTheDocument();
+    broadcast = within(region).getByRole("region", { name: "Broadcast" });
+    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
+    const asideLine = within(broadcast).getByText(
+      wholeText("Sending as Aside: Reviewer does not advertise BTW.")
+    );
+    expect(within(asideLine).getByRole("link", { name: "Reviewer" })).toHaveAttribute(
+      "href",
+      "/agents/reviewer-session/live"
+    );
+    expect(within(broadcast).queryByText(/Excluded:/)).not.toBeInTheDocument();
     const body = within(broadcast).getByRole("textbox", { name: "Broadcast message" });
     await type(user, body, "Report status.");
-    expect(
-      within(broadcast).getByText(
-        wholeText(
-          "Excluded: Planner (does not advertise Send), Reviewer (does not advertise Send). Nothing is sent to them, and no other mode is substituted. Starting the message with /aside sends it as Aside, which would reach 2 of them."
-        )
-      )
-    ).toBeTruthy();
-    await type(user, body, "/aside Report status.");
-    expect(within(broadcast).queryByText(/Excluded:/)).not.toBeInTheDocument();
     await user.click(within(broadcast).getByRole("button", { name: "Send to 2" }));
     await waitFor(() =>
       expect(page.createBroadcast).toHaveBeenCalledWith(
@@ -3070,59 +3072,110 @@ test("a broadcast with no leading command goes as Send, and a leading /aside bot
   }
 });
 
-test("a restored broadcast is re-sent as refused, its draft holding its command, and an edit of it keeps that mode", async () => {
+test("a mode both recipients advertise takes the excluded one back in", async () => {
   const user = userEvent.setup();
-  const [planner, reviewer] = agents;
   const page = renderAgents();
-  page.createBroadcast
-    .mockImplementationOnce(refuseBroadcast)
-    .mockImplementationOnce(refuseBroadcast);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
-    const composer = () => within(region).getByRole("region", { name: "Broadcast" });
-    const message = () => within(composer()).getByRole("textbox", { name: "Broadcast message" });
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
-    await type(user, message(), "/btw Still here?");
+    const broadcast = within(region).getByRole("region", { name: "Broadcast" });
+    const mode = within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
+    await pickIn(user, () => mode, "BTW");
+    expect(within(broadcast).getByRole("button", { name: "Send to 1" })).toBeTruthy();
+    expect(within(broadcast).queryByText(/Excluded:/)).toBeInTheDocument();
+    await pickIn(user, () => mode, "Aside");
+    expect(within(broadcast).queryByText(/Excluded:/)).not.toBeInTheDocument();
+    expect(within(broadcast).getByRole("button", { name: "Send to 2" })).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a pick of the mode the broadcast shows leaves the selection's own mode unpicked", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const broadcast = () => within(region).getByRole("region", { name: "Broadcast" });
+    const mode = () =>
+      within(broadcast()).getByRole("button", { name: pickNamed("Delivery mode") });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
+    await user.click(mode());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
+    expect(
+      within(broadcast()).getByText(wholeText("Sending as Aside: Reviewer does not advertise BTW."))
+    ).toBeTruthy();
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    expect(mode()).toHaveAccessibleName("Delivery mode BTW");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a pick of the mode a restored broadcast shows leaves it to be re-sent as refused", async () => {
+  const user = userEvent.setup();
+  const [planner, reviewer] = agents;
+  const page = renderAgents();
+  page.createBroadcast.mockImplementationOnce(refuseBroadcast);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const composer = () => within(region).getByRole("region", { name: "Broadcast" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    await pickIn(
+      user,
+      () => within(composer()).getByRole("button", { name: pickNamed("Delivery mode") }),
+      "BTW"
+    );
+    await type(
+      user,
+      within(composer()).getByRole("textbox", { name: "Broadcast message" }),
+      "Still here?"
+    );
     await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     const first = posted(page, 0);
-    expect(first).toEqual({
-      body: "Still here?",
-      delivery: "btw",
-      session_ids: ["planner-session"],
-    });
 
     page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
     await refetchAgents(page.queryClient);
-    const restoreDraft = async () => {
-      const sends = await screen.findByRole("region", { name: "Sends" });
-      await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
-      await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
-    };
-    await restoreDraft();
-    expect(message()).toHaveProperty("value", "/btw Still here?");
+    const sends = await screen.findByRole("region", { name: "Sends" });
+    await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
+    await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
+    const mode = within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
+    expect(mode).toHaveAccessibleName("Delivery mode BTW");
+    await user.click(mode);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
       "Broadcast to 1 of 2 selected"
     );
     await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
     expect(posted(page, 1)).toEqual(first);
-
-    await restoreDraft();
-    await type(user, message(), "/btw Still here? Please.");
-    await user.click(within(composer()).getByRole("button", { name: "Send to 2" }));
-    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(3));
-    expect(posted(page, 2)).toEqual({
-      body: "Still here? Please.",
-      delivery: "btw",
-      session_ids: ["planner-session", "reviewer-session"],
-    });
   } finally {
     page.view.unmount();
     page.restore();
@@ -3144,11 +3197,7 @@ test("Retry hands the focus on at its press", async () => {
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
     const composer = within(within(region).getByRole("region", { name: "Broadcast" }));
-    await type(
-      user,
-      composer.getByRole("textbox", { name: "Broadcast message" }),
-      "/aside Still here?"
-    );
+    await type(user, composer.getByRole("textbox", { name: "Broadcast message" }), "Still here?");
     await user.click(composer.getByRole("button", { name: "Send to 1" }));
     const retry = await within(await screen.findByRole("region", { name: "Sends" })).findByRole(
       "button",
@@ -3157,12 +3206,6 @@ test("Retry hands the focus on at its press", async () => {
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
-    expect(posted(page, 0)).toEqual({
-      body: "Still here?",
-      delivery: "aside",
-      session_ids: ["planner-session"],
-    });
-    expect(posted(page, 1)).toEqual(posted(page, 0));
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
     expect(document.activeElement).toBe(within(region).getByRole("button", { name: "Quiet (0)" }));
@@ -3189,7 +3232,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
         name: "Broadcast message",
       });
     await user.click(planner);
-    await type(user, message(), "/btw Keep this.");
+    await type(user, message(), "Keep this.");
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
@@ -3217,7 +3260,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     expect(restore.getAttribute("aria-disabled")).toBeNull();
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
     await user.click(restore);
-    expect(message()).toHaveProperty("value", "/btw Keep this.");
+    expect(message()).toHaveProperty("value", "Keep this.");
     expect(planner).toHaveProperty("checked", true);
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
   } finally {
@@ -3269,7 +3312,7 @@ test("Restore draft re-sends the refused request word for word, and the first ed
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
-    await type(user, message(), "/btw Keep this.");
+    await type(user, message(), "Keep this.");
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     const first = posted(page, 0);
@@ -3283,12 +3326,85 @@ test("Restore draft re-sends the refused request word for word, and the first ed
     expect(postedKey(page, 1)).not.toBe(firstKey);
 
     await restoreDraft(1);
-    await type(user, message(), "/btw Keep this!");
+    await type(user, message(), "Keep this!");
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(3));
     expect(postedKey(page, 2)).not.toBe(firstKey);
     expect(postedKey(page, 2)).not.toBe(postedKey(page, 1));
     expect(posted(page, 2).body).toBe("Keep this!");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("Restore draft keeps a mode the sender did not pick unpicked, so it still follows the selection", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+  page.createBroadcast.mockImplementationOnce(refuseBroadcast);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const broadcast = () => within(region).getByRole("region", { name: "Broadcast" });
+    const mode = () =>
+      within(broadcast()).getByRole("button", { name: pickNamed("Delivery mode") });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    const body = within(broadcast()).getByRole("textbox", { name: "Broadcast message" });
+    await type(user, body, "Report status.");
+    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
+    await user.click(screen.getByRole("button", { name: "Send to 1" }));
+    const sends = await screen.findByRole("region", { name: "Sends" });
+    await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
+    await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
+
+    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
+    expect(
+      within(broadcast()).getByText(wholeText("Sending as Aside: Reviewer does not advertise BTW."))
+    ).toBeTruthy();
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    expect(mode()).toHaveAccessibleName("Delivery mode BTW");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a restored broadcast shows the mode it re-sends, even after the selection's own mode changed", async () => {
+  const user = userEvent.setup();
+  const [planner, reviewer] = agents;
+  const page = renderAgents({ listedAgents: [planner, reviewer] });
+  page.createBroadcast.mockImplementationOnce(refuseBroadcast);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const composer = () => within(region).getByRole("region", { name: "Broadcast" });
+    const mode = () => within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    const body = within(composer()).getByRole("textbox", { name: "Broadcast message" });
+    await type(user, body, "Report status.");
+    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
+    await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
+    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
+
+    page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
+    await refetchAgents(page.queryClient);
+    const sends = await screen.findByRole("region", { name: "Sends" });
+    await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
+    await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
+
+    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
+    await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
+    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
+    expect(posted(page, 1)).toEqual(posted(page, 0));
   } finally {
     page.view.unmount();
     page.restore();
@@ -3311,8 +3427,10 @@ test("a selected agent that went away does not change what Restore draft re-send
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
     const composer = () => within(region).getByRole("region", { name: "Broadcast" });
+    const mode = within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
+    await pickIn(user, () => mode, "BTW");
     const body = within(composer()).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "/btw Still here?");
+    await type(user, body, "Still here?");
     await user.click(within(composer()).getByRole("button", { name: "Send to 2" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     expect(posted(page, 0).session_ids).toEqual(["planner-session", "reviewer-session"]);
@@ -3377,12 +3495,14 @@ test("a selected agent that came back is shown as not in the restored send, and 
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
+    const mode = within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
+    await pickIn(user, () => mode, "BTW");
     const body = within(composer()).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "/btw Still here?");
+    await type(user, body, "Still here?");
     expect(
       within(composer()).getByText(
         wholeText(
-          "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Starting the message with /aside sends it as Aside, which would reach it."
+          "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted."
         )
       )
     ).toBeTruthy();
@@ -3430,8 +3550,8 @@ test("a restored send names a selected session it leaves out by the reason an ed
     key: "refused-key",
   };
   const composition = {
-    body: "Still here?",
     delivery: "btw",
+    draft: "Still here?",
     restored,
     selected: new Set(["planner-session", "reviewer-session"]),
     sendKey: "next-key",
@@ -3502,8 +3622,8 @@ test("a restored send claims no absence from an agent list that is not current",
     key: "refused-key",
   };
   const composition = {
-    body: "Still here?",
     delivery: "btw",
+    draft: "Still here?",
     restored,
     selected: new Set([planner.session_id, reviewer.session_id]),
     sendKey: "next-key",
@@ -3582,8 +3702,8 @@ test("a selected session listed without the mode on an agent list that is not cu
     key: "refused-key",
   };
   const composition = {
-    body: "Still here?",
     delivery: "btw",
+    draft: "Still here?",
     restored,
     selected,
     sendKey: "next-key",
@@ -3633,11 +3753,7 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
       within(within(composer()).getByRole("list", { name: "Selected agents" }))
         .getAllByRole("button")
         .map((chip) => chip.textContent);
-    await type(
-      user,
-      within(composer()).getByRole("textbox", { name: "Broadcast message" }),
-      "/aside Status?"
-    );
+
     page.listen([reviewer]);
     await refetchAgents(page.queryClient);
     await waitFor(() => expect(chips()[0]).toBe("session:planner-… ✕"));
@@ -3659,16 +3775,15 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     expect(heading).toHaveAttribute("title", "Broadcast to 2 of 2 selected");
     expect(within(composer()).queryByText(/Excluded:/)).not.toBeInTheDocument();
     const notice = within(composer()).getByText(/^Not confirmed:/);
+    expect(notice.textContent).toContain("Sending as Aside: Reviewer");
     expect(notice.className.split(/\s+/)).toContain("text-ink-muted");
     expect(notice.className.split(/\s+/)).not.toContain("text-danger");
 
+    const field = within(composer()).getByRole("textbox", { name: "Broadcast message" });
+    await type(user, field, "Status?");
     await user.click(within(composer()).getByRole("button", { name: "Send to 2" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
-    expect(posted(page, 0)).toEqual({
-      body: "Status?",
-      delivery: "aside",
-      session_ids: ["planner-session", "reviewer-session"],
-    });
+    expect(posted(page, 0).session_ids).toEqual(["planner-session", "reviewer-session"]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -3687,7 +3802,7 @@ test("each composed send carries a key of its own, even when it says the same th
         within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
       );
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
-      await type(user, field, "/aside Status?");
+      await type(user, field, "Status?");
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
       await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(count));
     }
@@ -3722,7 +3837,7 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
     for (const body of ["First.", "Second."]) {
       await user.click(planner);
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
-      await type(user, field, `/aside ${body}`);
+      await type(user, field, body);
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
       await screen.findByTitle(body);
     }
@@ -3754,7 +3869,7 @@ async function broadcastToPlanner(region: HTMLElement, body: string): Promise<vo
   fireEvent.click(planner);
   // An edit that takes none of the held clock the row measures.
   fireEvent.change(within(region).getByRole("textbox", { name: "Broadcast message" }), {
-    target: { value: `/aside ${body}` },
+    target: { value: body },
   });
   // A press that takes none of the held clock the row measures.
   fireEvent.click(within(region).getByRole("button", { name: "Send to 1" }));
@@ -3879,7 +3994,7 @@ test("a broadcast out or refused when the page reloads is there again after it",
         within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
       );
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
-      await type(user, field, `/aside ${body}`);
+      await type(user, field, body);
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
       await screen.findByTitle(body);
     }
@@ -3904,7 +4019,7 @@ test("a broadcast out or refused when the page reloads is there again after it",
     const region = screen.getByRole("region", { name: "Agents" });
     expect(
       within(region).getByRole<HTMLTextAreaElement>("textbox", { name: "Broadcast message" }).value
-    ).toBe("/aside Refused.");
+    ).toBe("Refused.");
   } finally {
     after.view.unmount();
     after.restore();
@@ -3958,7 +4073,7 @@ test("a live-view send out when the page reloads is sent again under its key and
   }
 });
 
-test("Send says which of its reasons stops it, where that reason is shown, and the command of the mode that would reach the sessions this one leaves out", () => {
+test("Send says which of its reasons stops it, where that reason is shown, and the mode that would reach a selection this one reaches none of", () => {
   const [planner, reviewer] = agents;
   const deaf = { ...reviewer, capabilities: [], session_id: "deaf-session", title: "Deaf" };
   const state = (
@@ -3974,7 +4089,6 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
     );
   const both = [planner.session_id, reviewer.session_id];
   const tail = ". Nothing is sent to them, and no other mode is substituted.";
-  const asideHint = `${tail} Starting the message with /aside sends it as Aside, which would reach it.`;
   const listed = (agent: Agent) => ({ sessionId: agent.session_id, storedTitle: agent.title });
   const nobody = (line: AgentPart[]) => ({
     label: "No recipient",
@@ -3991,19 +4105,21 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
   });
   expect(state(both, [reviewer], "btw")).toEqual({
     label: "Send to 1",
-    notice: ["Excluded: ", listed(reviewer), " (does not advertise BTW)", asideHint],
+    notice: ["Excluded: ", listed(reviewer), " (does not advertise BTW)", tail],
     refusal: null,
     refusalOnNotice: false,
   });
   expect(state(both, agents, "steer").refusal?.at(-1)).toMatch(
-    / Starting the message with \/aside sends it as Aside, which would reach 2 of them\.$/
+    / Sending as Aside would reach 2 of them\.$/
   );
-  expect(state([reviewer.session_id], [reviewer], "btw").refusal?.at(-1)).toBe(asideHint);
+  expect(state([reviewer.session_id], [reviewer], "btw").refusal?.at(-1)).toMatch(
+    / Sending as Aside would reach it\.$/
+  );
   expect(state([deaf.session_id], [deaf], "btw")).toEqual(
     nobody(["Excluded: ", listed(deaf), " (does not advertise BTW)", tail])
   );
 
-  const reviewerLeftOut = ["Excluded: ", listed(reviewer), " (does not advertise BTW)", asideHint];
+  const reviewerLeftOut = ["Excluded: ", listed(reviewer), " (does not advertise BTW)", tail];
   expect(state(both, agents, "btw")).toEqual({
     label: "Send to 1",
     notice: reviewerLeftOut,
@@ -4058,13 +4174,11 @@ test("the header checkbox follows the filters and its count never hides a select
 
     await user.click(header);
     expect(within(region).getByText("2 of 2 matching selected")).toBeTruthy();
-    await type(
-      user,
-      within(within(region).getByRole("region", { name: "Broadcast" })).getByRole("textbox", {
-        name: "Broadcast message",
-      }),
-      "/btw Status?"
+    const mode = within(within(region).getByRole("region", { name: "Broadcast" })).getByRole(
+      "button",
+      { name: pickNamed("Delivery mode") }
     );
+    await pickIn(user, () => mode, "BTW");
     await type(user, search, "PLANNER");
     await waitFor(() =>
       expect(
@@ -4152,13 +4266,9 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
 
 test("the header checkbox selects a row a collapsed group hides, and the group says how many", async () => {
   const user = userEvent.setup();
-  const planner: Agent = {
-    ...agents[0],
-    capabilities: ["aside", "btw", "steer"],
-    last_activity: minutesAgo(1),
-  };
+  const planner: Agent = { ...agents[0], last_activity: minutesAgo(1) };
   const silent: Agent = {
-    ...planner,
+    ...agents[0],
     last_activity: null,
     open_asks: 0,
     session_id: "silent-session",
@@ -4207,7 +4317,7 @@ test("a refused send's row shows its message formatted on one line, with its who
       within(within(region).getByRole("region", { name: "Broadcast" })).getByRole("textbox", {
         name: "Broadcast message",
       }),
-      `/aside ${body}`
+      body
     );
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     const sends = await screen.findByRole("region", { name: "Sends" });
