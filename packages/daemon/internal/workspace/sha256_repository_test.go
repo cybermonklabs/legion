@@ -130,6 +130,24 @@ func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
+func TestATmuxCloneReachesAnOriginThroughTheUsersGitSettings(t *testing.T) {
+	t.Parallel()
+	origin := newFormatOrigin(t, "sha1")
+	run := origin.runner()
+	run.remote = filepath.Join(t.TempDir(), "unreachable.git")
+	settings := filepath.Join(t.TempDir(), "gitconfig")
+	rewrite := "[url \"file://" + origin.remote + "\"]\n\tinsteadOf = file://" + run.remote + "\n\tinsteadOf = " + run.remote + "\n"
+	if err := os.WriteFile(settings, []byte(rewrite), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run.env = []string{"GIT_CONFIG_GLOBAL=" + settings}
+	working, err := Provision(context.Background(), run, provisionRequest(t))
+	if err != nil {
+		t.Fatalf("the tmux provision from an origin that only the user's Git settings reach: %v", err)
+	}
+	origin.requireCloneOf(working.Clone)
+}
+
 func TestTheCacheTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {

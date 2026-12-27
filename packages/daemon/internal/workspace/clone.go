@@ -678,7 +678,7 @@ func (s cloneSteps) output(ctx context.Context, run Runner, dir string, argv, en
 }
 
 func (s cloneSteps) listRemote(ctx context.Context, run Runner, empty, url string) (remoteListing, error) {
-	env := merge(merge(s.credential.env, isolatedGitConfig), []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(empty)})
+	env := merge(s.credential.env, []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(empty)})
 	listed, err := s.output(ctx, run, empty, slices.Concat(isolatedGit, []string{"ls-remote", "--symref", url, "HEAD"}), env)
 	if err != nil {
 		return remoteListing{}, err
