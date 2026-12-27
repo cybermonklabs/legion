@@ -12,7 +12,7 @@ import type * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
-import { publishUndrawnBlocks, undrawnBlocksChanged, type UndrawnNode } from "./undrawn-blocks";
+import { publishUndrawnBlocks, type UndrawnNode, undrawnBlocksChanged } from "./undrawn-blocks";
 
 // biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own key type.
 export type ProsemirrorMapping = Map<Y.AbstractType<any>, ProseMirrorNode | ProseMirrorNode[]>;

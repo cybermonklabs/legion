@@ -170,6 +170,64 @@ func TestTheCorpusMeasureReadsFallbackAndDegradedUploads(t *testing.T) {
 	}
 }
 
+func TestTheCorpusComparisonRejectsACommentOnAnotherUniqueBlockWithTheSameQuote(t *testing.T) {
+	t.Parallel()
+	const markdown = "red Q\n\nblue Q\n"
+	base, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := newUploadCorpusClasses(nil, true)
+	written.read(base)
+	counts := written.count(base)
+	first, second := written.class[base.Children[0]], written.class[base.Children[1]]
+	if first == second || counts[first] != 1 || counts[second] != 1 {
+		t.Fatal("the control needs two different written-unique blocks")
+	}
+	headBase := uploadCorpusTwins(t, "wrong-block control", head, base)
+	ref := pmdoc.MarkRef{Type: "proofComment", ID: "wrong-block-control"}
+	attrs := pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(ref.ID)}}
+	var places [2]pmdoc.Range
+	for index := range places {
+		places[index], err = pmdoc.FindQuote(base, "Q", &index, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := []anchoredMark{{id: ref.ID, markType: ref.Type, anchor: model.Anchor{MarkID: ref.ID, Quote: "Q"}}}
+	liveMarks := map[pmdoc.MarkRef]pmdoc.MarkFound{ref: {Range: places[0], Quote: "Q", Attrs: attrs}}
+	baseMark := uploadCorpusRemark(t, "wrong-block control", base, rows, liveMarks, nil)[ref]
+	baseBlocks := pmdoc.TextblocksForRanges(base, []pmdoc.Range{baseMark.Range})[0]
+	if baseMark.Quote != "Q" || len(baseBlocks) != 1 || baseBlocks[0].Node != base.Children[0] {
+		t.Fatal("the base must keep the comment on the first unique block")
+	}
+	for _, row := range []struct {
+		name string
+		at   int
+		kept bool
+	}{
+		{"its own block", 0, true},
+		{"another unique block holding the same quote", 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			headMarks := uploadCorpusRemark(t, "wrong-block control", head, rows, liveMarks,
+				map[pmdoc.MarkRef]pmdoc.Range{ref: places[row.at]})
+			headMark, placed := headMarks[ref]
+			if !placed || headMark.Quote != "Q" {
+				t.Fatalf("the control mark covers %q, placed=%t, want Q", headMark.Quote, placed)
+			}
+			headBlocks := pmdoc.TextblocksForRanges(head, []pmdoc.Range{headMark.Range})[0]
+			if kept := uploadCorpusKeepsCommentPlace(baseMark, headMark, placed, baseBlocks, headBlocks, headBase); kept != row.kept {
+				t.Errorf("the comparison keeps the comment place=%t, want %t", kept, row.kept)
+			}
+		})
+	}
+}
+
 func uploadCorpusCompare(t *testing.T, name, earlier, later string) (uploadCorpusCounts, bool) {
 	t.Helper()
 	var counts uploadCorpusCounts
@@ -328,23 +386,34 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string) (uploadCorpu
 		counts.repeatedIDs += max(0, kept-headKept[class])
 	}
 	baseRanges := make([]pmdoc.Range, len(rows))
+	headRanges := make([]pmdoc.Range, len(rows))
 	for index, ref := range refs {
 		baseRanges[index] = baseMarks[ref].Range
+		headRanges[index] = headMarks[ref].Range
 	}
 	baseBlocks := pmdoc.TextblocksForRanges(base, baseRanges)
+	headBlocks := pmdoc.TextblocksForRanges(head, headRanges)
+	headBase := make(map[*pmdoc.Node]*pmdoc.Node, len(headTwin))
+	for baseBlock, headBlock := range headTwin {
+		headBase[headBlock] = baseBlock
+	}
 	for index, ref := range refs {
 		held := commented[index]
 		place, kept := baseMarks[ref]
 		if !kept || place.Quote != marks[ref].Quote || len(baseBlocks[index]) != 1 {
 			continue
 		}
-		if head, placed := headMarks[ref]; placed && head.Quote == marks[ref].Quote {
+		headMark, placed := headMarks[ref]
+		if uploadCorpusKeepsCommentPlace(place, headMark, placed, baseBlocks[index], headBlocks[index], headBase) {
 			continue
 		}
 		class := writtenClass[held]
 		landed := written.class[baseBlocks[index][0].Node]
 		if landed == class && liveWritten[class] == 1 && nextWritten[class] == 1 {
 			counts.uniquePlaces++
+		}
+		if placed && headMark.Quote == marks[ref].Quote {
+			continue
 		}
 		if aligned.Unread(held) {
 			if landed == class {
@@ -355,6 +424,15 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string) (uploadCorpu
 		}
 	}
 	return counts, true
+}
+
+func uploadCorpusKeepsCommentPlace(base, head pmdoc.MarkFound, placed bool,
+	baseBlocks, headBlocks []pmdoc.BlockSpan, headBase map[*pmdoc.Node]*pmdoc.Node,
+) bool {
+	if !placed || head.Quote != base.Quote || len(baseBlocks) != 1 || len(headBlocks) != 1 {
+		return false
+	}
+	return headBase[headBlocks[0].Node] == baseBlocks[0].Node
 }
 
 func uploadCorpusRemark(t *testing.T, name string, target *pmdoc.Node, rows []anchoredMark,

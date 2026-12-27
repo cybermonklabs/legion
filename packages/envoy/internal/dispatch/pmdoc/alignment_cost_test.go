@@ -59,6 +59,22 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 	}
 	halfReversed := firstHalfReversed(most, tbd, "TBD.")
 	byIndex := func(at int) float64 { return float64(at) }
+	var descent, descentUpload, named, swapped strings.Builder
+	descent.WriteString("A\n\nB\n\n")
+	for index := range 15_000 {
+		if index > 0 {
+			descent.WriteString("> >\n")
+		}
+		descent.WriteString("> > X\n")
+	}
+	descentUpload.WriteString("> Y\n\nB\n\nA\n\n")
+	for range 5_000 {
+		descentUpload.WriteString("> Y\n\n***\n\n")
+	}
+	for index := range 4_000 {
+		fmt.Fprintf(&named, ":::callout{#c%d kind=\"note\" title=\"\"}\nX\n\nA%d\n:::\n\n", index, index)
+		fmt.Fprintf(&swapped, ":::callout{#c%d kind=\"note\" title=\"\"}\nA%d\n\nX\n:::\n\n", index, index)
+	}
 	for _, shape := range []struct {
 		name         string
 		live, upload string
@@ -118,6 +134,10 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 			live: repeated(4_000, same, ""), upload: repeated(4_000, same, ""), liveObjects: byIndex, timed: true, fresh: true},
 		{name: "256 paragraphs of equal-length texts of one unkeyed FNV-1a hash, with one paragraph inserted",
 			live: repeated(256, collision, ""), upload: repeated(256, collision, "Inserted paragraph."), timed: true},
+		{name: "two unique paragraphs and one quote nesting 15,000 equal paragraphs, uploaded as the paragraphs swapped among 5,001 quotes of another paragraph",
+			live: descent.String(), upload: descentUpload.String(), timed: true, someUnpaired: true},
+		{name: "4,000 named callouts each holding one shared paragraph and one of its own, each uploaded with the two swapped",
+			live: named.String(), upload: swapped.String(), timed: true, someUnpaired: true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			live := alignCostTree(t, shape.live, shape.liveObjects)
@@ -132,6 +152,9 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 			blocks := len(blockPaths(live))
 			t.Logf("%d live blocks, %d paired: readings charged %d of %d, fell back %t, %v",
 				blocks, len(alignment.pairs), alignment.charged, alignBudget, alignment.fellBack, took)
+			if alignment.charged > alignBudget {
+				t.Errorf("the readings charged %d, past the budget of %d", alignment.charged, alignBudget)
+			}
 			if !shape.someUnpaired && len(alignment.pairs) != blocks {
 				t.Errorf("the alignment pairs %d of the %d live blocks, want each", len(alignment.pairs), blocks)
 			}

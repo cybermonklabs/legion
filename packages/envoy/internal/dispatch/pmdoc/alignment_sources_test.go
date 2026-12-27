@@ -170,6 +170,9 @@ func (c alignGenCheck) repeatedFloor(t alignGenTruth, got *alignedUpload, fail f
 		if ref.sameKey(container, uploaded) {
 			return untouched(container, container)
 		}
+		if container.Type != uploaded.Type || ref.named[uploaded] != "" || IsTypedBlock(container.Type) && ref.namedIDs[container.ID()] {
+			return false
+		}
 		for _, other := range ref.liveBlocks {
 			if other != container && ref.sameWritten(other, uploaded) {
 				return false
@@ -216,9 +219,9 @@ func (c alignGenCheck) repeatedFloor(t alignGenTruth, got *alignedUpload, fail f
 		}
 		return count > 1
 	}
-	carried := func(block *Node) bool {
+	pairedElsewhere := func(block *Node) bool {
 		paired, ok := got.pairs[block]
-		return ok && paired.next == t.uploadedOf[block]
+		return ok && paired.next != t.uploadedOf[block]
 	}
 	for _, held := range ref.liveBlocks {
 		if t.uniqueInBoth(held) || !through[held] || got.undecided[held] {
@@ -231,18 +234,18 @@ func (c alignGenCheck) repeatedFloor(t alignGenTruth, got *alignedUpload, fail f
 		if !stays {
 			continue
 		}
-		elsewhere := !carried(held)
+		elsewhere := pairedElsewhere(held)
 		for block := ref.parent[held]; !elsewhere && block != ref.liveRoot; block = ref.parent[block] {
-			elsewhere = !carried(block)
+			elsewhere = pairedElsewhere(block)
 		}
 		if elsewhere {
 			c.tally["repeated blocks left in place that the pairing carries, or carries an ancestor of, elsewhere"]++
 			continue
 		}
 		c.tally["repeated blocks left unchanged in place with their ancestors and every copy"]++
-		if paired := got.pairs[held]; !paired.standsIn {
+		if paired, ok := got.pairs[held]; !paired.standsIn {
 			fail("stand-in liveness of repeated content", "live %s comes through unchanged in its place as %s, with its ancestors in theirs and every copy of its content in their places or edited in place, and pairs as %s",
-				alignGenDescribe(ref, held), alignGenDescribe(ref, t.uploadedOf[held]), alignGenDescribePair(ref, paired, true))
+				alignGenDescribe(ref, held), alignGenDescribe(ref, t.uploadedOf[held]), alignGenDescribePair(ref, paired, ok))
 			break
 		}
 	}

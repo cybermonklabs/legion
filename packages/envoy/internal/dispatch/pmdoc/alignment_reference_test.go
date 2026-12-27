@@ -6,18 +6,6 @@ func referenceKeysEqual(live, next *Node, written map[string]string, a, b *Node)
 	return newAlignRef(live, next, written).sameClass(a, b)
 }
 
-func unchangedNode(next, live *Node) bool {
-	return equalNode(next, live, unchangedAttrs)
-}
-
-func unchangedAttrs(next, live *Node) bool {
-	typ, typed := typedBlock(next.Type)
-	if !typed {
-		return attrsEqualButBlockID(next.Attrs, live.Attrs)
-	}
-	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
-}
-
 type alignRef struct {
 	liveRoot, nextRoot     *Node
 	written                map[string]string

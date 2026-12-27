@@ -6,14 +6,13 @@ import (
 )
 
 type readingMoves struct {
+	readingMeter
 	r                  *readings
 	part               *readingPart
 	unchanged          readingValue
 	scale              readingValue
 	counted            func(x, y int) readingValue
 	liveFree, nextFree map[int]int
-	left               int
-	spent              bool
 	partners           map[int][]int
 	unheld             map[int]bool
 	taken              map[int]bool
@@ -24,6 +23,7 @@ type readingMoves struct {
 	limits             readingLimits
 	held               func(x, y int) readingValue
 	optimum            readingValue
+	skipped            map[int]bool
 }
 
 func (r *readings) newReadingMoves(part *readingPart, share int, caps []readingCap) *readingMoves {
@@ -35,7 +35,7 @@ func (m *readingMoves) counting() *readingMoves {
 }
 
 func (r *readings) readingMovesCounted(part *readingPart, share int, caps []readingCap, liveFree, nextFree map[int]int) *readingMoves {
-	m := &readingMoves{r: r, part: part, left: share, caps: caps}
+	m := &readingMoves{readingMeter: readingMeter{left: share}, r: r, part: part, caps: caps}
 	if !m.chargeProduct(len(caps), 2) || !m.charge(len(part.live)) || !m.charge(len(part.next)) {
 		return m
 	}
@@ -64,23 +64,6 @@ func (r *readings) readingMovesCounted(part *readingPart, share int, caps []read
 	return m
 }
 
-func (m *readingMoves) charge(units int) bool {
-	if m.spent || units < 0 || units > m.left {
-		m.spent = true
-		return false
-	}
-	m.left -= units
-	return true
-}
-
-func (m *readingMoves) chargeProduct(factors ...int) bool {
-	units, fits := readingProduct(m.left, factors...)
-	if !fits {
-		return m.charge(-1)
-	}
-	return m.charge(units)
-}
-
 func (m *readingMoves) states() (int, bool) {
 	if !m.charge(len(m.limits)) {
 		return 0, false
@@ -93,7 +76,7 @@ func (m *readingMoves) states() (int, bool) {
 }
 
 func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
-	preparation := &readingMoves{left: *left}
+	preparation := &readingMeter{left: *left}
 	places, ok := r.placesOf(part, preparation.charge)
 	if !ok {
 		*left = preparation.left
@@ -143,21 +126,21 @@ func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
 		}
 	}
 	if !chainChoice {
-		if r.probe.unrestricted {
+		if r.unrestricted {
 			preset = nil
-		} else if r.probe.preset != nil {
+		} else if r.trace != nil {
 			pairs := 0
 			for _, y := range preset {
 				if y >= 0 {
 					pairs++
 				}
 			}
-			r.probe.preset(pairs)
+			r.emit(readingEvent{kind: "preset", part: part, count: pairs})
 		}
 		*left = strict.left
 		set, ok := r.searchFrom(part, nil, r.scopeFor(part).candidates, preset, left)
-		if ok && set.found && len(caps) > 0 && r.probe.capped != nil {
-			r.probe.capped(len(caps))
+		if ok && set.found && len(caps) > 0 {
+			r.emit(readingEvent{kind: "capped", part: part, count: len(caps)})
 		}
 		return set, ok
 	}
@@ -233,8 +216,8 @@ func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
 	if strict.spent {
 		return refuse()
 	}
-	if len(caps) > 0 && r.probe.capped != nil {
-		r.probe.capped(len(caps))
+	if len(caps) > 0 {
+		r.emit(readingEvent{kind: "capped", part: part, count: len(caps)})
 	}
 	*left = strict.left
 	return set, true
@@ -341,8 +324,8 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 		case r.forced[x] >= 0:
 			m.unheld[x] = true
 		default:
-			for block := x; block < r.live.end[x]; block++ {
-				m.note(block, -1)
+			if !m.noteSkipped(x) {
+				return
 			}
 		}
 	}
@@ -363,6 +346,9 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 			}
 			m.taken[y] = true
 			if columnEdits[index] == 0 {
+				if !m.charge(r.next.end[y] - y - 1) {
+					return
+				}
 				for block := y + 1; block < r.next.end[y]; block++ {
 					m.taken[block] = true
 				}
@@ -376,6 +362,9 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 		x, y := pair[0], pair[1]
 		m.note(x, y)
 		if r.same(x, y) {
+			if !m.charge(r.live.end[x] - x - 1) {
+				return
+			}
 			for offset := 1; offset < r.live.end[x]-x; offset++ {
 				m.note(x+offset, y+offset)
 			}
@@ -400,6 +389,23 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 			}
 		}
 	}
+}
+
+func (m *readingMoves) noteSkipped(x int) bool {
+	if m.skipped[x] {
+		return true
+	}
+	if !m.charge(m.r.live.end[x] - x) {
+		return false
+	}
+	if m.skipped == nil {
+		m.skipped = map[int]bool{}
+	}
+	m.skipped[x] = true
+	for block := x; block < m.r.live.end[x]; block++ {
+		m.note(block, -1)
+	}
+	return true
 }
 
 func (m *readingMoves) note(x, y int) {
@@ -609,7 +615,7 @@ func (m *readingMoves) complete(chosen [][2]int) (map[int]int, bool) {
 
 func (m *readingMoves) settle(places [][2][]int) {
 	r, part := m.r, m.part
-	if !m.charge(len(part.live) + len(part.next)) {
+	if !m.chargeProduct(8, len(part.live)+len(part.next)) {
 		return
 	}
 	liveCopies, nextCopies := map[int][]int{}, map[int][]int{}
@@ -629,11 +635,17 @@ func (m *readingMoves) settle(places [][2][]int) {
 			continue
 		}
 		for _, x := range copies {
+			if !m.charge(r.live.end[x] - x - 1) {
+				return
+			}
 			for block := x + 1; block < r.live.end[x]; block++ {
 				wholeLive[block] = true
 			}
 		}
 		for _, y := range nextCopies[key] {
+			if !m.charge(r.next.end[y] - y - 1) {
+				return
+			}
 			for block := y + 1; block < r.next.end[y]; block++ {
 				wholeNext[block] = true
 			}
@@ -655,6 +667,9 @@ func (m *readingMoves) settle(places [][2][]int) {
 			if len(outside) == 1 && len(outsideNext) == 1 && m.settleTo(outside[0], outsideNext[0]) {
 				continue
 			}
+		}
+		if m.spent {
+			return
 		}
 		open, others := -1, map[int]bool{}
 		for _, x := range liveCopies[key] {
@@ -694,6 +709,9 @@ func (m *readingMoves) settle(places [][2][]int) {
 		if left < 0 || others[left] || m.editedNext[key][left] || !m.fits(open, left) {
 			continue
 		}
+		if !m.chargeProduct(3, r.live.end[open]-open) {
+			return
+		}
 		settled := true
 		for offset := range r.live.end[open] - open {
 			for _, y := range m.partners[open+offset] {
@@ -715,6 +733,9 @@ func (m *readingMoves) settleTo(x, y int) bool {
 	if r.live.idKey[x] || m.editedLive[key][x] || m.editedNext[key][y] || !m.fits(x, y) {
 		return false
 	}
+	if !m.chargeProduct(3, r.live.end[x]-x) {
+		return false
+	}
 	for offset := range r.live.end[x] - x {
 		for _, partner := range m.partners[x+offset] {
 			if partner >= 0 && partner != y+offset {
@@ -733,6 +754,13 @@ func (m *readingMoves) settleMatched(places [][2][]int, key int, liveCopies, nex
 	if len(liveCopies) < 2 || len(liveCopies) != len(nextCopies) || r.live.idKey[liveCopies[0]] || len(m.editedLive[key]) > 0 || len(m.editedNext[key]) > 0 {
 		return
 	}
+	if !m.chargeProduct(4, len(liveCopies)) || !m.charge(len(nextCopies)) {
+		return
+	}
+	nextSet := make(map[int]bool, len(nextCopies))
+	for _, y := range nextCopies {
+		nextSet[y] = true
+	}
 	partnerOf := make(map[int]int, len(liveCopies))
 	skipped := false
 	taken := map[int]bool{}
@@ -748,7 +776,7 @@ func (m *readingMoves) settleMatched(places [][2][]int, key int, liveCopies, nex
 				partner = y
 			}
 		}
-		if partner < 0 || !slices.Contains(nextCopies, partner) {
+		if partner < 0 || !nextSet[partner] {
 			return
 		}
 		partnerOf[x], taken[partner] = partner, true
@@ -758,6 +786,13 @@ func (m *readingMoves) settleMatched(places [][2][]int, key int, liveCopies, nex
 	}
 	fewest, ok := m.fewestHeld(places, key)
 	if !ok || fewest < len(liveCopies)-1 {
+		return
+	}
+	walk := 0
+	for _, x := range liveCopies {
+		walk += r.live.end[x] - x
+	}
+	if !m.charge(walk) {
 		return
 	}
 	for _, x := range liveCopies {

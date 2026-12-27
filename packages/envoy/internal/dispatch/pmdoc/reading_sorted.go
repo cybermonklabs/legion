@@ -10,20 +10,19 @@ type readingValue int64
 const readingNone readingValue = -1 << 62
 
 type readingAlign struct {
+	readingMeter
 	r                    *readings
 	weight               readingValue
 	liveSlack, nextSlack int
-	left                 int
 	values               map[[2]int]readingValue
 	partners             map[int][]int
 	inside               map[[2]int][][2]int
 	ranks                map[[2]int]readingRank
 	held, nextHeld       map[int]bool
-	spent                bool
 }
 
 func (r *readings) sorted(part *readingPart, left *int) (*readingSet, bool) {
-	a := &readingAlign{r: r, weight: readingValue(len(part.live) + 1), left: *left}
+	a := &readingAlign{readingMeter: readingMeter{left: *left}, r: r, weight: readingValue(len(part.live) + 1)}
 	defer func() { *left = a.left }()
 	if !a.chargeProduct(6, len(part.live)+len(part.next)) {
 		return nil, false
@@ -125,31 +124,15 @@ func (a *readingAlign) set(part *readingPart, chosen [][2]int, unchanged, edits 
 		agreed: make([]int, len(part.live)), inEveryRun: make([]bool, len(part.live)),
 		chosen: make([]int, len(part.live)), fixed: make([]int, len(scope.candidates)),
 	}
-	live := r.live
 	for at, i := range part.live {
 		set.agreed[at] = a.agreed(i)
 		if set.agreed[at] == readingUndecided {
 			return nil, false
 		}
 		set.inEveryRun[at] = true
-		j := s.match[i]
-		set.chosen[at] = j
-		if j < 0 {
-			continue
-		}
-		if r.carries(i, j) {
-			set.carried++
-		}
-		if r.adjacent(s.match, i, j) {
-			set.adjacent++
-		}
-		siblings := live.siblingsOf(live.parent[i])
-		if after := live.sibling[i] + 1; after < len(siblings) {
-			if to := r.forced[siblings[after]]; to >= 0 && r.adjacent(s.match, siblings[after], to) {
-				set.adjacent++
-			}
-		}
+		set.chosen[at] = s.match[i]
 	}
+	set.carried, set.adjacent = r.tieScore(part.live, s.match)
 	for at, i := range scope.candidates {
 		j := r.forced[i]
 		if j < 0 {
@@ -802,22 +785,5 @@ func (a *readingAlign) ordered(xs, ys []int) bool {
 			lastY = to
 		}
 	}
-	return true
-}
-
-func (a *readingAlign) chargeProduct(factors ...int) bool {
-	units, fits := readingProduct(a.left, factors...)
-	if !fits {
-		return a.charge(-1)
-	}
-	return a.charge(units)
-}
-
-func (a *readingAlign) charge(units int) bool {
-	if a.spent || units < 0 || units > a.left {
-		a.spent = true
-		return false
-	}
-	a.left -= units
 	return true
 }

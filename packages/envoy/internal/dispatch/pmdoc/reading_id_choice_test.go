@@ -339,7 +339,8 @@ func readingIDChoiceCompare(t *testing.T, test readingIDChoiceCase, input *readi
 
 func readingIDWholeExact(input *readingIDChoiceInput) (map[*Node]alignedPair, bool) {
 	a := newAligner(input.live, input.next, nil, alignBudget)
-	r := a.newReadings(input.live, input.next, readingProbe{exhaustive: true})
+	r := a.newReadings(input.live, input.next)
+	r.exhaustive = true
 	r.force()
 	r.scope, r.nextScope = make([]int, len(r.live.blocks)), make([]int, len(r.next.blocks))
 	part := &readingPart{id: 0}

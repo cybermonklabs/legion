@@ -3459,7 +3459,7 @@ func stampWrittenBlockIDs(before, after *pmdoc.Node) {
 	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
 		last, behind = last-1, behind-1
 	}
-	pmdoc.EnsureBlockIDsInRange(after, first, last)
+	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
 }
 
 func blockSpliceRefusal(with, written string, err error) error {

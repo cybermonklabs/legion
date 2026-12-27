@@ -1,36 +1,3 @@
-/**
- * What a person moves into or out of the editor, decided once, from the event that moves it: a
- * copy, a cut, a paste, a paste onto selected table cells (a grid paste), a drop of a drag of this
- * editor's own, a drop from another editor or window, and a move of blocks by a block's handle.
- * Every plugin whose rule turns on how text arrived reads this one decision rather than inferring
- * it from the state: the block ids' (./editor/schema/block-ids-plugin.ts, ./block-id-transfers.ts),
- * the record marks' (./record-mark-copies.ts), the clipboard's (./clipboard-paste.ts), the paste
- * put off past a composition (./composition-paste.ts) and the block handle's
- * (./outliner-controls.ts).
- *
- * The plugin's `handleDOMEvents.paste` and `.drop`, which run before every later plugin's and
- * before prosemirror-view's own handlers, classify each paste and drop event and run its handling
- * once more, inside, with the decision open: the event's parse and its insert, prosemirror-view's
- * own or a later plugin's, read it (`arrivingIn`), and each transaction that changes the document
- * while it is open carries it (`transferOf`), which `filterTransaction` records before any plugin
- * applies the transaction. It is kept beside the transaction rather than as its meta: a meta makes
- * the transaction not generic, and Milkdown's list-order sync passes over every batch holding one,
- * so a pasted ordered list would keep the bullet marker its parse gives each item. A paste a later
- * task makes of the event (`deferArrival`, `arriveLater`) is classified again from what it holds
- * then. A paste or a drag that code makes with no event is classified at its parse. The block
- * handle's drop, which the handle's own capture-phase listener takes before any of these, is
- * classified there (`handleDrop`), and its move carries it.
- *
- * The editor's copy writes a fresh token on each top-level element of its clipboard HTML, and a cut
- * (a local transaction with `uiEvent` `cut`) makes that copy the open cut, which its transaction
- * carries. The next paste or drop of any kind spends it, and an undo or a redo between them does
- * not; where the HTML of the paste or the drop that spent it carries its token, that
- * paste or drop is the cut's move (`Arrival.cut`).
- *
- * Whether a paste prefers plain text (Shift+Ctrl+V, and not Shift+Insert) is read from
- * prosemirror-view's own input state through `__prefersPlainPaste`, which the repository's patch of
- * prosemirror-view exports (docs/upstream.md).
- */
 import { DOMSerializer, type Fragment } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";

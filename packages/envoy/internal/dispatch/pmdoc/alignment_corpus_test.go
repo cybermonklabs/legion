@@ -94,17 +94,24 @@ func TestEachUploadOfACorpusAlignsWithinTheBudget(t *testing.T) {
 				name := fmt.Sprintf("%s v%d over v%d", document.Name(), later.number, earlier.number)
 				a := newAligner(live, next, written, alignBudget)
 				degradedParts, charged, fell := 0, 0, false
-				r := a.align(live, next, readingProbe{preparation: func(complete bool, _, spent int) {
-					if complete {
-						charged += spent
+				r := a.newReadings(live, next)
+				r.trace = func(_ *readings, event readingEvent) {
+					switch event.kind {
+					case "preparation":
+						if event.complete {
+							charged += event.spent
+						}
+					case "part":
+						charged += event.spent
+						fell = fell || event.strict == nil
+						if event.degraded {
+							degradedParts++
+						}
 					}
-				}, part: func(_ *readings, _ *readingPart, strict *readingSet, degraded bool, _, spent int) {
-					charged += spent
-					fell = fell || strict == nil
-					if degraded {
-						degradedParts++
-					}
-				}})
+				}
+				r.force()
+				r.decide()
+				r.apply()
 				lost := false
 				for i := range r.live.blocks {
 					switch {

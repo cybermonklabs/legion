@@ -126,6 +126,7 @@ go_library(
         "testhooks_task_progress.go",
         "tree.go",
         "typed_sources.go",
+        "upload_anchors.go",
         "upload_rebuild.go",
         "version_task_identities.go",
         "websocket.go",

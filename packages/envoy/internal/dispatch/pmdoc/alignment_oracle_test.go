@@ -30,9 +30,20 @@ type oracleTree struct {
 type oracleKeys struct {
 	contents map[string]int
 	types    map[string]int
+	same     func(a, b *Node) bool
+	held     []*Node
 }
 
 func (k *oracleKeys) content(node *Node) int {
+	if k.same != nil {
+		for number, held := range k.held {
+			if k.same(held, node) {
+				return number
+			}
+		}
+		k.held = append(k.held, node)
+		return len(k.held) - 1
+	}
 	key := oracleContent(node)
 	number, known := k.contents[key]
 	if !known {
@@ -316,7 +327,7 @@ func (s *oracleSearch) visit(i, unchanged, edits, away int) {
 	for key, left := range s.liveLeft {
 		boundU += min(left, s.nextFree[key])
 	}
-	if boundU < s.bestU || boundU == s.bestU && away > s.bestM && !s.unpruned {
+	if !s.unpruned && (boundU < s.bestU || boundU == s.bestU && away > s.bestM) {
 		return
 	}
 	live, next := s.live, s.next
@@ -508,13 +519,12 @@ func oracleJudge(liveText, uploadText string, budget int) ([]oracleFinding, orac
 	for _, pair := range oracleForced(liveTree, nextTree) {
 		forced[pair[0]] = true
 	}
-	for i, held := range liveTree.nodes {
-		if budget == alignBudget && aligned.Unread(held) {
-			findings = append(findings, oracleFinding{
-				check: "budget", class: fmt.Sprintf("budget %s left undecided at the alignment's budget", oracleKind(held)),
-				live: liveText, upload: uploadText, at: liveTree.paths[i], blocks: blocks,
-			})
+	if budget == alignBudget {
+		budgetFindings, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, blocks, nil)
+		if err != nil {
+			return nil, oracleSets{}, nil, nil, err
 		}
+		findings = append(findings, budgetFindings...)
 	}
 	for held, stand := range stands {
 		i, j := liveTree.index[held], nextTree.index[stand]
@@ -577,6 +587,40 @@ func oracleJudge(liveText, uploadText string, budget int) ([]oracleFinding, orac
 		})
 	}
 	return findings, sets, liveTree, nextTree, nil
+}
+
+func oracleBudgetFindings(liveText, uploadText string, live *Node, liveTree *oracleTree, blocks int, plant func(*alignedUpload)) ([]oracleFinding, error) {
+	compared := stripAnchorMarksShared(live)
+	parsed, err := parseUnstamped(uploadText, NewWriteBudget())
+	if err != nil {
+		return nil, fmt.Errorf("parse the upload: %w", err)
+	}
+	next := stripAnchorMarksShared(parsed)
+	written := writtenBlockIDs(next)
+	got := alignForTest(compared, next, written, alignBudget)
+	if plant != nil {
+		plant(got)
+	}
+	comparedAt := map[string]*Node{}
+	for held, path := range blockPaths(compared) {
+		comparedAt[path] = held
+	}
+	var findings []oracleFinding
+	for i, path := range liveTree.paths {
+		if got.unread[comparedAt[path]] {
+			findings = append(findings, oracleFinding{
+				check: "budget", class: fmt.Sprintf("budget %s left undecided at the alignment's budget", oracleKind(liveTree.nodes[i])),
+				live: liveText, upload: uploadText, at: path, blocks: blocks,
+			})
+		}
+	}
+	if failure := pastWithinShare(got, compared, next, written); failure != "" {
+		findings = append(findings, oracleFinding{
+			check: "budget", class: "budget part result that its phases' shares do not account for",
+			live: liveText, upload: uploadText, detail: failure, blocks: blocks,
+		})
+	}
+	return findings, nil
 }
 
 func (s oracleSets) changedStands(live, next *oracleTree, i int) bool {
@@ -670,12 +714,21 @@ func oracleStands(liveText, uploadText string, stands map[string]string, asked f
 	if !fits {
 		return "", false
 	}
+	forced := map[int]bool{}
+	if exempt != nil {
+		for _, pair := range oracleForced(liveTree, nextTree) {
+			forced[pair[0]] = true
+		}
+	}
 	held := slices.Sorted(maps.Keys(stands))
 	for _, livePath := range held {
 		i, iKnown := liveTree.byPath[livePath]
 		j, jKnown := nextTree.byPath[stands[livePath]]
 		if !iKnown || !jKnown {
 			return fmt.Sprintf("the stand-in %s=%s names a block the texts do not hold", livePath, stands[livePath]), true
+		}
+		if exempt != nil && exempt(livePath) && !forced[i] {
+			return fmt.Sprintf("the stand-in %s=%s is on a block the alignment left to its fallback, which grants no stand-in", livePath, stands[livePath]), true
 		}
 		judging := sets.judging(liveTree, nextTree, i, j)
 		for _, reading := range judging {
@@ -685,12 +738,6 @@ func oracleStands(liveText, uploadText string, stands map[string]string, asked f
 		}
 		if liveTree.keys[i] != nextTree.keys[j] && !sets.changedStands(liveTree, nextTree, i) {
 			return fmt.Sprintf("the stand-in %s=%s, an edit omitted by a strict longest run or kept unchanged elsewhere by a loose reading: %s", livePath, stands[livePath], oracleDescribe(sets.strict, liveTree, nextTree, i)), true
-		}
-	}
-	forced := map[int]bool{}
-	if exempt != nil {
-		for _, pair := range oracleForced(liveTree, nextTree) {
-			forced[pair[0]] = true
 		}
 	}
 	for i := range liveTree.nodes {
@@ -841,7 +888,9 @@ func TestTheReadingOracleRefusesEveryKnownBreakAndKeepsEachDecidedStandIn(t *tes
 		{"the first of two edited containers outside another longest run", "> C1\n>\n> x\n\n- C2\n\n  y\n\nU1\n\nU2\n", "U1\n\nU2\n\n> C1!\n>\n> x\n\n- C2!\n\n  y\n", "0=2", false},
 		{"the second of two edited containers outside another longest run", "> C1\n>\n> x\n\n- C2\n\n  y\n\nU1\n\nU2\n", "U1\n\nU2\n\n> C1!\n>\n> x\n\n- C2!\n\n  y\n", "1=3", false},
 		{"an edited repeated paragraph kept unchanged by a loose reading", "TBD.\n\n## Section\n\nWords five.\n\nTBD.\n\nFinal words.\n", "## Section\n\nWords five.\n\nTBD. Changed.\n\nFinal words.\n\nTBD.\n", "3=2", false},
-		{"an edited item paragraph kept unchanged under another parent", "TBD.\n\n## Section\n\n- TBD.\n", "## Section\n\n- TBD. Changed.\n\nTBD.\n", "2/0/0=1/0/0", false},
+		{"plan v237: inside t1, an edited paragraph before a unique unchanged separator, a new paragraph after it", ":::plan_task{#t1}\n" + oracleV237P + "\n\n" + oracleV237S + "\n:::\n", ":::plan_task{#t1}\n" + oracleV237Edited + "\n\n" + oracleV237S + "\n\n" + oracleV237N + "\n:::\n", "0/0=0/0", true},
+		{"plan v237: inside t1, an edited paragraph directly before a new one", ":::plan_task{#t1}\n" + oracleV237P + "\n:::\n", ":::plan_task{#t1}\n" + oracleV237Edited + "\n\n" + oracleV237N + "\n:::\n", "0/0=0/0", false},
+		{"plan v237: inside t1, an edited paragraph directly before a new one, read at the new one", ":::plan_task{#t1}\n" + oracleV237P + "\n:::\n", ":::plan_task{#t1}\n" + oracleV237Edited + "\n\n" + oracleV237N + "\n:::\n", "0/0=0/1", false},
 	} {
 		oracleCalibrate(t, row.name, row.live, row.upload, row.at, row.keep)
 	}
@@ -855,6 +904,13 @@ func TestTheReadingOracleRefusesEveryKnownBreakAndKeepsEachDecidedStandIn(t *tes
 		oracleCalibrateRow(t, row.name, row.live, row.upload, row.stands)
 	}
 }
+
+const (
+	oracleV237P      = "The amber lantern keeps the sapphire phrase beside a copper dial."
+	oracleV237Edited = "The amber lantern keeps the sapphire phrase beside a polished copper dial."
+	oracleV237S      = "The bronze gate marks the end of the lantern instructions."
+	oracleV237N      = "A new violet compass points toward the glass observatory."
+)
 
 func oracleCalibrateRow(t *testing.T, name, liveText, uploadText string, stands map[string]string) {
 	t.Helper()
@@ -931,7 +987,7 @@ func TestTheOraclesPrunedSearchReadsTheSameReadingsAsTheUnprunedOne(t *testing.T
 		if seed%4 == 3 {
 			continue
 		}
-		g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), budget: 4 + int(seed%37)}
+		g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), budget: 4 + int(seed%15)}
 		tree, err := Parse(g.document())
 		if err != nil {
 			continue
@@ -1018,6 +1074,77 @@ func oracleCalibrate(t *testing.T, name, liveText, uploadText, at string, keep b
 	if keeps != keep {
 		t.Errorf("%s: the readings %s the stand-in %s, want it %s: %s", name, map[bool]string{true: "keep", false: "refuse"}[keeps],
 			at, map[bool]string{true: "kept", false: "refused"}[keep], oracleDescribe(readings, live, next, i))
+	}
+}
+
+func TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules(t *testing.T) {
+	t.Parallel()
+	findings, _, _, _, err := oracleJudge(alignRowsAcrossRulesLive, alignRowsAcrossRulesUpload, alignBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range findings {
+		t.Errorf("%s at %s: %s", finding.class, finding.at, finding.detail)
+	}
+	live := alignCostTree(t, alignRowsAcrossRulesLive, nil)
+	next, err := parseUnstamped(alignRowsAcrossRulesUpload, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := writtenBlockIDs(next)
+	got := alignForTest(live, next, written, alignBudget)
+	if failure := theWholeSearchAgrees(live, next, written, got); failure != "" {
+		t.Fatalf("the alignment departs from the readings of the whole normalized trees: %s", failure)
+	}
+	planted := *got
+	planted.pairs = maps.Clone(got.pairs)
+	for _, held := range live.Children[6:] {
+		delete(planted.pairs, held)
+	}
+	if theWholeSearchAgrees(live, next, written, &planted) == "" {
+		t.Error("the readings of the whole normalized trees accept the unchanged tail left unpaired, as a cut across parts left it")
+	}
+}
+
+func TestTheNetsFailAPartReportedDegradedWithinItsShare(t *testing.T) {
+	t.Parallel()
+	liveText, uploadText := oracleText([]byte("SaSb"), false), oracleText([]byte("SbSa"), false)
+	live, err := Parse(liveText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(live)
+	keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}}
+	var types []int
+	liveTree := readOracleTree(live, keys, &types)
+	honest, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(honest) > 0 {
+		t.Fatalf("the nets find %+v in an upload aligned within its shares", honest)
+	}
+	planted := 0
+	findings, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, 0, func(got *alignedUpload) {
+		for at := range got.parts {
+			if got.parts[at].strictComplete && !got.parts[at].degraded {
+				got.parts[at].degraded = true
+				got.degraded++
+				planted++
+				return
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planted == 0 {
+		t.Fatal("the upload has no part completed within its share to report degraded")
+	}
+	if !slices.ContainsFunc(findings, func(finding oracleFinding) bool {
+		return strings.HasPrefix(finding.class, "budget ") && finding.detail != ""
+	}) {
+		t.Errorf("the nets pass a part reported degraded within its share: %+v", findings)
 	}
 }
 
@@ -1129,9 +1256,18 @@ func oracleLives(n int) [][]byte {
 
 func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 	t.Parallel()
-	nets := os.Getenv("PMDOC_ORACLE")
-	if nets == "" {
+	listed := os.Getenv("PMDOC_ORACLE")
+	if listed == "" {
 		t.Skip("PMDOC_ORACLE names no net")
+	}
+	nets := map[string]bool{}
+	for _, net := range strings.Split(listed, ",") {
+		switch net = strings.TrimSpace(net); net {
+		case "paragraphs", "rows", "containers", "trees":
+			nets[net] = true
+		default:
+			t.Fatalf("PMDOC_ORACLE names %q, which is no net: name paragraphs, rows, containers or trees, separated by commas", net)
+		}
 	}
 	budget := alignBudget
 	if value := os.Getenv("PMDOC_ORACLE_BUDGET"); value != "" {
@@ -1246,13 +1382,13 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(nets, "paragraphs") {
+	if nets["paragraphs"] {
 		run("paragraphs", siblings(false))
 	}
-	if strings.Contains(nets, "rows") {
+	if nets["rows"] {
 		run("rows", siblings(true))
 	}
-	if strings.Contains(nets, "containers") {
+	if nets["containers"] {
 		run("containers", func(jobs chan<- job) {
 			for _, live := range oracleNetLives() {
 				liveText, ok := oracleNetText(live)
@@ -1273,7 +1409,7 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 			}
 		})
 	}
-	if strings.Contains(nets, "trees") {
+	if nets["trees"] {
 		run("trees", func(jobs chan<- job) {
 			random := rand.New(rand.NewPCG(7439, 1))
 			for range 20000 {

@@ -479,77 +479,6 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 	}
 }
 
-func TestEnsureBlockIDsInRangeRespectsOutsideIDsAndNULBytes(t *testing.T) {
-	installCounterBlockIDs(t)
-
-	if got := EnsureBlockIDsInRange(nil, 0, 0); got != 0 {
-		t.Fatalf("EnsureBlockIDsInRange(nil) = %d, want 0", got)
-	}
-	empty := &Node{Type: "doc"}
-	if got := EnsureBlockIDsInRange(empty, 0, 0); got != 0 {
-		t.Fatalf("EnsureBlockIDsInRange(empty) = %d, want 0", got)
-	}
-
-	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "bullet_list", Attrs: Attrs{BlockID: Some("outside-list")}, Children: []*Node{{
-			Type: "list_item", Attrs: Attrs{BlockID: Some("b-000001")}, Children: []*Node{{
-				Type: "paragraph", Attrs: Attrs{BlockID: Some("outside-p")}, Children: []*Node{{Type: "text", Text: "Before"}},
-			}},
-		}}},
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("outside-p")}, Children: []*Node{{Type: "text", Text: "Dup outside"}, {Type: "hardbreak"}}},
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("bad\x00id")}, Children: []*Node{{Type: "text", Text: "NUL id"}}},
-		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Missing"}}},
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}, Children: []*Node{{Type: "text", Text: "Kept"}}},
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}, Children: []*Node{{Type: "text", Text: "Dup inside"}}},
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b-000003")}, Children: []*Node{{Type: "text", Text: "After"}}},
-	}}
-
-	if got := EnsureBlockIDsInRange(tree, -1, 2); got != 0 {
-		t.Fatalf("EnsureBlockIDsInRange with negative first = %d, want 0", got)
-	}
-	if got := EnsureBlockIDsInRange(tree, 3, 2); got != 0 {
-		t.Fatalf("EnsureBlockIDsInRange with first > last = %d, want 0", got)
-	}
-	if got := EnsureBlockIDsInRange(tree, len(tree.Children), len(tree.Children)); got != 0 {
-		t.Fatalf("EnsureBlockIDsInRange past end = %d, want 0", got)
-	}
-
-	got := EnsureBlockIDsInRange(tree, 1, 5)
-	if got != 4 {
-		t.Fatalf("EnsureBlockIDsInRange(tree, 1, 5) = %d, want 4", got)
-	}
-	want := []string{
-		"outside-list",
-		"b-000001",
-		"outside-p",
-		"b-000002",
-		"b-000004",
-		"b-000005",
-		"kept",
-		"b-000006",
-		"b-000003",
-	}
-	if ids := blockIDs(tree); !equalStrings(ids, want) {
-		t.Fatalf("block ids = %q, want %q", ids, want)
-	}
-	for _, child := range tree.Children[1].Children {
-		if child.ID() != "" {
-			t.Fatalf("inline node %s was stamped with %q, want empty", child.Type, child.ID())
-		}
-	}
-
-	clamped := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{BlockID: Some("keep")}},
-		{Type: "paragraph"},
-	}}
-	if got := EnsureBlockIDsInRange(clamped, 1, 99); got != 1 {
-		t.Fatalf("EnsureBlockIDsInRange with clamped last = %d, want 1", got)
-	}
-	if got, want := blockIDs(clamped), []string{"keep", "b-000007"}; !equalStrings(got, want) {
-		t.Fatalf("clamped block ids = %q, want %q", got, want)
-	}
-}
-
 func TestStampFreshBlockIDsAvoidsTreeIDsAndRepeatingGenerator(t *testing.T) {
 	sequence := []string{"", "bad\x00id", "held-root", "held-nested", "fresh-1", "fresh-1", "held-root", "fresh-2"}
 	index := 0
@@ -585,5 +514,56 @@ func TestStampFreshBlockIDsAvoidsTreeIDsAndRepeatingGenerator(t *testing.T) {
 	StampFreshBlockIDs(nil, orphan)
 	if got := orphan.ID(); got != "b-000001" {
 		t.Fatalf("StampFreshBlockIDs(nil, orphan) gave %q, want %q", got, "b-000001")
+	}
+}
+
+func TestStampMissingBlockIDsPreservesExistingIDsAndReservesTheWholeTree(t *testing.T) {
+	sequence := []string{"", "bad\x00id", "held-before", "held-later", "shared", "held-parent", "fresh-1", "fresh-1", "fresh-2"}
+	index := 0
+	SetBlockIDGenerator(func() string {
+		id := sequence[index]
+		index++
+		return id
+	})
+	t.Cleanup(func() { SetBlockIDGenerator(nil) })
+
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-before")}},
+		{Type: "blockquote", Attrs: Attrs{BlockID: Some("held-parent")}, Children: []*Node{
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("shared")}},
+			{Type: "paragraph", Children: []*Node{
+				{Type: "text", Text: "Missing"},
+				{Type: "hardbreak"},
+				{Type: "image"},
+				{Type: "html"},
+				{Type: "footnote_reference"},
+			}},
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("bad\x00id")}},
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-later")}},
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("shared")}},
+		}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("shared")}},
+		{Type: "paragraph"},
+	}}
+
+	StampMissingBlockIDs(nil)
+	StampMissingBlockIDs(tree)
+	if index != 0 {
+		t.Fatalf("stamping no nodes consumed %d generated ids, want 0", index)
+	}
+
+	StampMissingBlockIDs(tree, nil, tree.Children[1], nil)
+	if got, want := blockIDs(tree), []string{
+		"held-before", "held-parent", "shared", "fresh-1", "fresh-2", "held-later", "shared", "shared", "",
+	}; !equalStrings(got, want) {
+		t.Fatalf("block ids = %q, want %q", got, want)
+	}
+	for _, inline := range tree.Children[1].Children[1].Children {
+		if id := inline.ID(); id != "" {
+			t.Fatalf("inline node %s was stamped with %q, want empty", inline.Type, id)
+		}
+	}
+	if index != len(sequence) {
+		t.Fatalf("consumed %d generated ids, want %d", index, len(sequence))
 	}
 }

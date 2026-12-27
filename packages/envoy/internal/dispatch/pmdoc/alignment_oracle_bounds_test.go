@@ -47,7 +47,7 @@ func TestTheStandInOracleRequiresDroppedValueAndForcedPlaces(t *testing.T) {
 					t.Fatalf("the required block %s has stand-in %q", row.at, paths[row.at])
 				}
 				asked := func(string, string) bool { return true }
-				exempt := func(string) bool { return true }
+				exempt := func(string) bool { return budget == 0 }
 				failure, fits := oracleStands(row.live, row.upload, paths, asked, exempt)
 				if !fits || failure != "" {
 					t.Fatalf("the complete places are refused: fits=%t failure=%s", fits, failure)

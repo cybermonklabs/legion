@@ -120,34 +120,74 @@ func TestAnUploadThatMovesABlockKeepsTheIDsOfTheBlocksItDoesNotChange(t *testing
 		"## More\n\nMiddle paragraph one.\n\n> A quoted line.\n\nMiddle paragraph two.\n\n" +
 		"- [ ] an open task\n- [x] a done task\n\n" +
 		"## Last section\n\nClosing paragraph one.\n\nClosing paragraph two.\n\nFinal paragraph.\n"
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, opening+moved+rest)
-	live := liveTree(t, service, artifactID)
-	if got := len(live.Children); got != 16 {
-		t.Fatalf("the document holds %d top-level blocks, want 16", got)
-	}
-	threads := []uploadThread{
-		{id: uploadThreadID(0), quote: "moves to the end", paragraph: "The paragraph that moves to the end."},
-		{id: uploadThreadID(1), quote: "the move passes", paragraph: "A paragraph the move passes, with a thread."},
-	}
-	for _, thread := range threads {
-		anchorUploadThread(t, service, artifactID, thread)
-	}
-	before := blockIDsByContent(t, liveTree(t, service, artifactID))
+	for _, test := range []struct {
+		name, seed, upload string
+		blocks             int
+		threads            []uploadThread
+		kept               map[int]int
+	}{
+		{
+			name: "a paragraph moved to the end", seed: opening + moved + rest,
+			upload: opening + rest + "\n" + moved, blocks: 16,
+			threads: []uploadThread{
+				{id: uploadThreadID(0), quote: "moves to the end", paragraph: "The paragraph that moves to the end."},
+				{id: uploadThreadID(1), quote: "the move passes", paragraph: "A paragraph the move passes, with a thread."},
+			},
+		},
+		{
+			name:   "a move across rules leaves the repeated tail unchanged",
+			seed:   "H\n\n***\n\nA\n\nB\n\n***\n\nC\n\nZ\n\nZ\n\nY\n\nY\n",
+			upload: "H\n\nA\n\n***\n\nB\n\n***\n\nC\n\nZ\n\nZ\n\nY\n\nY\n",
+			blocks: 10, kept: map[int]int{6: 6, 7: 7, 8: 8, 9: 9},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.seed)
+			for _, thread := range test.threads {
+				anchorUploadThread(t, service, artifactID, thread)
+			}
+			live := liveTree(t, service, artifactID)
+			if got := len(live.Children); got != test.blocks {
+				t.Fatalf("the document holds %d top-level blocks, want %d", got, test.blocks)
+			}
+			var before map[string]string
+			if test.kept == nil {
+				before = blockIDsByContent(t, live)
+			}
 
-	if _, err := joinedReplaceText(service, artifactID, opening+rest+"\n"+moved, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("the upload = %v, want it taken", err)
-	}
-	settleCurrentGeneration(t, service, artifactID)
-
-	after := liveTree(t, service, artifactID)
-	if last := pmdoc.TextContent(after.Children[len(after.Children)-1]); last != strings.TrimSpace(moved) {
-		t.Fatalf("the last block after the upload holds %q, want the paragraph the upload moved there", last)
-	}
-	requireUnchangedBlocksKeepTheirIDs(t, before, blockIDsByContent(t, after), len(before))
-	for _, thread := range threads {
-		requireThreadOnItsParagraph(t, service, after, thread)
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+			after := liveTree(t, service, artifactID)
+			if got := len(after.Children); got != test.blocks {
+				t.Fatalf("the upload holds %d top-level blocks, want %d", got, test.blocks)
+			}
+			for index, from := range test.kept {
+				if got, want := after.Children[index].ID(), live.Children[from].ID(); got == "" || got != want {
+					t.Errorf("unchanged block %d (%q) has id %q after the upload, want its live id %q",
+						index, pmdoc.TextContent(after.Children[index]), got, want)
+				}
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			after = liveTree(t, service, artifactID)
+			if test.kept == nil {
+				if last := pmdoc.TextContent(after.Children[len(after.Children)-1]); last != strings.TrimSpace(moved) {
+					t.Fatalf("the last block after the upload holds %q, want the paragraph the upload moved there", last)
+				}
+				requireUnchangedBlocksKeepTheirIDs(t, before, blockIDsByContent(t, after), len(before))
+			}
+			for index, from := range test.kept {
+				if got, want := after.Children[index].ID(), live.Children[from].ID(); got == "" || got != want {
+					t.Errorf("unchanged block %d (%q) has id %q after settlement, want its live id %q",
+						index, pmdoc.TextContent(after.Children[index]), got, want)
+				}
+			}
+			for _, thread := range test.threads {
+				requireThreadOnItsParagraph(t, service, after, thread)
+			}
+		})
 	}
 }
 
@@ -260,41 +300,71 @@ func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *t
 	task := func(id, last string) string {
 		return ":::plan_task{#" + id + "}\nStatus: open.\n\n" + last + "\n:::\n\n"
 	}
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Intro paragraph.\n\nMover paragraph.\n\n"+task("t1", "Do X.")+task("t2", "Do Y."))
-	live := liveTree(t, service, artifactID)
-	if len(live.Children) != 4 || live.Children[2].ID() != "t1" || live.Children[3].ID() != "t2" {
-		t.Fatalf("the document holds %d top-level blocks, want the intro, the mover, t1 and t2", len(live.Children))
-	}
-
-	upload := "Intro paragraph.\n\n" + task("t1", "Do X now.") + "Mover paragraph.\n\n" + task("t2", "Do Y.")
-	if _, err := joinedReplaceText(service, artifactID, upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("the upload = %v, want it taken", err)
-	}
-	settleCurrentGeneration(t, service, artifactID)
-
-	after := liveTree(t, service, artifactID)
-	t1, mover, t2 := after.Children[1], after.Children[2], after.Children[3]
-	for _, pair := range []struct {
-		what      string
-		got, want *pmdoc.Node
+	for _, test := range []struct {
+		name, seed, upload string
+		liveTask, nextTask int
 	}{
-		{"the intro", after.Children[0], live.Children[0]},
-		{"the mover", mover, live.Children[1]},
-		{"t1's unchanged first line", t1.Children[0], live.Children[2].Children[0]},
-		{"t2's first line", t2.Children[0], live.Children[3].Children[0]},
-		{"t2's last line", t2.Children[1], live.Children[3].Children[1]},
+		{
+			name:     "t1 moved before the mover",
+			seed:     "Intro paragraph.\n\nMover paragraph.\n\n" + task("t1", "Do X.") + task("t2", "Do Y."),
+			upload:   "Intro paragraph.\n\n" + task("t1", "Do X now.") + "Mover paragraph.\n\n" + task("t2", "Do Y."),
+			liveTask: 2, nextTask: 1,
+		},
+		{
+			name:     "t1 moved after the mover",
+			seed:     "Intro paragraph.\n\n" + task("t1", "Do X.") + "Mover paragraph.\n\n" + task("t2", "Do Y."),
+			upload:   "Intro paragraph.\n\nMover paragraph.\n\n" + task("t1", "Do X now.") + task("t2", "Do Y."),
+			liveTask: 1, nextTask: 2,
+		},
 	} {
-		if got, want := pair.got.ID(), pair.want.ID(); got == "" || got != want {
-			t.Errorf("%s (%q) has id %q after the upload, want the %q it held", pair.what, pmdoc.TextContent(pair.got), got, want)
-		}
-	}
-	if t1.ID() != "t1" || t2.ID() != "t2" {
-		t.Errorf("the plan tasks hold ids %q and %q, want t1 and t2", t1.ID(), t2.ID())
-	}
-	if changed := t1.Children[1].ID(); changed == live.Children[2].Children[1].ID() {
-		t.Errorf("t1's changed line kept the id %q of the line it replaced, want a fresh one", changed)
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.seed)
+			live := liveTree(t, service, artifactID)
+			if len(live.Children) != 4 || live.Children[test.liveTask].ID() != "t1" || live.Children[3].ID() != "t2" {
+				t.Fatalf("the document holds %d top-level blocks, want the intro, the mover, t1 and t2", len(live.Children))
+			}
+			liveT1, liveT2 := live.Children[test.liveTask], live.Children[3]
+			if len(liveT1.Children) != 2 || len(liveT2.Children) != 2 {
+				t.Fatal("the seeded plan tasks must each hold two paragraphs")
+			}
+
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+
+			after := liveTree(t, service, artifactID)
+			if len(after.Children) != 4 {
+				t.Fatalf("the upload holds %d top-level blocks, want 4", len(after.Children))
+			}
+			t1, mover, t2 := after.Children[test.nextTask], after.Children[3-test.nextTask], after.Children[3]
+			if len(t1.Children) != 2 || len(t2.Children) != 2 {
+				t.Fatal("the uploaded plan tasks must each hold two paragraphs")
+			}
+			for _, pair := range []struct {
+				what      string
+				got, want *pmdoc.Node
+			}{
+				{"the intro", after.Children[0], live.Children[0]},
+				{"the mover", mover, live.Children[3-test.liveTask]},
+				{"t1's unchanged first line", t1.Children[0], liveT1.Children[0]},
+				{"t2's first line", t2.Children[0], liveT2.Children[0]},
+				{"t2's last line", t2.Children[1], liveT2.Children[1]},
+			} {
+				if got, want := pair.got.ID(), pair.want.ID(); got == "" || got != want {
+					t.Errorf("%s (%q) has id %q after the upload, want the %q it held", pair.what, pmdoc.TextContent(pair.got), got, want)
+				}
+			}
+			if t1.ID() != "t1" || t2.ID() != "t2" {
+				t.Errorf("the plan tasks hold ids %q and %q, want t1 and t2", t1.ID(), t2.ID())
+			}
+			changed := t1.Children[1].ID()
+			if changed == "" || slices.Contains(blockIDsOfTree(live), changed) {
+				t.Errorf("t1's changed line has id %q, want a fresh one", changed)
+			}
+		})
 	}
 }
 

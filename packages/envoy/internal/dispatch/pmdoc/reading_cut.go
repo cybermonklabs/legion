@@ -163,20 +163,25 @@ func (r *readings) cut(part *readingPart, left *int) bool {
 	if !r.noEdits(part) {
 		return false
 	}
-	a := readingAlign{r: r, left: *left}
+	a := readingAlign{readingMeter: readingMeter{left: *left}, r: r}
 	defer func() { *left = a.left }()
 	s, ok := r.suffixOf(part, &a, false)
 	if !ok || !a.chargeProduct(6, len(s.xs)-s.from) || !a.chargeProduct(2, len(part.live)+len(part.next)) {
 		return false
 	}
+	start := len(r.cutPairs)
 	for at, x := range s.xs[s.from:] {
-		if y := s.ys[s.nextFrom+at]; r.forced[x] < 0 {
+		if y := s.ys[s.nextFrom+at]; r.forced[x] < 0 && r.scope[x] == part.id && r.nextScope[y] == part.id {
+			r.cutPairs = append(r.cutPairs, [2]int{x, y})
 			r.forced[x], r.forcedBy[y] = y, x
 			r.chosen[x], r.standing[x] = y, true
 			if r.scopes != nil {
 				r.searcher.match[x], r.searcher.inverse[y] = y, x
 			}
 		}
+	}
+	if len(r.cutPairs) == start {
+		return false
 	}
 	part.live = slices.DeleteFunc(part.live, func(i int) bool { return r.forced[i] >= 0 })
 	part.next = slices.DeleteFunc(part.next, func(j int) bool { return r.forcedBy[j] >= 0 })
@@ -187,7 +192,7 @@ func (r *readings) suffixStrict(part *readingPart, left *int) (*readingSet, bool
 	if r.noEdits(part) {
 		return nil, false
 	}
-	a := readingAlign{r: r, left: *left}
+	a := readingAlign{readingMeter: readingMeter{left: *left}, r: r}
 	defer func() { *left = a.left }()
 	s, ok := r.suffixOf(part, &a, true)
 	if !ok {

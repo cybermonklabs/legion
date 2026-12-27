@@ -353,8 +353,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
         return null;
       }
       const written = idsWritten(transactions);
-      const undrawn =
-        written.size > 0 && editorView !== null ? undrawnBlockIds(editorView) : null;
+      const undrawn = written.size > 0 && editorView !== null ? undrawnBlockIds(editorView) : null;
       const spans = changedSpans(oldState.doc, newState.doc, transactions);
       const arrival = transactions
         .map(transferOf)

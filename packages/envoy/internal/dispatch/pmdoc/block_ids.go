@@ -146,38 +146,25 @@ func EnsureBlockIDsCount(tree *Node) (stamped int) {
 	return ensureBlockIDs(tree, MintBlockID)
 }
 
-// EnsureBlockIDsInRange gives every block in tree.Children[first:last+1] a unique storable blockId
-// that does not repeat any storable blockId held elsewhere in tree, and returns the count stamped.
-func EnsureBlockIDsInRange(tree *Node, first, last int) int {
-	return ensureBlockIDsInRange(tree, first, last, MintBlockID)
-}
-
-func ensureBlockIDsInRange(tree *Node, first, last int, mint func() string) (stamped int) {
-	if tree == nil || first < 0 || first > last || first >= len(tree.Children) {
-		return 0
+// StampMissingBlockIDs stamps missing or unstorable ids in nodes and their descendants without
+// repeating any storable blockId in tree. Existing repeats that an edit did not decide belong to
+// settlement and are left unchanged.
+func StampMissingBlockIDs(tree *Node, nodes ...*Node) {
+	if len(nodes) == 0 {
+		return
 	}
-	if last >= len(tree.Children) {
-		last = len(tree.Children) - 1
-	}
-	seen := make(map[string]struct{})
-	if tree.Type != "doc" && !isInlineNodeType(tree.Type) {
-		if id, ok := storedBlockID(tree); ok {
-			seen[id] = struct{}{}
-		}
-	}
-	for index, child := range tree.Children {
-		if index >= first && index <= last {
-			continue
-		}
-		walkBlockIDs(child, func(id string) bool {
-			seen[id] = struct{}{}
+	seen := blockIDSet(tree)
+	for _, root := range nodes {
+		Walk(root, func(node *Node) bool {
+			if node.Type == "doc" || isInlineNodeType(node.Type) {
+				return true
+			}
+			if _, ok := storedBlockID(node); !ok {
+				node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, MintBlockID))
+			}
 			return true
 		})
 	}
-	for _, child := range tree.Children[first : last+1] {
-		stamped += stampBlockIDs(child, seen, mint)
-	}
-	return stamped
 }
 
 // StampFreshBlockIDs assigns each non-nil node in nodes a freshly minted storable blockId that does
@@ -190,17 +177,22 @@ func stampFreshBlockIDs(tree *Node, mint func() string, nodes ...*Node) {
 	if len(nodes) == 0 {
 		return
 	}
-	seen := make(map[string]struct{})
-	walkBlockIDs(tree, func(id string) bool {
-		seen[id] = struct{}{}
-		return true
-	})
+	seen := blockIDSet(tree)
 	for _, node := range nodes {
 		if node == nil {
 			continue
 		}
 		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, mint))
 	}
+}
+
+func blockIDSet(tree *Node) map[string]struct{} {
+	seen := make(map[string]struct{})
+	walkBlockIDs(tree, func(id string) bool {
+		seen[id] = struct{}{}
+		return true
+	})
+	return seen
 }
 
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {

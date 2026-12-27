@@ -134,6 +134,10 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 		anchors            []uploadAnchor
 		orphaned           []string
 		keeps              []int
+		holders            map[string]string
+		unchanged          []string
+		fresh              []string
+		pin                bool
 	}{
 		{
 			name:   "anchors in table cells",
@@ -173,6 +177,33 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			},
 		},
 		{
+			name: "an edited paragraph in a plan task before an unchanged separator and a new paragraph",
+			seed: ":::plan_task{#t1}\nThe amber lantern keeps the sapphire phrase beside a copper dial.\n\n" +
+				"The bronze gate marks the end of the lantern instructions.\n:::\n",
+			upload: ":::plan_task{#t1}\nThe amber lantern keeps the sapphire phrase beside a polished copper dial.\n\n" +
+				"The bronze gate marks the end of the lantern instructions.\n\n" +
+				"A new violet compass points toward the glass observatory.\n:::\n",
+			anchors:   []uploadAnchor{{kind: MarkComment, quote: "sapphire phrase"}},
+			holders:   map[string]string{"sapphire phrase": "The amber lantern keeps the sapphire phrase beside a polished copper dial."},
+			unchanged: []string{"The bronze gate marks the end of the lantern instructions."},
+			fresh: []string{
+				"The amber lantern keeps the sapphire phrase beside a polished copper dial.",
+				"A new violet compass points toward the glass observatory.",
+			},
+			keeps: []int{0},
+			pin:   true,
+		},
+		{
+			name: "an edited paragraph and an adjacent new paragraph in a plan task are ambiguous",
+			seed: ":::plan_task{#t1}\nThe amber lantern keeps the sapphire phrase beside a copper dial.\n:::\n",
+			upload: ":::plan_task{#t1}\nThe amber lantern keeps the sapphire phrase beside a polished copper dial.\n\n" +
+				"A new violet compass points toward the glass observatory.\n:::\n",
+			anchors:  []uploadAnchor{{kind: MarkComment, quote: "sapphire phrase"}},
+			orphaned: []string{"sapphire phrase"},
+			keeps:    []int{0},
+			pin:      true,
+		},
+		{
 			name:    "a supplied comment span on the quote, and a copy of its paragraph",
 			seed:    "# Original\n\nred Q\n\n# Copies\n",
 			upload:  "# Original\n\nred " + suppliedCommentSpan + "\n\n# Copies\n\nred Q\n",
@@ -198,7 +229,17 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.seed)
-			placed := placeUploadAnchors(t, service, artifactID, test.anchors)
+			var placed []placedAnchor
+			if test.pin {
+				for index, anchor := range test.anchors {
+					id := uploadCommentID(index)
+					anchorUploadThread(t, service, artifactID, uploadThread{id: id, quote: anchor.quote})
+					placed = append(placed, placedAnchor{uploadAnchor: anchor, id: id, table: "comments"})
+				}
+				readPlacedUploadAnchors(t, service, artifactID, placed)
+			} else {
+				placed = placeUploadAnchors(t, service, artifactID, test.anchors)
+			}
 			before := liveTree(t, service, artifactID)
 			target, err := parseReplacing(before, test.upload)
 			if err != nil {
@@ -222,34 +263,78 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 						index, got, want, treeMarkdown(after))
 				}
 			}
+			if len(test.unchanged)+len(test.fresh) > 0 {
+				beforeIDs, afterIDs := blockIDsByContent(t, before), blockIDsByContent(t, after)
+				for _, text := range test.unchanged {
+					key := "paragraph:" + text
+					if got, want := afterIDs[key], beforeIDs[key]; got == "" || got != want {
+						t.Errorf("the unchanged paragraph %q has id %q, want its live id %q", text, got, want)
+					}
+				}
+				seen := map[string]bool{}
+				liveIDs := blockIDsOfTree(before)
+				for _, text := range test.fresh {
+					id := afterIDs["paragraph:"+text]
+					if id == "" || seen[id] || slices.Contains(liveIDs, id) {
+						t.Errorf("the paragraph %q has id %q, want a distinct fresh id", text, id)
+					}
+					seen[id] = true
+				}
+			}
 			orphaned := map[string]bool{}
 			for _, quote := range test.orphaned {
 				orphaned[quote] = true
 			}
 			for _, anchor := range placed {
+				if orphaned[anchor.quote] {
+					if _, _, found := pmdoc.FindMark(after, string(anchor.kind), anchor.id); found {
+						t.Errorf("%s %s over %q is still in the room, want no mark on either paragraph",
+							anchor.kind, anchor.id, anchor.quote)
+					}
+					if test.pin {
+						original, err := pmdoc.BlockIDForRange(before, anchor.range_)
+						if err != nil {
+							t.Fatal(err)
+						}
+						block, cleared := anchorBlockAndClear(t, service, anchor.table, anchor.id)
+						if original == "" || block != "" || cleared != original {
+							t.Errorf("%s %s upload anchor names %q and clears %q, want no block and cleared live block %q",
+								anchor.kind, anchor.id, block, cleared, original)
+						}
+					}
+					continue
+				}
 				from := anchor.range_.From
 				want, err := pmdoc.FindQuote(target, anchor.quote, nil, &from)
 				if errors.Is(err, pmdoc.ErrTargetNotFound) {
-					if !orphaned[anchor.quote] {
-						t.Fatalf("the upload drops %q, which the case does not expect to orphan", anchor.quote)
-					}
-					if _, _, found := pmdoc.FindMark(after, string(anchor.kind), anchor.id); found {
-						t.Errorf("%s %s over the deleted %q is still in the room", anchor.kind, anchor.id, anchor.quote)
-					}
-					continue
+					t.Fatalf("the upload drops %q, which the case does not expect to orphan", anchor.quote)
 				}
 				if err != nil {
 					t.Fatalf("find %q in the upload: %v", anchor.quote, err)
 				}
-				if orphaned[anchor.quote] {
-					t.Fatalf("the upload keeps %q, which the case expects to orphan", anchor.quote)
-				}
-				got, _, found := pmdoc.FindMark(after, string(anchor.kind), anchor.id)
-				if !found || got != want {
-					t.Errorf("%s %s over %q after the upload = %+v found=%t, want %+v", anchor.kind, anchor.id, anchor.quote, got, found, want)
+				got, quote, found := pmdoc.FindMark(after, string(anchor.kind), anchor.id)
+				if !found || got != want || quote != anchor.quote {
+					t.Errorf("%s %s after the upload covers %q at %+v found=%t, want %q at %+v",
+						anchor.kind, anchor.id, quote, got, found, anchor.quote, want)
 				}
 				if attrs, found := pmdoc.FindMarkAttrs(after, string(anchor.kind), anchor.id); !found || !sameMarkAttrs(t, string(anchor.kind), attrs, anchor.attrs) {
 					t.Errorf("%s %s attributes after the upload = %v, want %v", anchor.kind, anchor.id, attrs, anchor.attrs)
+				}
+				if text, checksHolder := test.holders[anchor.quote]; checksHolder {
+					blocks := pmdoc.TextblocksForRanges(after, []pmdoc.Range{got})
+					if !found || len(blocks[0]) != 1 || pmdoc.TextContent(blocks[0][0].Node) != text {
+						t.Errorf("%s %s over %q is not on the edited paragraph %q:\n%s",
+							anchor.kind, anchor.id, anchor.quote, text, treeMarkdown(after))
+					}
+					pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+						if node.Type != "paragraph" || pmdoc.TextContent(node) == text {
+							return true
+						}
+						if _, _, marked := pmdoc.FindMark(node, string(anchor.kind), anchor.id); marked {
+							t.Errorf("%s %s also marks the other paragraph %q", anchor.kind, anchor.id, pmdoc.TextContent(node))
+						}
+						return false
+					})
 				}
 			}
 
@@ -257,6 +342,30 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			for _, anchor := range placed {
 				if stored := loadAnchor(t, service, anchor.table, anchor.id); stored.Orphaned != orphaned[anchor.quote] {
 					t.Errorf("%s %s row after settlement orphaned=%t, want %t", anchor.kind, anchor.id, stored.Orphaned, orphaned[anchor.quote])
+				}
+				if orphaned[anchor.quote] {
+					if block := anchorBlockID(t, service, anchor.table, anchor.id); block != "" {
+						t.Errorf("%s %s orphaned anchor names block %q, want none", anchor.kind, anchor.id, block)
+					}
+				}
+				if text, checksHolder := test.holders[anchor.quote]; checksHolder {
+					tree := liveTree(t, service, artifactID)
+					block := blockIDsByContent(t, tree)["paragraph:"+text]
+					if block == "" {
+						t.Fatalf("the uploaded document has no paragraph %q", text)
+					}
+					if got := anchorBlockID(t, service, anchor.table, anchor.id); got != block {
+						t.Errorf("%s %s row names block %q, want the edited paragraph's block %q",
+							anchor.kind, anchor.id, got, block)
+					}
+					verified, err := service.VerifyMark(context.Background(), artifactID, anchor.kind, anchor.id)
+					if err != nil || verified.BlockID != block || verified.Quote != anchor.quote {
+						t.Errorf("%s %s server read = %+v, %v, want block %q with quote %q",
+							anchor.kind, anchor.id, verified, err, block, anchor.quote)
+					}
+					if stored := loadAnchor(t, service, anchor.table, anchor.id); stored.Quote != anchor.quote {
+						t.Errorf("%s %s row quote = %q, want %q", anchor.kind, anchor.id, stored.Quote, anchor.quote)
+					}
 				}
 			}
 		})

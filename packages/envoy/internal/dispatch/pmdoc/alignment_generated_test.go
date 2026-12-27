@@ -14,8 +14,78 @@ import (
 )
 
 func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alignedUpload) string {
-	whole := alignWholeForTest(live, next, written, alignBudget, true)
-	if whole.fellBack || whole.degraded > 0 || got.fellBack || got.degraded > 0 {
+	if got.fellBack || got.degraded > 0 {
+		return ""
+	}
+	input, sets, fits := oracleWholeInput(live, next, written)
+	if !fits {
+		return ""
+	}
+	liveTree, nextTree := input.liveTree, input.nextTree
+	pathOf := func(uploaded *Node) string {
+		if at, known := nextTree.index[uploaded]; known {
+			return nextTree.paths[at]
+		}
+		return "no uploaded block"
+	}
+	for i, held := range liveTree.nodes {
+		want := "none"
+		if j, agreed := sets.agreed(liveTree, nextTree, i); agreed {
+			want = nextTree.paths[j]
+		}
+		have := "none"
+		if pair, paired := got.pairs[held]; paired && pair.standsIn {
+			have = pathOf(pair.next)
+		}
+		if have != want {
+			return fmt.Sprintf("live %s stands in at %s, where the readings of the whole normalized trees give %s: %s", liveTree.paths[i], have, want, oracleDescribe(sets.strict, liveTree, nextTree, i))
+		}
+	}
+	carried := map[string]string{}
+	for i, held := range liveTree.nodes {
+		if carry := got.pairs[held].carry; carry != nil {
+			carried[liveTree.paths[i]] = pathOf(carry)
+		}
+	}
+	if failure := oracleIDMismatch(carried, input.expected(input.choose(false, false))); failure != "" {
+		return "the carries differ from the tie choice among the strict readings of the whole normalized trees: " + failure
+	}
+	return ""
+}
+
+func oracleWholeInput(live, next *Node, written map[string]string) (*readingIDChoiceInput, oracleSets, bool) {
+	typed := false
+	for _, root := range []*Node{live, next} {
+		alignRefWalk(root, func(node *Node) { typed = typed || IsTypedBlock(node.Type) })
+	}
+	if typed {
+		return nil, oracleSets{}, false
+	}
+	ref := newAlignRef(live, next, written)
+	keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}, same: ref.sameWritten}
+	var liveTypes, nextTypes []int
+	liveTree, nextTree := readOracleTree(live, keys, &liveTypes), readOracleTree(next, keys, &nextTypes)
+	sets, fits := oracleReadingsWithin(liveTree, nextTree, liveTypes, nextTypes, len(keys.held), oracleStandsLimit, false)
+	if !fits || len(sets.strict) == 0 || len(sets.loose) == 0 || len(sets.edited) == 0 {
+		return nil, oracleSets{}, false
+	}
+	input := &readingIDChoiceInput{live: live, next: next, liveTree: liveTree, nextTree: nextTree, strict: sets.strict,
+		liveNodes: liveTree.nodes, nextNodes: nextTree.nodes, sameWhole: ref.sameClass}
+	input.livePrevious, input.nextPrevious = readingIDPrevious(liveTree), readingIDPrevious(nextTree)
+	input.whole, input.carries = make([][]bool, len(input.liveNodes)), make([][]bool, len(input.liveNodes))
+	for i, held := range input.liveNodes {
+		input.whole[i], input.carries[i] = make([]bool, len(input.nextNodes)), make([]bool, len(input.nextNodes))
+		for j, uploaded := range input.nextNodes {
+			input.whole[i][j] = ref.sameClass(held, uploaded)
+			input.carries[i][j] = input.whole[i][j] || readingIDSameContainer(held, uploaded)
+		}
+	}
+	return input, sets, true
+}
+
+func partOrderAgrees(live, next *Node, written map[string]string, got *alignedUpload) string {
+	reversed := alignProbedForTest(live, next, written, alignBudget, alignOptions{reversed: true})
+	if got.fellBack || got.degraded > 0 || reversed.fellBack || reversed.degraded > 0 {
 		return ""
 	}
 	describe := func(pair alignedPair, known bool) string {
@@ -24,46 +94,17 @@ func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alig
 		}
 		return fmt.Sprintf("%s %q, stands in %t, carries %t", pair.next.Type, TextContent(pair.next), pair.standsIn, pair.carry != nil)
 	}
-	for _, held := range slices.Collect(maps.Keys(whole.pairs)) {
-		want := whole.pairs[held]
-		have, known := got.pairs[held]
-		if !known || have.next != want.next || have.standsIn != want.standsIn || have.carry != want.carry {
-			return fmt.Sprintf("live %s %q pairs as %s, the whole search as %s", held.Type, TextContent(held), describe(have, known), describe(want, true))
+	for held, want := range got.pairs {
+		if have, known := reversed.pairs[held]; !known || have.next != want.next || have.standsIn != want.standsIn || have.carry != want.carry {
+			return fmt.Sprintf("live %s %q pairs as %s with its parts decided in reverse order, as %s in order", held.Type, TextContent(held), describe(have, known), describe(want, true))
 		}
 	}
-	for held := range got.pairs {
-		if _, known := whole.pairs[held]; !known {
-			return fmt.Sprintf("live %s %q pairs where the whole search pairs it with nothing", held.Type, TextContent(held))
-		}
-	}
-	for part, want := range whole.loose {
-		if have := got.loose[part]; have != want {
-			return fmt.Sprintf("part %d's loose set reads %q, the whole search's %q", part, have, want)
-		}
-	}
-	for part, have := range got.loose {
-		if _, known := whole.loose[part]; !known {
-			return fmt.Sprintf("part %d's loose set reads %q where the whole search reads none", part, have)
+	for held, have := range reversed.pairs {
+		if _, known := got.pairs[held]; !known {
+			return fmt.Sprintf("live %s %q pairs as %s with its parts decided in reverse order, with nothing in order", held.Type, TextContent(held), describe(have, true))
 		}
 	}
 	return ""
-}
-
-func looseReads(r *readings, part *readingPart, strict, loose *readingSet) string {
-	var read strings.Builder
-	fmt.Fprintf(&read, "%d unchanged, %d moves:", loose.unchanged, loose.moves)
-	for at, i := range part.live {
-		switch j := strict.chosen[at]; {
-		case j < 0:
-		case r.same(i, j):
-			if strict.agreed[at] == j {
-				fmt.Fprintf(&read, " %d agreed %t", i, loose.agreed[at] == j)
-			}
-		default:
-			fmt.Fprintf(&read, " %d kept %t", i, loose.keptUnchanged[at])
-		}
-	}
-	return read.String()
 }
 
 const alignGenSeeds = 1_500
@@ -80,7 +121,7 @@ type alignedUpload struct {
 	prepared                           bool
 	preparationShare, preparationSpent int
 	parts                              []alignedPart
-	loose                              map[int]string
+	owners                             []string
 }
 
 type alignedPhase struct {
@@ -98,24 +139,73 @@ type alignedPart struct {
 	phases                     []alignedPhase
 }
 
-func alignForTest(live, next *Node, written map[string]string, budget int) *alignedUpload {
-	return alignWholeForTest(live, next, written, budget, false)
+type alignOptions struct {
+	unrestricted, reversed, owners bool
+	preset                         func(pairs int)
 }
 
-func alignWholeForTest(live, next *Node, written map[string]string, budget int, exhaustive bool) *alignedUpload {
-	return alignProbedForTest(live, next, written, budget, readingProbe{exhaustive: exhaustive})
+type alignedWrites struct {
+	live                          map[int]bool
+	forced, forcedBy, chosen      []int
+	standing, undecided, withheld []bool
+	match, inverse                []int
 }
 
-func alignProbedForTest(live, next *Node, written map[string]string, budget int, probe readingProbe) *alignedUpload {
-	a := newAligner(live, next, written, budget)
-	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}, loose: map[int]string{}}
-	probe.loose = func(r *readings, part *readingPart, strict, loose *readingSet) {
-		got.loose[part.id] = looseReads(r, part, strict, loose)
+func alignedWritesOf(r *readings, part *readingPart) alignedWrites {
+	w := alignedWrites{live: make(map[int]bool, len(part.live)), forced: slices.Clone(r.forced), forcedBy: slices.Clone(r.forcedBy), chosen: slices.Clone(r.chosen),
+		standing: slices.Clone(r.standing), undecided: slices.Clone(r.undecided), withheld: slices.Clone(r.withheld)}
+	for _, i := range part.live {
+		w.live[i] = true
 	}
+	if r.scopes != nil {
+		w.match, w.inverse = slices.Clone(r.searcher.match), slices.Clone(r.searcher.inverse)
+	}
+	return w
+}
+
+func (w alignedWrites) outside(r *readings, part int) []string {
+	var found []string
+	wrote := func(what string, block int) {
+		found = append(found, fmt.Sprintf("part %d changed %s of block %d", part, what, block))
+	}
+	for i := range r.chosen {
+		if !w.live[i] && (r.chosen[i] != w.chosen[i] || r.standing[i] != w.standing[i] || r.undecided[i] != w.undecided[i] || r.withheld[i] != w.withheld[i]) {
+			wrote("the decision, outside its own free blocks,", i)
+		}
+		if r.forced[i] != w.forced[i] {
+			wrote("the live forced context", i)
+		}
+	}
+	for j := range r.forcedBy {
+		if r.forcedBy[j] != w.forcedBy[j] {
+			wrote("the uploaded forced context", j)
+		}
+	}
+	for i := range w.match {
+		if r.searcher.match[i] != w.match[i] {
+			wrote("the search's live forced context", i)
+		}
+	}
+	for j := range w.inverse {
+		if r.searcher.inverse[j] != w.inverse[j] {
+			wrote("the search's uploaded forced context", j)
+		}
+	}
+	return found
+}
+
+func alignForTest(live, next *Node, written map[string]string, budget int) *alignedUpload {
+	return alignProbedForTest(live, next, written, budget, alignOptions{})
+}
+
+func alignProbedForTest(live, next *Node, written map[string]string, budget int, options alignOptions) *alignedUpload {
+	a := newAligner(live, next, written, budget)
+	r := a.newReadings(live, next)
+	r.unrestricted, r.reverseParts = options.unrestricted, options.reversed
+	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}}
 	phases := map[int][]alignedPhase{}
-	var forced, forcedBy []int
-	var r *readings
 	original := map[int]*alignedPart{}
+	var before alignedWrites
 	nodes := func(tree *readingTree, indices []int) []*Node {
 		result := make([]*Node, len(indices))
 		for at, index := range indices {
@@ -123,58 +213,68 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 		}
 		return result
 	}
-	probe.capped = func(contents int) {
-		got.capped++
-		got.capContents = max(got.capContents, contents)
-	}
-	probe.preparation = func(complete bool, share, spent int) {
-		got.prepared, got.preparationShare, got.preparationSpent = complete, share, spent
-		for side, tree := range []*readingTree{r.live, r.next} {
-			scopes, taken := r.scope, forced
-			if side == 1 {
-				scopes, taken = r.nextScope, forcedBy
-			}
-			for i, id := range scopes {
-				if id < 0 {
-					continue
+	r.trace = func(_ *readings, event readingEvent) {
+		switch event.kind {
+		case "preparation":
+			got.prepared, got.preparationShare, got.preparationSpent = event.complete, event.share, event.spent
+			for side, tree := range []*readingTree{r.live, r.next} {
+				scopes, taken := r.scope, r.forced
+				if side == 1 {
+					scopes, taken = r.nextScope, r.forcedBy
 				}
-				part := original[id]
-				if part == nil {
-					part = &alignedPart{id: id}
-					original[id] = part
-				}
-				if side == 0 {
-					part.scopeLive = append(part.scopeLive, tree.blocks[i])
-					if taken[i] < 0 {
-						part.live = append(part.live, tree.blocks[i])
+				for i, id := range scopes {
+					if id < 0 {
+						continue
 					}
-				} else {
-					part.scopeNext = append(part.scopeNext, tree.blocks[i])
-					if taken[i] < 0 {
-						part.next = append(part.next, tree.blocks[i])
+					part := original[id]
+					if part == nil {
+						part = &alignedPart{id: id}
+						original[id] = part
+					}
+					if side == 0 {
+						part.scopeLive = append(part.scopeLive, tree.blocks[i])
+						if taken[i] < 0 {
+							part.live = append(part.live, tree.blocks[i])
+						}
+					} else {
+						part.scopeNext = append(part.scopeNext, tree.blocks[i])
+						if taken[i] < 0 {
+							part.next = append(part.next, tree.blocks[i])
+						}
 					}
 				}
 			}
+		case "start":
+			if options.owners {
+				before = alignedWritesOf(r, event.part)
+			}
+		case "phase":
+			phases[event.part.id] = append(phases[event.part.id], alignedPhase{name: event.phase, complete: event.complete, share: event.share, spent: event.spent})
+		case "part":
+			part := event.part
+			if options.owners {
+				got.owners = append(got.owners, before.outside(r, part.id)...)
+			}
+			captured := alignedPart{id: part.id, share: event.share, spent: event.spent, strictComplete: event.strict != nil, degraded: event.degraded,
+				residualLive: nodes(r.live, part.live), residualNext: nodes(r.next, part.next), phases: phases[part.id]}
+			if first := original[part.id]; first != nil {
+				captured.live, captured.next = first.live, first.next
+				captured.scopeLive, captured.scopeNext = first.scopeLive, first.scopeNext
+			}
+			got.parts = append(got.parts, captured)
+			if event.degraded {
+				got.degraded++
+			}
+		case "preset":
+			if options.preset != nil {
+				options.preset(event.count)
+			}
+		case "capped":
+			got.capped++
+			got.capContents = max(got.capContents, event.count)
 		}
 	}
-	probe.phase = func(_ *readings, part *readingPart, phase string, complete bool, share, spent int) {
-		phases[part.id] = append(phases[part.id], alignedPhase{name: phase, complete: complete, share: share, spent: spent})
-	}
-	probe.part = func(r *readings, part *readingPart, strict *readingSet, degraded bool, share, spent int) {
-		captured := alignedPart{id: part.id, share: share, spent: spent, strictComplete: strict != nil, degraded: degraded,
-			residualLive: nodes(r.live, part.live), residualNext: nodes(r.next, part.next), phases: phases[part.id]}
-		if before := original[part.id]; before != nil {
-			captured.live, captured.next = before.live, before.next
-			captured.scopeLive, captured.scopeNext = before.scopeLive, before.scopeNext
-		}
-		got.parts = append(got.parts, captured)
-		if degraded {
-			got.degraded++
-		}
-	}
-	r = a.newReadings(live, next, probe)
 	r.force()
-	forced, forcedBy = slices.Clone(r.forced), slices.Clone(r.forcedBy)
 	r.decide()
 	r.apply()
 	got.pairs, got.classes, got.unread = a.pairs, a.classes, a.unread
@@ -1578,7 +1678,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 	}
 	written := writtenBlockIDs(next)
 	ref := newAlignRef(compared, next, written)
-	full := alignForTest(compared, next, written, alignBudget)
+	full := alignProbedForTest(compared, next, written, alignBudget, alignOptions{owners: true})
 	inOrder := ref.inOrder()
 	sources, known := alignGenSources(ref, c.live, tree, origins)
 	if !known {
@@ -1607,12 +1707,18 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 			if failure := theWholeSearchAgrees(compared, next, written, got); failure != "" {
 				fail("shortcuts", "%s", failure)
 			}
+			if failure := partOrderAgrees(compared, next, written, got); failure != "" {
+				fail("part order", "%s", failure)
+			}
 			c.classes(ref, got, fail)
 			if failure := pastWithinShare(got, compared, next, written); failure != "" {
 				fail("budget", "%s", failure)
 			}
 		} else {
-			got = alignForTest(compared, next, written, budget.amount)
+			got = alignProbedForTest(compared, next, written, budget.amount, alignOptions{owners: true})
+		}
+		if len(got.owners) > 0 {
+			fail("write ownership", "%s", strings.Join(got.owners, "; "))
 		}
 		if got.capped > 0 && !got.fellBack && got.degraded == 0 {
 			c.tally["uploads the moves path decided within caps at "+budget.name]++
@@ -1748,8 +1854,18 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 		}
 	}
 
+	var oracleWant map[string]string
+	input, oracleFits := oracleIDInput(c.liveMarkdown, upload, got.live, got.next)
+	if oracleFits {
+		want, failure := oracleIDExpected(input, got.parts)
+		if failure != "" {
+			fail("ids of the readings", "%s", failure)
+			oracleFits = false
+		}
+		oracleWant = want
+	}
 	expected := ref.expectedIDs(got.pairs)
-	carriedGot, carriedWant := 0, 0
+	carriedGot := 0
 	for _, uploaded := range ref.nextBlocks {
 		path, id := ref.path[uploaded], idAt(uploaded)
 		if _, names := written[path]; names {
@@ -1758,9 +1874,6 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 		if liveByID[id] != nil {
 			carriedGot++
 		}
-		if expected[path] != "" {
-			carriedWant++
-		}
 		switch {
 		case expected[path] != "" && id != expected[path]:
 			fail("carried ids", "uploaded %s holds %q, the settled pairs carry live %s's %q to it", describe(uploaded), id, ref.path[liveByID[expected[path]]], expected[path])
@@ -1768,8 +1881,8 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 			fail("carried ids", "uploaded %s holds live %s's id %q, the settled pairs give it a fresh one", describe(uploaded), describe(liveByID[id]), id)
 		}
 	}
-	if carriedGot != carriedWant {
-		fail("carried count", "the parse carries %d live ids, the settled pairs %d", carriedGot, carriedWant)
+	if oracleFits && carriedGot != len(oracleWant) {
+		fail("carried count", "the parse carries %d live ids, the independent readings %d", carriedGot, len(oracleWant))
 	}
 
 	carriedTo := map[string]string{}
@@ -1883,8 +1996,10 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 			fail("readings", "%s", failure)
 		}
 	}
-	if failure, fits := oracleIDs(c.liveMarkdown, upload, carriedTo, got); fits && failure != "" {
-		fail("ids of the readings", "%s", failure)
+	if oracleFits {
+		if failure := oracleIDMismatch(carriedTo, oracleWant); failure != "" {
+			fail("ids of the readings", "%s", failure)
+		}
 	}
 	for held, paired := range got.pairs {
 		if paired.carry != nil && carryable(held, paired.carry) && idAt(paired.carry) != held.ID() {

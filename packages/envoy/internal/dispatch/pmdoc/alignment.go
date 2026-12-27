@@ -31,7 +31,6 @@ func alignUpload(live, next *Node, written map[string]string, budget int) *block
 
 func newAligner(live, next *Node, written map[string]string, budget int) *aligner {
 	a := &aligner{
-		budget:    budget,
 		named:     map[*Node]string{},
 		namerOf:   map[string]*Node{},
 		namers:    map[string]int{},
@@ -44,6 +43,7 @@ func newAligner(live, next *Node, written map[string]string, budget int) *aligne
 		pairs:     map[*Node]alignedPair{},
 		unread:    map[*Node]bool{},
 	}
+	a.left = budget
 	a.readNamed(next, "", written)
 	a.readHolders(live)
 	a.classify(live, true)
@@ -54,6 +54,7 @@ func newAligner(live, next *Node, written map[string]string, budget int) *aligne
 }
 
 type aligner struct {
+	readingMeter
 	named     map[*Node]string
 	namerOf   map[string]*Node
 	namers    map[string]int
@@ -68,17 +69,6 @@ type aligner struct {
 	keys      map[*Node]blockKey
 	pairs     map[*Node]alignedPair
 	unread    map[*Node]bool
-	budget    int
-	spent     bool
-}
-
-func (a *aligner) spend(units int) bool {
-	if a.spent || units < 0 || units > a.budget {
-		a.budget, a.spent = 0, true
-		return false
-	}
-	a.budget -= units
-	return true
 }
 
 func (a *aligner) writtenKey(block *Node) blockKey {

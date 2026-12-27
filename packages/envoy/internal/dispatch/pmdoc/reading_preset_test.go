@@ -61,7 +61,7 @@ func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testi
 			}
 			presets := 0
 			got := alignProbedForTest(StripAnchorMarks(live), next, writtenBlockIDs(next), 4*alignBudget,
-				readingProbe{unrestricted: unrestricted, preset: func(pairs int) { presets += pairs }})
+				alignOptions{unrestricted: unrestricted, preset: func(pairs int) { presets += pairs }})
 			return got, presets
 		}
 		got, presets := compare(false)

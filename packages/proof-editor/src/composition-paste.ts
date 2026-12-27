@@ -1,33 +1,3 @@
-/**
- * A paste the editor takes itself where prosemirror-view leaves it to the browser or to a later
- * task: a paste during a composition, and a paste whose event carries no clipboard data.
- *
- * prosemirror-view lets the browser paste during a composition (`editHandlers.paste`, except on
- * Android, where the editor is almost always composing) and reads the edit back from the DOM as
- * a difference, so no paste rule of the editor sees it: neither the block-id plugin's
- * (./editor/schema/block-ids-plugin.ts) nor the copied-mark plugin's (./record-mark-copies.ts).
- * This plugin's `handleDOMEvents.paste` runs before prosemirror-view's own handler and takes such
- * a paste instead: where the file intake takes no file of it (./file-insertion.ts), it keeps the
- * clipboard's `text/html` and `text/plain`, prevents the browser's paste, and pastes them through
- * the view's own paste once the composition has ended and the page is read
- * (`afterTheComposition`, `readThePage`), as every other paste goes, or at once where the view's
- * input is taken before a teardown first (`pasteWhatWaits`).
- *
- * A paste whose event carries no clipboard data is one prosemirror-view captures through a hidden
- * element it reads 50 ms later (`capturePaste`), with the original event, whose missing data the
- * clipboard's handlers decline, so its text goes in as paragraphs. This plugin takes it with the
- * same element and the same wait, and pastes what the element caught through the view's own
- * paste, with an event that carries those formats.
- *
- * Each such paste is put off past the event, so it holds the event's spent cut (`deferArrival`,
- * `arriveLater`, ./transfers.ts). Whether it prefers plain text (Shift+Ctrl+V) is read at the paste
- * event as prosemirror-view reads it (`__prefersPlainPaste`), and the put-off paste carries it into
- * its own classification: the key is released by the time the composition ends. It is not the
- * classifier's reading at the event (`Arrival.plain`), which reads a paste into a code block as
- * text too: the put-off paste is read again where the caret stands when it goes in. Whether a
- * paste with no clipboard data is caught as plain text is read as prosemirror-view's own capture
- * reads it (`__capturesPasteAsText`, which the repository's patch of prosemirror-view exports).
- */
 import { Plugin } from "@milkdown/kit/prose/state";
 import {
   __capturesPasteAsText,
