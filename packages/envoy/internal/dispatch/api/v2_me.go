@@ -64,7 +64,7 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
 	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
-	"message thread), a row only for a thread the caller wrote in and can still read; " +
+	"message thread), a row for a thread the caller can still read and joined by writing or being mentioned; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
 const markWriteText = "issue: each field replaces the stored " +
@@ -343,20 +343,31 @@ func markTargetID(kind, id string) string {
 }
 
 var visibleThreadTarget = `
-	select exists (select 1 from asks a where a.id = $1 and ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + `)
-	    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
-	        and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)
-	    or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
-	        and ` + access.MessageClause("m", "$2") + `)`
+	with reader as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select $1::uuid as id, reader.arg from reader
+	where exists (select 1 from asks a where a.id = $1 and ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "reader.arg") + `)
+	   or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
+	        and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "reader.arg") + `)
+	   or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
+	        and ` + access.MessageClause("m", "reader.arg") + `)`
+
+var threadTargetExists = `select exists (` + visibleThreadTarget + `)`
+
+func missingThreadMark(id string) error {
+	return errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id)
+}
 
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	viewer, err := s.requestViewer(r.Context())
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	return s.requireHeldV2(w, r, id, "thread", visibleThreadTarget,
-		errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id), access.VisibilityArgument(viewer))
+	return s.requireHeldV2(w, r, id, "thread", threadTargetExists, missingThreadMark(id), credential)
+}
+
+func (s *server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return r.PathValue("kind") != "thread" || s.requireThreadV2(w, r, r.PathValue("id"))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -422,12 +433,20 @@ const (
 )
 
 var threadMarksQuery = `
-	with reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+	with reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
 	select t.thread_id::text, t.read_through, t.dismissed_at, t.version, t.muted
 	from user_threads t
-	where t.login = $1 and ($2::uuid is null or t.thread_id = $2)
+	where t.login = $1
 	  and ` + inboxsql.ThreadVisible("t.project_key", "(select arg from reply_visibility)") + `
 	order by t.thread_id`
+
+// The target and the mark must share a snapshot: a write can lose access while waiting for a
+// project lock. Only a visible root with no participation row gets the default mark.
+var singleThreadMarkQuery = `
+	select target.id::text, t.read_through, t.dismissed_at, t.version, coalesce(t.muted, false)
+	from (` + visibleThreadTarget + `) target
+	left join user_threads t on t.login = $3 and t.thread_id = target.id
+	where t.thread_id is null or ` + inboxsql.ThreadVisible("t.project_key", "target.arg")
 
 func (s *server) marksOf(r *http.Request, actor model.Actor, kind string, only *string) ([]markV2, error) {
 	ctx := r.Context()
@@ -455,7 +474,11 @@ func (s *server) marksOf(r *http.Request, actor model.Actor, kind string, only *
 		if credentialErr != nil {
 			return nil, credentialErr
 		}
-		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, only, credential)
+		if only == nil {
+			rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, credential)
+		} else {
+			rows, err = s.deps.Store.Pool.Query(ctx, singleThreadMarkQuery, *only, credential, login)
+		}
 	case "message":
 		rows, err = s.deps.Store.Pool.Query(ctx, messageMarksQuery, login, only)
 	case "ask":
@@ -494,14 +517,11 @@ func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
 		}
 		mark.ReadVersion, mark.ReadAt = &version, new(timestampValue(at))
 	case "thread":
-		var readThrough time.Time
-		var dismissedAt *time.Time
-		var version int64
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version, &mark.Muted); err != nil {
+		var readThrough, dismissedAt *time.Time
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &mark.Version, &mark.Muted); err != nil {
 			return markV2{}, err
 		}
-		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(timestampValue(readThrough)), new(dismissedAt != nil), timestampPtr(dismissedAt)
-		mark.Version = &version
+		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = timestampPtr(readThrough), new(dismissedAt != nil), timestampPtr(dismissedAt)
 	case "message":
 		var dismissedAt time.Time
 		if err := row.Scan(&mark.ID, &dismissedAt, &mark.Muted); err != nil {
@@ -523,6 +543,8 @@ func (s *server) markOf(r *http.Request, actor model.Actor, kind, id string) (ma
 	switch {
 	case err != nil:
 		return markV2{}, err
+	case len(marks) == 0 && kind == "thread":
+		return markV2{}, missingThreadMark(id)
 	case len(marks) == 0:
 		return defaultMark(kind, id), nil
 	}

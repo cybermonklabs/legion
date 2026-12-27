@@ -502,6 +502,96 @@ func TestNamedMuteRechecksProjectGrantAfterWaitingForItsLock(t *testing.T) {
 	}
 }
 
+func TestRestoreChecksAccessAfterTheProjectLockAndBeforeReplayingAMark(t *testing.T) {
+	t.Parallel()
+	for _, revoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revokeWhileWaiting=%t", revoke), func(t *testing.T) {
+			t.Parallel()
+			const member = "reader@example.com"
+			enabled, database, deps := newTestServer(t, testServerOptions{inboxMuteEnabled: true})
+			createTestProject(t, enabled, countsPublicProject, countsPrivateProject)
+			makeInboxFixtureProjectPrivate(t, database, deps)
+			seedMember(t, database, deps, member, "full", countsPrivateProject)
+			issue := requireCreatedIssue(t, dispatchRequest(t, enabled, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": countsPrivateProject, "title": "Release checklist"}, member))
+			root := createThreadComment(t, enabled, issue.Key, map[string]any{"body": "Ready?"}, member)
+			createThreadComment(t, enabled, issue.Key, map[string]any{"body": "Yes.", "reply_to": root.ID}, "alice")
+			row := []string{"reply:" + root.ID}
+			requireMuteCount(t, enabled, member, dismissBody(t, database, member, row), 1)
+			before := muteMarkSnapshot(t, database, member, root.ID)
+			if !before.muted || before.dismissed == "" {
+				t.Fatalf("expected a muted thread before restore: %+v", before)
+			}
+			held, _, _ := newTestServer(t, testServerOptions{store: database, inboxStatementBound: pastTheRun})
+			path := "/api/v2/me/marks/thread/" + root.ID
+			unjoined := createThreadComment(t, enabled, issue.Key, map[string]any{"body": "Separate question."}, "alice")
+			empty := dispatchRequest(t, held, http.MethodGet, "/api/v2/me/marks/thread/"+unjoined.ID, nil, member)
+			if mark := decodeBody[markV2](t, empty); empty.Code != http.StatusOK || mark.ID != unjoined.ID ||
+				mark.Dismissed == nil || *mark.Dismissed || mark.Version != nil || mark.ReadThrough != nil {
+				t.Fatalf("a visible thread without a stored mark must return its default: %d %s", empty.Code, empty.Body.String())
+			}
+			restore := func() *httptest.ResponseRecorder {
+				return keyedRequest(t, held, http.MethodPatch, path, map[string]any{"dismissed": false}, member, "restore-private-thread")
+			}
+			by := model.Actor{Kind: "user", ID: "alice"}
+			remove := func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson, member, by)
+				return err
+			}
+			events := countEvents(t, database, "user_thread_state.updated")
+			lock := beginGateHold(t, database, "the private project's access lock")
+			if err := store.LockOwner(t.Context(), lock.tx, store.ProjectOwner(countsPrivateProject)); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- restore() }()
+			storetest.WaitForStatementBehind(t, database, lock.tx, store.OwnerLockStatement)
+			if revoke {
+				if err := remove(lock.tx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lock.commit(t)
+			first := awaitResponse(t, answered)
+			after := muteMarkSnapshot(t, database, member, root.ID)
+			if revoke {
+				if after != before || countEvents(t, database, "user_thread_state.updated") != events {
+					t.Fatalf("revoked restore wrote a mark or event: %+v -> %+v", before, after)
+				}
+				if first.Code != http.StatusNotFound || decodeBody[map[string]any](t, first)["code"] != "THREAD_NOT_FOUND" {
+					t.Fatalf("restore reported success after revocation while locked: %d %s", first.Code, first.Body.String())
+				}
+				return
+			}
+			if first.Code != http.StatusOK || replayed(first) || after.muted || after.dismissed != "" ||
+				countEvents(t, database, "user_thread_state.updated") != events+1 {
+				t.Fatalf("authorized restore failed: %d %s, stored %+v", first.Code, first.Body.String(), after)
+			}
+			requireMuteCount(t, enabled, member, dismissBody(t, database, member, row), 1)
+			remuted := muteMarkSnapshot(t, database, member, root.ID)
+			events = countEvents(t, database, "user_thread_state.updated")
+			keys := countRequestKeys(t, database)
+			accessWrite(t, database, "revoke access after an accepted restore", remove)
+			denied := restore()
+			if denied.Code != http.StatusNotFound || replayed(denied) || decodeBody[map[string]any](t, denied)["code"] != "THREAD_NOT_FOUND" {
+				t.Errorf("keyed restore disclosed its saved mark after revocation: %d %s", denied.Code, denied.Body.String())
+			}
+			accessWrite(t, database, "restore project access", func(tx pgx.Tx) error {
+				_, _, err := access.AddPrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson, member, by)
+				return err
+			})
+			repeat := restore()
+			if repeat.Code != http.StatusOK || !replayed(repeat) || repeat.Body.String() != first.Body.String() {
+				t.Errorf("the restored reader did not receive the original response: %d %s", repeat.Code, repeat.Body.String())
+			}
+			if got := muteMarkSnapshot(t, database, member, root.ID); !remuted.muted || got != remuted ||
+				countEvents(t, database, "user_thread_state.updated") != events || countRequestKeys(t, database) != keys {
+				t.Fatalf("the repeat changed the accepted key, mark or events: %+v -> %+v", remuted, got)
+			}
+		})
+	}
+}
+
 type inboxMuteMarkSnapshot struct {
 	readThrough, dismissed string
 	version                int64

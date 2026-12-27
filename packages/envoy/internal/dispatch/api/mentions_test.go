@@ -619,6 +619,14 @@ func TestAMentionInV2WritesReachesThePerson(t *testing.T) {
 	ask := decodeBody[model.Ask](t, askResponse)
 	f.threadRowCount(t, mentionCarol, ask.ID, 1)
 
+	for _, id := range []string{comment.ID, message.ID, ask.ID} {
+		response := f.request(t, mentionCarol, http.MethodGet, "/api/v2/me/marks?kind=thread&id="+id, nil, http.StatusOK)
+		marks := decodeBody[page[markV2]](t, response)
+		if marks.Total != 1 || len(marks.Items) != 1 || marks.Items[0].ID != id || marks.Items[0].ReadThrough == nil {
+			t.Errorf("missing stored mark for a reader mentioned without writing in %s: %+v", id, marks)
+		}
+	}
+
 	answerResponse := f.request(t, mentionBob, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
 		map[string]any{"state": "answered", "text": "The logs are ready for " + carolLink, "expected_edited_at": nil}, http.StatusOK)
 	requireMentionPeople(t, answerResponse, mentionCarol)
