@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -27,8 +29,9 @@ const octetStream = "application/octet-stream"
 var instanceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$`)
 
 // ObjectStore writes the write-once objects of one attempt. Each name is relative to the
-// attempt's folder. InsertOnce refuses a name already written (ErrPreconditionFailed), and keeps
-// no reference to data once it returns.
+// attempt's folder. InsertOnce never overwrites an object and refuses different existing content
+// (ErrPreconditionFailed). A store may accept verified identical content. It keeps no reference
+// to data once it returns.
 type ObjectStore interface {
 	InsertOnce(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error)
 }
@@ -70,13 +73,82 @@ type GCSAttemptStore struct {
 	Prefix string
 }
 
-// InsertOnce writes Prefix+object once and cites it by its name relative to Prefix.
+// InsertOnce writes Prefix+object without overwriting it and cites its name relative to Prefix.
+// It retries lost connections, 408, 429 or 5xx answers at most twice under ctx, waiting 100 ms
+// then 200 ms. A 412 reads metadata and accepts only a valid generation with the exact size and
+// nonempty matching MD5; different or unproven content remains a precondition failure.
+// Transient metadata failures use the same retry budget and retry the read, never the upload.
 func (s GCSAttemptStore) InsertOnce(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
-	obj, err := s.Client.InsertOnce(ctx, s.Bucket, s.Prefix+object, contentType, data)
-	if err != nil {
-		return ObjectRef{}, err
+	client := *s.Client
+	tokens := attemptStoreTokens{source: client.Tokens}
+	if client.Tokens != nil {
+		client.Tokens = &tokens
 	}
-	return ObjectRef{Object: object, Bytes: obj.Size, SHA256: sha256Hex(data), ObjectGeneration: strconv.FormatInt(obj.Generation, 10)}, nil
+	var precondition error
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return ObjectRef{}, err
+		}
+		var obj StorageObject
+		var err error
+		if precondition == nil {
+			obj, err = client.InsertOnce(ctx, s.Bucket, s.Prefix+object, contentType, data)
+			if tokens.err == nil && errors.Is(err, ErrPreconditionFailed) {
+				precondition = err
+			}
+		}
+		if precondition != nil {
+			obj, err = client.GetMeta(ctx, s.Bucket, s.Prefix+object, 0)
+			if err == nil {
+				if obj.MD5Hash == "" {
+					err = errors.New("the stored object's metadata has no MD5")
+				} else {
+					err = checkStoredContent(obj, data)
+				}
+				if err != nil {
+					return ObjectRef{}, errors.Join(precondition, err)
+				}
+			}
+		}
+		if err == nil {
+			return ObjectRef{Object: object, Bytes: obj.Size, SHA256: sha256Hex(data), ObjectGeneration: strconv.FormatInt(obj.Generation, 10)}, nil
+		}
+		if ctx.Err() != nil {
+			return ObjectRef{}, ctx.Err()
+		}
+		if tokens.err != nil || attempt == 2 || !retryAttemptStoreError(err) {
+			if precondition != nil {
+				err = errors.Join(precondition, err)
+			}
+			return ObjectRef{}, err
+		}
+		if err := sleepContext(ctx, 100*time.Millisecond<<attempt); err != nil {
+			return ObjectRef{}, err
+		}
+	}
+}
+
+type attemptStoreTokens struct {
+	source TokenSource
+	err    error
+}
+
+func (s *attemptStoreTokens) Token(ctx context.Context) (string, error) {
+	var token string
+	token, s.err = s.source.Token(ctx)
+	return token, s.err
+}
+
+func retryAttemptStoreError(err error) bool {
+	var api *StorageAPIError
+	if errors.As(err, &api) {
+		return api.Status == http.StatusRequestTimeout || api.Status == http.StatusTooManyRequests ||
+			api.Status >= 500 && api.Status <= 599
+	}
+	var network net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) ||
+		errors.As(err, &network) && network.Timeout()
 }
 
 // ReadObject reads the bytes of Prefix+object at generation, its live one where empty.

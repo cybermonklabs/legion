@@ -3,14 +3,22 @@ package envoyload
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -345,5 +353,331 @@ done`, count)
 	end, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{})
 	if err != nil || end.Status != StatusIncomplete || !slices.Contains(failureKinds(end.Failures), "process_output") {
 		t.Errorf("failed output finalized as %s, failures=%+v, error=%v", end.Status, end.Failures, err)
+	}
+}
+
+func attemptStoreServer(t *testing.T, serve http.HandlerFunc) GCSAttemptStore {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != capturedBody || r.Header.Get("Content-Type") != "text/plain" ||
+				r.URL.EscapedPath() != "/upload/storage/v1/b/"+capturedBucket+"/o" ||
+				r.URL.Query().Encode() != (url.Values{"uploadType": {"media"}, "name": {capturedObject}, "ifGenerationMatch": {"0"}}).Encode() {
+				t.Errorf("upload %s %s, content type %q, bytes %q: %v", r.Method, r.URL, r.Header.Get("Content-Type"), data, err)
+				http.Error(w, "invalid upload", http.StatusBadRequest)
+				return
+			}
+		case http.MethodGet:
+			if r.URL.EscapedPath() != "/storage/v1/b/"+capturedBucket+"/o/"+url.PathEscape(capturedObject) {
+				t.Errorf("metadata request %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+				return
+			}
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.Error(w, "invalid method", http.StatusMethodNotAllowed)
+			return
+		}
+		serve(w, r)
+	}))
+	srv.Config.SetKeepAlivesEnabled(false)
+	t.Cleanup(srv.Close)
+	return GCSAttemptStore{Client: storageTestClient(srv), Bucket: capturedBucket, Prefix: capturedPrefix}
+}
+
+func checkAttemptObjectRef(t *testing.T, ref ObjectRef) {
+	t.Helper()
+	want := ObjectRef{
+		Object:           "object.txt",
+		Bytes:            30,
+		SHA256:           "a2a87c5b6a6e1f6954cf43a226b8d7ed179082f25c4b277a6781cc838971807b",
+		ObjectGeneration: "1796860749247196",
+	}
+	if ref != want {
+		t.Errorf("stored reference = %+v, want %+v", ref, want)
+	}
+}
+
+func TestGCSAttemptStoreRecoversStoredWrites(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		dropAnswer    bool
+		metadataRetry bool
+		wantUploads   int32
+		wantMetadata  int32
+	}{
+		{name: "object kept but 412 returned", wantUploads: 1, wantMetadata: 1},
+		{name: "object kept but connection lost", dropAnswer: true, wantUploads: 2, wantMetadata: 1},
+		{name: "metadata temporarily unavailable", metadataRetry: true, wantUploads: 1, wantMetadata: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			answer, _ := capturedStorageAnswer(t, "insert")
+			precondition, _ := capturedStorageAnswer(t, "precondition-failed")
+			var uploads, metadata atomic.Int32
+			var stored atomic.Value
+			store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					if uploads.Add(1) == 1 {
+						stored.Store([]byte(capturedBody))
+						if test.dropAnswer {
+							panic(http.ErrAbortHandler)
+						}
+					}
+					writeAnswer(w, http.StatusPreconditionFailed, precondition)
+					return
+				}
+				if r.URL.Query().Get("alt") == "media" {
+					if r.URL.Query().Get("generation") != "1796860749247196" {
+						t.Errorf("read generation = %q", r.URL.Query().Get("generation"))
+					}
+					_, _ = w.Write(stored.Load().([]byte))
+					return
+				}
+				n := metadata.Add(1)
+				if n <= test.wantMetadata && r.URL.RawQuery != "" {
+					t.Errorf("recovery metadata query = %q, want the live generation", r.URL.RawQuery)
+				}
+				if test.metadataRetry && n == 1 {
+					http.Error(w, "metadata unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				writeAnswer(w, http.StatusOK, answer)
+			})
+
+			ref, err := store.InsertOnce(t.Context(), "object.txt", "text/plain", []byte(capturedBody))
+			if err != nil {
+				t.Fatalf("a stored write was not recovered: %v", err)
+			}
+			checkAttemptObjectRef(t, ref)
+			if uploads.Load() != test.wantUploads || metadata.Load() != test.wantMetadata {
+				t.Errorf("uploads=%d metadata=%d, want %d and %d", uploads.Load(), metadata.Load(), test.wantUploads, test.wantMetadata)
+			}
+			data, err := store.ReadObject(t.Context(), ref.Object, ref.ObjectGeneration)
+			if err != nil || string(data) != capturedBody {
+				t.Errorf("read stored generation = %q, %v", data, err)
+			}
+		})
+	}
+}
+
+func TestGCSAttemptStoreRefusesUnprovenStoredContent(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		stored     string
+		missingMD5 bool
+		generation int64
+	}{
+		{name: "different size", stored: "other bytes", generation: capturedGeneration},
+		{name: "equal size different bytes", stored: strings.ToUpper(capturedBody), generation: capturedGeneration},
+		{name: "missing MD5", stored: capturedBody, missingMD5: true, generation: capturedGeneration},
+		{name: "invalid generation", stored: capturedBody},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			sum := md5.Sum([]byte(test.stored))
+			meta := StorageObject{
+				Name: capturedObject, Bucket: capturedBucket, Generation: test.generation,
+				Size: uint64(len(test.stored)), MD5Hash: base64.StdEncoding.EncodeToString(sum[:]),
+			}
+			if test.missingMD5 {
+				meta.MD5Hash = ""
+			}
+			answer, err := json.Marshal(meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			precondition, _ := capturedStorageAnswer(t, "precondition-failed")
+			var uploads atomic.Int32
+			store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					uploads.Add(1)
+					writeAnswer(w, http.StatusPreconditionFailed, precondition)
+					return
+				}
+				writeAnswer(w, http.StatusOK, answer)
+			})
+			ref, err := store.InsertOnce(t.Context(), "object.txt", "text/plain", []byte(capturedBody))
+			if !errors.Is(err, ErrPreconditionFailed) || ref != (ObjectRef{}) {
+				t.Errorf("unproven stored bytes = %+v, %v; want no reference and ErrPreconditionFailed", ref, err)
+			}
+			if uploads.Load() != 1 {
+				t.Errorf("refused content caused %d uploads, want only the conditional insert", uploads.Load())
+			}
+		})
+	}
+}
+
+func TestGCSAttemptStoreBoundsTransientRetries(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{0, http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 599} {
+		for _, recover := range []bool{false, true} {
+			t.Run(fmt.Sprintf("status %d recover %t", status, recover), func(t *testing.T) {
+				t.Parallel()
+				answer, _ := capturedStorageAnswer(t, "insert")
+				var uploads atomic.Int32
+				store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost {
+						t.Errorf("uncommitted upload caused %s", r.Method)
+						http.Error(w, "not stored", http.StatusNotFound)
+						return
+					}
+					n := uploads.Add(1)
+					if recover && n == 3 {
+						writeAnswer(w, http.StatusOK, answer)
+						return
+					}
+					if status == 0 {
+						panic(http.ErrAbortHandler)
+					}
+					http.Error(w, "transient upload failure", status)
+				})
+				ref, err := store.InsertOnce(t.Context(), "object.txt", "text/plain", []byte(capturedBody))
+				if recover {
+					if err != nil {
+						t.Fatalf("third upload = %v", err)
+					}
+					checkAttemptObjectRef(t, ref)
+				} else if err == nil || ref != (ObjectRef{}) {
+					t.Errorf("exhausted upload = %+v, %v; want no reference and an error", ref, err)
+				}
+				if uploads.Load() != 3 {
+					t.Errorf("uploads=%d, want three bounded attempts", uploads.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestGCSAttemptStoreStopsPermanentErrorsAndCancellation(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity} {
+		t.Run(fmt.Sprintf("permanent HTTP %d", status), func(t *testing.T) {
+			t.Parallel()
+			var uploads atomic.Int32
+			store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+				uploads.Add(1)
+				http.Error(w, "permanent upload failure", status)
+			})
+			_, err := store.InsertOnce(t.Context(), "object.txt", "text/plain", []byte(capturedBody))
+			var apiErr *StorageAPIError
+			if !errors.As(err, &apiErr) || apiErr.Status != status || uploads.Load() != 1 {
+				t.Errorf("permanent failure = %v after %d requests", err, uploads.Load())
+			}
+		})
+	}
+	for _, during := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancellation during upload %t", during), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var uploads atomic.Int32
+			store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+				uploads.Add(1)
+				cancel()
+				http.Error(w, "transient upload failure", http.StatusServiceUnavailable)
+			})
+			if !during {
+				cancel()
+			}
+			_, err := store.InsertOnce(ctx, "object.txt", "text/plain", []byte(capturedBody))
+			want := int32(0)
+			if during {
+				want = 1
+			}
+			if !errors.Is(err, context.Canceled) || uploads.Load() != want {
+				t.Errorf("cancellation = %v after %d requests, want context.Canceled after %d", err, uploads.Load(), want)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name   string
+		answer string
+	}{
+		{name: "malformed resource", answer: "not JSON"},
+		{name: "integrity failure", answer: `{"name":"object.txt","bucket":"bucket-1","generation":"1","size":"30","md5Hash":"wrong"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var uploads atomic.Int32
+			store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+				uploads.Add(1)
+				writeAnswer(w, http.StatusOK, []byte(test.answer))
+			})
+			if _, err := store.InsertOnce(t.Context(), "object.txt", "text/plain", []byte(capturedBody)); err == nil || uploads.Load() != 1 {
+				t.Errorf("invalid answer = %v after %d requests", err, uploads.Load())
+			}
+		})
+	}
+	for _, status := range []int{0, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprintf("metadata failure %d", status), func(t *testing.T) {
+			t.Parallel()
+			precondition, _ := capturedStorageAnswer(t, "precondition-failed")
+			var uploads, metadata atomic.Int32
+			store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					uploads.Add(1)
+					writeAnswer(w, http.StatusPreconditionFailed, precondition)
+					return
+				}
+				metadata.Add(1)
+				if status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				http.Error(w, "metadata unavailable", status)
+			})
+			ref, err := store.InsertOnce(t.Context(), "object.txt", "text/plain", []byte(capturedBody))
+			wantMetadata := int32(1)
+			if status == 0 || status == http.StatusServiceUnavailable {
+				wantMetadata = 3
+			}
+			if !errors.Is(err, ErrPreconditionFailed) || ref != (ObjectRef{}) || uploads.Load() != 1 || metadata.Load() != wantMetadata {
+				t.Errorf("unproven recovery = %+v, %v after uploads=%d metadata=%d, want refusal after one upload and %d reads",
+					ref, err, uploads.Load(), metadata.Load(), wantMetadata)
+			}
+		})
+	}
+	t.Run("expired deadline", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			http.Error(w, "expired request", http.StatusRequestTimeout)
+		})
+		ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
+		defer cancel()
+		if _, err := store.InsertOnce(ctx, "object.txt", "text/plain", []byte(capturedBody)); !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 0 {
+			t.Errorf("expired write = %v after %d requests", err, requests.Load())
+		}
+	})
+	for _, tokenFailure := range []string{"HTTP 503", "lost connection", "invalid token resource"} {
+		t.Run("token "+tokenFailure, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				switch tokenFailure {
+				case "HTTP 503":
+					http.Error(w, "token service unavailable", http.StatusServiceUnavailable)
+				case "lost connection":
+					panic(http.ErrAbortHandler)
+				default:
+					writeAnswer(w, http.StatusOK, []byte(`{}`))
+				}
+			}))
+			defer tokens.Close()
+			store := attemptStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("upload reached storage after token failure")
+				http.Error(w, "no token", http.StatusUnauthorized)
+			})
+			store.Client.Tokens = MetadataTokenSource{URL: tokens.URL, HTTPClient: tokens.Client()}
+			if _, err := store.InsertOnce(t.Context(), "object.txt", "text/plain", []byte(capturedBody)); err == nil || requests.Load() != 1 {
+				t.Errorf("token failure = %v after %d token requests", err, requests.Load())
+			}
+		})
 	}
 }

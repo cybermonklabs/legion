@@ -1209,6 +1209,9 @@ The Job reads a git bundle at the generation its render names and checks its SHA
 The driver reads a corpus's staged objects as they are when it reads them, at no pinned generation: it refuses a `manifest.json` whose SHA-256 is not the run's `manifest_sha256` and a file that differs from the manifest, and records the generation of the `manifest.json` it read.
 
 Each object is written once: it is created on the condition that no object of its name exists (`ifGenerationMatch=0`), and the record cites it by its name, size, SHA-256 and generation.
+An upload that ends in a lost connection, a 408, a 429 or a 5xx may have been stored, so the driver sends the same bytes again under the same condition, three times in all.
+A 412 is then taken as the write only where the stored object has the size and the MD5 of those bytes; the record cites the stored generation.
+Other bytes under that name are refused, and no object is overwritten.
 
 | Object | Written | Holds |
 | --- | --- | --- |
@@ -1272,7 +1275,7 @@ A timeout, a missing Wait result, EOF or flush, or a capture error makes the rec
 If a listener stop fails, `run_end_stop.listeners` retains every listener already signalled, including one whose wait failed; it is an empty array when none was signalled.
 After the bound, the supervisor ends each child it owns by its exact process id.
 An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
-A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
+A failed or stalled end publication returns its error, and the driver begins no second publication after it; the repeated uploads of one publication stay inside its deadline.
 Load shutdown evidence stores each existing NATS server log byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`.
 The shutdown hook artifact `artifacts/driver-programs-stopped.json` records the moment, phase, start and end, and each hook's observer, start, end and error, for audit and non-audit runs.
 This collection runs under the same finalization bound after child output is final, including when workload preparation or a sample failed; it does not depend on observer-finalizer admission.
@@ -1348,7 +1351,7 @@ Judges that do not check timings leave the transcripts undecoded.
 | the answer time of each webhook delivery | `phases[].answers.webhook` and `replay.answers` | `request_answer` for profile webhooks; `webhook_delivery` for corpus replay, never both for one delivery; aggregates in `r3_summary` and `replay.answers` |
 | the time of each revoked session's last message on each path | `events.revoke_credential[].sessions[].last_message_by_path` (`direct`, `role`, `topic`) | `event` (the `revoke_credential` record), `r3_summary` |
 | the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, and `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start) | `consumers`, one line for each read; `r3_summary` |
-| the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket | `r3_summary` |
+| the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket, over the step's schedule alone (`started_at` to `ended_at`): the writes of its sessions' starts before the clock, and those after the schedule ends, count in neither the writes nor the time | `r3_summary` |
 | the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | `r3_summary` |
 | the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness, and each NATS server's `container` (below) | `process_sample`, with the values so far at each sample; `r3_summary` |
 | each planted fault | `faults.<name>`: a made fault holds every measured field; a failed, refused or not-run one holds the fields it read before it stopped and its `boundaries`, and its `error` says why | `event` (the fault's record) |
@@ -1504,6 +1507,9 @@ Each line of `events-<n>.jsonl` is one JSON object with `at` and `kind`.
 The load workload also writes `value`, the record of that kind; its timing kinds require the typed value in `$defs.event_part_line`.
 `at` is the time the harness wrote the line, except for `request_answer` (`answered_at`), `load_error` (`ended_at`), `current_again` and `next_delivery` (`observed_through_at`), and `webhook_delivery` (the time the delivery was sent).
 `event_parts` in the record lists each part with its size, SHA-256 and generation.
+A part that has begun its serialized write has a separate 30-second publication bound, so an action's deadline cannot leave a stored part behind an unadvanced index.
+An already-ended caller starts no new part.
+The action's observation keeps its original deadline; publication of an in-time result is not another observation.
 Immediate observations occupy one part each.
 Replay deliveries and step-end request/session timings use at most 1,000 lines per part (`replayLinesPerPart`), preserving observation and part order.
 The request collector separately bounds its in-memory raw buffer at 256 rows (`answerBatchSize`) and spills full buffers locally before the step-end drain.

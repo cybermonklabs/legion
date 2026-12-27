@@ -418,7 +418,12 @@ type workloadEventLine struct {
 }
 
 func (w *loadWorkload) writePart(ctx context.Context, lines []json.RawMessage) (ObjectRef, error) {
-	ref, err := w.oc.Recorder.WriteEventPart(ctx, w.part, lines)
+	if err := ctx.Err(); err != nil {
+		return ObjectRef{}, err
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerPartBound)
+	defer cancel()
+	ref, err := w.oc.Recorder.WriteEventPart(writeCtx, w.part, lines)
 	if err == nil {
 		w.part++
 		w.lastPart.Store(time.Now().UnixNano())
@@ -4022,6 +4027,8 @@ func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult, wi
 }
 
 func (w *loadWorkload) kvSequences(ctx context.Context) map[string]uint64 {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	result := map[string]uint64{}
 	for info := range w.legacy.StreamsInfo(nats.Context(ctx)) {
 		if strings.HasPrefix(info.Config.Name, "KV_") {
@@ -4232,9 +4239,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	started, rampEnd, ended := prepared, prepared.Add(phase.Ramp), time.Time{}
 	scheduleStarted := make(chan struct{})
 	firstSeq := w.tracker.LastObservedSeq()
-	kvCtx, kvRead := context.WithTimeout(ctx, 5*time.Second)
-	beforeKV := w.kvSequences(kvCtx)
-	kvRead()
+	var beforeKV, afterKV map[string]uint64
 	var err error
 	var records []EventRecord
 	var kept ScheduleKept
@@ -4352,9 +4357,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			return
 		}
 		kvRates := map[string]float64{}
-		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		afterKV := w.kvSequences(endCtx)
-		cancel()
 		for bucket, after := range afterKV {
 			before, ok := beforeKV[bucket]
 			if !ok {
@@ -4446,9 +4448,20 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		close(scheduleStarted)
 		sampler.Go(runSampler)
 	}
-	options.ScheduleEnded = func(at time.Time) { ended = at }
+	endSteady := func(at time.Time) {
+		ended, afterKV = at, w.kvSequences(context.WithoutCancel(ctx))
+	}
+	options.ScheduleEnded = endSteady
+	options.BeforeClock = func(ctx context.Context) error {
+		if fault != nil {
+			if err := fault.arm(ctx); err != nil {
+				return err
+			}
+		}
+		beforeKV = w.kvSequences(ctx)
+		return nil
+	}
 	if fault != nil {
-		options.BeforeClock = fault.arm
 		options.Acts = fault.acts(phase.Ramp)
 	}
 	firstClient := func() (*listenerclient.Client, error) {
@@ -4677,8 +4690,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
 	producersStopped := time.Now().UTC()
 	w.progress.to(stageSettling)
-	if ended.IsZero() {
-		ended = producersStopped
+	if ended.IsZero() && !kept.start.IsZero() {
+		endSteady(producersStopped)
 	}
 	close(stopSampler)
 	sampler.Wait()

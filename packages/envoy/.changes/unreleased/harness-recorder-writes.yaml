@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The load harness no longer ends a run because one storage answer was lost or came after an action's own deadline. An event part's write, once begun, keeps its own 30-second bound, and an upload whose answer was lost is sent again and matched against the stored object's size and MD5; other bytes under that name are still refused. `kv_writes_per_s` counts and divides over the step's schedule alone, so the writes of the sessions' setup no longer raise it.
+custom:
+  Issue: harness-recorder-writes

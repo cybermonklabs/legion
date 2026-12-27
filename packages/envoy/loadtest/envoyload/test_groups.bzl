@@ -110,6 +110,14 @@ GROUPS = [
     [
         "TestTopicsBuildSchedulePreservesOfferedComponents",
     ],
+    [
+        "TestAStepsKeyValueWriteRateCoversItsScheduleAlone",
+        "TestAnEventPartsWriteOnceBegunOutlivesItsCaller",
+        "TestGCSAttemptStoreRecoversStoredWrites",
+        "TestGCSAttemptStoreRefusesUnprovenStoredContent",
+        "TestGCSAttemptStoreBoundsTransientRetries",
+        "TestGCSAttemptStoreStopsPermanentErrorsAndCancellation",
+    ],
 ]
 
 POSTGRES_GROUPS = [

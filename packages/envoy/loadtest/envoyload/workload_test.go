@@ -3092,6 +3092,84 @@ func TestASessionsOwnRegistrationNeverDoublesTheScheduledOnes(t *testing.T) {
 	}
 }
 
+func TestAStepsKeyValueWriteRateCoversItsScheduleAlone(t *testing.T) {
+	t.Parallel()
+	const bucket, sessions = "load_measurements", 3
+	for _, row := range []struct {
+		name                 string
+		cutShort             bool
+		duration             time.Duration
+		registrations, after int
+	}{
+		{name: "whole", duration: 2 * time.Second, registrations: 4, after: 1},
+		{name: "cut short", cutShort: true, duration: 10 * time.Second, registrations: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+				schedule := Schedule{Seed: seed, Duration: row.duration, Roles: []ProfileRole{{ID: 0, Session: 0}}}
+				for id := range sessions {
+					schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
+				}
+				for i := range row.registrations {
+					schedule.Registrations = append(schedule.Registrations, ProfileRegistration{At: time.Duration(i+1) * 50 * time.Millisecond, Session: i % sessions, Topics: 1})
+				}
+				return resolvePhysicalSchedule(schedule)
+			}
+			written := func() (int, error) {
+				info, err := run.rig.js.StreamInfo("KV_" + bucket)
+				if err != nil {
+					return 0, err
+				}
+				return int(info.State.LastSeq), nil
+			}
+			var injected atomic.Bool
+			read := run.options.ReadStep
+			run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+				switch {
+				case path == "/raftz":
+					if _, err := run.rig.kv.Put("after-schedule", []byte(`{}`)); err != nil {
+						return nil, err
+					}
+				case path == "/varz" && row.cutShort:
+					writes, err := written()
+					if err != nil {
+						return nil, err
+					}
+					if writes >= sessions+row.registrations && injected.CompareAndSwap(false, true) {
+						return nil, errors.New("injected process sample failure")
+					}
+				}
+				return read(ctx, server, path)
+			}
+			end := run.run(ctx, t, "load-kv-window")
+			if injected.Load() != row.cutShort || (end.Status == StatusComplete) == row.cutShort {
+				t.Fatalf("status %s with a sample failure injected %v; want it injected, and the run incomplete, only when cut short; failures %s", end.Status, injected.Load(), workloadRaw(end.Failures))
+			}
+			if writes, err := written(); err != nil || writes != sessions+row.registrations+row.after {
+				t.Fatalf("the bucket took %d writes (%v), want %d before the clock, %d in the schedule and %d after it", writes, err, sessions, row.registrations, row.after)
+			}
+			var phases []struct {
+				StartedAt    time.Time          `json:"started_at"`
+				EndedAt      time.Time          `json:"ended_at"`
+				KVWritesPerS map[string]float64 `json:"kv_writes_per_s"`
+			}
+			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+				t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+			}
+			rate, measured := phases[0].KVWritesPerS[bucket]
+			window := phases[0].EndedAt.Sub(phases[0].StartedAt).Seconds()
+			if counted := rate * window; !measured || math.Abs(counted-float64(row.registrations)) > 1e-6 {
+				t.Errorf("the step records %v writes/s (measured %t) over its %.3fs, %.3f writes; want the %d its schedule made, not the %d before its clock or the %d after its end",
+					rate, measured, window, counted, row.registrations, sessions, row.after)
+			}
+		})
+	}
+}
+
 // A session carried into a step keeps registering inside the listener's live window with a plugin
 // heartbeat to spare: carried at the one-times interval it keeps 1.5 intervals, and carried into the
 // two-times or the ten-times live_sessions interval, where 1.5 intervals pass that bound, it sends
@@ -4585,6 +4663,70 @@ func TestAnAnswerDuringAnUploadRecordsItsOwnTime(t *testing.T) {
 	w.mu.Unlock()
 	if len(answers) != 1 || answers[0].Kind != "send_direct" || answers[0].Status != "200" || answers[0].MS >= 1000 {
 		t.Errorf("the answers recorded are %+v, want the send's 200 in its own time, well under a second", answers)
+	}
+}
+
+func TestAnEventPartsWriteOnceBegunOutlivesItsCaller(t *testing.T) {
+	t.Parallel()
+	const callerBound = 10 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), callerBound)
+	defer cancel()
+	memory := newMemoryStore()
+	stored, answer := make(chan time.Duration, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	defer release()
+	var hold sync.Once
+	store := finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+		if err := ctx.Err(); err != nil {
+			return ObjectRef{}, err
+		}
+		ref, err := memory.InsertOnce(ctx, object, contentType, data)
+		if strings.HasPrefix(object, "events-") {
+			hold.Do(func() {
+				deadline, _ := ctx.Deadline()
+				stored <- time.Until(deadline)
+				<-answer
+			})
+		}
+		if ctx.Err() != nil {
+			return ObjectRef{}, ctx.Err()
+		}
+		return ref, err
+	})
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, store, "load-part-outlives", "pod-1", time.Now().UTC(), ExecutorLoad)}}
+	caller, end := context.WithCancel(ctx)
+	defer end()
+	first := make(chan error, 1)
+	go func() { first <- w.emit(caller, "profile_kept_completion", map[string]string{"role": "load-role-0"}) }()
+	var left time.Duration
+	select {
+	case left = <-stored:
+	case <-ctx.Done():
+		t.Fatal("the first part never reached the store")
+	}
+	end()
+	release()
+	if err := <-first; err != nil {
+		t.Errorf("the part stored as its caller ended was not recorded: %v", err)
+	}
+	if left <= callerBound || left > 30*time.Second {
+		t.Errorf("the write had %v left as it began, want its own 30s and not its caller's %v", left, callerBound)
+	}
+	if err := w.emit(ctx, "consumers", map[string]string{"source": "api"}); err != nil {
+		t.Errorf("the part after it was not recorded: %v", err)
+	}
+	if err := w.emit(caller, "process_sample", map[string]string{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("a part whose caller had ended before its write began answered %v, want the caller's end", err)
+	}
+	var parts, kinds []string
+	for _, part := range w.oc.Recorder.eventParts {
+		parts = append(parts, part.Object)
+	}
+	for _, line := range timingTestLines(t, memory, parts) {
+		kinds = append(kinds, line.Kind)
+	}
+	if !slices.Equal(parts, []string{"events-0.jsonl", "events-1.jsonl"}) || !slices.Equal(kinds, []string{"profile_kept_completion", "consumers"}) {
+		t.Errorf("the record cites the parts %v holding %v, want the stored part and then the next", parts, kinds)
 	}
 }
 
