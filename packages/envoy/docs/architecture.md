@@ -942,17 +942,58 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
 
 The observer changes no acknowledgement, and with no hole in the stream it costs one stream info read a minute.
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
-A message the stream removed before any relay framed it has no record of whom it was for: it counts no expiry and no lost message, and a gap notice may tell it.
+A message the stream removed before any relay framed it counts no expiry here, since the observer has no record of whom it was for; the expiry walk (below) records that, and its gap notice tells the session.
+
+### The expiry walk
+
+A message that ends unread leaves nothing on the stream to say so, and a consumer's floor moves past it as if it had been read.
+So each presence cycle first walks the messages that have lived two thirds of the stream's `max_age` (48 of 72 hours), and records each one a session has not settled on that session's known-session record (`sessionRelays.walkExpiry`, `cmd/listener/expiry_walk.go`).
+Every listener walks one shared place, the key `expiry.walk` of `envoy_known_sessions`, moved by compare-and-swap; no session id holds a dot, so the key names no session.
+A cycle writes the sessions' records before it moves the place, so a listener that ends between the two reads the same messages again and records the same evidence.
+A known-session store that is closed, incomplete or unreadable holds the place: a store that names no session is no proof that nobody was owed the message.
+
+- **Who is owed a message:** each session with a known-session record whose consumer filter takes it, and always the session's own inbox, whatever topics its record still names.
+  A registration that adds a topic saves the stream's last sequence with it, and a message at or below that sequence is not owed on that topic.
+  A topic that an earlier build recorded has no such sequence, so in the first `max_age` after the upgrade a session can be told once of a message stored before it followed the topic.
+
+- **What settles a message:** the host's `done`, a frame the listener withheld, a role message the listener copied to its role's lane, or a floor read while the message was still stored.
+  The listener records each of the first three before it acknowledges the message, so a message that expires a moment later is not taken for a loss.
+  A floor alone settles nothing.
+  Before a consumer's delete, the listener saves its floor with the stream's first sequence at that read (`sessionDelivery.keepSettledPosition`), and that pair settles only the messages between the two.
+  A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
+
+- **What other writes of the record do:** each keeps this evidence, read from the bucket's leader and not from the listener's copy.
+  Admission keeps the full record at the exact revision it read, including topics hidden by a chunked manifest and fields this build does not know.
+  A registration retries only while that non-expiry source is unchanged and the leader's record names the same ordinary-write origin.
+  Each expiry-only update records that origin and its immediate predecessor revision; the predecessor must match the stored compare-and-swap header.
+  Any ordinary rewrite breaks that lineage, even when it copies the same bytes or is followed by more expiry updates.
+  Hydrating chunks never substitutes a newer revision for the admitted source, and a source that cannot be recovered proves no equality.
+  The walk passes over a record it cannot decode, which the session's next registration writes whole again, so one damaged record holds nobody else's mail.
+
+- **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity, sequence and subject, and never its content.
+  The facts are what the frame rules read of the message itself: its projects, its repository and its role or recipient (`expiryAccessFacts`).
+  The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
+  When a set's message is settled or gone, the same write records that set's next message still stored.
+
+- **What the walk leaves out:** the listener's own lanes, a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+
+- **What it cannot read:** where the stream's first sequence passes the place, or a setting can drop messages early (a per-subject limit, `DiscardOld`, or interest retention without the durable that keeps each message to its age), the walk opens one range of messages nobody read, and logs one WARN.
+  Such a setting opens no second range until it has gone and come back.
+  Each session that was registered before the range ended, and whose saved position does not cover all of it, is told once.
+  A quiet session can be told of a range that held nothing of its own.
+  The first walk of a stream only takes its place, and tells nobody.
 
 ### Gap notices
 
 A gap is a notice to a session that messages may be missing, not a count of lost messages.
-`gap` counts each notice the listener sends, from three places:
+`gap` counts each notice the listener sends, from four places:
 
-1. The registration answer, `delivery.gap`.
-   Where the registration sends a resume point on the current stream, the answer tells a gap when the next sequence that point is owed, the resume point plus 1, is below the stream's first sequence, read with the stream's identity in one read, and that resume point's gap was not told before.
+1. The registration answer, `delivery.gap`, for a point the expiry walk does not judge.
+   Where the listener has no known-session store, the walk has no place on the current stream yet, or the session has no known-session record, nothing says what the session lost, so the stream's front is compared instead.
+   There, a registration that sends a resume point on the current stream is told a gap when the next sequence that point is owed, the resume point plus 1, is below the stream's first sequence, read with the stream's identity in one read, and that resume point's gap was not told before.
    A heartbeat on the unchanged path makes no such read: it tells that gap from the first sequence the listener holds, at the first heartbeat after the read that shows it (below).
    The answer also tells the gap the consumer's start reports, as when the start creates a consumer below the stream's first sequence, and without a resume point it tells only that one; `Ensure` reports no gap for a consumer that exists.
+   Where the walk judges the session, neither of these is a gap (`sessionRelays.judgesExpiry`): a quiet session's resume point falls below the stream's first sequence with nothing lost.
    The answer also tells a gap where the resume point names another stream than the current one or lies past the stream's end, and where the consumer's start was clamped; the registration records none of these as told, so each full registration that sends such a point is told the gap again, and each such answer counts.
 
 2. A frame.
@@ -960,6 +1001,30 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    The notice a message too large to frame goes out as carries the frame's headers, `Envoy-Gap` among them, and tells its gap as a frame does, counted once at its publish (`gapNotices.frameSent`).
 
 3. The edge's repository mark: a frame with `Envoy-Gap-Reason: repository_withheld`.
+
+4. A loss the expiry walk recorded, on the registration answer or on the relay's first frame ("Keyed notices", below).
+   It counts once, when the notice is first recorded, however often it is repeated.
+
+#### Keyed notices
+
+A session owed a loss is told of it when it registers, on either path, or by the first frame of its relay's run (`sessionRelays.expiryNotice`).
+Each lost message is judged then by the access the session has, with the rules its frame would have been held to.
+A loss the session may not read stays recorded in silence, and is told if the access comes back; an access that cannot be read holds the notice for the next registration.
+All the losses permitted at once give one notice, and the notice names no subject, time or project.
+
+Its key is the stream identity and the lowest sequence among them: `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
+A client compares keys for equality and never for order, since a message permitted later can have a lower sequence than one told before it.
+
+- A client that sends `delivery.confirms_gap` is told the same key at each registration, across restarts of either side, until it sends that key back as `delivery.confirmed_gap`.
+  The confirmation clears exactly the losses the notice covered, so a loss that came later, or was permitted later, has a notice of its own.
+
+- Any other client is told once: the notice ends when the frame is published, or when the answer has left the listener with the client still connected (`writeToldAnswer`).
+  An answer that fails after it was buffered ends nothing, and the next registration tells the notice again.
+  Each registration replaces the field, so an older client that takes the session over ends the repeats.
+
+The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without the notice, which the session's next registration repeats.
+
+#### The resume point's gap
 
 A gap for a resume point below the stream's first sequence is told once for each resume point.
 The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.

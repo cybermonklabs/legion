@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A session is told that messages may be missing when mail it had not finished expires, each such
+  loss once, and a session that was owed nothing is told nothing, however long it was away. The
+  listener reads each stored message at two thirds of the stream's `max_age` and records whom it is
+  still owed to on the known-session record, so a second loss at the same resume point is told too,
+  where the resume point had already been told of the first. A registration can send
+  `delivery.confirms_gap`: the listener then names each notice in `delivery.gap_key` and in the
+  frame headers `Envoy-Gap-Stream-Id` and `Envoy-Gap-Stream-Seq`, and repeats it until the
+  registration's `delivery.confirmed_gap` names it back. A client that sends neither field is told
+  once, as before. In the first 72 hours after the upgrade, a session can be told once of a message
+  stored before it followed the message's topic.
+time: 2026-12-27T08:00:00Z
+custom:
+    Issue: INFRA-8612

@@ -129,6 +129,9 @@ func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept
 	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID || *resume.Seq == math.MaxUint64 {
 		return nil
 	}
+	if m.expiryRelays().judgesExpiry(body.SessionID, answer.StreamID) {
+		return nil
+	}
 	held := m.heldStream.Load()
 	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
 	if held == nil || held.streamID != point.StreamID || point.Seq+1 >= held.firstSeq || (told != nil && *told == point) {
@@ -159,7 +162,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	}
 	if body.Delivery != nil {
 		delivery := *body.Delivery
-		delivery.Resume = nil
+		delivery.Resume, delivery.ConfirmedGap = nil, nil
 		body.Delivery = &delivery
 	}
 	if registered.delivery.answer != nil {

@@ -40,41 +40,17 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if m.private == nil {
 		return framePasses()
 	}
-	var scope sessionScope
-	if entry, err := m.sessions.Get(sessionID); err == nil {
-		scope = entryScope(entry)
-		if scope.known && !entry.BrokerToken && len(entry.Projects) == 0 {
-			return framePasses()
-		}
+	scope, service := m.privateScope(sessionID)
+	if service {
+		return framePasses()
 	}
 	named, unread, issue := privateFrameProjects(sessionID, msg)
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
 	private, readable := m.private.current()
-	if unread != "" {
-		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
-		switch {
-		case !readable:
-			return frameGivesBack()
-		case !unnamed:
-			return framePasses()
-		case !scope.known:
-			return frameGivesBack()
-		}
-		return frameDrops(unread)
-	}
-	for _, project := range named {
-		switch {
-		case scope.known && slices.Contains(scope.projects, project):
-		case !readable:
-			return frameGivesBack()
-		case !slices.Contains(private, project):
-		case !scope.known:
-			return frameGivesBack()
-		default:
-			return frameDrops(withheldPrivateProject)
-		}
+	if verdict := privateProjectsVerdict(private, readable, scope, named, unread); verdict.action != framePass {
+		return verdict
 	}
 	if issue.event == nil || (readable && len(private) == 0) {
 		return framePasses()
@@ -100,6 +76,43 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return frameGivesBack()
 	}
 	return verdict
+}
+
+func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil {
+		return sessionScope{}, false
+	}
+	scope = entryScope(entry)
+	return scope, scope.known && !entry.BrokerToken && len(entry.Projects) == 0
+}
+
+func privateProjectsVerdict(private []string, readable bool, scope sessionScope, named []string, unread string) frameVerdict {
+	if unread != "" {
+		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
+		switch {
+		case !readable:
+			return frameGivesBack()
+		case !unnamed:
+			return framePasses()
+		case !scope.known:
+			return frameGivesBack()
+		}
+		return frameDrops(unread)
+	}
+	for _, project := range named {
+		switch {
+		case scope.known && slices.Contains(scope.projects, project):
+		case !readable:
+			return frameGivesBack()
+		case !slices.Contains(private, project):
+		case !scope.known:
+			return frameGivesBack()
+		default:
+			return frameDrops(withheldPrivateProject)
+		}
+	}
+	return framePasses()
 }
 
 func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchProjectableFrame) {

@@ -313,11 +313,23 @@ type SubscribeDelivery struct {
 	Consumer bool             `json:"consumer,omitempty"`
 	Epoch    string           `json:"epoch,omitempty"`
 	Resume   *SubscribeResume `json:"resume,omitempty"`
+	// ConfirmsGap says the client saves each keyed gap notice before it confirms it. Every
+	// registration replaces it, so an older client on the session's id ends the repeats.
+	ConfirmsGap bool `json:"confirms_gap,omitempty"`
+	// ConfirmedGap is the key of the notice the client has saved.
+	ConfirmedGap *GapKey `json:"confirmed_gap,omitempty"`
 }
 
 type SubscribeResume struct {
 	StreamID string  `json:"stream_id,omitempty"`
 	Seq      *uint64 `json:"seq,omitempty"`
+}
+
+// GapKey names one gap notice, the same in each repeat of it. Compare keys for equality only: a
+// message the session may read again later can have a lower sequence than one told before it.
+type GapKey struct {
+	StreamID string `json:"stream_id"`
+	Sequence uint64 `json:"sequence"`
 }
 
 type SubscribeResponse struct {
@@ -339,11 +351,12 @@ type RoleEffectRefusal struct {
 const RoleEffectSuperseded = "superseded"
 
 type DeliveryAnswer struct {
-	Mode          string `json:"mode"`
-	Subject       string `json:"subject,omitempty"`
-	StreamID      string `json:"stream_id,omitempty"`
-	Gap           *bool  `json:"gap,omitempty"`
-	ConsumerStart uint64 `json:"consumer_start,omitempty"`
+	Mode          string  `json:"mode"`
+	Subject       string  `json:"subject,omitempty"`
+	StreamID      string  `json:"stream_id,omitempty"`
+	Gap           *bool   `json:"gap,omitempty"`
+	ConsumerStart uint64  `json:"consumer_start,omitempty"`
+	GapKey        *GapKey `json:"gap_key,omitempty"`
 }
 
 type DeliveryRefusal struct {
