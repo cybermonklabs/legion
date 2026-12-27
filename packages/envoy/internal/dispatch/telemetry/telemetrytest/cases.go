@@ -467,7 +467,7 @@ func (s *Store) storedSince(t testing.TB, name string, subjects []string, before
 	for _, subject := range subjects {
 		want := uint64(onSubject(messages, subject))
 		if got := after[subject] - before[subject]; got != want {
-			t.Errorf("%s: the stream stored %d messages on %s since its last count, want the %d the publish stored", name, got, subject, want)
+			t.Errorf("%s: the stream stored %d messages on %s since its last count, want %d", name, got, subject, want)
 		}
 	}
 	return after
@@ -527,7 +527,7 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subj
 	t.Helper()
 	name := filepath.Base(c.Dir)
 	stored := s.storedOn(t, subjects)
-	var held []Message
+	var held, read []Message
 	for _, publish := range c.Publishes {
 		sent := send(t, s, publish)
 		anew := sent.Messages
@@ -539,10 +539,15 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subj
 		}
 		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, anew)
 		t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t)", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
-		held = append(held, s.read(sent.Messages)...)
+		held, read = append(held, s.read(sent.Messages)...), append(read, s.read(anew)...)
 	}
 	s.Settle(t)
 	s.storedSince(t, name+": second way, after the last publish", subjects, stored, nil)
+	for _, message := range read {
+		if s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)) == 0 {
+			t.Errorf("%s: second way: the route answered the message on %s as stored, and events.bus holds no copy of it", name, message.Subject)
+		}
+	}
 	hashes := bodyHashes(first)
 	for _, table := range slices.Sorted(maps.Keys(afterFirst)) {
 		final := s.final(t, views, table, hashes)
@@ -792,7 +797,7 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string,
 			}
 		}
 		if short != "" && time.Now().After(deadline) {
-			t.Fatalf("%s: first way: %s %s after the hold ended, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
+			t.Fatalf("%s: first way: %s after a wait of %s, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
 		}
 		return short, short == ""
 	})
