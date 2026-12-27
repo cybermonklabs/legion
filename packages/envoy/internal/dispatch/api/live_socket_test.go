@@ -90,6 +90,10 @@ type socketClient struct {
 	database *store.Store
 }
 
+func newSocketClient(conn *gws.Conn) *socketClient {
+	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+}
+
 func (rig *liveSocketRig) open(t *testing.T, dialer *gws.Dialer, header http.Header) *socketClient {
 	t.Helper()
 	return openLiveSocketAt(t, dialer, rig.url, header).servedBy(rig.database)
@@ -111,7 +115,7 @@ func openLiveSocketAt(t *testing.T, dialer *gws.Dialer, url string, header http.
 		t.Fatalf("open %s: %v (%s)", url, err, status)
 	}
 	testcleanup.Add(t, func() { _ = conn.Close() })
-	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+	return newSocketClient(conn)
 }
 
 func dialLive(t *testing.T, dialer *gws.Dialer, url string, header http.Header) (*gws.Conn, *http.Response, error) {
@@ -644,8 +648,8 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// A delivery subscribe answers the GET route's snapshot, and a merge after it reaches the page as
-// a delta that lands on the GET route's body, even when the initial event feed arrives after the
+// A delivery subscribe answers a fresh read's snapshot, and a merge after it reaches the page as
+// a delta that lands on a fresh read's body, even when the initial event feed arrives after the
 // merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
 // feed mark can postpone the recompute past it. The hub shares the server's fake through
 // fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
@@ -663,7 +667,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, deliverySubscribe("t", timelineRange(now.Add(-48*time.Hour), now, "")))
 	snapshot := client.snapshot(t, "t")
-	requireSameBody(t, "the socket's snapshot", snapshot.Body, getBody(t, rig.handler, windowTarget(t, deliveryLiveTimeline, snapshot.Body, "")))
+	requireSameBody(t, "the socket's snapshot", snapshot.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, ""))
 	if _, ok := snapshot.Revs.Items["prs"]["acme/widgets#1"]; !ok {
 		t.Fatalf("the snapshot's revisions %v hold no revision of acme/widgets#1", snapshot.Revs.Items)
 	}
@@ -683,7 +687,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the merge's delta upserts %v, want acme/widgets#2", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 func TestAnUnauthenticatedUpgradeIsRefused(t *testing.T) {

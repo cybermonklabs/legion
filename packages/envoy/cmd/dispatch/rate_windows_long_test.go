@@ -222,7 +222,7 @@ type proxyAnswer struct {
 	sent             time.Time
 }
 
-func readThrough(t *testing.T, p *dispatchProcess, item string) proxyAnswer {
+func readProxyThrough(t *testing.T, p *dispatchProcess, item string) proxyAnswer {
 	t.Helper()
 	sent := time.Now()
 	status, retryAfter, code := p.proxyRead(t, "/api/github/rest/repos/acme/web/"+item)
@@ -315,28 +315,28 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		}
 	}
 
-	requireRead(t, "step 1: A reads pulls/1 (Y)", readThrough(t, pair.a, "pulls/1"))
-	requireLimited(t, "step 1: A reads issues/1, which X refuses", readThrough(t, pair.a, "issues/1"), xReset)
+	requireRead(t, "step 1: A reads pulls/1 (Y)", readProxyThrough(t, pair.a, "pulls/1"))
+	requireLimited(t, "step 1: A reads issues/1, which X refuses", readProxyThrough(t, pair.a, "issues/1"), xReset)
 	refusals("step 1", windowX, 1)
 	heldRows("step 1", windowScope(xReset))
 
-	requireLimited(t, "step 2: A reads issues/2, held by X's refusal", readThrough(t, pair.a, "issues/2"), xReset)
+	requireLimited(t, "step 2: A reads issues/2, held by X's refusal", readProxyThrough(t, pair.a, "issues/2"), xReset)
 	refusals("step 2", windowX, 1)
-	if answer := readThrough(t, pair.a, "pulls/3"); answer.status != http.StatusOK {
+	if answer := readProxyThrough(t, pair.a, "pulls/3"); answer.status != http.StatusOK {
 		t.Fatalf("step 2: A reads pulls/3 (Y, which GitHub has not refused): status %d code %q Retry-After %q, want 200: the installation is held, not X's routes",
 			answer.status, answer.code, answer.retryAfter)
 	}
 
-	requireRead(t, "step 3: B reads pulls/4 (Y)", readThrough(t, pair.b, "pulls/4"))
-	requireLimited(t, "step 3: B reads issues/5, which X refuses", readThrough(t, pair.b, "issues/5"), xReset)
+	requireRead(t, "step 3: B reads pulls/4 (Y)", readProxyThrough(t, pair.b, "pulls/4"))
+	requireLimited(t, "step 3: B reads issues/5, which X refuses", readProxyThrough(t, pair.b, "issues/5"), xReset)
 	refusals("step 3", windowX, 2)
-	requireLimited(t, "step 3: B reads issues/6, held by X's refusal", readThrough(t, pair.b, "issues/6"), xReset)
+	requireLimited(t, "step 3: B reads issues/6, held by X's refusal", readProxyThrough(t, pair.b, "issues/6"), xReset)
 	refusals("step 3", windowX, 2)
 
 	github.windows.Set(windowY, githubratetest.RateWindow{Used: twoWindowLimit, Limit: twoWindowLimit, Reset: yReset})
-	requireLimited(t, "step 4: A reads pulls/7, which Y refuses", readThrough(t, pair.a, "pulls/7"), yReset)
+	requireLimited(t, "step 4: A reads pulls/7, which Y refuses", readProxyThrough(t, pair.a, "pulls/7"), yReset)
 	refusals("step 4", windowY, 1)
-	requireLimited(t, "step 4: B reads pulls/8, held by Y's refusal", readThrough(t, pair.b, "pulls/8"), yReset)
+	requireLimited(t, "step 4: B reads pulls/8, held by Y's refusal", readProxyThrough(t, pair.b, "pulls/8"), yReset)
 	refusals("step 4", windowY, 1)
 	heldRows("step 4", windowScope(xReset), windowScope(yReset))
 
@@ -366,14 +366,14 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		now := time.Now()
 		return now, !now.Before(xReset.Add(2 * time.Second))
 	})
-	requireRead(t, "step 6: A reads issues/10 after X's reset", readThrough(t, pair.a, "issues/10"))
+	requireRead(t, "step 6: A reads issues/10 after X's reset", readProxyThrough(t, pair.a, "issues/10"))
 	if !slices.Contains(github.proxiedReads(), "GET /repos/acme/web/issues/10") {
 		t.Errorf("step 6: GitHub was not sent A's issues/10, which answered 200: %v", github.proxiedReads())
 	}
 	if !time.Now().Before(yReset) {
 		t.Fatalf("step 6 reached Y's reset (%s) before B's pulls/11: the runner was too slow for the row", yReset.UTC().Format(time.RFC3339))
 	}
-	requireLimited(t, "step 6: B reads pulls/11 before Y's reset", readThrough(t, pair.b, "pulls/11"), yReset)
+	requireLimited(t, "step 6: B reads pulls/11 before Y's reset", readProxyThrough(t, pair.b, "pulls/11"), yReset)
 	heldRows("step 6, X's row ended on its own", windowScope(yReset))
 
 	for _, process := range []struct {

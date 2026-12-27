@@ -8,7 +8,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
-import { waitFor } from "./channel-session-harness"
+import { settledWithState, waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -52,6 +52,13 @@ export function whileServing(
     if (afterExit?.()) return true
     throw new Error(`${ended}: ${run.state()}`)
   }
+}
+
+export function serverExit(
+  run: Pick<ReopenServer, "server" | "stderr">,
+  what: string,
+): Promise<number> {
+  return settledWithState(what, run.server.exited, () => `its stderr: ${run.stderr()}`)
 }
 
 export const CODEX_QUEUED = "queued.log"

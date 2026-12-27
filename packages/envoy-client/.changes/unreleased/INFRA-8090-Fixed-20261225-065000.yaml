@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An upload's silence bound is now re-armed at exactly its whole length on each progress pull,
+  whatever the fraction of the clock's reading; before, adding the bound to a fractional reading
+  and taking the reading back off could arm it a fraction of a millisecond short or long.
+time: 2026-12-25T06:50:00Z
+custom:
+    Issue: INFRA-8090

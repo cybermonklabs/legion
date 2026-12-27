@@ -46,7 +46,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		sup := shared(t, lookup)
 		token := claim.ControllerToken("legion")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
-			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
+			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
@@ -80,7 +80,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		if len(held) != 1 {
 			t.Fatalf("the keeper logged the wait %d times over three retries, want once:\n%s", len(held), logs)
 		}
-		for _, want := range []string{`"level":"WARN"`, "legion claims suspend --claim legion-legion-legion-943-implementer", "the `suspend` of the controller's `legion` tool", "ten minutes"} {
+		for _, want := range []string{`"level":"WARN"`, "legion claims stop --claim legion-legion-legion-943-implementer", "the `stop` of the controller's `legion` tool", "ten minutes"} {
 			if !strings.Contains(held[0], want) {
 				t.Errorf("the wait's line %s does not hold %s", held[0], want)
 			}
@@ -146,7 +146,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		sup.deps.Limits.LaunchFailures = 1
 		token := claim.ControllerToken("legion")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
-			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
+			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
@@ -204,7 +204,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 				sup := shared(t, tc.lookup)
 				tester := mustClaimToken(t, issue.Key, claim.RoleTester)
 				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
-					Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/tester.jsonl"}, ""); err != nil {
+					Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/tester.jsonl"}); err != nil {
 					t.Fatalf("create the failed tester: %v", err)
 				}
 				clock := time.Now()
@@ -236,7 +236,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 		t.Helper()
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
-			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}, ""); err != nil {
+			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
