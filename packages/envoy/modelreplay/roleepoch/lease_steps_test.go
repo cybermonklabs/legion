@@ -883,7 +883,14 @@ func (w *lrWorld) commitStep(outcome) (string, error) {
 		w.facts.held[w.gen] = lrHeld{push: holder.LivePushContext, at: at}
 	}
 	activation, scan := lrActivationID(w.before().Lease.Activation.ID), fmt.Sprintf("%032x", 0x5ca0000+w.k)
-	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: activation, Mover: rolelease.MoverOperator, At: at, ScanID: scan, Holder: holder})
+	keys, err := w.leases.List(w.ctx)
+	if err != nil {
+		return "", err
+	}
+	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
+		Lease: record, ActivationID: activation, Mover: rolelease.MoverOperator, At: at, ScanID: scan, Holder: holder,
+		Stages: rolelease.ImportStageRead{Read: true, Listing: keys, Copies: w.mailbox.Stored()},
+	})
 	if err != nil {
 		return "", err
 	}

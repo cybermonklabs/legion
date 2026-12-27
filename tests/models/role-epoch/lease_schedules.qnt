@@ -226,6 +226,34 @@ module lease_schedules {
       .then(expire("a"))
       .expect(stateA.slot.readState == "unknown")
 
+  // No mail is left when the bucket is lost again, and a refusal's dead letter names the holder: the
+  // role keeps a vacant lease and never falls back to today's claims.
+  run recreatedBucketKeepsALeaseWithoutMailTest =
+    startAt(SWEPT_NOW)
+      .then(restoreBoth(4))
+      .then(pendingEvidence("a"))
+      .then(pendingEvidence("b"))
+      .then(recoveryDone)
+      .then(recreateLeaseBucket)
+      .expect(PROJECTS.forall(p => presentData(mailbox, p) == Set()) and lease == recoveredLease(3))
+      .then(recoveryDone)
+      .expect(replicas.serving)
+
+  // With a loss's marker alone nothing proves an earlier lease, and the role gets none.
+  run recreatedBucketGivesNoLeaseOnALossMarkerTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(receipt(1))
+      .then(publish("a"))
+      .then(sweep(1))
+      .then(restoreStream(1))
+      .then(reconcileRecord(2))
+      .then(recoveryDone)
+      .then(recreateLeaseBucket)
+      .expect(mailbox.entries.keys().forall(s => mailbox.entries.get(s).kind == "loss") and mailbox.entries.keys() != Set() and lease.state == "absent")
+      .then(recoveryDone)
+      .expect(lease.state == "absent")
+
   // Schedule 5: the stream comes back below a committed expiry whose marker was never stored;
   // before the role serves, the expiry keeps its reason and notice id and gains one
   // current-history loss marker, which its slot and its record name; its notice follows serving,

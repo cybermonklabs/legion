@@ -164,6 +164,9 @@ func (w *lrWorld) decideRecovery() (rolelease.RecoveryStep, error) {
 			in.Notices = append(in.Notices, rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(body.Reason), Original: body.Original})
 		}
 	}
+	if in, err = w.withEmptyOldPath(in); err != nil {
+		return rolelease.RecoveryStep{}, err
+	}
 	return rolelease.DecideRecovery(in)
 }
 
@@ -178,7 +181,7 @@ func (w *lrWorld) applyRecovery(step rolelease.RecoveryStep) error {
 	case step.Write != nil:
 		return w.apply(step.Write)
 	case step.Publish != nil:
-		_, err := w.publish(w.mailbox, *step.Publish)
+		_, err := w.publish(w.recoveryStream(step.Action), *step.Publish)
 		return err
 	}
 	return fmt.Errorf("the recovery step %+v names nothing to do", step)
@@ -286,7 +289,8 @@ func (w *lrWorld) restoreStep(lossy bool) (string, error) {
 	if err := w.beginRecovery(lossy); err != nil {
 		return "", err
 	}
-	_, _, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return slices.Contains(lrRestoreActions, s.Action) })
+	restores := slices.Concat(lrOldPathActions, lrRestoreActions)
+	_, _, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return slices.Contains(restores, s.Action) })
 	return "recovering", err
 }
 
