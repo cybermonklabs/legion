@@ -145,14 +145,14 @@ func checkXidWindowSettlementVersionWrite(t *testing.T, closed bool) {
 	}
 	batch := strings.ToLower(strings.TrimSpace(statements[len(statements)-2].SQL))
 	end := strings.ToLower(strings.TrimSpace(statements[len(statements)-1].SQL))
-	const seal = "select public.graph_tx_seal()"
-	if len(statements) >= 3 && end == "commit" && !strings.Contains(batch, "insert into events") && strings.HasSuffix(batch, seal) {
+	batchEndsInSeal := strings.HasSuffix(batch, "select public.graph_tx_seal()")
+	if len(statements) >= 3 && end == "commit" && !strings.Contains(batch, "insert into events") && batchEndsInSeal {
 		previous := strings.ToLower(statements[len(statements)-3].SQL)
-		if strings.Contains(previous, "insert into events") && !strings.Contains(previous, seal) {
+		if strings.Contains(previous, "insert into events") && !strings.Contains(previous, "select public.graph_tx_seal()") {
 			t.Errorf("event batch lacked the seal and a separate graph tail ran before COMMIT: %s", window.Detail())
 		}
 	}
-	if !strings.Contains(batch, "insert into events") || !strings.HasSuffix(batch, seal) || end != "commit" {
+	if !strings.Contains(batch, "insert into events") || !batchEndsInSeal || end != "commit" {
 		t.Errorf("settlement event batch was not the last write with the graph seal immediately before COMMIT: %s", window.Detail())
 	}
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)

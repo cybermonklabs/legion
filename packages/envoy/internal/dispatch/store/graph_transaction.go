@@ -54,13 +54,13 @@ const (
 // a retarget takes both far ends of its pointer, and the head of a node an arm found there already
 // and left as it was, keep their revision. The statement reads what changed from the rows
 // themselves, as the close does (graph_tx_close): a row version or tuple this transaction wrote
-// carries its transaction id as xmin, compared in 32 bits; a tuple it appended has a seq above the
-// floor its open read (graph_transactions.seq_floor), so the read of the tuples is one key range
-// of the rows appended since the open. A graph write is refused in a savepoint (graphPrefix), so
-// every one of them carries the top-level id. It names the identity by the transaction's own id
-// (graph_transactions.xid), so it can follow the open in the same batch, before this process has
-// read the identity back, and it stamps the time it runs (clock_timestamp), after the open took
-// the head, so a head's time never moves back past the change before it.
+// carries its transaction id as xmin, compared in 32 bits. A row version suffices to mark
+// that head changed. The other held heads share one read of tuples with a seq above the floor
+// its open read (graph_transactions.seq_floor). A graph write is refused in a savepoint
+// (graphPrefix), so every one of these rows carries the top-level id. The statement finds the
+// identity by graph_transactions.xid and can follow the open in the same batch, before this
+// process has read the identity back. It stamps clock_timestamp() after the open took the head,
+// so a head's time never moves back past the change before it.
 //
 // Between the two, the tail fires the transaction's pending deferred work (graphFlushStatement):
 // in one statement, it reads the deferred constraint groups from pg_catalog alone - each distinct
@@ -80,25 +80,28 @@ const (
 	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
 	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
 	graphHeadsStatement = `with own as materialized (
-	select t.id, t.seq_floor, t.xid::pg_catalog.text::pg_catalog.int8 % 4294967296 as xid32
+	select t.id, t.seq_floor, t.xid::pg_catalog.xid as row_xid
 	from public.graph_transactions t
 	where t.xid = pg_catalog.pg_current_xact_id()
 ), held as materialized (
 	select kind, id from rows from (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) as keys(kind, id)
-), changed as (
-	select n.kind, n.id
-	from held join public.graph_nodes n using (kind, id), own
-	where n.xmin::pg_catalog.text::pg_catalog.int8 = own.xid32
-	union
+), changed_tuples as materialized (
 	select g.from_kind, g.from_id
 	from public.graph_tuples g, own
-	where g.seq > own.seq_floor and g.xmin::pg_catalog.text::pg_catalog.int8 = own.xid32
+	where g.seq > own.seq_floor and g.xmin = own.row_xid
 )
 update public.graph_node_heads h
 set last_transaction_id = own.id,
 	last_changed_at = pg_catalog.clock_timestamp()
-from own, held join changed using (kind, id)
-where h.kind = held.kind and h.id = held.id`
+from own, held
+where h.kind = held.kind and h.id = held.id
+	and case when exists (
+		select from public.graph_nodes n
+		where n.kind = held.kind and n.id = held.id and n.xmin = own.row_xid
+	) then true else exists (
+		select from changed_tuples g
+		where g.from_kind = held.kind and g.from_id = held.id
+	) end`
 	graphSealStatement  = `select public.graph_tx_seal()`
 	graphFlushStatement = `do $graph_flush$
 declare

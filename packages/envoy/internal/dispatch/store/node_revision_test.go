@@ -43,10 +43,19 @@ func TestASealKeepsTheHeadOfEveryNodeItChanged(t *testing.T) {
 		t.Fatalf("kept's revision after a rolled-back change = %q; want %s", got[0], first)
 	}
 	appended := revisionTransaction(t, db, true, func(tx pgx.Tx) error {
-		return holdPeople(ctx, tx, []string{"kept", "revised"}, tupleFrom("kept"))
+		if err := holdPeople(ctx, tx, []string{"kept", "revised"}); err != nil {
+			return err
+		}
+		// The legacy writer appends after the graph transaction captured its sequence floor.
+		if err := pgx.BeginFunc(ctx, db.Pool, func(legacy pgx.Tx) error {
+			return holdPeople(ctx, legacy, nil, tupleFrom("revised"))
+		}); err != nil {
+			return err
+		}
+		return holdPeople(ctx, tx, nil, tupleFrom("kept"))
 	})
 	if got := revisions("kept", "revised"); got[0] != appended || got[1] != rowed {
-		t.Fatalf("after a tuple appended from kept alone = %q; want kept at %s and revised at %s", got, appended, rowed)
+		t.Fatalf("after concurrent tuple appends = %q; want kept at %s and revised at %s", got, appended, rowed)
 	}
 	if got := revisions("never"); got[0] != "" {
 		t.Errorf("a node no graph transaction changed has revision %q; want none", got[0])

@@ -1,0 +1,7 @@
+{
+  "basis": "One alter table pull_request_heads adds six nullable columns without defaults or foreign keys. The runner takes its first lock on pull_request_heads.",
+  "mode": "transactional",
+  "allowed": ["pull_request_heads"],
+  "required": ["pull_request_heads"],
+  "first": ["pull_request_heads"]
+}

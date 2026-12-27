@@ -66,25 +66,40 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 		if err := onlyGraphSealCallers(fixture); err == nil || !strings.Contains(err.Error(), "new_writer.sql") {
 			t.Fatalf("unapproved SQL sender was not refused by name: %v", err)
 		}
-		// The rollback-only proof compares traced SQL with a needle; it sends
-		// no seal. Admit only that incomplete comparison string in that one
-		// observer, never a complete statement sent from the same function.
-		observerPath := "internal/dispatch/api/premortem_convert_test.go"
+		const (
+			dryRunWitness = "internal/dispatch/api/premortem_convert_test.go"
+			routeWitness  = "internal/dispatch/api/route_xid_window_test.go"
+			docsWitness   = "internal/dispatch/docs/xid_window_test.go"
+		)
 		for _, observation := range []struct {
+			path       string
 			body       string
 			comparison bool
 		}{
-			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction(statement string) { _ = strings.Contains(statement, "graph_tx_seal(") }`, true},
-			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction(tx any, statement string) { _ = strings.Contains(statement, "graph_tx_seal("); tx.Exec(nil, "select public.graph_tx_seal()") }`, false},
-			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction() { _ = strings.Contains("select public.graph_tx_seal()", "graph_tx_seal(") }`, false},
-			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction() string { return "graph_tx_seal(" }`, false},
+			{dryRunWitness, `package api; import "strings"; func TestADryRunConvertsInARollbackOnlyTransaction(statement string) { _ = strings.Contains(statement, "graph_tx_seal(") }`, true},
+			{dryRunWitness, `package api; import "strings"; func TestADryRunConvertsInARollbackOnlyTransaction(tx any, statement string) { _ = strings.Contains(statement, "graph_tx_seal("); tx.Exec(nil, "select public.graph_tx_seal()") }`, false},
+			{dryRunWitness, `package api; import "strings"; func TestADryRunConvertsInARollbackOnlyTransaction() { _ = strings.Contains("select public.graph_tx_seal()", "graph_tx_seal(") }`, false},
+			{dryRunWitness, `package api; func TestADryRunConvertsInARollbackOnlyTransaction() string { return "graph_tx_seal(" }`, false},
+			{routeWitness, `package api; import "strings"; func TestXidWindowRouteTable(batch string) { _ = strings.HasSuffix(batch, "select public.graph_tx_seal()") }`, true},
+			{routeWitness, `package api; import "strings"; func TestXidWindowRouteTable(tx any, batch string) { _ = strings.HasSuffix(batch, "select public.graph_tx_seal()"); tx.Exec(nil, "select public.graph_tx_seal()") }`, false},
+			{routeWitness, `package api; import "strings"; func TestXidWindowRouteTable(strings interface{ HasSuffix(string, string) bool }, batch string) { _ = strings.HasSuffix(batch, "select public.graph_tx_seal()") }`, false},
+			{routeWitness, `package api
+				import "strings"
+				var _ = strings.Contains
+				type observer[T interface{ HasSuffix(string) bool }] struct{ target T }
+				func (o observer[strings]) TestXidWindowRouteTable() {
+					_ = strings.HasSuffix(o.target, "select public.graph_tx_seal()")
+				}
+			`, false},
+			{docsWitness, `package docs; import "strings"; func checkXidWindowSettlementVersionWrite(previous string) { _ = strings.Contains(previous, "select public.graph_tx_seal()") }`, true},
+			{docsWitness, `package docs; func checkXidWindowSettlementVersionWrite() string { return "select public.graph_tx_seal()" }`, false},
 		} {
-			err := onlyGraphSealCallers(fstest.MapFS{observerPath: &fstest.MapFile{Data: []byte(observation.body)}})
+			err := onlyGraphSealCallers(fstest.MapFS{observation.path: &fstest.MapFile{Data: []byte(observation.body)}})
 			if observation.comparison {
 				if err == nil || !strings.Contains(err.Error(), "incomplete tree") {
 					t.Fatalf("comparison-only seal observer was refused as a sender: %v", err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), observerPath) {
+			} else if err == nil || !strings.Contains(err.Error(), observation.path) {
 				t.Fatalf("a seal expression outside the comparison needle was not refused: %v", err)
 			}
 		}
@@ -258,34 +273,45 @@ func onlyGraphSealCallers(source fs.FS) error {
 		if err != nil {
 			return err
 		}
+		comparisonImport := slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool {
+			return spec.Name == nil && spec.Path.Value == `"strings"`
+		})
 		for _, declaration := range file.Decls {
 			function := ""
-			if fn, ok := declaration.(*ast.FuncDecl); ok {
+			fn, isFunction := declaration.(*ast.FuncDecl)
+			if isFunction {
 				function = fn.Name.Name
 			}
-			// Exempt only the second literal argument of this named trace
-			// comparison. Its first argument and every enclosing expression
-			// still go through the ordinary sender and alias census.
+			// A trace comparison may read the seal only as a literal second
+			// argument to strings.Contains or strings.HasSuffix.
+			needleText := ""
+			switch path + "#" + function {
+			case "internal/dispatch/api/premortem_convert_test.go#TestADryRunConvertsInARollbackOnlyTransaction":
+				needleText = "graph_tx_seal("
+			case "internal/dispatch/api/route_xid_window_test.go#TestXidWindowRouteTable",
+				"internal/dispatch/docs/xid_window_test.go#checkXidWindowSettlementVersionWrite":
+				needleText = graphSealStatement
+			}
 			var observationNeedles map[ast.Expr]bool
-			if path == "internal/dispatch/api/premortem_convert_test.go" && function == "TestADryRunConvertsInARollbackOnlyTransaction" {
+			if isFunction && fn.Recv == nil && comparisonImport && needleText != "" {
 				ast.Inspect(declaration, func(node ast.Node) bool {
 					call, ok := node.(*ast.CallExpr)
 					if !ok || len(call.Args) != 2 {
 						return true
 					}
 					selector, ok := call.Fun.(*ast.SelectorExpr)
-					if !ok || selector.Sel.Name != "Contains" {
+					if !ok || (selector.Sel.Name != "Contains" && (selector.Sel.Name != "HasSuffix" || needleText != graphSealStatement)) {
 						return true
 					}
 					pkg, ok := selector.X.(*ast.Ident)
-					if !ok || pkg.Name != "strings" {
+					if !ok || pkg.Name != "strings" || pkg.Obj != nil {
 						return true
 					}
 					needle, ok := call.Args[1].(*ast.BasicLit)
 					if !ok {
 						return true
 					}
-					if value, known := migrationSourceString(needle); known && value == "graph_tx_seal(" {
+					if value, known := migrationSourceString(needle); known && value == needleText {
 						if observationNeedles == nil {
 							observationNeedles = make(map[ast.Expr]bool)
 						}
