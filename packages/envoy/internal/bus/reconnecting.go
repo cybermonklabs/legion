@@ -17,12 +17,17 @@ var ErrReconnecting = errors.New("NATS is reconnecting")
 
 type reconnectingSend struct {
 	refusal error
+	conn    *nats.Conn
 }
 
 func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Error() }
 func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.refusal} }
 
 func Reconnecting(err error) error {
+	return reconnectingOn(nil, err)
+}
+
+func reconnectingOn(conn *nats.Conn, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -31,7 +36,7 @@ func Reconnecting(err error) error {
 		return err
 	}
 	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) {
-		return reconnectingSend{refusal: err}
+		return reconnectingSend{refusal: err, conn: conn}
 	}
 	return err
 }
@@ -190,7 +195,7 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
 		return Reconnecting(err)
 	}
-	return reconnectingSend{refusal: err}
+	return reconnectingSend{refusal: err, conn: conn}
 }
 
 func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) error {

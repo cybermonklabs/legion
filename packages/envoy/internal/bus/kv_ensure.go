@@ -159,9 +159,12 @@ func streamNotFound(err error) bool {
 	return errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }
 
-func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
+func readBucketStream(ctx context.Context, logger *slog.Logger, c *Client, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
 	stream := "KV_" + bucket
-	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	read := func(ctx context.Context) (*nats.StreamInfo, error) { return js.StreamInfo(stream, nats.Context(ctx)) }
+	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) {
+		return requestOnConnectionOnce(ctx, c, read)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("raise %s: %w", stream, err)
 	}

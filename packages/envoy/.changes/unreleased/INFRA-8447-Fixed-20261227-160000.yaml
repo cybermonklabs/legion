@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A start's stream or bucket request that nats.go refuses while it reconnects (`bus: NATS is reconnecting`) is no longer the step's answer: the step logs `envoy nats stream request refused while NATS reconnects; sending it again once connected` at WARN, waits up to the request timeout for the connection the request was refused on, and sends it again, from the first send on. Before, a first send refused while NATS reconnected ended the step, so a listener whose connection went stale during its start exited with `KV_envoy_sessions STREAM.INFO: bus: NATS is reconnecting`. The stream keeper's read of a bucket it raises holds that bucket's probe slot, so it takes no such wait in the slot: a read lost with its connection, refused while NATS reconnects, or made while a reconnect's handshake is held lets the slot go, waits for the connection, and is made again in a slot of its own.
+time: 2026-12-27T16:00:00Z
+custom:
+  Issue: INFRA-8447

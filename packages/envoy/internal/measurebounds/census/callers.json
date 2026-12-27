@@ -580,11 +580,23 @@
     "Function": "readBucketStream",
     "Helper": "bus.namedRequests",
     "Calls": 1,
-    "RecoversIn": "readAgain; waits for reconnect before rereading the stream",
+    "RecoversIn": "readAgain; under keepBuckets' WithLockHeld a loss answers at once, and keepBuckets waits for the reconnect outside the probe slot (Reconnected) before reading the stream again",
     "Kind": "read",
     "OnLoss": "sends-again",
     "Holds": "none",
     "Test": "internal/bus.TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers",
+    "Source": "INFRA-8447"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "readBucketStream",
+    "Helper": "requestOnConnectionOnce",
+    "Calls": 1,
+    "RecoversIn": "keepBuckets: under WithLockHeld the admission answers a read made while the connection is down, a held reconnect handshake included, with the loss, unsent; keepBuckets lets the probe slot go, waits for the reconnect (Reconnected, reconnectedAfterRefusal) and reads the stream again",
+    "Kind": "read",
+    "OnLoss": "sends-again",
+    "Holds": "none",
+    "Test": "internal/bus.TestAKeepersBucketReadDuringAHeldReconnectHandshakeLetsItsProbeSlotGo",
     "Source": "INFRA-8447"
   },
   {

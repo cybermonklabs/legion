@@ -188,6 +188,7 @@ go_test(
         "keeper_clock_test.go",
         "keeper_grant_test.go",
         "keeper_hold_test.go",
+        "keeper_probe_slot_test.go",
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",

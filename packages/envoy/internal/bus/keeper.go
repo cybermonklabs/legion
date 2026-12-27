@@ -135,10 +135,15 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		var from int
 		var readBefore time.Time
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
-				readBefore = c.bucketRefusalDeadline(read)
-				return readBucketStream(ctx, c.log(), js, bucket)
-			})
+			for {
+				info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+					readBefore = c.bucketRefusalDeadline(read)
+					return readBucketStream(WithLockHeld(ctx), c.log(), c, js, bucket)
+				})
+				if !Reconnected(ctx, err) && !c.reconnectedAfterRefusal(ctx, err) {
+					break
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -187,6 +192,10 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Warn("envoy nats keeper raised a bucket", slog.String("name", c.name), slog.String("bucket", bucket), slog.String("replicas", fmt.Sprintf("%d -> %d", from, replicas)))
 		}
 	}
+}
+
+func (c *Client) reconnectedAfterRefusal(ctx context.Context, err error) bool {
+	return errors.Is(err, ErrReconnecting) && ctx.Err() == nil && c.ensureConnWithContext(ctx) == nil
 }
 
 func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error) [2]bucketRequestKey {
