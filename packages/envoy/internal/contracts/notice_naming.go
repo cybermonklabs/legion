@@ -101,13 +101,19 @@ func (n NoticeNaming) Validate(source string) error {
 	case !dispatch || n.Summary != "" || n.PostKind != "message" && n.PostKind != "comment" || n.PostID == "" || !onIssue && !onDocument:
 		return fmt.Errorf("the naming %+v of a message from %q is no Dispatch post on one owner", n, source)
 	}
+	parts := []string{n.PostID, n.PostID, n.IssueKey, n.ProjectKey, n.ArtifactSlug}
 	runes, bytes := 0, 0
-	for _, part := range []string{n.PostID, n.PostID, n.IssueKey, n.ProjectKey, n.ArtifactSlug} {
+	for _, part := range parts {
 		runes += utf8.RuneCountInString(part)
+	}
+	if runes > noticeNamingRunes {
+		return fmt.Errorf("the Dispatch post's reference takes %d runes, past %d", runes, noticeNamingRunes)
+	}
+	for _, part := range parts {
 		bytes += escapedLen(part)
 	}
-	if runes > noticeNamingRunes || bytes > noticeNamingBytes {
-		return fmt.Errorf("the Dispatch post's reference takes %d runes and %d escaped bytes, past %d and %d", runes, bytes, noticeNamingRunes, noticeNamingBytes)
+	if bytes > noticeNamingBytes {
+		return fmt.Errorf("the Dispatch post's reference takes %d escaped bytes, past %d", bytes, noticeNamingBytes)
 	}
 	return nil
 }
