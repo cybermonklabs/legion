@@ -21,15 +21,21 @@ describe("where an Experiment refresh starts reading", () => {
     expect(planRead(week, null, true)).toEqual({ from: at("2026-12-26T00:00:00Z"), fresh: true });
   });
 
-  test("after a kept read, it reads what the store loaded since that read", () => {
+  test("after a kept read, it reads what the store loaded from the visibility margin before that read", () => {
     expect(planRead(week, kept(at("2026-12-27T12:00:00Z")), true)).toEqual({
-      since: at("2026-12-27T12:00:00Z"),
+      since: at("2026-12-27T11:45:00Z"),
       fresh: false,
     });
     expect(planRead(week, kept(at("2026-12-26T23:50:00Z")), true)).toEqual({
-      since: at("2026-12-26T23:50:00Z"),
+      since: at("2026-12-26T23:35:00Z"),
       fresh: false,
     });
+  });
+
+  test("a kept read whose window ended before it observed the store reads from that window's end", () => {
+    expect(
+      planRead(week, kept(at("2026-12-27T12:00:00Z")), true, at("2026-12-27T11:00:00Z"))
+    ).toEqual({ since: at("2026-12-27T10:45:00Z"), fresh: false });
   });
 
   test("a change of hosts reads from the newest days again", () => {
@@ -177,9 +183,10 @@ describe("an Experiment refresh after a kept read", () => {
       "experiment:tools",
     ]);
     const read = (label: string) => reads.find((r) => r.label === label)?.params;
+    // From the visibility margin before that read: a batch the read replica showed late is read.
     expect(read("experiment:changes")).toEqual({
       hosts: ["h1"],
-      since: at("2026-12-27T12:00:00Z"),
+      since: at("2026-12-27T11:45:00Z"),
       observed: cut.observedAt,
     });
     // Tool time: the one changed day of the one changed session.
@@ -309,6 +316,128 @@ describe("an Experiment refresh after a kept read", () => {
     expect(reads.map(({ label }) => label).sort()).toEqual([
       "experiment:changes",
       "experiment:cost",
+    ]);
+  });
+
+  test("a session's kept days after its earliest changed day are read again, so a shortened call leaves no stale hour", async () => {
+    const db = model();
+    const reads: Read[] = [];
+    // A's call of 26 December used to run into the 27th; its new version ends on the 26th.
+    const store = fakeStore(
+      {
+        "experiment:changes": () => [
+          { host: "h1", sessionId: "A", days: [String(day26)], whole: 0 },
+        ],
+        "experiment:tools": () => [
+          {
+            host: "h1",
+            sessionId: "A",
+            class: "git",
+            hour: hour("2026-12-26T10:00:00Z"),
+            ms: 80,
+            calls: 1,
+          },
+        ],
+        "experiment:cost": () => [],
+      },
+      reads
+    );
+    await prepare(db, store, last);
+
+    expect(reads.find((r) => r.label === "experiment:tools")?.params).toMatchObject({
+      keySessions: ["A", "A"],
+      keyDays: ["2026-12-26", "2026-12-27"],
+    });
+    expect(rows(db).tools.filter(({ session }) => session === "A")).toEqual([
+      { session: "A", hour: hour("2026-12-26T10:00:00Z"), class: "git", ms: 80, calls: 1 },
+    ]);
+  });
+
+  test("a key list longer than the store's form field is read in parts, and kept only when every part succeeds", async () => {
+    const sessions = Array.from({ length: 3_000 }, (_, i) => `session-${"x".repeat(60)}-${i}`);
+    const changes = () =>
+      sessions.map((sessionId) => ({ host: "h1", sessionId, days: [String(day27)], whole: 0 }));
+    const field = (values: unknown) => Buffer.byteLength(JSON.stringify(values));
+
+    const db = model();
+    const reads: Read[] = [];
+    await prepare(db, fakeStore({ "experiment:changes": changes }, reads), last);
+    for (const label of ["experiment:tools", "experiment:cost"]) {
+      const parts = reads.filter((r) => r.label === label);
+      expect(parts.length).toBeGreaterThan(1);
+      expect(parts.flatMap(({ params }) => params.keySessions as string[])).toEqual(sessions);
+      for (const { params } of parts)
+        expect(field(params.keySessions)).toBeLessThanOrEqual(128 * 1024);
+    }
+
+    const failing = model();
+    const before = rows(failing);
+    let tools = 0;
+    const store = fakeStore(
+      {
+        "experiment:changes": changes,
+        "experiment:tools": () => {
+          tools += 1;
+          if (tools === 2) throw new Error("The store refused the second part.");
+          return [];
+        },
+      },
+      []
+    );
+    await expect(prepare(failing, store, last)).rejects.toThrow("second part");
+    expect(rows(failing)).toEqual(before);
+  });
+});
+
+describe("an Experiment refresh whose last read ended its window before it observed the store", () => {
+  test("reads the batches loaded after that window's end, before the read", async () => {
+    const db = model();
+    const first = {
+      from: at("2026-12-27T00:00:00Z"),
+      to: at("2026-12-27T12:00:00Z"),
+      observedAt: at("2026-12-27T13:00:00Z"),
+      previous: null,
+    };
+    const second = {
+      ...first,
+      to: at("2026-12-27T13:15:00Z"),
+      observedAt: at("2026-12-27T13:15:00Z"),
+    };
+    // A cost row at 12:20, in a batch loaded at 12:30: after the first window's end, before its read.
+    const loadedAt = at("2026-12-27T12:30:00Z");
+    const row = {
+      host: "h1",
+      sessionId: "A",
+      hour: hour("2026-12-27T12:00:00Z"),
+      usd: 3,
+      unpriced: 0,
+    };
+    const store = fakeStore(
+      {
+        "experiment:changes": (params) =>
+          Number(params.since) <= loadedAt && loadedAt < Number(params.observed)
+            ? [{ host: "h1", sessionId: "A", days: [], whole: 0 }]
+            : [],
+        "experiment:cost": (params) => (Number(params.to) > row.hour ? [row] : []),
+        "experiment:tools": () => [],
+      },
+      []
+    );
+    const [step] = refresh(store);
+    if (step === undefined) throw new Error("The Experiment surface has no refresh step.");
+    const run = async (cutAt: typeof first, lastRead: SurfacePreparation | null) => {
+      const result = await step.prepare(cutAt, AbortSignal.timeout(5_000), {
+        db,
+        last: lastRead,
+        budgetEndsAt: Date.now() + 60_000,
+      });
+      db.transaction(() => (typeof result === "function" ? result : result.write)(db, "g"))();
+    };
+    await run(first, null);
+    expect(rows(db).costs.filter(({ hour: h }) => h === row.hour)).toEqual([]);
+    await run(second, kept(first.observedAt));
+    expect(rows(db).costs.filter(({ hour: h }) => h === row.hour)).toEqual([
+      { session: "A", hour: row.hour, usd: 3, unpriced: 0 },
     ]);
   });
 });
