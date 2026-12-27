@@ -59,7 +59,13 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	if strings.Count(statement, newVisibility) != 1 {
 		t.Fatal("the statement does not contain exactly one set visibility test")
 	}
-	control := strings.Replace(statement, newVisibility, oldVisibility, 1)
+	owned := issueCommentBlockOwned()
+	if strings.Count(statement, owned) != 1 {
+		t.Fatal("the statement does not leave out the comments of direct posts exactly once")
+	}
+	// With the owner's test beside it, the planner reads the per-source visibility through a cheaper
+	// plan, and the control would no longer show what that visibility costs.
+	control := strings.NewReplacer(newVisibility, oldVisibility, owned, `true`).Replace(statement)
 	var controlID string
 	var controlCount int
 	var controlBlocks float64

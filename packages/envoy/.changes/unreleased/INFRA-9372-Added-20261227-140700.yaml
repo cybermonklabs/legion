@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch stores the write floor of each process and of each published dashboard build, and `GET /api/v2/server-processes` and `GET /api/v2/dashboard-builds` answer it as `build_floor`. A process or a dashboard from an earlier build reads 0. Nothing refuses a build by its floor yet.
+time: 2026-12-27T14:07:00Z
+custom:
+  Issue: INFRA-9372

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The secrets broker refuses each NATS connection of a listener, a webhook listener or an edge listener whose name carries no `listener-protocol@1` marker, on every hub it answers for, and no setting turns this off. Each listener built from this release carries the marker. Before you deploy this broker on a hub, move every listener of that hub to such a build and check the hub with the listener census, as the broker README says. A listener that connects as a static NATS user does not pass the broker and is not checked.
+time: 2026-12-27T14:06:00Z
+custom:
+  Issue: INFRA-9372

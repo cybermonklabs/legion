@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The number of references that Dispatch shows for an item no longer counts one that comes from a post with no issue and no document. Those posts are private to one session, and their references are not listed.
+time: 2026-12-27T14:08:00Z
+custom:
+  Issue: INFRA-9372

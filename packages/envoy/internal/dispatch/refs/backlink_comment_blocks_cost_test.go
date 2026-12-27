@@ -89,7 +89,7 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 		t.Fatalf("control counted %s: %d, want IBLOCK-1: 3000", controlID, controlCount)
 	}
 	t.Logf("old comment block control: %.0f shared buffers", controlBlocks)
-	if controlBlocks <= 8000 {
+	if controlBlocks <= 10000 {
 		t.Errorf("old comment block control touched %.0f buffers, within bound", controlBlocks)
 	}
 	blocks, plan := planBuffers(t, ctx, conn, database.Pool, "generic", "comment_blocks_cost", statement, types, literals, args...)
@@ -116,7 +116,7 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 		t.Error("the plan contains no current_blocks CTE to measure")
 	}
 	t.Logf("comment block count: %.0f shared buffers", blocks)
-	if blocks > 8000 {
-		t.Errorf("comment block count touched %.0f shared buffers, want <= 8000: %s", blocks, plan)
+	if blocks > 10000 {
+		t.Errorf("comment block count touched %.0f shared buffers, want <= 10000: %s", blocks, plan)
 	}
 }

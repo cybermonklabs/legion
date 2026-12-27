@@ -16,10 +16,14 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 		select r.to_id from links r join current_blocks b
 			on b.comment_id = r.comment_id and b.block_id = r.block_id
 		where ` + issueCommentBlockVisibility() + `
-		and r.comment_id not in (select direct_comment.id from comments direct_comment
-			where direct_comment.id = any(array(select distinct comment_id from links))
-			and ` + model.OwnerlessCommentSQL("direct_comment") + `)
+		and ` + issueCommentBlockOwned() + `
 	) r`
+}
+
+func issueCommentBlockOwned() string {
+	return `r.comment_id not in (select direct_comment.id from comments direct_comment
+			where direct_comment.id = any(array(select distinct comment_id from links))
+			and ` + model.OwnerlessCommentSQL("direct_comment") + `)`
 }
 
 func issueCommentBlockVisibility() string {

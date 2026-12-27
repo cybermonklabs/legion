@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A read of a past time answers a message that a later build has moved into comments with the attempts and texts of that time, from either side of the post. A listener answer about a copy that it keeps for a role now gives the sequence of the copy as `kept_sequence`.
+time: 2026-12-27T14:09:00Z
+custom:
+  Issue: INFRA-9372
