@@ -231,7 +231,6 @@ func runOnce(t *testing.T, c Case, run Trial, files window.Head) Outcome {
 		finish(who, wctx)
 	}
 	out := c.outcome(t.Name(), run, os.Getenv(headEnv), files)
-	out.SourceDigest = natsserver.MeasureSourceDigest()
 	out.FirstContender, out.SecondContender = first.Name, second.Name
 	var readings []string
 	read := func(point string) {
