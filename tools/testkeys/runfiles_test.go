@@ -154,6 +154,14 @@ func TestAnEditChangesEveryKeyOnlyWhereTheTestGetsTheFile(t *testing.T) {
 func TestAFileWithNoPlaceLeavesNoKey(t *testing.T) {
 	const made = "//tools/quality/cmd/quality:made"
 	const unknown = "the test runs what " + made + " makes, a genrule, and testkeys does not know which files that kind of rule reads"
+	// typed gives the program's new_attribute another type, and a value of labels with values.
+	typed := func(c *captured, kind string, value []any) {
+		for _, a := range list(in(c.result(quality), "target", "rule")["attribute"]) {
+			if a["name"] == "new_attribute" {
+				a["type"], a["labelKeyedStringDictValue"] = kind, value
+			}
+		}
+	}
 	for name, c := range map[string]struct {
 		edit func(c *captured)
 		want string
@@ -180,15 +188,19 @@ func TestAFileWithNoPlaceLeavesNoKey(t *testing.T) {
 			"the test runs what " + qualityLib + " is a part of, which takes " + made + ", and cquery does not say which rule makes that"},
 		"a file of a repository that Bazel does not name, in a program": {func(c *captured) { c.edge(quality, "@nobody//:x", 0) },
 			"the test runs what " + quality + " is a part of, which takes @nobody//:x, and Bazel does not say where that repository is"},
+		"a tool that cquery leaves out, in a program": {func(c *captured) {
+			c.set(quality, "new_attribute", "//tools/quality:tool")
+			typed(c, "LABEL", nil)
+		}, "the test runs what " + quality + " is a part of, whose new_attribute takes //tools/quality:tool, and cquery does not show that"},
+		"such a tool as the key of a value": {func(c *captured) {
+			c.set(quality, "new_attribute", "")
+			typed(c, "LABEL_KEYED_STRING_DICT", []any{node{"key": "//tools/quality:tool", "value": "x"}})
+		}, "the test runs what " + quality + " is a part of, whose new_attribute takes //tools/quality:tool, and cquery does not show that"},
 		"a value of the workspace status in a program": {func(c *captured) { c.set(quality, "x_defs", map[string]string{"main.commit": "{STABLE_COMMIT}"}) },
 			"Bazel stamps main.commit into " + quality + " from the workspace status, which testkeys does not read"},
 		"an attribute whose value testkeys does not read, in a program": {func(c *captured) {
 			c.set(quality, "new_attribute", "x")
-			for _, a := range list(in(c.result(quality), "target", "rule")["attribute"]) {
-				if a["name"] == "new_attribute" {
-					a["type"] = "STRING_LIST_DICT"
-				}
-			}
+			typed(c, "STRING_LIST_DICT", nil)
 		}, "the test runs what " + quality + " makes, and testkeys does not read its new_attribute, a STRING_LIST_DICT"},
 	} {
 		captured, dir := capture(t, qualityTest), t.TempDir()
