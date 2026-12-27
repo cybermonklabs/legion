@@ -240,6 +240,7 @@ test("--restore removes each staged front-matter skill, and refuses one edited, 
   const name = frontedNames[0] as string
   const edited = join(copy, "skills", name, "SKILL.md")
   const mine = `${await Bun.file(edited).text()}\nthe line a developer wrote into the staged copy\n`
+  await rm(edited)
   await Bun.write(edited, mine)
 
   const restore = await run(["bash", join(copy, "scripts", "pack-skills.sh"), "--restore"], copy)
