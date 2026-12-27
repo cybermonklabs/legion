@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -26,6 +27,7 @@ type legionAgentRegistry struct {
 	conn               atomic.Pointer[nats.Conn]
 	state              atomic.Pointer[legionAgentState]
 	failing            string
+	missing            clock.Repeat
 	reconnected        chan struct{}
 	firstWait, maxWait time.Duration
 	stop               context.CancelFunc
@@ -42,13 +44,13 @@ const (
 	legionAgentRetryMaxWait   = time.Minute
 )
 
-func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, opts ...legionagents.Option) *legionAgentRegistry {
+func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, maxWait, logEvery time.Duration, opts ...legionagents.Option) *legionAgentRegistry {
 	return startLegionAgentRegistry(conn, logger, func(ctx context.Context, conn *nats.Conn) (*legionagents.Store, error) {
 		return legionagents.Open(ctx, conn, opts...)
-	}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+	}, legionAgentRetryFirstWait, maxWait, logEvery)
 }
 
-func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait time.Duration) *legionAgentRegistry {
+func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait, logEvery time.Duration) *legionAgentRegistry {
 	ctx, stop := context.WithCancel(context.Background())
 	r := &legionAgentRegistry{
 		logger:      logger,
@@ -56,11 +58,12 @@ func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucke
 		reconnected: make(chan struct{}, 1),
 		firstWait:   firstWait,
 		maxWait:     maxWait,
+		missing:     clock.Repeat{Every: logEvery},
 		stop:        stop,
 		retried:     make(chan struct{}),
 	}
 	r.conn.Store(conn)
-	if r.open(ctx) {
+	if r.open(ctx, firstWait) {
 		stop()
 		close(r.retried)
 		return r
@@ -69,19 +72,26 @@ func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucke
 	return r
 }
 
-func (r *legionAgentRegistry) open(ctx context.Context) bool {
+func (r *legionAgentRegistry) open(ctx context.Context, next time.Duration) bool {
 	conn := r.conn.Load()
 	store, err := r.openBucket(ctx, conn)
 	if err != nil {
 		reason := fmt.Sprintf("envoy: the legion agent registry is unavailable: could not open the %s bucket (a missing grant is the usual cause): %v", bus.LegionAgentBucket, err)
 		r.state.Store(&legionAgentState{unavailable: reason})
-		if r.failing != "open" {
+		repeat := false
+		if bus.BucketMissing(err) {
+			repeat = r.missing.Due(time.Now(), next)
+		} else {
+			r.missing.End()
+		}
+		if r.failing != "open" || repeat {
 			r.failing = "open"
 			r.logger.Error("legion agent registry unavailable: could not open the "+bus.LegionAgentBucket+" bucket (a missing grant is the usual cause), so the /v1/legion/agents routes answer 503 while every other route serves; the listener retries the open in the background",
 				slog.String("bucket", bus.LegionAgentBucket), slog.String("error", err.Error()))
 		}
 		return false
 	}
+	r.missing.End()
 	r.state.Store(&legionAgentState{store: store})
 	if latest := r.conn.Load(); latest != conn {
 		if err := store.Reopen(context.Background(), latest); err != nil {
@@ -113,7 +123,7 @@ func (r *legionAgentRegistry) retry(ctx context.Context) {
 		case <-timer.C:
 			wait = min(wait*2, r.maxWait)
 		}
-		if r.open(ctx) {
+		if r.open(ctx, wait) {
 			return
 		}
 		timer.Reset(wait)

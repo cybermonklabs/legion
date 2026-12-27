@@ -16,7 +16,7 @@ func TestTheKeeperRunsAPassOnlyOnceItsClockReachesItsPeriod(t *testing.T) {
 		interval time.Duration
 		options  []ConnectOption
 	}{
-		{name: "the default period", interval: defaultKeepInterval},
+		{name: "the default period", interval: DefaultKeepInterval},
 		{name: "the period WithKeepInterval sets", interval: time.Minute, options: []ConnectOption{WithKeepInterval(time.Minute)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

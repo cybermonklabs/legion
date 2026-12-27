@@ -5,6 +5,8 @@ import (
 	"context"
 	"log/slog"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -31,24 +33,24 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
-		if boot.StreamKeepPeriod > 0 {
-			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
-		}
+		periods := state.periods
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"),
+			bus.WithKeepInterval(periods.keep), bus.WithStreamSubjectsRefresh(periods.streamSubjects))
 		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
 		}
 		clk, logger := clock.Real(), slog.Default()
-		streamState := checkStreamAtStart(state.ctx, natsClient, clk, logger)
+		streamState, notFound := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
+			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, notFound))
 			natsClient.Close()
 			state.exitBoot()
 		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
-		presence = newStreamPresence(streamState)
-		go presence.follow(state.ctx, natsClient, clk, logger)
+		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
+		go presence.follow(state.ctx, natsClient, clk, periods.streamPresence, periods.missingStoreLog, logger)
 	}
 
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {

@@ -687,6 +687,44 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	}
 }
 
+func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		unsynced bool
+		want     []time.Duration
+	}{
+		{"a missing bucket", false, []time.Duration{0, time.Minute, 2 * time.Minute}},
+		{"a bucket with no completion marker, which is not missing", true, []time.Duration{0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
+			if row.unsynced {
+				if _, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
+					t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
+				}
+			}
+			logs := &logtest.Buffer{}
+			rig.private.logger = logging.NewWithWriter("test", logs)
+			start := time.Now()
+			now := start
+			rig.private.now = func() time.Time { return now }
+			var named []time.Duration
+			for lines := 0; now.Sub(start) <= 2*time.Minute; now = now.Add(privateProjectsRefresh) {
+				rig.private.refresh(t.Context())
+				if got := strings.Count(logs.String(), privateProjectsAbsentLine); got > lines {
+					lines = got
+					named = append(named, now.Sub(start))
+				}
+			}
+			if !slices.Equal(named, row.want) {
+				t.Fatalf("over two minutes the listener named %s at %v, want %v:\n%s", row.name, named, row.want, logs.String())
+			}
+		})
+	}
+}
+
 func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})

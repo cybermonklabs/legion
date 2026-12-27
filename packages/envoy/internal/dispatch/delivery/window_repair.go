@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -220,8 +221,12 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
 			from merge_window_repositories w where w.repo = $1), true)`,
-		full, windowColdReadPeriods, windowColdReadAge, windowUnknownReads).Scan(&cold)
+		full, r.passesOver(windowColdReadPeriods), windowColdReadAge, r.passesOver(windowUnknownReads)).Scan(&cold)
 	return cold, err
+}
+
+func (r *WindowReconcile) passesOver(periods int) int {
+	return clock.PassesOver(periods, WindowReconcileInterval, r.period)
 }
 
 func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsThrough, WindowStream, error) {

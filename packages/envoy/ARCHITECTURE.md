@@ -204,6 +204,63 @@ The three share one module, which pins their dependency versions, and one image;
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
+- A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
+  The register `internal/storesites` names each stream request of the processes that may run with that setting, the stores each one needs and the maker of each store; the code rule `internal/lint/storesites` holds it to the code, and the store audit `internal/storeaudit`, in small targets that each make one run of a process, or the two runs that they compare, holds it to what the processes send.
+  Which processes reach a site, and under which settings, is written by hand: the code rule does not derive it.
+  An audit run fails after a request from a site whose entry leaves out its process, but it sees only the calls that it drives, so a missing entry for a call no run makes, and an entry for a call no process makes, show only in a read of the callers.
+  The code rule follows typed stream, key-value and object-store calls through helpers; an object read that can follow a server-named link needs an entry for that target beside the receiver's, and the target stays unknown rather than taking the receiver's store.
+  Concrete helper-to-interface uses retain the interface method's source location across package facts, including unexported interfaces, instantiated generic implementations and constrained generic bindings, so wiring in another package cannot hide a store helper from the register.
+  A listed interface helper passed on as another interface keeps its parameter, naming form and verbs, so the second interface needs an entry too; sharing a listed interface's method shape alone creates no such obligation.
+  A helper that writes the stream-API prefix and takes the rest of its subject from its parameters is reported where an interface or a function value hides its calls, and an interface written in place is reported whatever the register lists, since no entry can name its method.
+  The rule does not report such a helper when the prefix is a parameter too, nor a type assertion in a package that does not import the type that sends the request; an audit run shows either one only where it drives the call.
+
+- The analyzer derives the audit's original-source index and helper relations from the same typed discovery and matching that judge the register.
+  Public keys retain their original enclosing function and source-order ordinal.
+  One original occurrence/store/role owns its public key even when it reaches both native APIs; each API/call/verb alternative retains separate evidence restrictions under that key.
+  Each binary root retains its own typed interface wiring.
+  The declared build judges both original source selections with that discovery before transforming the tagged selection; the ordinary code rule continues to judge no-tag sources.
+  A declared build action uses the selected stock Go SDK and offline module proxy to generate tagged module sources, a root-specific map and a canonical pre-link input identity.
+  The tagged build also generates one observation variant of the pinned NATS root package under its original import path.
+  External packages keep their original sources and compile against that observed archive.
+  Untagged binaries, tests and image builds use original module and dependency sources.
+  The tagged recorder and bus tests use the observed archive throughout their embedded libraries, direct dependencies and helpers, in each test's compiler mode.
+  A final manifest binds source inventories and bytes, workspace and dependency selection, SDK, generator, link options, both source maps, final archive selections and both finished binaries.
+  Each root's pre-link inputs bind the native reverse-importer population and each build's compile modes, options and dependency selections; final receipts must cover that population and use their own build's dependency archives.
+  Only tagged binaries embed the pre-link identity; the manifest is written after linking to avoid a hash cycle.
+  Missing, stale, cross-root or mismatched artifacts fail attribution without a direct-Go or static-execution fallback.
+
+- Generated callable values retain their evaluated receiver and original type; Go executes aliases, captures, replacement, returns, generic calls, deferred calls and child launches.
+  Connected applications and complete ordered logical stack segments prove each confirmed request's own executed path.
+  A generated position distinguishes same-line sibling expressions but is not a public key; missing or conflicting application evidence gives no affected credit.
+  Native API, operation, verb and independent object receiver/link evidence remain required, including links back into the receiver's bucket.
+  Bound call edges from the selected native dependency sources distinguish metadata reads from recursive object-link calls; a missing intermediate frame cannot change a request's role.
+  A Raw observation is not publication proof: a generated adapter snapshots the actual native connection and subject, and binds one publication to the innermost connected attempt without an outward fallback.
+  A publication promoted through hidden fields uses its typed field path and exact native endpoint; interface dispatch uses exact runtime type registrations, never a printed type name.
+  Recovery-capable or unknown callable values use a relay that preserves non-nil panic recovery.
+  After a legacy nil panic has occurred, a relay whose recover returns nil writes `legacy_nil_panic` and exits nonzero; the audit rejects that run.
+  Untagged binaries and tagged binaries without a relay have no such boundary.
+
+- The tagged recorder binds each candidate to an opaque native receipt only after its own publication enters the native buffer on one dialed socket.
+  A receipt alone proves no delivery, generated origin or Raw subject.
+  A reply or fence can confirm only a candidate with a receipt, using that receipt's socket endpoints.
+  Traced responses consume the current goroutine's exact native-path owner, which each send replaces independently of publication arming and candidate settlement.
+  Transport snapshots read the newest socket and its closed/write-failure state coherently; socket address methods run outside transport locks.
+  A successful fence also requires the same current socket and no write failure.
+  The audit judges writes from untagged processes independently and matches each server observation once.
+  Every confirmed record also needs a distinct server observation.
+  Inconsistent physical accounting invalidates the run's attribution.
+  Bus hooks retain transport, request and socket-fence evidence; generated tagged module code adds origin, application and actual-publication evidence.
+  Nested observer requests and adopted children retain causal ancestry, never another request's physical identity or native proof.
+  A launched callable uses the same captured token for adoption and invocation, and attribution requires their joins to identify the same original launch.
+  Stored reports and justified skips bind to the manifest and their own finished binary, and a process-free comparator checks complete paired inventories, settings, grants, observation windows and run-wide operation sets.
+  The rig and comparator share run-derived serving, event, retry and observation minima, so symmetric reports cannot omit a required phase or weaken its plan.
+  A serving probe stopped by a missing-store naming line proves no later serving outcome; paired comparison still requires corresponding observed phases and windows.
+  Event-relative windows begin after driven work completes, except a missing-store naming barrier may precede completion of the event it diagnoses.
+  The `ci` job runs the code rule, generated fixture proofs, the audit's tests that run no process and nine untagged per-merge process runs.
+  Other process runs carry `manual`, so those fast runs alone are not the whole audit.
+  A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
+  A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`clock.Repeat`), since an alert finds a store that stays missing by that line.
+
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
@@ -334,6 +391,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
+
+- `ENVOY_PERIOD_CAP` (the listeners) and `DISPATCH_PERIOD_CAP` (Dispatch's server) are test settings that the production binaries read with no test hook, so the store audit can drive a release's periodic work within one small test target.
+  A process started with one logs a warning naming it, and refuses one below 2 s.
+  Each binary keeps one table of its periods, and a cap shortens only a loop's or a retry's period that is longer than itself; it never moves a deadline, a timeout, a window, a TTL or a lookback, which each keep the uncapped period.
 
 ## Build and deploy
 

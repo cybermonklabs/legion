@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"reflect"
 	"slices"
@@ -2232,5 +2233,28 @@ func TestRunRoutesChangedDocumentAskAnswerToFollower(t *testing.T) {
 	}
 	if forwarded.Payload.PreviousAnswer == nil || forwarded.Payload.PreviousAnswer.Selected[0] != "Hold" {
 		t.Fatalf("changed answer payload = %#v", forwarded.Payload)
+	}
+}
+
+func TestABackedOffEventWaitsRetryDelayAtMostRetryMax(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		retryMax time.Duration
+		want     func(attempts int) time.Duration
+	}{
+		{name: "RetryMax unset", want: retry.Delay},
+		{name: "RetryMax 5s", retryMax: 5 * time.Second, want: func(attempts int) time.Duration { return min(retry.Delay(attempts), 5*time.Second) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			deps := Deps{RetryMax: row.retryMax, Logger: slog.New(slog.DiscardHandler)}
+			for attempts := range retry.DeadLetterAttempts + 1 {
+				got := deps.backOffAttempt(outcome{}, pendingEvent{attempts: attempts}, errors.New("the publish failed"))
+				if want := row.want(attempts + 1); got.delay == nil || *got.delay != want {
+					t.Errorf("attempt %d backs off %v, want %s", attempts+1, got.delay, want)
+				}
+			}
+		})
 	}
 }

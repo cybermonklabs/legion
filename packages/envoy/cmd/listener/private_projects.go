@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -212,10 +213,14 @@ type privateProjects struct {
 	none          string
 	lastErr       error
 	unknownLogged time.Time
+	unknownEvery  time.Duration
+	every         time.Duration
+	missing       clock.Repeat
 }
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
-	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
+	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale, every: privateProjectsRefresh,
+		unknownEvery: privateProjectsUnknownLogEvery, missing: clock.Repeat{Every: missingStoreLogEvery}}
 }
 
 func (p *privateProjects) fresh() *privateProjectsView {
@@ -305,6 +310,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
+	p.missing.End()
 	if view := p.view.Load(); view != nil && view.absent {
 		p.view.Store(nil)
 		p.leftAbsent = true
@@ -320,7 +326,13 @@ func (p *privateProjects) recordAbsent(err error) {
 	last := p.view.Load()
 	p.view.Store(&privateProjectsView{readAt: p.now(), known: true, absent: true})
 	p.lastErr, p.failing = err, false
-	if last == nil || !last.absent {
+	repeat := false
+	if bus.BucketMissing(err) {
+		repeat = p.missing.Due(p.now(), p.every)
+	} else {
+		p.missing.End()
+	}
+	if last == nil || !last.absent || repeat {
 		p.logger.Warn(privateProjectsAbsentLine,
 			slog.String("bucket", bus.PrivateProjectsBucket),
 			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
@@ -334,7 +346,7 @@ func (p *privateProjects) reportUnknown() {
 		p.unknownLogged = time.Time{}
 		return
 	}
-	if !p.unknownLogged.IsZero() && p.now().Sub(p.unknownLogged) < privateProjectsUnknownLogEvery {
+	if !p.unknownLogged.IsZero() && p.now().Sub(p.unknownLogged) < p.unknownEvery {
 		return
 	}
 	p.unknownLogged = p.now()
@@ -349,6 +361,7 @@ func (p *privateProjects) reportUnknown() {
 }
 
 func (p *privateProjects) recordRead(projects []string, none string) {
+	p.missing.End()
 	last := p.view.Load()
 	p.view.Store(&privateProjectsView{projects: projects, readAt: p.now(), known: true})
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {

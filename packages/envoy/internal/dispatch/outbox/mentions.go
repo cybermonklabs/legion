@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -1280,7 +1279,7 @@ type fallbackRecord struct {
 // the event's published_at, published_destinations and payload stay as its own publish left
 // them, and no destination but the row's is reached, whatever the issue's route,
 // claimant, followers or authors are by then. A decision or a publish that fails counts an attempt
-// on the row (attempt_count) and moves its next_attempt_at out by retry.Delay of that count, the
+// on the row (attempt_count) and moves its next_attempt_at out by retryDelay of that count, the
 // schedule an event backs off by, so it is decided again once that passes; nothing about a publish
 // failing is permanent, so the row is never given up, and the attempt that brings the count to
 // retry.DeadLetterAttempts is logged at Error (failedAttempt). One cut short by NATS being
@@ -1879,7 +1878,7 @@ const fallbackRecordAnswer = `
 
 // recordFallbackCopies writes what a fallback pass came to, in one statement: each row settled is
 // marked so, published when it published the copy; each failed row counts one more attempt and
-// waits retry.Delay of its new count from now (failedAttempt); and each row left for a later
+// waits retryDelay of its new count from now (failedAttempt); and each row left for a later
 // pass has its claim replaced by the wait it was released with, which counts no attempt, or
 // cleared when that wait is none (fallbackRecord). It reports whether instance, the process the
 // pass ran in (Outbox.serve), holds the publisher hold still.
@@ -1931,7 +1930,7 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 		}
 		switch {
 		case record.failed:
-			retryAfter = append(retryAfter, new(retry.Delay(record.held.attempts+1)))
+			retryAfter = append(retryAfter, new(deps.retryDelay(record.held.attempts+1)))
 		case record.delay > 0:
 			retryAfter = append(retryAfter, new(record.delay))
 		default:

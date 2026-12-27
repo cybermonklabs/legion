@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const defaultKeepInterval = 30 * time.Second
+// DefaultKeepInterval is how often a client that owns the stream runs its keeper's pass, unless
+// WithKeepInterval sets another period.
+const DefaultKeepInterval = 30 * time.Second
 
 func WithKeepInterval(interval time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepInterval = interval })
@@ -43,7 +45,7 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stopped() {
+	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})

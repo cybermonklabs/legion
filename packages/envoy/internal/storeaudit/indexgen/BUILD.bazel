@@ -1,0 +1,43 @@
+# gazelle:ignore
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "indexgen",
+    srcs = [
+        "archives.go",
+        "generate.go",
+        "main.go",
+        "native.go",
+        "produce.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/storeaudit/indexgen",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/lint/storesites",
+        "//packages/envoy/internal/lint/storesites/testdata/fixtureregister",
+        "//packages/envoy/internal/storeaudit",
+        "//packages/envoy/internal/storeaudit/instrument",
+        "//packages/envoy/internal/storesites",
+        "@org_golang_x_mod//modfile",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/analysis/checker",
+        "@org_golang_x_tools//go/packages",
+    ],
+)
+
+go_test(
+    name = "indexgen_test",
+    size = "small",
+    srcs = [
+        "generate_test.go",
+        "produce_test.go",
+    ],
+    embed = [":indexgen"],
+    tools = ["go"],
+    deps = [
+        "//packages/envoy/internal/lint/storesites",
+        "//packages/envoy/internal/storeaudit",
+        "//packages/envoy/internal/storeaudit/instrument",
+        "//packages/envoy/internal/storesites",
+    ],
+)

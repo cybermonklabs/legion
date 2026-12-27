@@ -186,7 +186,7 @@ func (s *SessionConsumers) SetUpdateFault(fault func(consumer string) error) {
 
 func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
 
-func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
+func (s *SessionConsumers) CloseConnection() { s.client.CloseConnection() }
 
 func (s *SessionConsumers) SetDeleteAnswerFault(fault func(consumer string) error) {
 	s.pendingMu.Lock()

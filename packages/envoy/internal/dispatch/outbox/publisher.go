@@ -4,6 +4,7 @@ package outbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,7 +157,7 @@ type Deps struct {
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
 	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
-	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
+	// (KeptExpiryEvery) and the bounds of the outbox's database statements (recordTimeout,
 	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
 	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
@@ -171,6 +172,13 @@ type Deps struct {
 	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
 	// is. A test that reads those lines passes one of its own, so it runs beside the others.
 	Logger *slog.Logger
+	// RetryMax is the longest the outbox waits before it tries again what failed (retryDelay): an
+	// event, a held fallback copy, an expired copy and an undelivered events' message; zero is
+	// retry.MaxDelay. Every wait still follows retry.Delay below it.
+	RetryMax time.Duration
+	// KeptExpiryEvery is how often the expiry pass runs by itself while nothing wakes the holder;
+	// zero is KeptExpiryReadEvery.
+	KeptExpiryEvery time.Duration
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
@@ -228,6 +236,10 @@ func (d Deps) now() time.Time {
 		return d.clock()
 	}
 	return time.Now()
+}
+
+func (d Deps) retryDelay(attempts int) time.Duration {
+	return min(retry.Delay(attempts), cmp.Or(d.RetryMax, retry.MaxDelay))
 }
 
 // log is the logger a line of the outbox written through Logger goes to: Logger, or the default
@@ -932,7 +944,7 @@ func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleFor
 	return d.backOffAttempt(result, item, cause)
 }
 
-// backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
+// backOffAttempt returns result backed off by retryDelay of the attempt it now counts, which the
 // record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
 // however the attempt itself was reported: an event given up on is a failure, one held for a
 // holder that never answered among them.
@@ -942,7 +954,7 @@ func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) out
 	if result.attempts == retry.DeadLetterAttempts {
 		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
 	}
-	result.delay = new(retry.Delay(result.attempts))
+	result.delay = new(d.retryDelay(result.attempts))
 	result.failure = cause.Error()
 	return result
 }

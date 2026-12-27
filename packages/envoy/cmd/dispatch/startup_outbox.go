@@ -37,6 +37,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, database.Pool.Listener
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
+	deps.RetryMax, deps.KeptExpiryEvery = startup.periods.retryMax, startup.periods.keptExpiry
 	if natsClient != nil {
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient

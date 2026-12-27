@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//packages/envoy/internal/storeaudit:native.bzl", "observed_test")  # keep
 
 # gazelle:build_tags odatrace
+# gazelle:build_tags storeaudit
 
 go_library(
     name = "bus",
@@ -46,11 +48,14 @@ go_library(
         "marker_gate.go",
         "nats.go",
         "no_stream.go",
+        "operator_made.go",
         "payload_size.go",
         "private_projects_writer.go",
         "publish_transport.go",
         "reach.go",
         "reconnecting.go",
+        "recorder.go",
+        "recorder_storeaudit.go",
         "recovery.go",
         "refusal_reads.go",
         "relay_frame.go",
@@ -87,6 +92,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/siterecord",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
@@ -128,9 +134,11 @@ go_test(
         "cas_conflict_replicated_test.go",
         "ci_publish_test.go",
         "ci_pull_test.go",
+        "clear_max_age_test.go",
         "clickhouse_durable_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
+        "close_connection_lock_test.go",
         "close_core_publish_test.go",
         "close_lost_test.go",
         "close_settled_test.go",
@@ -235,6 +243,9 @@ go_test(
         "no_stream_bucket_listed_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
+        "operator_made_answers_test.go",
+        "operator_made_drain_test.go",
+        "operator_made_test.go",
         "owner_lookup_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",
@@ -250,6 +261,7 @@ go_test(
         "publisher_stalled_write_test.go",
         "reconnect_err_test.go",
         "reconnecting_test.go",
+        "recorder_storeaudit_test.go",
         "recovery_test.go",
         "reduce_ci_copies_test.go",
         "refusal_subject_choice_test.go",
@@ -274,6 +286,7 @@ go_test(
         "restart_test.go",
         "retention_durable_test.go",
         "retention_generation_test.go",
+        "retention_operator_made_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
         "rooms_connection_test.go",
@@ -381,6 +394,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
+        "//packages/envoy/internal/siterecord",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testsocks5",
@@ -400,6 +414,14 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
+)
+
+# keep
+observed_test(
+    name = "bus_storeaudit_test",
+    of = "bus_test",
+    deadline = 60,
+    tagged = True,
 )
 
 # keep

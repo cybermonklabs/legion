@@ -4,15 +4,10 @@ package realhub_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
-	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,9 +25,8 @@ import (
 
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -88,30 +82,17 @@ const (
 )
 
 type hub struct {
-	bin      binaries
-	dir      string
-	keys     string
-	seeds    map[string]string
-	tokens   map[string]string
-	urls     []string
-	monitors []string
-	confs    []string
-	members  []*cmdtest.Process
-	callout  *cmdtest.Process
-	http     *http.Client
-	ctx      context.Context
+	*processhub.Hub
+	infra  string
+	dir    string
+	seeds  map[string]string
+	tokens map[string]string
 }
 
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
-	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
-	h.http = &http.Client{Transport: &http.Transport{}}
-	t.Cleanup(h.http.CloseIdleConnections)
-	keys, err := testnats.MakeCalloutKeys()
-	require.NoError(t, err)
-	h.keys = filepath.Join(h.dir, "keys")
-	require.NoError(t, os.Mkdir(h.keys, 0o700))
-	require.NoError(t, keys.WriteSeeds(h.keys))
+	h := &hub{infra: bin.infra, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}}
+	keys := testnats.NewCalloutKeys(t)
 	seededGrant := natsgrant.Topology()
 	if cutConsumerCreate {
 		before := len(seededGrant.Publish)
@@ -128,6 +109,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		{"topology", seededGrant},
 	}
 	var users []testnats.StaticUser
+	var adminSeed string
 	for _, row := range grants {
 		require.Empty(t, row.grant.PublishDeny, "StaticUser cannot render a deny list")
 		require.Empty(t, row.grant.SubscribeDeny, "StaticUser cannot render a deny list")
@@ -135,6 +117,9 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		path := filepath.Join(h.dir, row.name+".seed")
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		h.seeds[row.name] = path
+		if row.name == "admin" {
+			adminSeed = seed
+		}
 		users = append(users, testnats.StaticUser{NKey: public, Publish: row.grant.Publish, Subscribe: row.grant.Subscribe})
 	}
 	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "tokens"), 0o700))
@@ -143,83 +128,13 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		require.NoError(t, os.WriteFile(path, []byte(rand.Text()+"\n"), 0o600))
 		h.tokens[kind] = path
 	}
-	t.Cleanup(func() {
-		if h.callout != nil {
-			t.Logf("calloutd whole output:\n%s", h.callout.Output.String())
-		}
-		for i, p := range h.members {
-			t.Logf("member n%d whole output:\n%s", i+1, p.Output.String())
-		}
+	h.Hub = processhub.Start(t, processhub.Config{
+		Binaries:      processhub.Binaries{Server: bin.server, Calloutd: bin.callout},
+		Name:          "realhub",
+		Keys:          keys,
+		Authorization: testnats.CalloutAuthorization(keys, users...),
+		AdminSeed:     adminSeed,
 	})
-	err = testport.RetryAddressInUse(func() error {
-		host, ports, err := testport.LoopbackPorts(9)
-		if err != nil {
-			return err
-		}
-		h.urls, h.monitors, h.confs, h.members = nil, nil, nil, nil
-		address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
-		var routes []string
-		for i := range 3 {
-			routes = append(routes, strconv.Quote("nats-route://"+address(ports[3*i+1])))
-		}
-		attempt := filepath.Join(h.dir, rand.Text())
-		for i := range 3 {
-			dir := filepath.Join(attempt, fmt.Sprintf("n%d", i+1))
-			require.NoError(t, os.MkdirAll(dir, 0o700))
-			conf := fmt.Sprintf(`server_name: "n%d"
-listen: %q
-http: %q
-jetstream { store_dir: %q, max_file_store: %d }
-cluster {
-  name: "realhub"
-  listen: %q
-  no_advertise: true
-  routes: [ %s ]
-}
-%s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), testnats.CalloutAuthorization(keys, users...))
-			path := filepath.Join(dir, "nats.conf")
-			require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
-			h.confs = append(h.confs, path)
-			h.urls = append(h.urls, "nats://"+address(ports[3*i]))
-			h.monitors = append(h.monitors, "http://"+address(ports[3*i+2]))
-			cmd := exec.Command(bin.server, "-c", path)
-			cmd.Env = cleanEnvironment()
-			t.Logf("$ %s", cmd.String())
-			h.members = append(h.members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
-		}
-		var failure error
-		testwait.Until(t, "every member to log that its server is ready", func() (string, bool) {
-			ready := 0
-			for _, p := range h.members {
-				out := p.Output.String()
-				if strings.Contains(out, "address already in use") {
-					failure = errors.New(out)
-					return "", true
-				}
-				select {
-				case <-p.Exited:
-					failure = fmt.Errorf("member exited before ready:\n%s", out)
-					return "", true
-				default:
-				}
-				if strings.Contains(out, "Server is ready") {
-					ready++
-				}
-			}
-			return fmt.Sprintf("%d of %d members ready", ready, len(h.members)), ready == len(h.members)
-		})
-		if failure != nil {
-			for _, p := range h.members {
-				_ = p.Cmd.Process.Kill()
-				p.WaitExit(t, "a failed cluster start")
-				t.Logf("failed start whole output:\n%s", p.Output.String())
-			}
-		}
-		return failure
-	})
-	require.NoError(t, err, "start three external nats-server processes")
-	h.awaitCluster(t)
 	return h
 }
 
@@ -243,43 +158,8 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 		}
 		entries = append(entries, kind+"/"+machine+"/*="+account(kind))
 	}
-	args := []string{"-keys", h.keys, "-nats", h.urls[0], "-services", strings.Join(entries, " "), "-service-tokens", filepath.Join(h.dir, "tokens")}
-	cmd := exec.Command(h.bin.callout, args...)
-	cmd.Env = cleanEnvironment()
-	t.Logf("$ %s", cmd.String())
-	h.callout = cmdtest.Start(t, "calloutd", cmd)
-	h.callout.WaitForOutput(t, "calloutd: ready")
-	testwait.Until(t, "calloutd's subscription on every cluster member", func() (string, bool) {
-		for i := range h.monitors {
-			if i == 0 {
-				var info struct {
-					Total int `json:"total"`
-				}
-				if err := h.monitor(i, "/subsz?subs=1&test="+url.QueryEscape("$SYS.REQ.USER.AUTH"), &info); err != nil || info.Total < 1 {
-					return fmt.Sprintf("member %d subscription: %+v, %v", i, info, err), false
-				}
-			} else if subjects, err := h.routed(i); err != nil || !subjects["$SYS.REQ.USER.AUTH"] {
-				return fmt.Sprintf("member %d auth route: %v, %v", i, subjects, err), false
-			}
-		}
-		return "", true
-	})
-}
-
-func (h *hub) monitor(i int, path string, into any) (err error) {
-	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.monitors[i]+path, nil)
-	if err != nil {
-		return err
-	}
-	response, err := h.http.Do(request)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, response.Body.Close()) }()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("monitor returned %s", response.Status)
-	}
-	return json.NewDecoder(response.Body).Decode(into)
+	args := []string{"-services", strings.Join(entries, " "), "-service-tokens", filepath.Join(h.dir, "tokens")}
+	require.NoError(t, h.StartCallout(t, args...))
 }
 
 func (h *hub) metaLeader(t *testing.T, from int) string {
@@ -289,7 +169,7 @@ func (h *hub) metaLeader(t *testing.T, from int) string {
 			Leader string
 		} `json:"meta_cluster"`
 	}
-	require.NoError(t, h.monitor(from, "/jsz", &info))
+	require.NoError(t, h.Monitor(from, "/jsz", &info))
 	require.NotEmpty(t, info.Meta.Leader, "member n%d's /jsz names no meta leader", from+1)
 	return info.Meta.Leader
 }
@@ -297,7 +177,7 @@ func (h *hub) metaLeader(t *testing.T, from int) string {
 func (h *hub) follower(t *testing.T) int {
 	t.Helper()
 	leader := h.metaLeader(t, 0)
-	for i := range h.monitors {
+	for i := range h.Monitors {
 		if fmt.Sprintf("n%d", i+1) != leader {
 			return i
 		}
@@ -308,7 +188,7 @@ func (h *hub) follower(t *testing.T) int {
 
 func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
 	t.Helper()
-	process := h.members[i].Cmd.Process
+	process := h.Members[i].Cmd.Process
 	require.NoError(t, process.Signal(syscall.SIGSTOP))
 	t.Logf("$ kill -STOP <member n%d>", i+1)
 	var continued sync.Once
@@ -341,182 +221,10 @@ func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
 	}
 }
 
-type route struct {
-	Rid        uint64    `json:"rid"`
-	RemoteName string    `json:"remote_name"`
-	Account    string    `json:"account"`
-	Start      time.Time `json:"start"`
-	Subjects   []string  `json:"subscriptions_list"`
-}
-
-func (h *hub) routes(i int, query string) ([]route, error) {
-	var info struct {
-		Routes []route `json:"routes"`
-	}
-	err := h.monitor(i, "/routez"+query, &info)
-	return info.Routes, err
-}
-
-func (h *hub) routed(i int) (map[string]bool, error) {
-	routes, err := h.routes(i, "?subs=1")
-	subjects := map[string]bool{}
-	for _, route := range routes {
-		for _, subject := range route.Subjects {
-			subjects[subject] = true
-		}
-	}
-	return subjects, err
-}
-
-func (h *hub) awaitCluster(t *testing.T) {
-	t.Helper()
-	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {
-		leader, ready := "", 0
-		for i := range h.monitors {
-			var info struct {
-				Meta struct {
-					Name, Leader string
-					Replicas     []struct {
-						Name             string
-						Current, Offline bool
-					}
-				} `json:"meta_cluster"`
-			}
-			if err := h.monitor(i, "/jsz", &info); err != nil {
-				return err.Error(), false
-			}
-			if info.Meta.Leader == "" || (leader != "" && leader != info.Meta.Leader) {
-				return fmt.Sprintf("member %d meta: %+v", i, info.Meta), false
-			}
-			leader = info.Meta.Leader
-			if leader == fmt.Sprintf("n%d", i+1) {
-				for _, replica := range info.Meta.Replicas {
-					if replica.Current && !replica.Offline {
-						ready++
-					}
-				}
-			}
-		}
-		return fmt.Sprintf("leader %s holds %d followers current and online", leader, ready), ready == 2
-	})
-	for i, server := range h.urls {
-		p := h.connect(t, user("admin"), server)
-		reads := testnats.NewReadLimit()
-		testwait.Until(t, fmt.Sprintf("JetStream answers through member %d", i+1), func() (string, bool) {
-			msg, err := h.request(reads, p.conn, jsAPI+"INFO", nil)
-			if err != nil {
-				return err.Error(), false
-			}
-			t.Logf("$ NATS request as admin through %s: %s\n%s", server, jsAPI+"INFO", msg.Data)
-			var answer struct{ Type string }
-			err = json.Unmarshal(msg.Data, &answer)
-			return string(msg.Data), err == nil && answer.Type == "io.nats.jetstream.api.v1.account_info_response"
-		})
-		p.conn.Close()
-	}
-	testwait.Until(t, "every member's JetStream reply wildcard routed to its peers", func() (string, bool) {
-		for i := range h.monitors {
-			var info struct {
-				Subscriptions []struct{ Subject string } `json:"subscriptions_list"`
-			}
-			if err := h.monitor(i, "/subsz?subs=1&acc=%24SYS&limit=100000", &info); err != nil {
-				return err.Error(), false
-			}
-			var wildcards []string
-			for _, sub := range info.Subscriptions {
-				if strings.HasPrefix(sub.Subject, "_R_.") && strings.HasSuffix(sub.Subject, ".>") {
-					wildcards = append(wildcards, sub.Subject)
-				}
-			}
-			if len(wildcards) == 0 {
-				return fmt.Sprintf("member %d has no reply wildcard", i+1), false
-			}
-			for j := range h.monitors {
-				if i == j {
-					continue
-				}
-				routed, err := h.routed(j)
-				if err != nil {
-					return err.Error(), false
-				}
-				for _, subject := range wildcards {
-					if !routed[subject] {
-						return fmt.Sprintf("member %d lacks member %d's %s", j+1, i+1, subject), false
-					}
-				}
-			}
-		}
-		return "", true
-	})
-	admin := h.connect(t, user("admin"), h.urls[0])
-	defer admin.conn.Close()
-	const placement = "REALHUB_PLACEMENT"
-	config, err := json.Marshal(nats.StreamConfig{
-		Name: placement, Subjects: []string{"realhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
-	})
-	require.NoError(t, err)
-	reads := testnats.NewReadLimit()
-	request := func(subject string, body []byte) string {
-		msg, err := h.request(reads, admin.conn, subject, body)
-		if err != nil {
-			return err.Error()
-		}
-		var answer struct {
-			Error *struct{ Description string } `json:"error"`
-		}
-		if err := json.Unmarshal(msg.Data, &answer); err != nil {
-			return err.Error()
-		}
-		if answer.Error != nil {
-			return answer.Error.Description
-		}
-		return ""
-	}
-	testwait.Until(t, "settled routes, on which the meta leader places a three-copy stream", func() (string, bool) {
-		before, err := h.settledRoutes()
-		if err != nil {
-			return err.Error(), false
-		}
-		if refused := request(jsAPI+"STREAM.CREATE."+placement, config); refused != "" {
-			return refused, false
-		}
-		if refused := request(jsAPI+"STREAM.DELETE."+placement, nil); refused != "" {
-			return "delete the placement probe's stream: " + refused, false
-		}
-		after, err := h.settledRoutes()
-		if err != nil || after != before {
-			return fmt.Sprintf("routes changed during the probe: %s, then %s (%v)", before, after, err), false
-		}
-		return "", true
-	})
-}
-
-func (h *hub) settledRoutes() (string, error) {
-	members := make([]string, len(h.monitors))
-	conns := map[string][]testnats.RouteConn{}
-	for i := range h.monitors {
-		members[i] = fmt.Sprintf("n%d", i+1)
-		routes, err := h.routes(i, "")
-		if err != nil {
-			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
-		}
-		for _, route := range routes {
-			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, Start: route.Start})
-		}
-	}
-	return testnats.SettledRoutes(members, conns)
-}
-
-func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
-	return testnats.ReadWithin(h.ctx, reads, func(ctx context.Context) (*nats.Msg, error) {
-		return conn.RequestWithContext(ctx, subject, body)
-	})
-}
-
 func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 	t.Helper()
 	pooled := func(member int) ([]uint64, error) {
-		routes, err := h.routes(member, "")
+		routes, err := h.Routes(member, "")
 		var rids []uint64
 		for _, route := range routes {
 			if route.RemoteName == fmt.Sprintf("n%d", i+1) && route.Account == "" {
@@ -526,7 +234,7 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 		return rids, err
 	}
 	before := map[int][]uint64{}
-	for member := range h.monitors {
+	for member := range h.Monitors {
 		if member == i {
 			continue
 		}
@@ -534,14 +242,14 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 		require.NoError(t, err)
 		before[member] = rids
 	}
-	held, err := os.ReadFile(h.confs[i])
+	held, err := os.ReadFile(h.Confs[i])
 	require.NoError(t, err)
 	conf := strings.Replace(string(held), "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size), 1)
 	require.NotEqual(t, string(held), conf, "member n%d's configuration holds no cluster block", i+1)
-	require.NoError(t, os.WriteFile(h.confs[i], []byte(conf), 0o600))
+	require.NoError(t, os.WriteFile(h.Confs[i], []byte(conf), 0o600))
 	t.Logf("$ kill -HUP <member n%d>, its cluster block now naming pool_size: %d", i+1, size)
-	require.NoError(t, h.members[i].Cmd.Process.Signal(syscall.SIGHUP))
-	h.members[i].WaitForOutput(t, "Reloaded server configuration")
+	require.NoError(t, h.Members[i].Cmd.Process.Signal(syscall.SIGHUP))
+	h.Members[i].WaitForOutput(t, "Reloaded server configuration")
 	for member := range before {
 		testwait.Until(t, fmt.Sprintf("member n%d's %d pooled routes to n%d registered again", member+1, size, i+1), func() (string, bool) {
 			rids, err := pooled(member)
@@ -563,7 +271,7 @@ type probe struct {
 
 func (h *hub) open(t *testing.T, id identity) *probe {
 	t.Helper()
-	return h.connect(t, id, h.urls[0])
+	return h.connect(t, id, h.URLs[0])
 }
 
 func (h *hub) connect(t *testing.T, id identity, server string) *probe {
@@ -669,10 +377,6 @@ func webhookCreates() bool {
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
 }
 
-func cleanEnvironment() []string {
-	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
-}
-
 type result struct {
 	stdout, stderr string
 	exit           int
@@ -723,9 +427,23 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	}
 }
 
+func calloutFlags(t *testing.T, path string) []string {
+	t.Helper()
+	help := runCommand(t, path, []string{"-h"}, processhub.CleanEnvironment(), nil)
+	var names []string
+	for line := range strings.Lines(help.stdout + help.stderr) {
+		rest, ok := strings.CutPrefix(line, "  -")
+		if fields := strings.Fields(rest); ok && len(fields) != 0 {
+			names = append(names, fields[0])
+		}
+	}
+	require.Contains(t, names, "services", "calloutd -h printed no flag list")
+	return names
+}
+
 func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) result {
 	t.Helper()
-	return h.topologyThrough(t, h.urls, nil, word, id, extra...)
+	return h.topologyThrough(t, h.URLs, nil, word, id, extra...)
 }
 
 func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
@@ -736,12 +454,12 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 	} else {
 		args = append(args, "--token-file", h.tokens[id.name])
 	}
-	return runCommand(t, h.bin.infra, append(args, extra...), cleanEnvironment(), stderrLine)
+	return runCommand(t, h.infra, append(args, extra...), processhub.CleanEnvironment(), stderrLine)
 }
 
 func (h *hub) topologyAdmission(t *testing.T, word, tokenFile, wait string, stderrLine func(string)) result {
 	t.Helper()
-	args := []string{word, "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
+	args := []string{word, "--servers", strings.Join(h.URLs, ","), "--token-file", tokenFile, "--admit-wait", wait}
 	var got result
 	synctest.Test(t, func(t *testing.T) {
 		var stdout bytes.Buffer

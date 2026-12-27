@@ -82,6 +82,7 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 					},
 					func() { terminated.Store(true) },
 					monitorTestInterval,
+					monitorTestInterval,
 					3,
 				)
 			}()

@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
@@ -61,6 +62,7 @@ func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
 		return false
 	}
 	at := time.Now()
+	siterecord.Denied(nc)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn && nc != c.installing {
@@ -272,7 +274,9 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		err   error
 	}
 	answered := make(chan answer, 1)
+	caller := siterecord.Spawn()
 	go func() {
+		defer caller.Adopt()()
 		value, err := send()
 		answered <- answer{value: value, err: err}
 	}()
