@@ -115,7 +115,7 @@ var nativeShapes = []nativeShape{
 	}},
 	{"nats.go", "(*Conn).publish", "dd5bb1fd432136c7a667880618842f3ad51ecbeaac339e01231b9764d7fd816e", []nativeChange{
 		{") publish(", nativeParameter},
-		{"_CRLF_BYTES_); err != nil {\n\t\tnc.mu.Unlock()\n\t\treturn err\n\t}", "; nc.storeauditEnqueued(storeauditReceipt)"},
+		{"mh = append(mh, _CRLF_...)", "; nc.storeauditEnqueued(storeauditReceipt)"},
 	}},
 	{"enc.go", "(*EncodedConn).Publish", "7c73d422ecbeea12dda154baf94b33d2a42d872cd5281b1c4ffc2953d6d0902e", []nativeChange{
 		{"c.Conn.publish(", nativeUnselected},
