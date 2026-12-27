@@ -10,17 +10,18 @@
 -- is a second leave of work that already left.
 --
 -- This table is the claim that makes the effects run once. The handler takes the claim in its own
--- transaction, after the reach predicate names the issue a recipient and before the first effect,
--- with one statement that inserts or raises by_seq and returns nothing where a stop of the same
--- by_key at the same or a higher sequence already applied. So the claim and the effects commit or
--- roll back together: a stop whose transaction fails stays unclaimed and applies on its next
--- delivery, and a stop that committed never applies twice.
+-- transaction, after the reach predicate names the issue a recipient or finds a stop already holding
+-- it, and before the first effect, with one statement that inserts or raises by_seq and returns
+-- nothing where a stop of the same by_key at the same or a higher sequence was already taken. So the
+-- claim and the effects commit or roll back together: a stop whose transaction fails stays unclaimed
+-- and applies on its next delivery, and a stop that committed never applies twice.
 --
 -- The key is the pair of the reached issue and the issue whose stop it is, because two ancestors
--- stopping one issue are two stops and both apply. by_seq is kept rather than a count: it orders
--- the stops of one by_key, so an older stop re-delivered after a newer one claims nothing. A row is
--- the record that the stop was applied here, which a reader needs to tell "the stop applied once"
--- from "the stop never arrived".
+-- stopping one issue are two stops, each taken on its own. A stop taken while another already holds
+-- the issue applies nothing, and its row keeps a replay of it from applying after the issue's own
+-- todo. by_seq is kept rather than a count: it orders the stops of one by_key, so an older stop
+-- re-delivered after a newer one claims nothing. A row is the record that the stop reached the issue
+-- here, which a reader needs to tell "the stop applied once" from "the stop never arrived".
 --
 -- issue is an issue of this daemon's project and references issues, so a claim does not outlive the
 -- issue it was taken for. by_key is an issue of another project, which this store does not record,

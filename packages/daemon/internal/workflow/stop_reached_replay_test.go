@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -63,6 +64,7 @@ const (
 	xprojRoot    = "LEGION-208"
 	replayMember = "LEGION-209"
 	replaySource = "OTHER-1"
+	replayOther  = "OTHER-2"
 )
 
 // The recipient stands at Dispatch sequence 7 and the source's stops carry 3 to 6, so a fence keyed
@@ -86,16 +88,26 @@ func newReplayRig(t *testing.T) *replayRig {
 
 func (r *replayRig) deliver(bySeq int64) error {
 	r.t.Helper()
+	return r.deliverBy(replaySource, bySeq)
+}
+
+func (r *replayRig) deliverBy(by string, bySeq int64) error {
+	r.t.Helper()
 	r.facts++
 	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "dispatch", fmt.Sprintf("stop-%d", r.facts),
-		intake.StopReached{Issue: replayMember, By: replaySource, Cause: record.StopBacklog, BySeq: bySeq}, r.engine, admissionStub{})
+		intake.StopReached{Issue: replayMember, By: by, Cause: record.StopBacklog, BySeq: bySeq}, r.engine, admissionStub{})
 	return err
 }
 
 func (r *replayRig) mustDeliver(bySeq int64) {
 	r.t.Helper()
-	if err := r.deliver(bySeq); err != nil {
-		r.t.Fatalf("deliver the stop of %s by %s at %d: %v", replayMember, replaySource, bySeq, err)
+	r.mustDeliverBy(replaySource, bySeq)
+}
+
+func (r *replayRig) mustDeliverBy(by string, bySeq int64) {
+	r.t.Helper()
+	if err := r.deliverBy(by, bySeq); err != nil {
+		r.t.Fatalf("deliver the stop of %s by %s at %d: %v", replayMember, by, bySeq, err)
 	}
 }
 
@@ -117,13 +129,29 @@ func (r *replayRig) resume() {
 // applied, and the fence's row.
 func (r *replayRig) applied(when string, stopped bool, applications int, seen int64) {
 	r.t.Helper()
-	got := issueRecord(r.t, r.pool, replayMember)
-	if (got.StoppedBy == replaySource) != stopped || stopped && got.Phase != phase.Done {
-		r.t.Fatalf("%s %s stands at %s, stopped by %q; want stopped by %s: %t", replayMember, when, got.Phase, got.StoppedBy, replaySource, stopped)
+	by, rows := "", map[string]int64{}
+	if stopped {
+		by = replaySource
 	}
-	line := fmt.Sprintf("msg=\"workflow: a stop reached an issue\" issue=%s by=%s", replayMember, replaySource)
-	if n := strings.Count(r.logged.String(), line); n != applications {
-		r.t.Fatalf("the stop of %s by %s applied %d times %s, want %d", replayMember, replaySource, n, when, applications)
+	if seen != 0 {
+		rows[replaySource] = seen
+	}
+	r.stands(when, by, map[string]int{replaySource: applications}, rows)
+}
+
+// stands checks the member's stop against each source: which source's stop holds it, how many
+// times each source's stop applied, and the fence's row of each.
+func (r *replayRig) stands(when, stoppedBy string, applications map[string]int, seen map[string]int64) {
+	r.t.Helper()
+	got := issueRecord(r.t, r.pool, replayMember)
+	if got.StoppedBy != stoppedBy || stoppedBy != "" && got.Phase != phase.Done {
+		r.t.Fatalf("%s %s stands at %s, stopped by %q; want stopped by %q", replayMember, when, got.Phase, got.StoppedBy, stoppedBy)
+	}
+	for by, want := range applications {
+		line := fmt.Sprintf("msg=\"workflow: a stop reached an issue\" issue=%s by=%s", replayMember, by)
+		if n := strings.Count(r.logged.String(), line); n != want {
+			r.t.Fatalf("the stop of %s by %s applied %d times %s, want %d", replayMember, by, n, when, want)
+		}
 	}
 	var stops map[string]record.StopSeen
 	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
@@ -131,8 +159,12 @@ func (r *replayRig) applied(when string, stopped bool, applications int, seen in
 		stops, err = record.NewStore().StopsSeen(r.t.Context(), tx, replayMember)
 		return err
 	})
-	if seen == 0 && len(stops) != 0 || seen != 0 && (len(stops) != 1 || stops[replaySource].BySeq != seen) {
-		r.t.Fatalf("the stops seen of %s %s = %+v, want %s at %d", replayMember, when, stops, replaySource, seen)
+	rows := make(map[string]int64, len(stops))
+	for by, stop := range stops {
+		rows[by] = stop.BySeq
+	}
+	if !maps.Equal(rows, seen) {
+		r.t.Fatalf("the stops seen of %s %s = %v, want %v", replayMember, when, rows, seen)
 	}
 }
 
@@ -151,8 +183,7 @@ func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 		r.mustDeliver(3)
 		r.mustDeliver(3)
 		r.applied("after the same stop twice", true, 1, 3)
-		// The stop's own mark turns the second delivery down before it reaches the fence.
-		r.fenceAnswered(stopAnswer{seq: 3, claimed: true})
+		r.fenceAnswered(stopAnswer{seq: 3, claimed: true}, stopAnswer{seq: 3, claimed: false})
 	})
 	t.Run("the same fact again after the issue's own todo", func(t *testing.T) {
 		t.Parallel()
@@ -173,6 +204,33 @@ func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 		r.mustDeliver(6)
 		r.applied("after a newer stop of the same source", true, 2, 6)
 		r.fenceAnswered(stopAnswer{seq: 5, claimed: true}, stopAnswer{seq: 4, claimed: false}, stopAnswer{seq: 6, claimed: true})
+	})
+	t.Run("a later stop of the same source while it is held, then its own todo, then that stop again", func(t *testing.T) {
+		t.Parallel()
+		r := newReplayRig(t)
+		r.mustDeliver(3)
+		r.mustDeliver(5)
+		r.resume()
+		r.mustDeliver(5)
+		r.applied("after its resume and the replay of the stop it took while held", false, 1, 5)
+		r.mustDeliver(6)
+		r.applied("after a stop of the same source made after its resume", true, 2, 6)
+		r.fenceAnswered(stopAnswer{seq: 3, claimed: true}, stopAnswer{seq: 5, claimed: true}, stopAnswer{seq: 5, claimed: false},
+			stopAnswer{seq: 6, claimed: true})
+	})
+	t.Run("two sources' stops while it is held are each remembered on their own", func(t *testing.T) {
+		t.Parallel()
+		r := newReplayRig(t)
+		r.mustDeliverBy(replaySource, 5)
+		r.mustDeliverBy(replayOther, 3)
+		r.resume()
+		r.mustDeliverBy(replayOther, 3)
+		r.mustDeliverBy(replaySource, 5)
+		r.stands("after its resume and the replay of both sources' stops", "", map[string]int{replaySource: 1, replayOther: 0},
+			map[string]int64{replaySource: 5, replayOther: 3})
+		r.mustDeliverBy(replayOther, 4)
+		r.stands("after a stop of the second source made after its resume, older than the first source's", replayOther,
+			map[string]int{replaySource: 1, replayOther: 1}, map[string]int64{replaySource: 5, replayOther: 4})
 	})
 	t.Run("a stop with no source sequence", func(t *testing.T) {
 		t.Parallel()
