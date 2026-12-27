@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -74,12 +75,7 @@ func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 		_, _, err := natshold.Read(ctx, pool, schema)
 		done <- err
 	}()
-	const ceiling = natshold.ReadDeadline + 10*time.Second
-	select {
-	case err = <-done:
-	case <-time.After(ceiling):
-		t.Fatalf("a read held behind an exclusive lock had not returned after %s, its deadline being %s", ceiling, natshold.ReadDeadline)
-	}
+	err = testwait.Receive(t, "a read held behind an exclusive lock to return at its deadline of "+natshold.ReadDeadline.String(), done)
 	elapsed := time.Since(started)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a read held behind an exclusive lock answered %v after %s, want its deadline's error", err, elapsed)

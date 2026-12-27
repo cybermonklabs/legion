@@ -19,10 +19,8 @@ Before running either proof, make the worker image for each arm's commit availab
 The run has two arms, `base` and then `head`, on the one host, so the ratio compares one machine with itself.
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.
 `head` is the checkout's commit, and `base` its merge base with `main`, as git reads it from `main`'s history and the head's, fetched without trees from `origin` ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)).
-Each arm's pods run `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of its commit>` by digest, and the run fails naming the tag when the registry has none:
-If the head tag is absent, dispatch `worker-image.yaml` on a ref at the head before running the proof.
-Production builds and publishes a `sha-` tag only for a verified main source.
-If the base has no image, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
+Each arm resolves its commit's worker image by digest.
+If it is absent, dispatch `release.yaml` on a non-main ref at that commit and wait for its test image publisher.
 Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.
 The driver's `legion.yaml` gives the issue pod a CPU limit of 4 and a memory limit of 12Gi, requesting 500m and 2Gi, and the repository cache 2 CPUs and 4Gi, requesting 500m and 1Gi, the same in both arms (`issuePodStartLiveResources`, `internal/daemon/issue_pod_start_kind_test.go`):
 the requests only place the pods on the runner's one node, and the memory limit leaves room for the tree the checkout writes, which gVisor counts as the pod's memory.
