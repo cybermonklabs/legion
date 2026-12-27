@@ -106,7 +106,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 
 func (socket *relaySocket) noticeOriginal(ctx context.Context, shown, stored string, seq uint64) (bus.StoredMessage, error) {
 	original, err := storedMessageOn(ctx, socket.sockets.client, stored, seq)
-	if err == nil || stored == shown || errors.Is(err, bus.ErrUnreadableSubject) {
+	if err == nil || stored == shown {
 		return original, err
 	}
 	copied, copiedErr := storedMessageOn(ctx, socket.sockets.client, shown, seq)

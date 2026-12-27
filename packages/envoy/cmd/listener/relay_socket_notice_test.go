@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,7 +25,8 @@ import (
 func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	const limit = 4 << 10
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), bus.WithMaxPayloadCap(limit))
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithReplicas(1), bus.WithMaxPayloadCap(limit))
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -107,12 +110,12 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		item.PayloadSummary = strings.Repeat("s", limit)
 		return item
 	}
-	returned := func(form string) (uint64, []byte) {
+	returned := func(form string, item contracts.Envelope) (uint64, []byte) {
 		t.Helper()
 		if shown, scope := bus.RelayFrameSubjects(agent, form); shown != agent || scope != form {
 			t.Fatalf("UNKNOWN: the relay shows a copy on %s first published on %s under %q and %q, not as one stored on the form", agent, form, shown, scope)
 		}
-		data := marshalListenerEnvelope(t, tooLarge(agent))
+		data := marshalListenerEnvelope(t, item)
 		ack, err := client.JS().PublishMsg(&natsgo.Msg{Subject: agent, Header: natsgo.Header{native.HeaderOriginSubject: {form}}, Data: data})
 		if err != nil {
 			t.Fatalf("store a copy first published on %s on %s: %v", form, agent, err)
@@ -120,8 +123,15 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		return ack.Sequence, data
 	}
 	ownForm, ownMergeState := "notifications.dispatch.agent.PRIV."+session, "notifications.github._._.merge_state."+session+".acme.widgets.7"
-	returnedSeq, returnedData := returned(ownForm)
-	returnedMergeSeq, returnedMergeData := returned(ownMergeState)
+	returnedSeq, returnedData := returned(ownForm, tooLarge(agent))
+	mergeState := func(repository string) contracts.Envelope {
+		item := tooLarge(agent)
+		item.Source, item.Payload = "github", `{"kind":"merge_state","repo":"`+repository+`"}`
+		return item
+	}
+	returnedMergeSeq, returnedMergeData := returned(ownMergeState, mergeState("acme/widgets"))
+	hiddenMergeState := "notifications.github._._.merge_state." + session + ".acme.secret.7"
+	hiddenMergeSeq, hiddenMergeData := returned(hiddenMergeState, mergeState("acme/secret"))
 	formSeq, formData := store(ownForm, tooLarge(contracts.AgentSubject("PRIV", session)))
 	otherFormSeq, otherFormData := store("notifications.dispatch.agent.PRIV."+other, tooLarge(contracts.AgentSubject("PRIV", other)))
 	projectSeq, projectData := store(contracts.AgentSubject("PRIV", session), tooLarge(contracts.AgentSubject("PRIV", session)))
@@ -149,9 +159,12 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		t.Fatalf("store the listener's notice on %s: %v", lane, err)
 	}
 	doubled := []byte(`{"source":"envoy","source":"agent","dedupe_key":"` + relayNoticeDedupePrefix + `x","topic":"` + agent + `"}`)
-	logs := &cmdtest.LockedBuffer{}
+	logs, at := &cmdtest.LockedBuffer{}, time.Now()
 	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: session,
-		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}}}
+		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}},
+		repositories: &edgeRepositories{now: func() time.Time { return at }, answers: map[string]repositoryAnswer{
+			"PRIV": {repositories: []string{"acme/widgets"}, readAt: at},
+		}}}
 	unread, uncanonical := noticeHold(withheldNoticeUnread), noticeHold(withheldNoticeNotCanonical)
 	for _, row := range []struct {
 		name   string
@@ -176,7 +189,8 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"a frame whose source readers disagree on", honest, doubled, frameDrops(withheldAmbiguousKey)},
 		{"the relay's notice of the session's own form copy, under the session's agent subject", formHeader(formSeq, ownForm), noticeOf(formSeq, formData, formHeader(formSeq, ownForm)), framePasses()},
 		{"the relay's notice of a copy on the session's agent subject that was first published on its own Dispatch form", formHeader(returnedSeq, ownForm), noticeOf(returnedSeq, returnedData, formHeader(returnedSeq, ownForm)), framePasses()},
-		{"the relay's notice of a copy on the session's agent subject that was first published on its own merge-state form", formHeader(returnedMergeSeq, ownMergeState), noticeOf(returnedMergeSeq, returnedMergeData, formHeader(returnedMergeSeq, ownMergeState)), framePasses()},
+		{"the relay's notice of a copy on the session's agent subject that was first published on its own merge-state form", formHeader(returnedMergeSeq, ownMergeState), noticeOf(returnedMergeSeq, returnedMergeData, formHeader(returnedMergeSeq, ownMergeState)), frameVerdict{action: framePass, answered: true}},
+		{"the relay's notice of a copy handed back whose merge-state form is of a repository the session's project does not hold", formHeader(hiddenMergeSeq, hiddenMergeState), noticeOf(hiddenMergeSeq, hiddenMergeData, formHeader(hiddenMergeSeq, hiddenMergeState)), frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}},
 		{"a notice naming another form of the session than the one its copy was first published on", formHeader(returnedSeq, ownMergeState), noticeOf(returnedSeq, returnedData, formHeader(returnedSeq, ownMergeState)), unread},
 		{"a notice of the session's own form copy that names no form", headerOf(formSeq), noticeOf(formSeq, formData, headerOf(formSeq)), unread},
 		{"a notice naming the session's own form at the sequence of a message on its agent subject", formHeader(seq, ownForm), noticeOf(seq, data, formHeader(seq, ownForm)), unread},
@@ -194,6 +208,29 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 			}
 		})
 	}
+
+	t.Run("a message on the form that the leader cannot read holds its own notice and not that of an earlier copy handed back", func(t *testing.T) {
+		if formSeq <= returnedSeq {
+			t.Fatalf("UNKNOWN: the form's message is at %d, before the copy handed back at %d", formSeq, returnedSeq)
+		}
+		reads.Fail(bustest.NextRead, ownForm, -1)
+		t.Cleanup(reads.Heal)
+		for _, row := range []struct {
+			seq  uint64
+			data []byte
+			want frameVerdict
+		}{{returnedSeq, returnedData, framePasses()}, {formSeq, formData, unread}} {
+			header := formHeader(row.seq, ownForm)
+			msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: noticeOf(row.seq, row.data, header)}
+			verdict, cause := socket.frameVerdict(agent, msg)
+			if verdict != row.want {
+				t.Errorf("the socket's verdict on the notice of the message at %d = {action %d, reason %q} (%v), want {action %d, reason %q}", row.seq, verdict.action, verdict.reason, cause, row.want.action, row.want.reason)
+			}
+			if row.want == unread && !errors.Is(cause, bus.ErrUnreadableSubject) {
+				t.Errorf("the notice of the unreadable message is held for %v, want bus.ErrUnreadableSubject", cause)
+			}
+		}
+	})
 
 	t.Run("a run of holds is logged once and ended by a verified notice", func(t *testing.T) {
 		msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: honest, Data: altered}

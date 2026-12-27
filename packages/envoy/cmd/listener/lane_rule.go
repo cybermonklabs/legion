@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -30,14 +29,6 @@ func newLaneRefusedCounter(met *metrics.Registry) *metrics.Counter {
 
 func laneRefusal(reason string) bool {
 	return slices.Contains(bus.LaneRefusals(), reason)
-}
-
-func storedMessageOn(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := readStoredAt(ctx, reader, subject, seq)
-	if err == nil && stored.Subject != subject {
-		err = fmt.Errorf("the stream holds sequence %d on %s, not %s", seq, stored.Subject, subject)
-	}
-	return stored, err
 }
 
 func laneSession(subject string) (string, bool) {
