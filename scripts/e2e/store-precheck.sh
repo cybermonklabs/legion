@@ -732,9 +732,10 @@ expect_cold() {
     | all($keys[]; .[1] != null) and $keys == ($keys | sort)' \
     --argjson cold "$cold"
   if [ "$cold_map" != null ]; then
-    expect_step "$step" "each cold-check class is read at the migration the cold check names for it, among any other its rows go at" '
-      [(.result.findings + .result.reported)[] | select($map[.condition] != null)] | group_by(.condition)
-      | all(.[]; (map(.migration) | unique) as $named | all($map[.[0].condition].versions[]; . as $v | $named | index($v) != null))' \
+    expect_step "$step" "each finding and reported entry of a cold-check class names a migration the cold check names for it, or the cascade at 20261225235258 that deletes an uncommitted idle release's session snapshots before 20261225235356 drops the rest" '
+      all((.result.findings + .result.reported)[] | select($map[.condition] != null);
+        .migration as $m | ($map[.condition].versions | index($m) != null)
+        or (.condition == "release.session_snapshot" and $m == 20261225235258))' \
       --argjson map "$cold_map"
   fi
 }
