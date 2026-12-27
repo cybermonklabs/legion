@@ -394,7 +394,8 @@ func stopCodexFixtureWorker(t *testing.T, rig *nativeBridgeRig) {
 	t.Helper()
 	rig.send(map[string]string{"type": "shutdown"})
 	_ = rig.conn.Close()
-	if err := rig.wait(); err != nil {
+	// The worker's context bounds this wait: it kills a worker that does not stop.
+	if err := <-rig.done; err != nil {
 		t.Fatalf("shut down native worker: %v", err)
 	}
 }

@@ -25,8 +25,10 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 	calls := []struct{ tool, answer string }{
 		{"dispatch", "ran dispatch"},
 		{"envoy_send", "ran envoy_send"},
+		{"envoy_publish", "ran envoy_publish"},
 		{"envoy_subscribe", "ran envoy_subscribe"},
 		{"envoy_role_set", refusal},
+		{"slack_post", refusal},
 	}
 	binary, bun := codexFixturePrograms(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -106,7 +108,7 @@ const codexFixtureHooks = `{"hooks":{
 const codexFixtureEnvoyServer = `import { createInterface } from "node:readline";
 
 const inputSchema = { type: "object", properties: {} };
-const tools = ["dispatch", "envoy_send", "envoy_subscribe", "envoy_role_set"].map((name) => ({ name, inputSchema }));
+const tools = ["dispatch", "envoy_send", "envoy_publish", "envoy_subscribe", "envoy_role_set", "slack_post"].map((name) => ({ name, inputSchema }));
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
