@@ -171,7 +171,7 @@ module stall_notice_envoy_conformance {
     nondet i = Set("A", "B").oneOf() any {
       M::pushHead(i), M::returnHead(i), M::compute(i), M::sameHeadEvent(i), M::close(i), M::reopen(i),
       M::offline(i), M::online(i), M::leave(i), M::subscribe(i), M::deliver(i),
-      M::applyHeadEvent(i), M::scan(i), M::copyToLateSubscriber(i), M::publish(i), M::crashOnPublish(i),
+      M::applyHeadEvent(i), M::scan(i), M::endInterest(i), M::copyToLateSubscriber(i), M::publish(i), M::crashOnPublish(i),
     },
     M::pushBase, M::stutter, M::applyBaseEvent, M::tick, M::readPass, M::applyPass,
   }
@@ -283,6 +283,25 @@ module stall_notice_envoy_unread_expiry_replay {
       all {phase==13,M::close(i)},
       all {phase==15,M::closedRetentionPasses(i)},
       all {phase==16,M::prune(i)},
+    },
+  }
+}
+
+module stall_notice_envoy_departure_replay {
+  import stall_notice_envoy(
+    PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
+    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,LEASE_TICKS=20,RENEW_TICKS=10,
+  ) as M from "./stall_notice_envoy"
+  var phase: int
+  action init = all {phase'=0,M::initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)}
+  action step = all {
+    phase<5,phase'=phase+1,
+    nondet i=Set("A").oneOf() any {
+      all {phase==0,M::compute(i)},
+      all {phase==1,M::applyHeadEvent(i)},
+      all {phase==2,M::tick},
+      all {phase==3,M::leave(i)},
+      all {phase==4,M::endInterest(i)},
     },
   }
 }

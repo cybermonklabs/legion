@@ -79,7 +79,7 @@ phase's owner. Neither model's notice credits the other's.
   reason (a new session, a fresh record), renew it whatever is left. The checks and the Quint
   tests keep an abstract lease of three ticks that every scan renews (3 and 3), so their state
   space stays small; they do not exercise a scan that skips a renewal. The modules the Go replay
-  runs (`stall_notice_envoy_conformance`, the four scripted replays, the claim-clock replay and
+  runs (`stall_notice_envoy_conformance`, the five scripted replays, the claim-clock replay and
   `namespace_replay.qnt`) take the code's lease: `mergestate.InterestLife`, 10 minutes, is 20
   ticks, renewed once fewer than 10 are left (5 minutes). Go's `Record.Due` is compared with the
   model's at every replayed step, so the replay checks the code's lease length. It does not check
@@ -227,6 +227,12 @@ the `unbounded-scan-delay` fault removes the bound from a scenario that promises
 break `subscriberLeaseLive`. Weak fairness alone is insufficient: scans immediately after each
 expiry can leave the reader enabled only intermittently and starve it forever. This is a stated
 timing premise, not a claim that arbitrary NATS I/O finishes within the lease.
+
+When no subscription targets a record whose lease is still live, the same scan ends the lease
+at once (`Listener.endInterest`, the model's `endInterest`), so its reads stop at that scan. The
+conformance traces rarely reach it, so the scripted `stall_notice_envoy_departure_replay`
+(head event, tick, `leave`, `endInterest`) makes the Go replay compare it every run; with the
+action's guard inverted the fixture stops at 5 states, not 6, and the replay fails.
 
 Webhook delivery has a separate limit: failed webhook events expire from the redelivery sweep
 after 72 hours. `toldDespiteALostEvent` removes reliable webhook delivery and has a

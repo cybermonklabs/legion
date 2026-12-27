@@ -44,6 +44,7 @@ func TestMergeStateAgreesWithTheModel(t *testing.T) {
 		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_lifetime_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 28}, 29},
 		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_compacted_confirmation_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 23}, 24},
 		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_unread_expiry_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 17}, 18},
+		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_departure_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 5}, 6},
 		{opts, 0},
 	} {
 		traces := runner.Run(t, fixture.options)
@@ -68,7 +69,7 @@ func TestMergeStateAgreesWithTheModel(t *testing.T) {
 			decided += w.published
 		}
 	}
-	for _, action := range []string{"publish", "crashOnPublish", "copyToLateSubscriber", "applyBaseEvent", "scan", "tick", "readPass", "applyPass", "deliver", "merge", "closedRetentionPasses", "prune"} {
+	for _, action := range []string{"publish", "crashOnPublish", "copyToLateSubscriber", "applyBaseEvent", "scan", "endInterest", "tick", "readPass", "applyPass", "deliver", "merge", "closedRetentionPasses", "prune"} {
 		if taken[action] == 0 {
 			t.Errorf("no trace of %d took %s: the replay compared none of it", replayed, action)
 		}
@@ -243,6 +244,14 @@ func (w *world) step(state modelreplay.State) error {
 	case "scan":
 		if err := w.listener.scanOne(pr(name)); err != nil {
 			return fmt.Errorf("scan %s: %w", name, err)
+		}
+	case "endInterest":
+		rec, ok, err := w.read(name)
+		if err != nil || !ok {
+			return fmt.Errorf("end interest %s: record kept %t: %v", name, ok, err)
+		}
+		if err := w.listener.endInterest([]Record{rec}, nil); err != nil {
+			return fmt.Errorf("end interest %s: %w", name, err)
 		}
 	case "copyToLateSubscriber":
 		if err := w.listener.copyOne(pr(name), replaySubscribers{w}.Sessions(pr(name))); err != nil {

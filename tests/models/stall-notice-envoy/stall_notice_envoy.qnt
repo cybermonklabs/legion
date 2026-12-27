@@ -514,6 +514,17 @@ module stall_notice_envoy {
     gh' = gh, net' = net, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
+  /// The same scan finds a record with live interest that no subscription targets
+  /// (mergestate.Listener.endInterest): it ends the lease at once, so the record's reads stop.
+  action endInterest(i: str): bool = all {
+    env.reads,
+    not(subs.get(i)),
+    rec.get(i).kept,
+    rec.get(i).interest > 0,
+    rec' = rec.set(i, { ...rec.get(i), interest: 0 }),
+    gh' = gh, net' = net, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
+  }
+
   /// The listener publishes the record's pending event (mergestate.Listener.publish): the stream
   /// stores it once for its head (its Nats-Msg-Id names the head), the subscribed session's consumer
   /// takes a stored message, and the record's pending event is cleared, unless the listener crashes
@@ -800,7 +811,7 @@ module stall_notice_envoy {
   action crashOnPublish(i: str): bool = publishWith(i, true)
 
   action envoy = any {
-    nondet i = PRS.oneOf() any { applyHeadEvent(i), scan(i), copyToLateSubscriber(i), publish(i), crashOnPublish(i), readStart(i), applyAnswer(i), prune(i) },
+    nondet i = PRS.oneOf() any { applyHeadEvent(i), scan(i), endInterest(i), copyToLateSubscriber(i), publish(i), crashOnPublish(i), readStart(i), applyAnswer(i), prune(i) },
     applyBaseEvent, tick,
     requestNamespace,discoverNamespace,
   }
