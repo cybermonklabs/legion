@@ -384,7 +384,7 @@ func testAutomaticCompactionStop(t *testing.T, split bool) {
 		t.Fatal(err)
 	}
 	close(release)
-	complete := r.await(sid, "the stop to complete", kind(event.KindStopComplete))
+	complete := r.awaitStopComplete(sid, "the stop to complete")
 	var outcomeSeq, manualEndSeq, turnEndSeq int64
 	for _, ev := range r.events(sid) {
 		switch ev.Kind {

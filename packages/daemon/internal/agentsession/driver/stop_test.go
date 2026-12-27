@@ -123,20 +123,21 @@ func TestSendResultDuringStop(t *testing.T) {
 	}
 	child := children[0]
 	stop := mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-parent"})
-	if _, _, err := r.log.AppendInput(testwait.Context(t), parent, testOwner, stop, sessionlog.AppendOpts{}); err != nil {
+	parentStop, _, err := r.log.AppendInput(testwait.Context(t), parent, testOwner, stop, sessionlog.AppendOpts{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	childStop := r.await(child, "the child stop", kind(event.KindStopRequested))
+	r.await(child, "the child stop", kind(event.KindStopRequested))
 	close(held.release)
 	result := r.await(parent, "the late child result", func(ev event.Event) bool {
 		return ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildResult
 	})
 	input := decode[event.Input](t, result)
-	if input.Wake || input.SettledBy != childStop.Seq || result.Actor != event.SessionActor(child) || input.SourceCall == "" {
-		t.Fatalf("late result %+v with actor %s; want child %s, settled by %d", input, result.Actor, child, childStop.Seq)
+	if input.Wake || input.SettledBy != parentStop || result.Actor != event.SessionActor(child) || input.SourceCall == "" {
+		t.Fatalf("late result %+v with actor %s; want child %s, settled by the parent's stop %d", input, result.Actor, child, parentStop)
 	}
-	r.await(child, "the child stop completion", kind(event.KindStopComplete))
-	r.await(parent, "the parent stop completion", kind(event.KindStopComplete))
+	r.awaitStopComplete(child, "the child stop completion")
+	r.awaitStopComplete(parent, "the parent stop completion")
 }
 
 func TestSendResultIsTheOnlyResult(t *testing.T) {

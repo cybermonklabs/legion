@@ -40,17 +40,20 @@ func (s *session) rollBackAutomaticCompaction() error {
 	return s.catchUp()
 }
 
+// writeAutomaticOutcome commits the automatic compaction's terminal against its reservation, then
+// catches up. The catch-up, not the committed sequence, moves the fed watermark: events the log
+// took while the worker ran, among them a manual request or a stop, are between the watermark and
+// the terminal, and skipping to the terminal would lose them.
 func (s *session) writeAutomaticOutcome(reservation uuid.UUID, ev event.Event) error {
-	seq, err := s.log().CommitAutomaticCompaction(s.ctx(), s.id, s.lease.epoch, reservation, ev)
+	_, err := s.log().CommitAutomaticCompaction(s.ctx(), s.id, s.lease.epoch, reservation, ev)
 	for errors.Is(err, sessionlog.ErrCommitOutcomeUnknown) {
 		if s.lease.isLost() || s.ctx().Err() != nil {
 			return err
 		}
-		seq, err = s.log().CommitAutomaticCompaction(s.ctx(), s.id, s.lease.epoch, reservation, ev)
+		_, err = s.log().CommitAutomaticCompaction(s.ctx(), s.id, s.lease.epoch, reservation, ev)
 	}
 	if err != nil {
 		return fmt.Errorf("commit %s for the automatic compaction: %w", ev.Kind, err)
 	}
-	s.fed = max(s.fed, seq)
 	return s.catchUp()
 }

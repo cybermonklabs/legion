@@ -307,6 +307,24 @@ func (r *rig) await(sid uuid.UUID, what string, match func(event.Event) bool) ev
 	})
 }
 
+func (r *rig) awaitStopComplete(sid uuid.UUID, what string) event.Event {
+	r.t.Helper()
+	r.t.Cleanup(func() {
+		if !r.t.Failed() {
+			return
+		}
+		ctx := context.WithoutCancel(testwait.Context(r.t))
+		status, err := r.log.StopStatus(ctx, sid)
+		head, headErr := r.log.Head(ctx, sid)
+		r.t.Logf("stop diagnosis for %s: status %+v (%v); head pending=%v compact_seq=%d automatic=%+v stop_pending=%v held=%v lease=%q (%v)",
+			sid, status, err, head.CompactPending, head.CompactSeq, head.AutomaticCompaction, head.StopPending, head.HeldBy, head.LeaseOwner, headErr)
+		for _, ev := range r.events(sid) {
+			r.t.Logf("  seq %d %s by %s actor %s epoch %d: %s", ev.Seq, ev.Kind, ev.Author, ev.Actor, ev.Epoch, ev.Body)
+		}
+	})
+	return r.await(sid, what, kind(event.KindStopComplete))
+}
+
 func (r *rig) awaitRelease(sid uuid.UUID) {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, 10*time.Second, testwait.Poll, "the driver to release session "+sid.String(), func() bool {
