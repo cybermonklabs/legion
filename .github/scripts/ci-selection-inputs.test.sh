@@ -176,4 +176,36 @@ for workflow, job in [('ci.yaml', 'ci'), ('main-cache.yaml', 'main-cache')]:
     assert result.returncode != 0, workflow
     assert not run.joinpath('github-env').exists(), workflow
     print(f'PASS: {workflow} refuses an unavailable comparison base', flush=True)
+legacy = work / 'legacy-base-workspace'
+legacy_scripts = legacy / '.github/scripts'
+legacy_scripts.mkdir(parents=True)
+legacy_helper = legacy_scripts / 'ci-selection-inputs.py'
+legacy_helper.write_text('''#!/usr/bin/env python3
+import sys
+if len(sys.argv) >= 2 and sys.argv[1] in ('shared', 'run-under'):
+    sys.exit(0)
+sys.exit('Usage:\\n  ci-selection-inputs.py shared BASE HEAD\\n  ci-selection-inputs.py run-under HEAD')
+''')
+legacy_helper.chmod(0o755)
+ci_doc = yaml.safe_load(root.joinpath('.github/workflows/ci.yaml').read_text())
+ci_step, = [step for step in ci_doc['jobs']['ci']['steps']
+            if step.get('name') == 'Select affected targets with bazel-diff']
+run = work / 'ci-head-legacy-base'
+run.mkdir()
+legacy_env = {
+    **os.environ,
+    'PATH': str(bin_dir) + os.pathsep + os.environ['PATH'],
+    'RUNNER_TEMP': str(run),
+    'GITHUB_ENV': str(run / 'github-env'),
+    'GITHUB_WORKSPACE': str(legacy),
+    'LEGION_BASE_SHA': base,
+    'TESTED_SHA': head,
+    'REGISTRY_MODE': 'head',
+    'LEGION_SELECT_ALL': '',
+    'FIXTURE_IMPACTED': unrelated + '\n',
+}
+subprocess.run(['bash', '-c', ci_step['run']], cwd=repo, env=legacy_env, check=True)
+assert run.joinpath('affected-targets.txt').read_text().splitlines() == [unrelated]
+assert run.joinpath('github-env').read_text().splitlines() == [f'LEGION_SELECTION_COMPLETE={head}']
+print('PASS: ci.yaml head mode skips history-targets on a base workspace lacking it', flush=True)
 PY
