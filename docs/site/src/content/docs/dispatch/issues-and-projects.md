@@ -111,7 +111,8 @@ In a listed project, the managing architect can use the broker credential for it
 Only a person or the project's proven controller can move a Legion root to Backlog there.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog in a listed project.
 
-In a listed project or a project with proven sessions enabled, the managing architect can move its child in Todo, In progress, Testing, Needs review or Retro to Backlog.
+In a listed project or a project with proven sessions enabled, the managing architect can move its child in In progress, Testing, Needs review or Retro to Backlog.
+A child still waiting in Todo holds no admission, so its managing architect cannot park it; a person or the project's proven controller moves that child.
 The same architect can move it back to Todo when its parent is unchanged and its dependencies are done.
 Repeating the request does not launch the child again.
 A person or the project's proven controller can stop the child while it is already in Backlog.

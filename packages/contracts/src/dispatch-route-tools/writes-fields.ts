@@ -209,8 +209,9 @@ export const issueFieldWrites = ({
         "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
         "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
         "STATUS_WRITE_NOT_PERMITTED, and a " +
-        "person or the controller can make it. The managing architect has two exceptions: in a project the " +
-        "parent-status rule does not list, it can move its child in todo or in flight to backlog; and it can " +
+        "person or the controller can make it. The managing architect has two exceptions: in a listed project " +
+        "and in one with proven sessions on, it can move its child in flight to backlog, while a child still " +
+        "waiting in todo holds no admission and is not its to park; and it can " +
         "move work under another issue of its own tree. " +
         "include_children and unlink_children tell Dispatch what to do with the open issues under " +
         "the issue. Each goes with status alone, with reason when the status is done, and with " +
