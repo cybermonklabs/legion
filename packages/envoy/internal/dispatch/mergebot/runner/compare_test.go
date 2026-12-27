@@ -214,12 +214,6 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 			`ci: step "wait never-started" has no RequiredChecks entry`,
 			`ci: RequiredChecks entry setup names absent step "wait free-disk"`,
 		}},
-		{"nameless command", "wait: free-disk", "wait: free-disk\n      - run: ./unreviewed.sh", []string{
-			`ci: step "run ./unreviewed.sh" has no RequiredChecks entry`,
-		}},
-		{"nameless unknown control", "wait: free-disk", "wait: free-disk\n      - unknown-control: free-disk", []string{
-			`ci: step "run " has no RequiredChecks entry`,
-		}},
 		{"ignore a runner OOM", oomCheck, oomCheck + "\n        continue-on-error: true", []string{
 			`ci: RequiredChecks entry oom fails the group but step "Check for runner out-of-memory kills" continues on error`,
 		}},

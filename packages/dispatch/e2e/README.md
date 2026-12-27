@@ -14,15 +14,13 @@ Run `bun e2e/tools/planted-fault.ts` without arguments for the expectation forma
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
 against the real Go Dispatch
-server and Postgres. Playwright starts the harness through `e2e/global-setup.ts`,
-which starts one stack per worker (`e2e/harness-pool.ts`:
+server and Postgres. Playwright starts the harness itself: `e2e/global-setup.ts`,
+its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
 the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
-`e2e/global-teardown.ts` stops them.
-Multi-stack runs keep their log files unless the run showed that it passed.
-A one-stack run normally writes the servers' output to the run's own stderr.
-Numbered real full shards and layout shards set `DISPATCH_E2E_KEEP_LOGS=1` and collect each listener's log file, even with only one stack and even on success.
-Other one-stack runs keep their stderr output with `DISPATCH_E2E_KEEP_LOGS=1`.
+`e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
+showed that it passed. A run of one stack writes none, since that stack's
+servers write to the run's own stderr.
 The hook also makes one directory for the run under the temporary directory,
 once its preflight has passed, or as it returns for servers you started. Bun
 keeps the compiled modules of each `dispatch` command a row starts there, in
@@ -264,11 +262,9 @@ The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copy
 
 Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
-A target's `cpu:N` tag reserves the CPUs it uses at its busiest.
-For a numbered real full shard, that reservation is an upper bound (`_FULL_SHARD_WORKERS`, passed as `DISPATCH_E2E_CPU_BUDGET`).
-After row placement, it caps workers and stacks at `min(requested workers, selected runnable rows)`; dependency setup projects and declared skipped rows do not add stacks.
-The CPU reservation stays unchanged, and full shards do not require the layout shards' prebuilt PostgreSQL template.
-`e2e_chromium_alone` reserves the four CPUs of a CI test runner
+A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
+worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, passed as
+`DISPATCH_E2E_CPU_BUDGET`), `e2e_chromium_alone` reserves the four CPUs of a CI test runner
 (its clock tests count main-thread time, which a test beside it would add to), and every other
 target reserves the 90th percentile of the cores it used alone, read once a second. Because no
 target uses much more than it reserves, the clock targets' bounds and the other targets'
@@ -985,7 +981,7 @@ It adds that check's assertion that no first load sends a single comment, ask or
 Each mode writes `doc-links-<mode>.json`, `doc-links-<mode>-network.jsonl` and the steps' screenshots before asserting the verdict, including on failure; the row's trace is the one the Playwright configuration records.
 The JSON records each step, excluded reads, bounds, batch fullness, response bytes, headers and browser resource timings.
 Each initial batch carries its own User-Agent, `doc-links/<mode>/<context>/multi-<n>`, so its server access-log line supplies `elapsed_ms`, `db_ms`, `db_wait_ms` and `bytes`.
-Browser resource timing is not server time; a one-stack run writes the server's log to its own stderr unless it is a full or layout shard retaining log files.
+Browser resource timing is not server time; a one-stack run writes the server's log to its own stderr.
 
 ## The concurrent-edit witness
 
@@ -1013,7 +1009,7 @@ The indexed callout's spec has words after the comment, and the callout of an or
 The controls are the bodies whose display read drops comments, a preview holding its source while a parse is owed or because its drawing failed, and the source outputs no drawing touches.
 Each row is named `task drawing/<row>` and attaches its evidence as JSON (`RowEvidence`, `e2e/task-drawing/surfaces.ts`), a failing row too.
 
-No row reads the server's log, which a run of one stack writes to the run's own stderr unless it is a full or layout shard retaining log files.
+No row reads the server's log, which a run of one stack writes to the run's own stderr.
 Each graph excerpt row's evidence names instead, for each excerpt of each read, the `log/slog` lines the server owes (`owedExcerptLog`, `e2e/task-drawing/excerpts.ts`).
 For body reads it records the observed request's identity and start/end times; the checker assigns each physical log record to at most one request and refuses ambiguous attribution.
 One is `dispatch: a graph excerpt's cut holds the task form's empty comment`, with `node_kind`, `node`, `comments` and `hidden`.
@@ -2226,9 +2222,8 @@ different stacks. A file whose rows must run in order says so itself, with
 One worker by default, where Playwright's own default is half the machine's cores. A worker
 costs a whole stack - a Postgres, a Go server and three to six fake listeners
 (e2e/harness-pool.ts) - so a 16-core workstation would otherwise start eight of them before
-its first row. CI names its worker limit with `--workers`.
-Numbered real full shards and layout shards clamp it after weighted row placement, before starting any stacks.
-Other real-stack runs start one stack per requested worker in `globalSetup`.
+its first row. CI names its own `--workers`, which `globalSetup` reads as `config.workers`
+and starts that many stacks for.
 
 `retries`:
 One retry on CI, none locally. A row that fails once and passes on the retry is reported

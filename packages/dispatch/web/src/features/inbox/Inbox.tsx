@@ -5118,7 +5118,7 @@ function InboxBody({
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
           mode === "columns"
-            ? "-ml-6 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-6"
+            ? "-ml-4 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-4"
             : phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"

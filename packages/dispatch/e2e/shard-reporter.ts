@@ -3,7 +3,7 @@ import { join, sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
 
 import { titleSeparator } from "./configurations";
-import { prepareBrowserStacks, prepareStacksAfterSharding } from "./global-setup";
+import { prepareBrowserStacks, prepareLayoutAfterSharding } from "./global-setup";
 import { rowId } from "./leg-rows";
 import {
   dependencyProjects,
@@ -151,7 +151,7 @@ export default class ShardReporter implements Reporter {
       this.writeList("selection", suite);
     }
     if (shard.total === 1) {
-      await this.prepareStacks(config, suite, setups);
+      await this.prepareLayout(config, suite);
       return;
     }
     const table = this.options.weightsFile ?? "shard-weights.json";
@@ -190,22 +190,12 @@ export default class ShardReporter implements Reporter {
         process.stderr.write(`::warning title=shard ${shard.current} row-time table::${warning}\n`);
       }
     }
-    await this.prepareStacks(config, suite, setups);
+    await this.prepareLayout(config, suite);
   }
 
-  private async prepareStacks(
-    config: FullConfig,
-    suite: Suite,
-    setups: ReadonlySet<string>
-  ): Promise<void> {
-    if (!prepareStacksAfterSharding) return;
-    let rows = 0;
-    for (const projectSuite of suite.suites) {
-      if (setups.has(projectOf(projectSuite))) continue;
-      for (const test of projectSuite.allTests()) {
-        if (test.expectedStatus !== "skipped") rows += 1;
-      }
-    }
+  private async prepareLayout(config: FullConfig, suite: Suite): Promise<void> {
+    if (!prepareLayoutAfterSharding) return;
+    const rows = suite.allTests().length;
     if (rows === 0) return;
     config.workers = Math.min(config.workers, rows);
     await prepareBrowserStacks(config);

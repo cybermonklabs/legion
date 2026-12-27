@@ -258,8 +258,9 @@ projects:
 #                                      # phases, which differ but where a step runs
 #                                      # again at its own place (testing-implementing,
 #                                      # reviewing-implementing, merging-implementing,
+#                                      # testing-testing, reviewing-reviewing,
 #                                      # implementing-implementing, step-step, or any
-#                                      # other move a task's line can make,
+#                                      # other of the 44 moves a task's line can make,
 #                                      # such as testing-reviewing on a task whose review step
 #                                      # comes before its test step; a move into retro or
 #                                      # merging, or from implementing to a later step, is

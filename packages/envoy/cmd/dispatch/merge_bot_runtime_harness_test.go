@@ -84,8 +84,6 @@ type runtimePull struct {
 	Merged        bool
 	MergeCommit   string
 	MergedAt      time.Time
-	TestBase      string
-	TestMerge     string
 }
 
 func runtimePullFile(number int) string {

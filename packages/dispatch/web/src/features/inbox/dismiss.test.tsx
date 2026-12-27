@@ -798,10 +798,6 @@ test.each([
     await user.keyboard("e");
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(rowIds()).toEqual(hasNext ? ["reply:c9"] : []));
-    expect(screen.getByTestId("inbox-list")).toBe(list);
-    if (scrollerOutOfSight) {
-      expect(list.getBoundingClientRect().top).toBeGreaterThan(window.innerHeight);
-    }
     const landing = hasNext
       ? document.querySelector('[data-inbox-row="reply:c9"]')
       : scrollerOutOfSight

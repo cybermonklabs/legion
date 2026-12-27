@@ -33,7 +33,6 @@ export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void
   const form = card.querySelector<HTMLElement>(ASK_FORM_SELECTOR);
   if (!scroller || !content || !header || !turn || !thread || !form) return () => {};
   let top = 0;
-  let questionHeight = 0;
   let visible = false;
   let readerActing = false;
   let answerFirst = false;
@@ -43,7 +42,6 @@ export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void
     answerFirst = (form.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     const answer = form.getBoundingClientRect();
     top = answer.top - port;
-    questionHeight = header.getBoundingClientRect().height;
     visible = answer.bottom > port && answer.top < port + scrollportHeight(scroller);
   };
   const check = () => {
@@ -123,12 +121,8 @@ export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void
   headerSize.observe(header);
   scroller.addEventListener("scroll", take, { passive: true });
   const releaseScroll = watchTheReadersScroll((scrolled) => {
-    if (scrolled) {
-      take();
-      return;
-    }
-    top += header.getBoundingClientRect().height - questionHeight;
-    check();
+    if (scrolled) take();
+    else check();
   });
   return () => {
     headerSize.disconnect();

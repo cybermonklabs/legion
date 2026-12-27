@@ -199,8 +199,6 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 			rd.heldThrough = max(rd.heldThrough, start.id)
 		}
 	}
-	rd.unstartedStands = len(held[idleRigKey(m.unstarted.key, string(m.unstarted.role))]) == 0 &&
-		len(r.outboxRowsOf(m.unstarted.key, record.OutboxKindSupervise)) > 0
 	r.aimAt(cluster)
 	rd.restarted = time.Now()
 	releaseWakes := make(chan struct{})
@@ -299,16 +297,11 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		if retried {
 			rows = append([]idleRigStart{held}, rows...)
 		}
-		stands := rd.unstartedStands && token == r.token(m.unstarted)
-		want := 1
-		if stands {
-			want = 0
-		}
-		if len(rows) != want {
-			t.Errorf("%s was given %d starts from the %s release to the boot's, want %d: %+v", key, len(rows), rd.name, want, rows)
+		if len(rows) != 1 {
+			t.Errorf("%s was given %d starts from the %s release to the boot's, want one: %+v", key, len(rows), rd.name, rows)
 			continue
 		}
-		if retried || stands {
+		if retried {
 			continue
 		}
 		start := rows[0]
@@ -404,9 +397,14 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.checkCutShort(t, rd, m.unstarted, false)
 			m.checkCutShort(t, rd, m.restarting, true)
 			m.awaitHeldStart(t, rd)
-			m.awaitHeldRetry(t)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
+			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
+				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
+			}
+			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
+			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			wakes := m.restartOn(t, second, rd, true)

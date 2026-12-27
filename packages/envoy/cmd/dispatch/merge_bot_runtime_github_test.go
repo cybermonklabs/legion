@@ -533,18 +533,6 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	page := map[string]any{"hasNextPage": false, "endCursor": nil}
 	pull := func(p runtimePull) any {
 		review := map[string]any{"databaseId": 700 + p.Number, "state": "APPROVED", "submittedAt": h.day.Add(-time.Hour), "author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}, "authorCanPushToRepository": true}
-		base, testMerge := h.readinessMerge(p)
-		contexts := []any{}
-		for _, check := range h.checks {
-			if check.Head == p.Head {
-				contexts = append(contexts, map[string]any{
-					"__typename": "CheckRun", "id": fmt.Sprintf("CR_%d", check.ID), "databaseId": check.ID,
-					"name": check.Name, "status": strings.ToUpper(check.Status), "conclusion": strings.ToUpper(check.Conclusion),
-					"completedAt": h.day.Add(3 * time.Hour), "checkSuite": map[string]any{"app": map[string]any{"databaseId": check.App.ID}},
-				})
-			}
-		}
-		headChecks := map[string]any{"commit": map[string]any{"oid": p.Head}, "contexts": map[string]any{"totalCount": len(contexts), "pageInfo": page, "nodes": contexts}}
 		var stack any
 		if h.scenario.Stacked && (p.Number == 1 || p.Number == 2) {
 			stack = map[string]any{"number": 1, "baseRefName": "main"}
@@ -561,9 +549,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		}
 		suite := map[string]any{"app": map[string]any{"databaseId": mergewindow.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
 		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
-		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef,
-			"baseRef": map[string]any{"target": map[string]any{"oid": base}}, "reviewDecision": "APPROVED", "readinessHead": headChecks, "potentialMergeCommit": testMerge,
-			"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
+		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
 	}
 	switch {
 	case strings.Contains(request.Query, "mergeQueue"):
@@ -600,43 +586,6 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"data": data})
 	return 200, b
-}
-
-func (h *mergeBotRuntime) readinessMerge(p runtimePull) (string, any) {
-	base := h.base
-	if p.BaseRef == "main" {
-		var err error
-		base, err = h.bareGit("rev-parse", "refs/heads/main")
-		if err != nil {
-			h.t.Errorf("read readiness base for #%d: %v", p.Number, err)
-			return "", nil
-		}
-	} else {
-		for _, lower := range h.pulls {
-			if p.BaseRef == h.headRef(lower.Number) {
-				base = lower.Head
-				break
-			}
-		}
-	}
-	held := &h.pulls[p.Number-1]
-	if held.TestBase != base {
-		tree, err := h.bareGit("merge-tree", "--write-tree", base, p.Head)
-		if err != nil {
-			h.t.Errorf("build readiness test merge for #%d: %v", p.Number, err)
-			return base, nil
-		}
-		commit, err := h.bareGit("commit-tree", tree, "-p", base, "-p", p.Head, "-m", fmt.Sprintf("test merge for #%d", p.Number))
-		if err != nil {
-			h.t.Errorf("write readiness test merge for #%d: %v", p.Number, err)
-			return base, nil
-		}
-		held.TestBase, held.TestMerge = base, commit
-	}
-	return base, map[string]any{
-		"oid": held.TestMerge, "parents": map[string]any{"nodes": []any{map[string]any{"oid": base}, map[string]any{"oid": p.Head}}},
-		"readinessMerge": nil,
-	}
 }
 
 func (h *mergeBotRuntime) bareGit(args ...string) (string, error) {

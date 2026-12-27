@@ -8378,46 +8378,6 @@ test("Back to an address after a fold on its path draws its node again", async (
   }
 });
 
-test("Back to the address a kept outline opened on opens it on its row again, and a redraw after the reader acted does not", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const address = `/issues/${KEY}/conversation`;
-  try {
-    const body = renderAddressedBody(address, TWO_THREADS);
-    const { container } = body.view;
-    container.tabIndex = -1;
-    await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
-    const row = rowsFor(container, "head-a")[0];
-    const actThenHoldFocus = async () => {
-      await user.keyboard("{Shift}");
-      act(() => container.focus());
-    };
-
-    await actThenHoldFocus();
-    body.redraw();
-    await framesPass();
-    expect(document.activeElement, "a redraw opened the outline again").toBe(container);
-
-    await body.follow(address);
-    await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
-    await actThenHoldFocus();
-    await body.back();
-    await waitFor(() =>
-      expect(focusedRow(container), "Back left the focus on what holds the outline").toBe("head-a")
-    );
-    expect(rowsFor(container, "head-a")[0], "Back drew the outline anew").toBe(row);
-
-    await actThenHoldFocus();
-    body.redraw();
-    await framesPass();
-    expect(document.activeElement, "a redraw after Back opened the outline again").toBe(container);
-    body.view.unmount();
-  } finally {
-    names.mockRestore();
-  }
-});
-
 test("a comment's address followed while the reader is zoomed into another branch leaves the zoom and lands on the comment's row", async () => {
   setViewport(1440);
   const user = userEvent.setup();

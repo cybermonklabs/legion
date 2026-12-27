@@ -145,10 +145,8 @@ async function requireOneCookieKey(url: string): Promise<void> {
   }
 }
 
-const layoutShard = process.env.DISPATCH_E2E_LAYOUT_SHARD === "1";
-
-export const prepareStacksAfterSharding =
-  (layoutShard || process.env.DISPATCH_E2E_FULL_SHARD === "1") && !process.argv.includes("--list");
+export const prepareLayoutAfterSharding =
+  process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
 
 export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
@@ -163,8 +161,10 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
     return;
   }
   await refuseMissingBrowsers(config.filteredProjects, Boolean(previousDatabase));
-  const databaseTemplate = layoutShard ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE : undefined;
-  if (layoutShard && !databaseTemplate) {
+  const databaseTemplate = prepareLayoutAfterSharding
+    ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
+    : undefined;
+  if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }
   if (
@@ -217,6 +217,6 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
     projects: stubProjectNames,
   });
   if (stub.onlyStub) return;
-  if (!prepareStacksAfterSharding) await prepareBrowserStacks(config);
+  if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
   return openCliTranspilerCache();
 }

@@ -384,30 +384,31 @@ function entriesOf(root: string): string[] | undefined {
   }
 }
 
-function reapRunDir(root: string, logFiles: boolean): void {
-  const command = logFiles
-    ? [
-        "find",
-        root,
-        "-mindepth",
-        "2",
-        "-maxdepth",
-        "2",
-        "(",
-        "-name",
-        "pgdata",
-        "-o",
-        "-name",
-        "nats-store",
-        ")",
-        "-exec",
-        "rm",
-        "-rf",
-        "--",
-        "{}",
-        "+",
-      ]
-    : ["rm", "-rf", "--", root];
+function reapRunDir(root: string, count: number): void {
+  const command =
+    count === 1
+      ? ["rm", "-rf", "--", root]
+      : [
+          "find",
+          root,
+          "-mindepth",
+          "2",
+          "-maxdepth",
+          "2",
+          "(",
+          "-name",
+          "pgdata",
+          "-o",
+          "-name",
+          "nats-store",
+          ")",
+          "-exec",
+          "rm",
+          "-rf",
+          "--",
+          "{}",
+          "+",
+        ];
   reapIfAbandoned(directoryKey(root), { commands: [command] });
 }
 
@@ -433,16 +434,12 @@ export async function startStacks(
 
 async function startPool(count: number, options: StackPoolOptions): Promise<readonly Stack[]> {
   const env = options.env ?? process.env;
-  const logFiles =
-    count > 1 ||
-    (env.DISPATCH_E2E_KEEP_LOGS === "1" &&
-      (env.DISPATCH_E2E_FULL_SHARD === "1" || env.DISPATCH_E2E_LAYOUT_SHARD === "1"));
   if (options.signal === undefined) watchSignals();
   try {
     const given = (env.DATABASE_URL ?? "").trim();
     await reaperStarted();
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
-    reapRunDir(runDir, logFiles);
+    reapRunDir(runDir, count);
     const postgres =
       count === 1 && given !== ""
         ? undefined
@@ -471,7 +468,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         ? stackBus({ dir: runDir, env })
         : undefined;
     const startStack = async (index: number): Promise<void> => {
-      const logDir = logFiles ? join(runDir, `worker-${index}`, "log") : undefined;
+      const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
       const processLogDir =
         harnessProcessCount === 2 ? join(runDir, `worker-${index}`, "processes") : undefined;
       const database =

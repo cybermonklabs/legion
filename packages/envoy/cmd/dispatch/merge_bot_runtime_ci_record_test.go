@@ -61,15 +61,12 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 		}
 		for i, check := range checks {
 			observation := contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-			held := runtimeCheck{ID: int64(observation.CheckRunID), Name: check, Head: p.Head, Status: "completed", Conclusion: "success", Number: p.Number}
 			if check == "ci-ok" || check == "pr-title" {
 				observation.AppID = contracts.GithubActionsAppID
-				held.App.ID = runtimeActionsApp
 			}
 			if err := ci.Record(t.Context(), observation); err != nil {
 				t.Fatal(err)
 			}
-			h.checks = append(h.checks, held)
 		}
 		if record == nil {
 			var suite int64

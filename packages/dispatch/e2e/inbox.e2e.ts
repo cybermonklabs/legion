@@ -49,7 +49,6 @@ import {
   inboxPane,
   inboxRow,
   readingView,
-  readingViewOf,
   selectRow,
 } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
@@ -1779,7 +1778,6 @@ test("on a phone a question is asked back, another snoozed and a third declined 
       "Tomorrow"
     );
     expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
-    await expect(readingViewOf(page, snoozed.id)).toHaveCount(0);
 
     const declineCard = await askCard(page, declined.id);
     await pressMenuItem(declineCard, "decline");

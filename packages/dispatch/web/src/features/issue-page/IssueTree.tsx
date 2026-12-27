@@ -533,42 +533,14 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
-  const openingActs = useRef<AbortController | undefined>(undefined);
-  const openingSettle = useRef<AbortController | undefined>(undefined);
-  useEffect(
-    () => () => {
-      openingSettle.current?.abort();
-      openingSettle.current = undefined;
-    },
-    []
-  );
   useEffect(() => {
-    const acts = addressActs?.current;
-    const watched = openingSettle.current;
-    const returned =
-      watched !== undefined &&
-      openingActs.current !== acts &&
-      acts?.signal.aborted === false &&
-      !focusOnDocument() &&
-      focusIsLoose(body.current);
-    openingActs.current = acts;
-    if (watched !== undefined && !returned) return;
-    if (returned) {
-      watched.abort();
-      const left = opening.current;
-      left.done = true;
-      if (left.next !== undefined) cancelAnimationFrame(left.next.frame);
-      if (left.landing?.signal.aborted === false) onScreenHold.current?.abort();
-      holdOnFocus.current = undefined;
-      opening.current = { done: false };
-      setUnplaced(undefined);
-    }
-    openingSettle.current = abortOnReaderAct(() => {
+    const settle = abortOnReaderAct(() => {
       opening.current.done = true;
       holdOnFocus.current = undefined;
       setUnplaced(undefined);
     });
-  });
+    return () => settle.abort();
+  }, []);
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;

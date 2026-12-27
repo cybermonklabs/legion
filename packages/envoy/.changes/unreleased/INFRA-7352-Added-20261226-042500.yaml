@@ -2,15 +2,6 @@ kind: Added
 body: |-
   Dispatch v2 accepts quoted idempotency keys without changing their echoed spelling, groups keyed writes into owner-scoped invocations, and exposes each invocation's step states. A new issue-state PUT commits the status and its reason together. DISPATCH_INVOCATIONS controls the served OpenAPI declaration without disabling invocation handling.
   The read-only tokens of the `dispatch-judge` and `legion-full-suite-publisher` services can call the caller-introspection routes, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`, beside the reads each already has.
-  The new issue page's Dashboard, header and outline share one coverage read; today's tabs keep their plain read.
-  Numbered browser shards start only the stacks their selected rows can use and retain each listener's logs for one-stack runs.
-  The timeline memory fixture measures representative alternating claim histories on existing first-batch issues, preserving its causal load control and memory ceiling.
-  The broker's concurrent-migration test gives each store it opens the test's own deadline.
-  A question that grows as the reader stops scrolling no longer moves the Inbox reading pane.
-  The Spec suggestion browser row waits for its seeded ask to be indexed before a reader opens the page.
-  The composed-text browser rows read every block's authorship in one browser call.
-  The merge window's conflict worker takes up a new base at once while a Git fetch at the old one is stalled, and deletes what the old base left once no question reads it. Maintenance leaves rolled-up packs in place the same way. Both still wait for running questions over the store and pack limits.
-  Requests that wait for the conflict worker's running Git fetch share the next one, where their token, proxy and object format are the same.
 time: 2026-12-26T04:25:00Z
 custom:
   Issue: INFRA-7352

@@ -116,6 +116,13 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         { message: "the rail's second link is not the Inbox with its count" }
       )
       .toMatch(/^Inbox [1-9]\d*$/);
+    const links = await iconRail(page)
+      .getByRole("link")
+      .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
+    expect(
+      [links[0], ...links.slice(2)],
+      "the rail's links are not Dispatch, Inbox, Agents, Priorities, Delivery, the project and Settings"
+    ).toEqual(["Dispatch", "Agents", "Priorities", "Delivery", "FRM", "Settings"]);
     await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
       "aria-current",
       "true"

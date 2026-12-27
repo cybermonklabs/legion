@@ -527,10 +527,10 @@ func TestAFollowWhoseBoundEndsWhileItReadsARepositoryWritesNothingAndIsMadeAgain
 	}
 }
 
-//nolint:paralleltest // a pass must read the records, list the issues, prepare three of them and commit their corrections within calls.attempt (two seconds) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from it.
+//nolint:paralleltest // a pass must read the records, list the issues, prepare three of them and commit their corrections within calls.attempt (half a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from it.
 func TestAFollowWhoseBoundEndsWritesWhatItPreparedAndLeavesTheRestOwed(t *testing.T) {
 	calls := productionAppCalls()
-	calls.attempt = 2 * time.Second
+	calls.attempt = 500 * time.Millisecond
 	const refusedRepo = "lambda/gadgets"
 	installs := &slowInstallations{installations: &installations{}}
 	installs.setMissing(true, "review "+refusedRepo)

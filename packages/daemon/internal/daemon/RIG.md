@@ -26,7 +26,6 @@ Each file's header says what it holds.
 
 The operator API serves public claim words and `inTurn` to callers that state the current contract; legacy callers receive stored supervision states without `inTurn`.
 The shared daemon HTTP helper declares the current contract; a direct current operator request does the same, while a compatibility fixture keeps its explicit legacy request.
-An exact-state predicate uses `claimHeldIn` with `r.d.stored(token)`, because ready and idle share one public word and both run no turn.
 
 ## The inputs
 
