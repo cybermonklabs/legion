@@ -14,10 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mentionSupersededText is the cause the base settles an attempt with when a later attempt of the
-// same mention delivered the comment in its place (api's mentionSupersededError, written by
-// supersedeCommentDelivery), which the relay writes for an older mention intent a Retry's intent
-// delivered (plan v9, the outcome table).
+// mentionSupersededText is the cause an attempt is settled with when a later attempt of the same
+// mention delivered the comment in its place (api's mentionSupersededError).
 const mentionSupersededText = "not sent: a later attempt of this mention superseded it"
 
 // TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
@@ -98,135 +96,166 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	})
 }
 
-// TestARetryIsSentAtOnceBesideAPendingAttempt: a person's Retry is sent at once, beside an earlier
-// attempt of the same delivery that is waiting out a back-off (dispatch://INFRA-7343, plan v9, W1,
-// D2's newest rule and W4's intent pass). The stand-in answers s-retry's sends 503, so attempt 1's
-// intent fails its first try and is backed off; the outbox runs resting on a timer clock nothing
-// moves, so only a wake sends anything. The stand-in then takes sends, and the person retries in
-// the same mode: attempt 2's intent, of the same dedupe id, is sent by the intent pass the Retry's
-// insert woke (its dispatch_delivery_intents notice), with no timer moved. For a mention, whose
-// comment's event the outbox has not published or an older build's outbox has published, attempt 1
-// then settles as the base's supersedeCommentDelivery settles it, failed with the superseded text
-// and its claim given back, sending nothing, and its intent is refused. For a message, which the
-// agent message route stores as a direct post and keys by its one mention
-// (model.CommentMentionIdempotencyKey; only a carried post keeps the message's <id>:<mode>), and
-// whose Retry the message route makes, attempt 1 is sent after attempt 2 under the same key and
-// reads duplicate.
+// retriedPost is a post to s-retry whose attempt 1 waits, by what wrote it: an issue comment's
+// mention, a direct post, or a message of the build before release 1.
+type retriedPost struct {
+	name  string
+	write func(t *testing.T, rig *relayRig) string
+}
+
+const retriedSession = "s-retry"
+
+var retriedPosts = []retriedPost{
+	{"an issue comment's mention", func(t *testing.T, rig *relayRig) string {
+		return rig.mention(t, "s-retry, a mention retried beside its first attempt.", nil, "session:"+retriedSession)
+	}},
+	{"a direct post", func(t *testing.T, rig *relayRig) string {
+		return rig.directMessage(t, retriedSession, "s-retry, a direct post retried beside its first attempt.")
+	}},
+	{"an old message", func(t *testing.T, rig *relayRig) string {
+		return rig.baseDirectMessage(t, retriedSession, "s-retry, an old message retried beside its first attempt.")
+	}},
+}
+
+// retry is alice's Retry of post in mode, and answers the intent of the attempt it opened, which it
+// holds to the number and the key of attempt 2.
+func (rig *relayRig) retry(t *testing.T, post, mode string) model.DeliveryIntent {
+	t.Helper()
+	target := "session:" + retriedSession
+	retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+		map[string]any{"delivery": mode, "target": target})
+	if attempt := createdAttempt(t, "the Retry", retried); attempt != 2 {
+		t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1, which waits", attempt)
+	}
+	for _, intent := range intentsOfPost(t, rig.database, post) {
+		if intent.PostKind == model.IntentPostComment && intent.Attempt == 2 {
+			if key := post + ":" + target + ":steer:2"; intent.DedupeID != key || intent.Delivery != mode {
+				t.Fatalf("the Retry's intent goes in %s under %q, want %s under %q", intent.Delivery, intent.DedupeID, mode, key)
+			}
+			return intent
+		}
+	}
+	t.Fatalf("the Retry committed no intent of attempt 2: %+v", intentsOfPost(t, rig.database, post))
+	return model.DeliveryIntent{}
+}
+
+// requireNeverSent fails t unless attempt 1 of post and its intent first are settled as an attempt a
+// later one delivered in its place, with no send the listener took.
+func (rig *relayRig) requireNeverSent(t *testing.T, post string, first model.DeliveryIntent) {
+	t.Helper()
+	target := "session:" + retriedSession
+	attempt := commentAttempt(t, rig.database, post, target, 1)
+	if attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != mentionSupersededText || attempt.claimedAt != nil {
+		t.Errorf("attempt 1 reads %s with error %v and claim %v, want failed with %q and no claim",
+			attempt.state, attempt.failure, attempt.claimedAt, mentionSupersededText)
+	}
+	if receipts := commentReceipts(t, rig.database, post, target, 1); receipts != 1 {
+		t.Errorf("the log holds %d receipts of attempt 1, want the one its settle appends", receipts)
+	}
+	if settled := awaitIntentSettled(t, rig.database, first.ID); settled.State != model.IntentRefused {
+		t.Errorf("attempt 1's intent settled as %+v, want refused: a later attempt delivered the post", settled)
+	}
+	if taken := sendsAnsweredOtherThan(rig.listener.sendsUnder(first.DedupeID), sendOutage); len(taken) != 0 {
+		t.Errorf("the stand-in took %v under attempt 1's key, want nothing", taken)
+	}
+}
+
+// TestARetryIsSentAtOnceBesideAPendingAttempt: a person's Retry is sent at once under a key of its
+// own, beside an earlier attempt that waits out a back-off, and the earlier attempt is not sent once
+// the Retry was. The stand-in answers s-retry's sends 503, so attempt 1's intent fails its first try
+// and is backed off; the outbox runs resting on a timer clock nothing moves, so only a wake sends
+// anything. The stand-in then takes sends, and the person retries in the same mode: attempt 2's
+// intent is sent by the intent pass the Retry's insert woke, with no timer moved.
 func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 	t.Parallel()
-	const session = "s-retry"
-	for _, row := range []struct {
-		name      string
-		published bool
-	}{
-		{name: "a mention whose event the outbox has not published"},
-		{name: "a mention whose event an older build's outbox published", published: true},
-	} {
+	for _, row := range append([]retriedPost{
+		{"a mention whose event an older build's outbox published", func(t *testing.T, rig *relayRig) string {
+			comment := retriedPosts[0].write(t, rig)
+			awaitFailedTry(t, rig.database, requireCommittedIntents(t, rig.database, comment, 1)[0].ID, 1)
+			if _, err := rig.database.Pool.Exec(context.Background(), `
+				update events set published_at = now(), next_attempt_at = null where id = $1
+			`, eventOfPost(t, rig.database, "comment.created", comment)); err != nil {
+				t.Fatalf("publish the comment's event as an older build's outbox records it: %v", err)
+			}
+			return comment
+		}},
+	}, retriedPosts...) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
-			listener := newStandInListener(t, map[string]string{session: answersOutage}, nil)
+			listener := newStandInListener(t, map[string]string{retriedSession: answersOutage}, nil)
 			rig := newRelayRig(t, listener)
 			timers := clocktest.New(time.Time{})
 			_, atRest := rig.runRelay(t, timers)
-			target := "session:" + session
-			comment := rig.mention(t, "s-retry, a mention retried beside its first attempt.", nil, target)
-			first := requireCommittedIntents(t, rig.database, comment, 1)[0]
+			post := row.write(t, rig)
+			first := requireCommittedIntents(t, rig.database, post, 1)[0]
 			awaitFailedTry(t, rig.database, first.ID, 1)
 			atRest("the holder resting with attempt 1 backed off")
-			if row.published {
-				created := eventOfPost(t, rig.database, "comment.created", comment)
-				if _, err := rig.database.Pool.Exec(ctx, `
-					update events set published_at = now(), next_attempt_at = null where id = $1
-				`, created); err != nil {
-					t.Fatalf("publish the comment's event as an older build's outbox records it: %v", err)
-				}
-			}
 
-			listener.answer(session, answersStored)
-			retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
-				map[string]any{"delivery": "steer", "target": target})
-			if attempt := createdAttempt(t, "the mention's Retry", retried); attempt != 2 {
-				t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1, which is pending", attempt)
+			listener.answer(retriedSession, answersStored)
+			second := rig.retry(t, post, "steer")
+			if settled := awaitIntentSettled(t, rig.database, second.ID); settled.State != model.IntentSent {
+				t.Fatalf("the Retry's intent settled as %+v, want sent", settled)
 			}
-			intents := intentsOfPost(t, rig.database, comment)
-			if len(intents) != 2 || intents[1].Attempt != 2 || intents[1].DedupeID != first.DedupeID {
-				t.Fatalf("after the Retry the comment holds the intents %+v, want attempt 2's beside attempt 1's, of the dedupe id %q",
-					intents, first.DedupeID)
-			}
-			second := awaitIntentSettled(t, rig.database, intents[1].ID)
-			if second.State != model.IntentSent {
-				t.Fatalf("the Retry's intent settled as %+v, want sent", second)
+			if taken := listener.sendsUnder(second.DedupeID); len(taken) != 1 || taken[0].attempt != 2 || taken[0].answered != sendStored {
+				t.Fatalf("the stand-in took %v under the Retry's key, want attempt 2 stored once", taken)
 			}
 
 			dueIntent(t, rig.database, first.ID)
 			awaitFiring(t, timers, "attempt 1 settled once the Retry was sent", func() bool {
-				return commentAttempt(t, rig.database, comment, target, 1).state != model.DeliveryStatePending
+				return commentAttempt(t, rig.database, post, "session:"+retriedSession, 1).state != model.DeliveryStatePending
 			})
-			attempt := commentAttempt(t, rig.database, comment, target, 1)
-			if attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != mentionSupersededText || attempt.claimedAt != nil {
-				t.Fatalf("attempt 1 reads %s with error %v and claim %v, want failed with %q and no claim, as supersedeCommentDelivery settles it",
-					attempt.state, attempt.failure, attempt.claimedAt, mentionSupersededText)
-			}
-			if receipts := commentReceipts(t, rig.database, comment, target, 1); receipts != 1 {
-				t.Fatalf("the log holds %d receipts of attempt 1, want the one its settle appends", receipts)
-			}
-			if settled := awaitIntentSettled(t, rig.database, first.ID); settled.State != model.IntentRefused {
-				t.Fatalf("attempt 1's intent settled as %+v, want refused: a later attempt delivered the mention", settled)
-			}
-			taken := sendsAnsweredOtherThan(listener.sendsUnder(first.DedupeID), sendOutage)
-			if len(taken) != 1 || taken[0].attempt != 2 || taken[0].answered != sendStored {
-				t.Fatalf("once the stand-in took sends it took %v, want attempt 2's alone, stored", taken)
-			}
+			rig.requireNeverSent(t, post, first)
 		})
 	}
+}
 
-	t.Run("a message retried in the same mode", func(t *testing.T) {
-		t.Parallel()
-		listener := newStandInListener(t, map[string]string{session: answersOutage}, nil)
-		rig := newRelayRig(t, listener)
-		timers := clocktest.New(time.Time{})
-		_, atRest := rig.runRelay(t, timers)
-		target := "session:" + session
-		message := rig.directMessage(t, session, "s-retry, a message retried beside its first attempt.")
-		first := requireCommittedIntents(t, rig.database, message, 1)[0]
-		if key := model.CommentMentionIdempotencyKey(message, target, "steer"); first.DedupeID != key {
-			t.Fatalf("the message's intent carries the dedupe id %q, want its one mention's key in its mode %q", first.DedupeID, key)
-		}
-		awaitFailedTry(t, rig.database, first.ID, 1)
-		atRest("the holder resting with attempt 1 backed off")
+// If this test fails because it is brittle, delete it.
+//
+// TestAnAttemptWaitsBehindALaterOneThatWaitsToo: while a Retry waits out a back-off, the attempt it
+// overtook stays pending and is not sent, though its own back-off ran out first; once the Retry is
+// sent, it is settled with no send. A pass that read the earlier attempt hands the session both. The
+// rows hold it for a Retry in the same mode and in another, and for an old message, whose attempt 1
+// is a message's intent and its Retry a comment's.
+func TestAnAttemptWaitsBehindALaterOneThatWaitsToo(t *testing.T) {
+	t.Parallel()
+	for _, row := range retriedPosts {
+		for _, mode := range []string{"steer", "btw"} {
+			t.Run(row.name+", retried in "+mode, func(t *testing.T) {
+				t.Parallel()
+				listener := newStandInListener(t, map[string]string{retriedSession: answersOutage}, nil)
+				rig := newRelayRig(t, listener)
+				timers := clocktest.New(time.Time{})
+				outbox, atRest := rig.runRelay(t, timers)
+				post := row.write(t, rig)
+				first := requireCommittedIntents(t, rig.database, post, 1)[0]
+				awaitFailedTry(t, rig.database, first.ID, 1)
+				second := rig.retry(t, post, mode)
+				awaitFailedTry(t, rig.database, second.ID, 1)
+				atRest("the holder resting with both attempts backed off")
 
-		listener.answer(session, answersStored)
-		retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{"delivery": "steer"})
-		if attempt := createdAttempt(t, "the message's Retry", retried); attempt != 2 {
-			t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1, which is pending", attempt)
-		}
-		intents := intentsOfPost(t, rig.database, message)
-		if len(intents) != 2 || intents[1].Attempt != 2 || intents[1].DedupeID != first.DedupeID {
-			t.Fatalf("after the Retry the message holds the intents %+v, want attempt 2's beside attempt 1's, of the dedupe id %q",
-				intents, first.DedupeID)
-		}
-		if second := awaitIntentSettled(t, rig.database, intents[1].ID); second.State != model.IntentSent {
-			t.Fatalf("the Retry's intent settled as %+v, want sent", second)
-		}
+				if _, err := rig.database.Pool.Exec(context.Background(), `
+					update events set published_at = coalesce(published_at, now()), next_attempt_at = null where payload ->> 'id' = $1
+				`, post); err != nil {
+					t.Fatalf("publish the post's event: %v", err)
+				}
+				dueIntent(t, rig.database, first.ID)
+				if due, read := dueIntentOf(t, outbox, first.ID); read {
+					t.Errorf("the pass reads attempt 1's intent %+v while attempt 2 waits, want it held", due)
+				}
+				if attempt := commentAttempt(t, rig.database, post, "session:"+retriedSession, 1); attempt.state != model.DeliveryStatePending {
+					t.Errorf("attempt 1 reads %s with error %v while attempt 2 waits, want it left pending", attempt.state, attempt.failure)
+				}
 
-		dueIntent(t, rig.database, first.ID)
-		awaitFiring(t, timers, "attempt 1 sent after the Retry", func() bool {
-			return commentAttempt(t, rig.database, message, target, 1).state != model.DeliveryStatePending
-		})
-		if attempt := commentAttempt(t, rig.database, message, target, 1); attempt.state != model.DeliveryStateSent || !attempt.duplicate {
-			t.Fatalf("attempt 1 reads %s (duplicate %t, error %v), want sent and duplicate: the Retry landed under the same key",
-				attempt.state, attempt.duplicate, attempt.failure)
+				listener.answer(retriedSession, answersStored)
+				dueIntent(t, rig.database, second.ID)
+				awaitFiring(t, timers, "attempt 1 settled once the Retry was sent", func() bool {
+					return commentAttempt(t, rig.database, post, "session:"+retriedSession, 1).state != model.DeliveryStatePending
+				})
+				if settled := intentByID(t, rig.database, second.ID); settled.State != model.IntentSent {
+					t.Errorf("the Retry's intent settled as %+v, want sent", settled)
+				}
+				rig.requireNeverSent(t, post, first)
+			})
 		}
-		taken := sendsAnsweredOtherThan(listener.sendsUnder(first.DedupeID), sendOutage)
-		if len(taken) != 2 || taken[0].attempt != 2 || taken[0].answered != sendStored || taken[1].attempt != 1 || taken[1].answered != sendDuplicate {
-			t.Fatalf("once the stand-in took sends it took %v, want attempt 2's stored and then attempt 1's answered duplicate", taken)
-		}
-		if lane := listener.lanes.of(session); countOfCopies(lane, sendOf(first.DedupeID)) != 1 {
-			t.Fatalf("%s's subject holds %+v, want the message once", session, lane)
-		}
-		if settled := intentByID(t, rig.database, first.ID); settled.State != model.IntentSent {
-			t.Fatalf("attempt 1's intent settled as %+v, want sent by its answer", settled)
-		}
-	})
+	}
 }

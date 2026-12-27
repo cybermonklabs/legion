@@ -6175,7 +6175,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		}
 		requireDeliveredOnce(t, pair, listener, relayWait,
 			commentDelivery("the message stored before the kill",
-				model.CommentMentionIdempotencyKey(messageID, "session:"+resumeSession.SessionID, "steer")))
+				model.CommentMentionIdempotencyKey(messageID, "session:"+resumeSession.SessionID, "steer", 1)))
 	})
 }
 
@@ -6276,9 +6276,9 @@ func takeOverDeliveries(t *testing.T, database *store.Store, messageBody, commen
 	}
 	target := "session:" + resumeSession.SessionID
 	direct = commentDelivery("the direct message",
-		model.CommentMentionIdempotencyKey(storedID(messageBody), target, "steer"))
+		model.CommentMentionIdempotencyKey(storedID(messageBody), target, "steer", 1))
 	mention = commentDelivery("the mention",
-		model.CommentMentionIdempotencyKey(storedID(commentBody), target, "steer"))
+		model.CommentMentionIdempotencyKey(storedID(commentBody), target, "steer", 1))
 	return direct, mention
 }
 
@@ -6378,7 +6378,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 				message.Deliveries)
 		}
 		gone := commentDelivery("the message to nobody",
-			model.CommentMentionIdempotencyKey(message.ID, "session:never-known", "steer"))
+			model.CommentMentionIdempotencyKey(message.ID, "session:never-known", "steer", 1))
 		type attemptRead struct{ state, envelope string }
 		var read attemptRead
 		testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "attempt 1 of "+gone.what+" to leave pending", func() bool {

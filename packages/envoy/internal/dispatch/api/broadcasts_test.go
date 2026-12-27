@@ -784,12 +784,10 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 	}
 }
 
-// LEGION-233 review, second round. A broadcast's worker is queued behind its own attempt, so a
-// human who changes the mode from the agent card in the meantime settles attempt 1 and sends
-// their own frame. The worker is bound to attempt 1, and skips the recipient once that attempt is
-// no longer its to send; a worker that opened an attempt of its own would send a SECOND frame to
-// the same session.
-func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
+// The relay's send of a broadcast copy waits on its reading of the recipient's record, and a person
+// retries the copy from the agent card meanwhile. The relay reads after that wait whether a later
+// attempt delivered the copy, and sends nothing where one did.
+func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 	t.Parallel()
 	release, releaseRead := heldUntilReleased(t)
 	parked := make(chan struct{}, 1)
@@ -849,6 +847,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	if change.Code != http.StatusCreated {
 		t.Fatalf("mode change: status=%d body=%s", change.Code, change.Body.String())
 	}
+	awaitAttemptSettled(t, database, message, "session:planner", 2)
 	releaseRead()
 
 	testwait.Until(t, "the relay to settle every attempt of the broadcast's copy (those still pending)",
@@ -865,8 +864,8 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	listenerState.Lock()
 	sends := append([]string(nil), listenerState.sends...)
 	listenerState.Unlock()
-	if want := model.CommentMentionIdempotencyKey(message, "session:planner", "steer"); len(sends) != 1 || sends[0] != want {
-		t.Fatalf("listener sends = %#v, want only the human's mode change (%s)", sends, want)
+	if want := model.CommentMentionIdempotencyKey(message, "session:planner", "btw", 2); len(sends) != 1 || sends[0] != want {
+		t.Fatalf("listener sends = %#v, want only the person's Retry (%s)", sends, want)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -874,7 +873,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		t.Fatalf("count attempts: %v", err)
 	}
 	if attempts != 2 {
-		t.Fatalf("attempts = %d, want the broadcast's and the human's, and none the worker opened", attempts)
+		t.Fatalf("attempts = %d, want the broadcast's and the person's", attempts)
 	}
 }
 

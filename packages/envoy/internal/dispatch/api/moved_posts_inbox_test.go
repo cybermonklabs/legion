@@ -241,14 +241,14 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	})
 	var begun string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into comments (direct_session_id, author, body, created_at, send_key_form)
-		values ('s1', '{"kind":"user","id":"alice"}', 'A question this release sent.', now() - interval '1 minute', 'message')
+		insert into comments (direct_session_id, author, body, created_at)
+		values ('s1', '{"kind":"user","id":"alice"}', 'A question this release sent.', now() - interval '1 minute')
 		returning id::text`).Scan(&begun); err != nil {
 		t.Fatalf("write this release's direct post: %v", err)
 	}
 	execAll(t, database, "answer and dismiss this release's conversation",
-		[]any{`insert into comments (direct_session_id, reply_to, author, body, send_key_form)
-		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.', 'message')`, begun},
+		[]any{`insert into comments (direct_session_id, reply_to, author, body)
+		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
 		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, begun},
 	)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database})

@@ -131,7 +131,7 @@ func queueMentionIntents(
 				reason:        model.IntentReasonMention,
 				delivery:      mention.Delivery,
 				connectedOnly: delivery.connectedOnly,
-				dedupeID:      model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				dedupeID:      model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery, 1),
 			}, ids)
 		}
 		return nil

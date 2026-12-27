@@ -357,7 +357,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 			if !slices.Equal(states, []string{"1:sent"}) {
 				t.Fatalf("attempts = %v, want attempt 1 alone, sent", states)
 			}
-			key := model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer")
+			key := model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer", 1)
 			for _, send := range listener.published() {
 				if send != (resumeSend{key: key, target: "s1"}) {
 					t.Fatalf("published %#v, want every send to s1 under %q", listener.published(), key)
@@ -534,7 +534,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			if states := attemptStates(t, database, id); !slices.Equal(states, []string{"1:sent"}) {
 				t.Fatalf("attempts = %v, want attempt 1 alone, sent on the claim renewed last", states)
 			}
-			key := model.CommentMentionIdempotencyKey(id, "session:s1", "steer")
+			key := model.CommentMentionIdempotencyKey(id, "session:s1", "steer", 1)
 			if sends := listener.published(); len(sends) != 1 || sends[0] != (resumeSend{key: key, target: "s1"}) {
 				t.Fatalf("published %#v, want one send to s1 under %q", sends, key)
 			}

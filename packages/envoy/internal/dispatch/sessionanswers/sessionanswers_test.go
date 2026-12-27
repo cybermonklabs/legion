@@ -256,8 +256,8 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 		if broadcast != nil {
 			position = new(0)
 		}
-		f.exec(`insert into comments (id, direct_session_id, broadcast_id, broadcast_position, author, body, created_at, send_key_form)
-			values ($1, $2, $3, $4, $5, $6, $7, 'message')`, post.ID, answersReader, broadcast, position, f.encode(alice), body, at)
+		f.exec(`insert into comments (id, direct_session_id, broadcast_id, broadcast_position, author, body, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7)`, post.ID, answersReader, broadcast, position, f.encode(alice), body, at)
 		f.event(eventOwner{}, "comment.created", alice, model.CommentEventPayload{Comment: post}, at)
 		target := "session:" + answersReader
 		f.attempt(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
@@ -751,8 +751,8 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 	ctx := context.Background()
 	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 		with posts as (
-			insert into comments (author, body, direct_session_id, created_at, send_key_form)
-			select '{"kind":"user","id":"alice"}', 'Broadcast.', 'session-' || n % 20, now() - n * interval '1 hour', 'message'
+			insert into comments (author, body, direct_session_id, created_at)
+			select '{"kind":"user","id":"alice"}', 'Broadcast.', 'session-' || n % 20, now() - n * interval '1 hour'
 			from generate_series(1, 4000) n
 			returning id, direct_session_id, created_at
 		)

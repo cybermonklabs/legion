@@ -86,9 +86,8 @@ type mentionDeliveries struct {
 	// (destinations.addSession, publishFallbackCopies). A send that landed before its attempt
 	// failed - a receipt timeout, or a send handed the listener before a kill whose resend then
 	// failed - has already given the host that key, so the host drops the copy; a session no
-	// mention reached shows it. Every attempt of one mention sends under that one key, which
-	// carries the mention's own mode and no attempt's, so which of a target's failed attempts is
-	// the latest, and what mode it went in, do not change it. A session whose failed attempts
+	// mention reached shows it. Each attempt has a key of its own, and the newest failed one names
+	// it. A session whose failed attempts
 	// span several targets keys by the lowest target. One key is enough: each target is a send of
 	// its own, so a comment naming one session under two targets gives it one copy per target
 	// that lands, and a copy shown beside another target's landed mention leaves the session no
@@ -472,9 +471,8 @@ type unpinnedRoleMentions struct {
 
 // unpinnedRole is what one comment's attempts of one role that name no session yet came to: the
 // first state they are in, by the rule every other keying of them follows
-// (mentionOutcomes.record), the idempotency key every send of that mention goes under
-// (model.CommentMentionIdempotencyKey, the comment, the target as written and the mention's own
-// mode), which names no session and so is the same key wherever the sender pins it, and whether
+// (mentionOutcomes.record), the idempotency key every send of the newest of them goes under
+// (mentionAttempt.key), which names no session and so is the same key wherever the sender pins it, and whether
 // an attempt of the role is past the bound a role route's forward waits one out for
 // (unnamedForwardBound, read with the attempts themselves). The key is what lets a copy the
 // outbox publishes to a session carry the key the mention would carry if it were pinned there
@@ -493,16 +491,15 @@ func newUnpinnedRoleMentions() *unpinnedRoleMentions {
 }
 
 // record names target's role as one an attempt of the comment in state and naming no session
-// targets, in mode, counting it under the first state that role's attempts came to, the rule
-// every other keying of them follows (mentionOutcomes.record). commentID, target and mode are
-// the mention's own idempotency key, which every send of it goes under whichever session its
-// sender pins (unpinnedRole). pastBound is that the attempt read here was created more than
+// targets, counting it under the first state that role's attempts came to, the rule
+// every other keying of them follows (mentionOutcomes.record). key is the idempotency key every
+// send of the newest such attempt goes under whichever session its sender pins (unpinnedRole). pastBound is that the attempt read here was created more than
 // unnamedForwardBound ago, and it counts for the role however many of its attempts this read
 // names: a role an attempt past that bound still owes a send on is one a role route's forward
 // holds as a row rather than waiting out (holdsTheForwardAsARow). A target that is no role is
 // not recorded: a session:<id> target names its session already (model.MentionSession), and
 // nothing else a mention is written for resolves to one.
-func (u *unpinnedRoleMentions) record(commentID, target, mode string, state mentionState, pastBound bool) {
+func (u *unpinnedRoleMentions) record(target, key string, state mentionState, pastBound bool) {
 	parsed, err := model.ParseRoute(target)
 	if err != nil || parsed.Kind != "role" {
 		return
@@ -516,7 +513,7 @@ func (u *unpinnedRoleMentions) record(commentID, target, mode string, state ment
 	}
 	u.roles[parsed.ID] = unpinnedRole{
 		state:          state,
-		idempotencyKey: model.CommentMentionIdempotencyKey(commentID, target, mode),
+		idempotencyKey: key,
 		pastBound:      pastBound,
 	}
 }

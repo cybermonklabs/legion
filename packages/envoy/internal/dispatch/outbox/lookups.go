@@ -578,9 +578,10 @@ func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []str
 // an unnamed mention out for ago (unnamedForwardBound, unpinnedRoleMentions.record). That last
 // one is read of every group and carried by the unpinned ones alone: the attempts of a session
 // the reading can name decide their copies by their state, and the state of one past this bound
-// is mentionResending whichever side of it the attempt is. What mode those
-// attempts went in does not matter: every attempt of one mention sends under the mention's own
-// key (model.CommentMentionIdempotencyKey),
+// is mentionResending whichever side of it the attempt is. It names the newest attempt the
+// listener took, the newest that failed and the newest still pending, each with the dedupe id its
+// intent carries, the key its sends went under (mentionAttempt.key). An attempt with no intent is
+// keyed by the mode the comment recorded on its mention (model.CommentMentionIdempotencyKey),
 // so the mode comes from comment_mentions - one row per (comment, target), which is what makes
 // min() of it that row's mode - and never from the attempts themselves. Every attempt is opened
 // under that row (claimCommentDeliveryAttempt in internal/dispatch/api), so the mention's mode
@@ -600,12 +601,21 @@ var mentionDeliveryQuery = `
 	       bool_or(d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `),
 	       bool_or(d.state = 'failed' or (d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `)),
 	       bool_or(d.state = 'pending' and ` + model.MentionResumedSQL("d") +
-	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `)
+	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `),
+	       ` + newestAttemptSQL(`d.state in `+model.DeliveryTakenStatesSQL) + `,
+	       ` + newestAttemptSQL(`d.state = 'failed' or (d.state = 'pending' and `+model.MentionAbandonedSQL("d")+`)`) + `,
+	       ` + newestAttemptSQL(`d.state = 'pending'`) + `
 	from comment_deliveries d
 	left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+	left join ` + attemptIntentSQL + `
 	where d.comment_id = any($1::text[]::uuid[])
 	group by 1, 2, 3
 `
+
+func newestAttemptSQL(where string) string {
+	return `coalesce(max(d.attempt) filter (where ` + where + `), 0),
+	       (array_agg(i.dedupe_id order by d.attempt desc) filter (where ` + where + `))[1]`
+}
 
 // mentionFallbackHoldsQuery lists every destination of every comment in ids a fallback row owns,
 // settled or not: a row settled published or skipped that copy once, so the event's own publish
@@ -684,21 +694,20 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	var commentID, target, mode string
 	var sessionID *string
 	var sent, resending, sending, abandoned, failedSend, pastForwardBound bool
+	var taken, failed, pending mentionAttempt
 	chosen := map[string]*fallbackChoice{}
 	_, err = pgx.ForEachRow(rows,
 		[]any{&commentID, &sessionID, &target, &mode, &sent, &resending, &sending, &abandoned, &failedSend,
-			&pastForwardBound},
+			&pastForwardBound, &taken.attempt, &taken.dedupeID, &failed.attempt, &failed.dedupeID,
+			&pending.attempt, &pending.dedupeID},
 		func() error {
 			deliveries := of(commentID)
+			for _, read := range []*mentionAttempt{&taken, &failed, &pending} {
+				read.target, read.mode = target, mode
+			}
 			state := mentionStateOf(sent, resending, sending, abandoned)
 			if sessionID == nil && (state == mentionSending || state == mentionResending) {
-				// An attempt of this target names no session and its send is still coming:
-				// only the role's holder says whose copies it decides, the mention's own
-				// idempotency key says what any copy of this comment it may yet be pinned to
-				// goes under, and the attempt's age says whether a role route's forward waits
-				// that send out or is held as a row instead (unpinnedRoleMentions,
-				// unpinnedRoleMentions.keyFor, unnamedForwardBound).
-				deliveries.unpinned.record(commentID, target, mode, state, pastForwardBound)
+				deliveries.unpinned.record(target, pending.key(commentID), state, pastForwardBound)
 			}
 			if sessionID != nil {
 				deliveries.sessions.record(*sessionID, state)
@@ -709,12 +718,14 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 							settledOf: map[string]settledMention{}}
 						chosen[commentID] = pick
 					}
-					key := contracts.AgentSendDedupeKey(
-						*sessionID, model.CommentMentionIdempotencyKey(commentID, target, mode))
+					settledAttempt := failed
+					if sent {
+						settledAttempt = taken
+					}
 					settled := settledMention{target: target, delivered: sent}
 					if current, ok := pick.settledOf[*sessionID]; !ok || settled.beats(current) {
 						pick.settledOf[*sessionID] = settled
-						deliveries.settledKeys[*sessionID] = key
+						deliveries.settledKeys[*sessionID] = contracts.AgentSendDedupeKey(*sessionID, settledAttempt.key(commentID))
 					}
 					if sent {
 						// A delivered mention beats every failed one, so this session's
@@ -724,6 +735,7 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 						deliveries.deliveredMentions[*sessionID] = struct{}{}
 					}
 					if failedSend {
+						key := contracts.AgentSendDedupeKey(*sessionID, failed.key(commentID))
 						if lowest, ok := pick.targetOf[*sessionID]; !ok || target < lowest {
 							pick.targetOf[*sessionID] = target
 							deliveries.fallbackKeys[*sessionID] = key

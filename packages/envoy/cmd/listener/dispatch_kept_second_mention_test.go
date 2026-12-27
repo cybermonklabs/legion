@@ -57,7 +57,7 @@ func outboxFailedRoleComment(
 	})
 	sendKey := func(sessionID string) string {
 		return contracts.AgentSendDedupeKey(
-			sessionID, model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
+			sessionID, model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer", 1))
 	}
 	return commentID, event, sendKey(first), sendKey(second)
 }

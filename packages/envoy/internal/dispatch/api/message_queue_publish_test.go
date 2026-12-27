@@ -68,10 +68,10 @@ func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context,
 }
 
 func assertQueuedEnvelope(
-	t *testing.T, envelope contracts.Envelope, session string, message model.Message, attempt int, mode string,
+	t *testing.T, envelope contracts.Envelope, session string, message model.Message, mentionMode string, attempt int, mode string,
 ) {
 	t.Helper()
-	wantKey := contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(message.ID, "session:"+session, mode))
+	wantKey := contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(message.ID, "session:"+session, mentionMode, attempt))
 	if envelope.Topic != contracts.LegacyAgentSubject(session) || envelope.DedupeKey != wantKey || envelope.Source != "dispatch" {
 		t.Fatalf("queued envelope on %q under %q from %q, want %q under %q from dispatch",
 			envelope.Topic, envelope.DedupeKey, envelope.Source, contracts.LegacyAgentSubject(session), wantKey)
@@ -161,7 +161,7 @@ func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) 
 	if len(published) != 1 {
 		t.Fatalf("Dispatch published %d envelopes, want exactly one", len(published))
 	}
-	assertQueuedEnvelope(t, published[0], "ghost", message, 1, "steer")
+	assertQueuedEnvelope(t, published[0], "ghost", message, "steer", 1, "steer")
 	if published[0].PayloadSummary != "Anyone there?" || published[0].ExpectsReply != contracts.ExpectsReplyOptional {
 		t.Fatalf("queued envelope summary %q, expects_reply %q, want the message's first line and optional",
 			published[0].PayloadSummary, published[0].ExpectsReply)
@@ -249,7 +249,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 	if len(published) != 1 {
 		t.Fatalf("the successor published %d envelopes, want one", len(published))
 	}
-	assertQueuedEnvelope(t, published[0], "ghost", message, 1, "steer")
+	assertQueuedEnvelope(t, published[0], "ghost", message, "steer", 1, "steer")
 	if got := published[0]; got.PayloadSummary != message.Body || got.ExpectsReply != contracts.ExpectsReplyOptional {
 		t.Fatalf("queued envelope summary %q, expects_reply %q; want %q and optional", got.PayloadSummary, got.ExpectsReply, message.Body)
 	}
@@ -374,7 +374,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 			t.Fatalf("published %d envelopes after %d sends, want one after the sends the listener refused",
 				len(published), len(asked))
 		}
-		assertQueuedEnvelope(t, published[0], "s1", message, 1, "btw")
+		assertQueuedEnvelope(t, published[0], "s1", message, "btw", 1, "btw")
 		if want := asked[len(asked)-1].storedBy(t, published[0]); !reflect.DeepEqual(published[0], want) {
 			t.Fatalf("queued envelope = %#v, want the one the listener stores for Dispatch's own send %#v", published[0], want)
 		}
@@ -393,11 +393,13 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		}
 		relayOutOfItsRetries(t, database, message.ID)
 		repeated := settledMessageDelivery(t, database, message.ID, 2)
-		if repeated.State != "queued" || !repeated.Duplicate || repeated.EnvelopeID != nil {
-			t.Fatalf("same-mode retry = %#v, want attempt 2 queued as a duplicate naming no envelope", repeated)
-		}
-		if got := len(publishedBy(t, deps)); got != 1 {
-			t.Fatalf("the recorder holds %d envelopes after a repeat, want the one", got)
+		if queued := publishedBy(t, deps); len(queued) != 2 {
+			t.Fatalf("the recorder holds %d envelopes after a Retry, want each attempt's", len(queued))
+		} else {
+			assertQueuedEnvelope(t, queued[1], "s1", message, "btw", 2, "btw")
+			if repeated.State != "queued" || repeated.Duplicate || deref(repeated.EnvelopeID) != queued[1].EventID {
+				t.Fatalf("same-mode retry = %#v, want attempt 2 queued as its own envelope %s", repeated, queued[1].EventID)
+			}
 		}
 	})
 

@@ -556,8 +556,8 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 // A sender that claimed a send's attempt and never came back leaves it pending, though the send
 // itself was answered. While its claim is live it may still be sending, and a retry under the key
 // leaves it to that sender; once the claim has lapsed the retry resumes the attempt under its own
-// number, and so its own delivery key, as a same-mode retry from the agent card does - an attempt
-// stranded before anything was resolved included, which takes the message's session.
+// number, and so its own delivery key - an attempt stranded before anything was resolved included,
+// which takes the message's session.
 //
 // The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
 // the claim, written at the database's now(), is live whenever the first retry reads it however

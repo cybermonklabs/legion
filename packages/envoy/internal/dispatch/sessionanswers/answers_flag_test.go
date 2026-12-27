@@ -83,7 +83,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	}
 
 	direct := uuid.NewString()
-	f.exec(`insert into comments (id, direct_session_id, author, body, created_at, send_key_form) values ($1, $2, $3, 'Are you free?', $4, 'message')`,
+	f.exec(`insert into comments (id, direct_session_id, author, body, created_at) values ($1, $2, $3, 'Are you free?', $4)`,
 		direct, answersReader, f.encode(alice), at)
 	f.event(eventOwner{}, "comment.created", alice, model.CommentEventPayload{Comment: model.Comment{
 		ID: direct, DirectSessionID: new(answersReader), Author: alice, Body: "Are you free?", CreatedAt: at,

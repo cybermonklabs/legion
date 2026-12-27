@@ -568,28 +568,28 @@ const seedProjects = `('` + ListsProject + `', '` + SecondProject + `')`
 
 const (
 	rootsStatement = `
-	insert into comments (id, author, body, direct_session_id, send_key_form, created_at)
+	insert into comments (id, author, body, direct_session_id, created_at)
 	select md5($1::text || 'root/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'Question ' || i,
-	       ($3::text[])[i % cardinality($3::text[]) + 1], 'message', $5::timestamptz + i * interval '2 minutes'
+	       ($3::text[])[i % cardinality($3::text[]) + 1], $5::timestamptz + i * interval '2 minutes'
 	from generate_series(0, $4::int - 1) i`
 	answersStatement = `
-	insert into comments (id, author, body, direct_session_id, send_key_form, reply_to, answers, created_at)
+	insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at)
 	select md5($1::text || 'answer/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
-	       'Answer ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], 'message', md5($1::text || 'root/' || i)::uuid,
+	       'Answer ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
 	       md5($1::text || 'root/' || i)::uuid,
 	       $4::timestamptz + i * interval '2 minutes' + interval '1 minute'
 	from generate_series(0, $3::int - 1) i`
 	answersAgainStatement = `
-	insert into comments (id, author, body, direct_session_id, send_key_form, reply_to, answers, created_at)
+	insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at)
 	select md5($1::text || 'answer-again/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
-	       'More on ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], 'message', md5($1::text || 'root/' || i)::uuid,
+	       'More on ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
 	       md5($1::text || 'answer/' || i)::uuid,
 	       $4::timestamptz + i * interval '2 minutes' + interval '2 minutes'
 	from generate_series(0, $3::int - 1) i where i % 2 = 0`
 	ownRepliesStatement = `
-	insert into comments (id, author, body, direct_session_id, send_key_form, reply_to, answers, created_at)
+	insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at)
 	select md5($1::text || 'own-reply/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'And ' || i,
-	       ($3::text[])[i % cardinality($3::text[]) + 1], 'message', md5($1::text || 'root/' || i)::uuid,
+	       ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
 	       md5($1::text || 'root/' || i)::uuid, $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
 	from generate_series(0, $4::int - 1) i where i % 3 = 0`
 	readMarksStatement = `

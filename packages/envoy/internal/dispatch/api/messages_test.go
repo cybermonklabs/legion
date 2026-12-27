@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -248,7 +247,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 		t.Fatalf("first delivery = %#v", delivery)
 	}
 	if len(sent) != 1 || sent[0]["source"] != "dispatch" || sent[0]["target_session"] != "s1" ||
-		sent[0]["expects_reply"] != "required" || sent[0]["idempotency_key"] != model.CommentMentionIdempotencyKey(created.ID, "session:s1", "btw") {
+		sent[0]["expects_reply"] != "required" || sent[0]["idempotency_key"] != model.CommentMentionIdempotencyKey(created.ID, "session:s1", "btw", 1) {
 		t.Fatalf("listener request = %#v", sent)
 	}
 	frame := decodeDeliveryFrame(t, sent[0])
@@ -1539,130 +1538,9 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	}
 }
 
-// A sender that stalls past its claim's lease - its process died mid-send, or its listener is
-// slower than the lease - strands a pending attempt. The retry must resume it under its original
-// idempotency key - the listener deduplicates that key against the send that did land - rather
-// than allocating a new attempt, whose new key delivers the message a second time to an agent
-// that already has it.
-//
-// The stalled sender here is the relay's own first try, held at the listener: the write commits
-// the attempt and its intent and sends nothing itself, and answers the attempt pending while
-// that try is still out (dispatch://INFRA-7343). Once the claim has lapsed the retry resumes the
-// attempt; the held try is then let go, finds the claim no longer its own and records nothing,
-// and the relay's next try sends under the same key, which the listener answers as the repeat it
-// is. The listener client's window is pastTheRun, so the held try is never cut short.
-func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
-	t.Parallel()
-	var listenerState struct {
-		sync.Mutex
-		keys      []string
-		delivered map[string]struct{}
-	}
-	listenerState.delivered = map[string]struct{}{}
-	held := make(chan struct{})
-	release, letGo := heldUntilReleased(t)
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode targeted send: %v", err)
-			}
-			listenerState.Lock()
-			listenerState.keys = append(listenerState.keys, request.IdempotencyKey)
-			first := len(listenerState.keys) == 1
-			listenerState.delivered[request.IdempotencyKey+"@"+request.TargetSession] = struct{}{}
-			listenerState.Unlock()
-			if first {
-				close(held)
-				<-release
-			}
-			_, _ = w.Write([]byte(`{"event_id":"target-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "Stranded targeted attempt", "before")
-
-	body := "The sender stalls while the listener is still answering."
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": body, "target": "session:s1", "delivery": "steer",
-	}, "alice")
-	messageID := message.ID
-	testwait.Receive(t, "the send's arrival at the listener that holds it", held)
-
-	var attempt int
-	var state string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt, state from comment_deliveries where comment_id = $1
-	`, messageID).Scan(&attempt, &state); err != nil {
-		t.Fatalf("read the attempt: %v", err)
-	}
-	if attempt != 1 || state != "pending" {
-		t.Fatalf("stranded attempt = %d/%q, want attempt 1 left pending", attempt, state)
-	}
-
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set claimed_at = now() - interval '5 minutes' where comment_id = $1
-	`, messageID); err != nil {
-		t.Fatalf("strand the attempt: %v", err)
-	}
-
-	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/deliveries", map[string]any{
-		"delivery": "steer",
-	}, "alice")
-	if retry.Code != http.StatusCreated {
-		t.Fatalf("retry the stranded attempt: status=%d body=%s", retry.Code, retry.Body.String())
-	}
-	if resumed := decodeBody[model.MessageDelivery](t, retry); resumed.Attempt != 1 {
-		t.Fatalf("retry of a stranded attempt = %#v, want the original attempt 1 resumed", resumed)
-	}
-
-	letGo()
-	if settled := settledMessageDelivery(t, database, messageID, 1); settled.State != "sent" {
-		t.Fatalf("the resumed attempt = %#v, want attempt 1 sent", settled)
-	}
-
-	listenerState.Lock()
-	keys := append([]string(nil), listenerState.keys...)
-	delivered := len(listenerState.delivered)
-	listenerState.Unlock()
-	original := model.CommentMentionIdempotencyKey(messageID, "session:s1", "steer")
-	if len(keys) == 0 || slices.ContainsFunc(keys, func(key string) bool { return key != original }) {
-		t.Fatalf("send keys = %#v, want every send under the original key %q", keys, original)
-	}
-	if delivered != 1 {
-		t.Fatalf("the listener delivered %d distinct keys, want the agent to receive the message once", delivered)
-	}
-	var attempts int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from comment_deliveries where comment_id = $1`, messageID,
-	).Scan(&attempts); err != nil {
-		t.Fatalf("count attempts: %v", err)
-	}
-	if attempts != 1 {
-		t.Fatalf("attempts = %d, want the stranded attempt resumed rather than a second one opened", attempts)
-	}
-}
-
-// LEGION-271, acceptance 1. A send that LANDS on the listener and then misses the listener
-// client's window is recorded failed, and failed is terminal, so the retry opens an attempt of
-// its own. While the key carried the attempt number, that retry was a key no dedupe layer had
-// ever seen and the agent was handed the same instruction twice. The key is now stable across
-// the attempts of one message in one mode, so the stream recognises the repeat, answers
-// duplicate, and the retry's row says so instead of claiming a delivery that never happened. The
+// A send that lands on the listener and then misses the listener client's window is recorded
+// failed, and a person's Retry of it is a request of its own: it goes under the key of attempt 2,
+// so the listener delivers it although the first send landed, and its row names its envelope. The
 // listener client's window and the take-over's tries run on the server's clock, a fake the test
 // moves through each held call's window (answerWhileCallsAreHeld), so the stand-in's lookups,
 // which it answers at once, are never cut by a window a loaded machine ran out. The first send's
@@ -1670,7 +1548,7 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 // (testTakeoverWindow), so the take-over makes no second try under the same key and the attempt
 // is recorded failed at once (TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce covers the
 // same-key tries).
-func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing.T) {
+func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 	t.Parallel()
 	var calls listenerCalls
 	var listenerState struct {
@@ -1738,7 +1616,7 @@ func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing
 		t.Fatalf("first attempt = %#v, want one attempt recorded failed once every try missed its receipt", first)
 	}
 	if failure := first.Error; failure == nil || !strings.Contains(*failure, "may already have been delivered") {
-		t.Fatalf("receipt-timeout error = %v, want the text that tells a human a retry is safe", failure)
+		t.Fatalf("receipt-timeout error = %v, want it to say that the message may have been delivered", failure)
 	}
 	listenerState.Lock()
 	listenerState.answering = true
@@ -1751,24 +1629,26 @@ func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing
 		t.Fatalf("retry the failed attempt: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	resumed := decodeBody[model.MessageDelivery](t, retry)
-	if resumed.State != "sent" || !resumed.Duplicate || resumed.EnvelopeID != nil {
-		t.Fatalf("retry = %#v, want sent, duplicate, and no envelope id", resumed)
+	if resumed.State != "sent" || resumed.Duplicate || resumed.EnvelopeID == nil {
+		t.Fatalf("retry = %#v, want it sent under an envelope of its own", resumed)
 	}
 
 	listenerState.Lock()
 	keys := append([]string(nil), listenerState.keys...)
 	delivered := len(listenerState.delivered)
 	listenerState.Unlock()
-	original := model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer")
-	if len(keys) < 2 || slices.ContainsFunc(keys, func(key string) bool { return key != original }) {
-		t.Fatalf("send keys = %#v, want every send under the mention's mode-scoped key %q", keys, original)
+	tries, last := keys[:len(keys)-1], keys[len(keys)-1]
+	original := model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer", 1)
+	if len(tries) == 0 || slices.ContainsFunc(tries, func(key string) bool { return key != original }) ||
+		last != model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer", 2) {
+		t.Fatalf("send keys = %#v, want each try of attempt 1 under %q and the Retry under attempt 2's", keys, original)
 	}
-	if delivered != 1 {
-		t.Fatalf("the listener delivered %d distinct keys %#v, want the agent to receive the message once", delivered, keys)
+	if delivered != 2 {
+		t.Fatalf("the listener delivered %d distinct keys %#v, want the message and its Retry", delivered, keys)
 	}
 	if got := readMessageAttemptHistory(t, database, message.ID); !reflect.DeepEqual(got, []attemptRow{
 		{Attempt: 1, State: "failed", Duplicate: false},
-		{Attempt: 2, State: "sent", Duplicate: true},
+		{Attempt: 2, State: "sent", Duplicate: false},
 	}) {
 		t.Fatalf("attempt history = %#v", got)
 	}
@@ -1899,14 +1779,11 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	}
 }
 
-// LEGION-271, acceptance 3 and 6. The key is scoped to the mode, so a retry in a different mode
-// must reach the agent - and it must not ride on the stranded attempt's row: resuming that row
-// while overwriting its mode would publish a second frame under one attempt number and make the
-// history lie. The stranded attempt is settled failed as superseded, with its own comment.delivery
-// receipt, and the new mode gets a row pinned to the session the stranded row named. A role:
-// message takes the same path without a 409: the new attempt's route is that pinned session, not
-// whoever holds the role now.
-func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
+// A Retry through a message route in another mode, of a post to a session and of one to a role,
+// opens an attempt of its own and leaves the stranded one's row and mode as they were. Once the
+// Retry was sent, the relay settles the stranded attempt failed with its own comment.delivery
+// receipt, and sends nothing for it.
+func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 	t.Parallel()
 	for _, target := range []string{"session:s1", "role:planner"} {
 		t.Run(target, func(t *testing.T) {
@@ -1967,9 +1844,11 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 				t.Fatalf("mode-change retry = %#v, want a second attempt sent as btw", opened)
 			}
 			if opened.SessionID != "s1" {
-				t.Fatalf("mode-change retry session = %q, want the session the stranded attempt named", opened.SessionID)
+				t.Fatalf("mode-change retry session = %q, want s1", opened.SessionID)
 			}
 
+			strandIntentsOf(t, database, message.ID)
+			settledMessageDelivery(t, database, message.ID, 1)
 			superseded := readMessageDelivery(t, database, message.ID, 1)
 			if superseded.State != "failed" {
 				t.Fatalf("stranded attempt = %#v, want it settled failed as superseded", superseded)
@@ -1982,7 +1861,7 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 			}
 
 			if receipts := messageDeliveryReceiptRows(t, database, message.ID); !reflect.DeepEqual(
-				receipts, []deliveryReceipt{{Attempt: 1, State: "failed"}, {Attempt: 2, State: "sent"}},
+				receipts, []deliveryReceipt{{Attempt: 2, State: "sent"}, {Attempt: 1, State: "failed"}},
 			) {
 				t.Fatalf("comment.delivery receipts = %#v, want exactly one per attempt stating its outcome", receipts)
 			}
@@ -1991,13 +1870,13 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 			sends := append([]struct{ key, session string }(nil), listenerState.sends...)
 			listenerState.Unlock()
 			if len(sends) != 2 {
-				t.Fatalf("sends = %#v, want one per mode", sends)
+				t.Fatalf("sends = %#v, want the message's and the Retry's", sends)
 			}
-			if sends[0].key != model.CommentMentionIdempotencyKey(message.ID, target, "steer") || sends[1].key != model.CommentMentionIdempotencyKey(message.ID, target, "btw") {
-				t.Fatalf("send keys = %#v, want one key per mode", sends)
+			if sends[0].key != model.CommentMentionIdempotencyKey(message.ID, target, "steer", 1) || sends[1].key != model.CommentMentionIdempotencyKey(message.ID, target, "steer", 2) {
+				t.Fatalf("send keys = %#v, want one key per attempt", sends)
 			}
 			if sends[1].session != "s1" {
-				t.Fatalf("mode-change send went to %q, want the stranded attempt's own session", sends[1].session)
+				t.Fatalf("mode-change send went to %q, want s1", sends[1].session)
 			}
 		})
 	}
@@ -2415,7 +2294,7 @@ func TestAResumedRoleMessageKeepsItsOriginalRecipient(t *testing.T) {
 	if settled := settledMessageDelivery(t, database, message.ID, 1); settled.SessionID != "s1" || settled.State != "sent" {
 		t.Fatalf("resumed attempt = %#v, want attempt 1 still recorded against s1", settled)
 	}
-	if len(sends) != 1 || sends[0]["target_session"] != "s1" || sends[0]["idempotency_key"] != model.CommentMentionIdempotencyKey(message.ID, "role:reviewer", "steer") {
+	if len(sends) != 1 || sends[0]["target_session"] != "s1" || sends[0]["idempotency_key"] != model.CommentMentionIdempotencyKey(message.ID, "role:reviewer", "steer", 1) {
 		t.Fatalf("resumed send = %#v, want the original key delivered to s1", sends)
 	}
 	if roleLookups != 1 {

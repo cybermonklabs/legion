@@ -36,8 +36,8 @@ func seedAttemptMappingPost(t *testing.T, database *store.Store, issue *string, 
 	}
 	post := uuid.NewString()
 	seed(`select set_config('dispatch.mirroring', 'on', true)`)
-	seed(`insert into comments (id, issue_key, direct_session_id, author, body, send_key_form)
-		values ($1, $2, $3, '{"kind":"user","id":"alice"}', 'The same stored payload.', 'message')`, post, issue, owner)
+	seed(`insert into comments (id, issue_key, direct_session_id, author, body)
+		values ($1, $2, $3, '{"kind":"user","id":"alice"}', 'The same stored payload.')`, post, issue, owner)
 	seed(`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 		values ($1, $2, 'steer', $3)`, post, targetA, sessionA)
 	if err := storetest.AttemptHistoryIn(t.Context(), tx, func(pgx.Tx) error {
@@ -504,54 +504,5 @@ func TestAttemptMappingCommittedIntentDoesNotBorrowAnotherTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestAttemptMappingModeSupersessionSettlesExactCrossKindIntents(t *testing.T) {
-	t.Parallel()
-	rig := newDirectPostRig(t)
-	post := seedAttemptMappingPost(t, rig.database, &rig.issue, nil,
-		"session:s-alpha", "role:r-alpha", directSession, directSession)
-	tx, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), `
-		update comment_deliveries set state = 'pending' where comment_id = $1;
-	`, post); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(t.Context(), `
-		insert into delivery_intents
-			(post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id) values
-			('comment', $1, 'session:s-alpha', 2, $2, 'mention', 'steer', 'comment-A2'),
-			('message', $1, 'session:s-alpha', 3, $2, 'direct', 'steer', 'message-A2'),
-			('broadcast', $1, 'session:s-alpha', 3, $2, 'broadcast', 'steer', 'broadcast-A2'),
-			('message', $1, 'role:r-alpha', 2, $2, 'direct', 'steer', 'message-B1'),
-			('message', $1, 'session:s-alpha', 1, $2, 'direct', 'steer', 'message-A1')
-	`, post, directSession); err != nil {
-		t.Fatal(err)
-	}
-	comment, err := rig.served.loadComment(t.Context(), tx, post)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stranded, err := loadCommentDelivery(t.Context(), tx, post, "session:s-alpha", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.served.supersedeByModeChange(t.Context(), tx, comment, model.Actor{Kind: "user", ID: "alice"}, stranded); err != nil {
-		t.Fatal(err)
-	}
-	var states []string
-	if err := tx.QueryRow(t.Context(), `
-		select array_agg(dedupe_id || '=' || state order by dedupe_id) from delivery_intents where post_id = $1
-	`, post).Scan(&states); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"broadcast-A2=failed", "comment-A2=failed", "message-A1=pending", "message-A2=failed", "message-B1=pending"}
-	if !reflect.DeepEqual(states, want) {
-		t.Errorf("superseded intent addresses = %v, want %v", states, want)
 	}
 }

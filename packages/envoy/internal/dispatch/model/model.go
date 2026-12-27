@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -3059,32 +3060,29 @@ func (c Comment) WrittenTo() *string {
 	return target
 }
 
-// CommentMentionIdempotencyKey is the idempotency key a send of an attempt of a comment's mention
-// of target goes under, <comment>:<target>:<mode>, mode the attempt's own. It is scoped to the
-// mention and the mode and stable across every attempt of that pair, as a message's key is to the
-// message and the mode (MessageIdempotencyKey): the mention's first attempt is opened in the mode
-// the comment recorded on it (writeComment in internal/dispatch/api), and the delivery sweep's
-// resend and a Retry in the same mode repeat its key, so whichever copy reaches the recipient
-// second is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
-// An attempt a Retry overtook is sent after that Retry whenever the Retry failed
-// (MentionAttemptStandsSQL), and a Retry recorded failed may still have reached the session - a
-// receipt timeout says so itself - so one key per mention and mode is what makes that send safe.
-// A Retry in another mode settles the attempt it takes over failed and opens one of its own under
-// that mode's key (claimCommentDeliveryAttempt in internal/dispatch/api), as a message's does. The
-// API sends the mention under it, and the outbox keys the copy it publishes to a session whose
-// mention failed by the same send's dedupe key (contracts.AgentSendDedupeKey).
-func CommentMentionIdempotencyKey(commentID, target, mode string) string {
-	return commentID + ":" + target + ":" + mode
+// CommentMentionIdempotencyKey is the idempotency key every send of one attempt of a comment's
+// mention of target goes under: <comment>:<target>:<mention mode> for attempt 1, and that with
+// :<attempt> after it for each later one. mentionMode is the mode the comment recorded on that
+// mention (comment_mentions.delivery), never the mode the attempt goes in. Whichever send of one
+// attempt reaches the recipient second repeats the key of the one that landed and is recognised as
+// the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). A Retry opens an attempt
+// of its own, so it goes out whatever became of the attempts before it, and a recipient that an
+// earlier attempt reached is shown the comment again. The API sends the mention under it, and the
+// outbox keys the copy it publishes to a session whose mention failed by that attempt's dedupe key
+// (contracts.AgentSendDedupeKey).
+func CommentMentionIdempotencyKey(commentID, target, mentionMode string, attempt int) string {
+	key := commentID + ":" + target + ":" + mentionMode
+	if attempt > 1 {
+		key += ":" + strconv.Itoa(attempt)
+	}
+	return key
 }
 
-// MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
-// under, <message>:<mode>. It is scoped to the message and the mode and stable across every
-// attempt of that pair, so a retry of a send that already landed repeats the key of the one that
-// landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in
-// packages/contracts); the listener scopes it further by recipient, which is what lets a role's
-// new holder still be reached. A direct message's writer, a broadcast copy's, a Retry's and the
-// outbox's adoption of an attempt an older build left all spell it through this one function, as
-// D2 asks of them (dispatch://INFRA-7343, plan v9).
+// MessageIdempotencyKey is the idempotency key every send of an attempt that a build before
+// release 1 opened of a message goes under, <message>:<mode>. It is scoped to the message and the
+// mode and stable across every attempt of that pair, so a send that already landed is recognised
+// as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). The outbox's adoption
+// of such an attempt that has no intent names it.
 func MessageIdempotencyKey(messageID, mode string) string {
 	return messageID + ":" + mode
 }
@@ -3201,10 +3199,8 @@ func mentionLaterAttemptSQL(row, condition string) string {
 // attempt whose frame the session plainly received (replyComment in internal/dispatch/api). The
 // mention is this attempt's to send again all the same - the sweep owes it
 // (OwedMentionAttemptSQL), a sender bound to it sends it, and the outbox waits on it as the
-// mention's (MentionAttemptIsTheMentionsSQL) - because every attempt of one mention sends under
-// the mention's one idempotency key (CommentMentionIdempotencyKey), whatever mode the attempt
-// itself went in: should that failed later attempt have landed, this send repeats its key and
-// the recipient's host drops it. Only a later attempt that delivered the comment takes the send
+// mention's (MentionAttemptIsTheMentionsSQL) - because the comment may have reached nobody. Should
+// that failed later attempt have landed, the recipient is shown the comment again. Only a later attempt that delivered the comment takes the send
 // over for good (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending
 // neither is settled, and the attempt it overtook is left pending for whichever of the two
 // outcomes follows (claimCommentDeliveryAttempt in internal/dispatch/api).
@@ -3258,12 +3254,12 @@ func OwedMentionAttemptSQL(row string) string {
 // created more than DeliveryClaimLapse ago - the lease an attempt is left to the process that
 // opened it for - and is not abandoned (MentionAbandonedSQL). That is one of three sends the
 // outbox cannot tell apart: the mention's own, held by no sender, which the relay sends once the
-// intent pass has adopted it (OwedMentionAttemptSQL) under the mention's one idempotency key,
-// which the listener drops as a repeat when an earlier send landed; one a sender holds still, a
+// intent pass has adopted it (OwedMentionAttemptSQL) under the attempt's idempotency key,
+// which the listener drops as a repeat when an earlier send of it landed; one a sender holds still, a
 // send queued behind a lane held longer than a lease, whose claim its process writes again every
 // mentionClaimRefresh; and one a later attempt overtook while its sender held it, which that
-// sender sends when its lane reaches it - a later attempt that failed may have landed, and this
-// send repeats its key if it did, so this one stands (MentionAttemptStandsSQL) - or settles
+// sender sends when its lane reaches it - a later attempt that failed may have reached nobody,
+// so this one stands (MentionAttemptStandsSQL) - or settles
 // superseded, once a later attempt has been sent. The outbox waits for none of them, whoever
 // holds the attempt and whether or not a retry overtook it: it holds that session's copy as a
 // comment_fallback_copies row, which the fallback pass publishes should the send fail and settles
@@ -3556,13 +3552,6 @@ type CommentDeliveryEventPayload struct {
 	DirectSessionID *string `json:"direct_session_id,omitempty"`
 }
 
-// The values of Comment.SendKeyForm: a post whose sends go under a message's keys
-// (MessageIdempotencyKey), and one whose sends go under a mention's.
-const (
-	SendKeyFormMessage = "message"
-	SendKeyFormComment = "comment"
-)
-
 // TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
 // text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
 // by refs.ScopeOf's rules and that reader's visibility. It is metadata of one answer to one
@@ -3645,14 +3634,13 @@ type Comment struct {
 	// BroadcastID is the broadcast a copy was made from, null on every other comment. A frame is
 	// untrusted, so a reader uses it only to rule a take out.
 	BroadcastID *string `json:"broadcast_id"`
-	// SendKeyForm names the keys the sends of the comment's attempts go under
-	// (comments.send_key_form): SendKeyFormMessage, SendKeyFormComment, or null on a comment written
-	// before the column stood, whose attempts share one key per mention. A direct post's frame holds
-	// no form.
-	SendKeyForm *string `json:"send_key_form" enum:"message,comment"`
-	Author      Actor   `json:"author"`
-	Body        string  `json:"body"`
-	Anchor      *Anchor `json:"anchor"`
+	// Moved is whether the comment was a message of the build before release 1, or stands in the
+	// thread of one (comments.moved). A comment's read gives it; an event and a frame do not, since a
+	// listener withholds a direct post's frame that holds a member it does not know.
+	Moved  bool    `json:"-"`
+	Author Actor   `json:"author"`
+	Body   string  `json:"body"`
+	Anchor *Anchor `json:"anchor"`
 	AnchorPosition
 	ReplyTo        *string           `json:"reply_to"`
 	Answers        *string           `json:"answers"`

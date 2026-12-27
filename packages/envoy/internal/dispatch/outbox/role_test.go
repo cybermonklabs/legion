@@ -1369,7 +1369,7 @@ func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKe
 	if len(forwards) != 1 {
 		t.Fatalf("%s was sent %d copies, want the held one: %+v", holder, len(forwards), forwards)
 	}
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	if forwards[0].DedupeKey != want {
 		t.Fatalf("the copy forwarded to %s is keyed %q, want the mention's own key %q, which its host drops",
 			holder, forwards[0].DedupeKey, want)
@@ -1420,7 +1420,7 @@ func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *
 		t.Fatalf("the role route's held copy is attempts=%d settled=%v published=%v, want it kept and settled by the one pass",
 			held.attempts, held.settled, held.published)
 	}
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	handed := handedNow(t, recv, "the copy kept for a role its own mentioned session claimed under the keep")
 	if handed.DedupeKey != want {
 		t.Fatalf("the handover carried %q to %s, want the mention's own key %q, which its host drops",
@@ -1477,7 +1477,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	if len(forwards) != 1 {
 		t.Fatalf("%s was sent %d copies, want the route's one copy: %+v", holder, len(forwards), forwards)
 	}
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	if forwards[0].DedupeKey != want {
 		t.Fatalf("the role route's copy forwarded to %s, whose own mention failed, is keyed %q, want the mention's own key %q, which its host drops",
 			holder, forwards[0].DedupeKey, want)
@@ -1527,7 +1527,7 @@ func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.
 	if len(kept) != 1 {
 		t.Fatalf("the outbox made %d kept publishes, want the one copy kept for %s's next holder: %+v", len(kept), role, kept)
 	}
-	want := contracts.AgentSendDedupeKey(mentioned, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(mentioned, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	if kept[0].item.DedupeKey != want {
 		t.Fatalf("the copy kept for %s's next holder is keyed %q, want the failed mention's own key %q, which the holder it names drops",
 			role, kept[0].item.DedupeKey, want)
@@ -1604,7 +1604,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 		t.Fatalf("the event whose only route is the unheld role was not published: attempt_count %d, publish_error %v",
 			attempts, failure)
 	}
-	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	handed := handedNow(t, recv, "the copy kept for a role the comment's second mentioned session claimed under the keep")
 	if handed.DedupeKey != want {
 		t.Fatalf("the handover carried %q to %s, whose own mention's send landed before its attempt failed, want that mention's own key %q, which its host drops",
@@ -1683,7 +1683,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 		t.Fatalf("the event whose only route is the unheld role was not published: attempt_count %d, publish_error %v",
 			attempts, failure)
 	}
-	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	handed := handedNow(t, recv, "the copy kept for a role a session the comment mentioned claimed under the keep")
 	if handed.DedupeKey != want {
 		t.Fatalf("the handover carried %q to %s, whose own mention of the comment was delivered, want that mention's own key %q, which its host drops",
@@ -1759,7 +1759,7 @@ func TestACopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
 	const first, second = "ses_mentioned_first", "ses_mentioned_second"
 	mentionKey := func(commentID, sessionID string) string {
 		return contracts.AgentSendDedupeKey(sessionID,
-			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
+			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer", 1))
 	}
 	keptFor := func(t *testing.T, outcome string) (*store.Store, *keepRecorder, string, model.Event, Deps) {
 		t.Helper()
@@ -1955,7 +1955,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 	roleTopic := contracts.RoleTopicPrefix + role
 	mentionKey := func(commentID string) string {
 		return contracts.AgentSendDedupeKey(holder,
-			model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer"))
+			model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer", 1))
 	}
 	// The holder claimed the role before the comment was published and is mentioned by it, which
 	// is the normal shape in the seconds after a comment commits: its own attempt is still live.
@@ -2278,7 +2278,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	holderSubject := contracts.LegacyAgentSubject(holder)
 	mentionKey := func(commentID string) string {
 		return contracts.AgentSendDedupeKey(holder,
-			model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+			model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	}
 	// staged is that comment, with its mention's attempt in outcome, and another owner's
 	// comment beside it in the same batch, mentioning a session of its own and claimed by one
@@ -2458,7 +2458,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 		if len(forwards) != 1 {
 			t.Fatalf("%s was sent %d copies, want the held one: %+v", second, len(forwards), forwards)
 		}
-		want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+		want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 		if forwards[0].DedupeKey != want {
 			t.Fatalf("the copy forwarded to %s, whose own mention of the comment settled, is keyed %q, want that mention's own key %q, which its host drops",
 				second, forwards[0].DedupeKey, want)
@@ -2493,7 +2493,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 			t.Fatalf("the role route's held copy is attempts=%d settled=%v published=%v, want it kept and settled by the one pass",
 				held.attempts, held.settled, held.published)
 		}
-		want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+		want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 		handed := handedNow(t, recv, "the copy kept for a role the comment's second mentioned session claimed under the keep")
 		if handed.DedupeKey != want {
 			t.Fatalf("the handover carried %q to %s, whose own mention of the comment settled, want that mention's own key %q, which its host drops",
@@ -2542,7 +2542,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 	roleTopic := contracts.RoleTopicPrefix + role
 	mentionKey := func(commentID, sessionID string) string {
 		return contracts.AgentSendDedupeKey(sessionID,
-			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
+			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer", 1))
 	}
 	// Nobody holds the role, so the pass's forward keeps the copy on the role's kept lane, which
 	// keepRecorder records (TestAHeldCopyOfARoleRouteReachesTheRolesHolder).
@@ -2659,7 +2659,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 	roleTopic := contracts.RoleTopicPrefix + role
 	mentionKey := func(commentID, sessionID string) string {
 		return contracts.AgentSendDedupeKey(sessionID,
-			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
+			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer", 1))
 	}
 	// The second mentioned session claimed the role between the comment's write and the pass, so
 	// the pass resolves it as the holder the copy is forwarded to, and its own mention of that

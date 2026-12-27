@@ -20,10 +20,11 @@ import (
 // written to in the same way, on the message side of a moved thread too, whichever build wrote it.
 // One that release one wrote to nobody has the one mention an edit gave it, while a carried reply
 // and a session's answer have none, as their message does. The comment's read marks the added
-// mention alone with added_at, and the edit's event carries no such member.
+// mention alone with added_at, and says of a post with a message side alone that it moved, which is
+// how the web app tells whom a reply goes to; the edit's event carries neither member.
 //
 // Production change that fails it: a reader, or the mirror, that counts the mentions the post
-// holds now.
+// holds now, or a comment read that leaves out moved.
 func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,8 +86,9 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		editMentionedComment(t, rig.handler, id, edited)
 		var marked bool
 		if err := rig.database.Pool.QueryRow(ctx, `
-			select payload::text like '%added_at%' from events where type = 'comment.edited' and payload->>'id' = $1`, id).Scan(&marked); err != nil || marked {
-			t.Fatalf("the edit's event carries added_at: %v, %v; want an event without it", marked, err)
+			select payload::text like '%added_at%' or payload ? 'moved'
+			from events where type = 'comment.edited' and payload->>'id' = $1`, id).Scan(&marked); err != nil || marked {
+			t.Fatalf("the edit's event carries added_at or moved: %v, %v; want an event without them", marked, err)
 		}
 	}
 	baseEdit := func(t *testing.T, id string) {
@@ -155,8 +157,12 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 
 			comment := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+post, nil, "alice")
 			requireTaken(t, "read the comment", comment, http.StatusOK)
+			read := decodeBody[commentRead](t, comment).Comment
+			if read.Moved == row.alone {
+				t.Errorf("the comment's read gives moved %v, want %v", read.Moved, !row.alone)
+			}
 			marks := map[string]bool{}
-			for _, mention := range decodeBody[commentRead](t, comment).Comment.Mentions {
+			for _, mention := range read.Mentions {
 				marks[mention.Target] = mention.AddedAt != nil
 			}
 			if wantMentions := 1 + min(len(deref(row.target)), 1); len(marks) != wantMentions || !marks[added] || marks[written] {

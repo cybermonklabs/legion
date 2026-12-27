@@ -325,6 +325,7 @@ type mentionRead struct {
 
 type shapedComment struct {
 	model.Comment
+	Moved      bool                     `json:"moved,omitempty" description:"True on a comment that was a message, or that stands in the thread of one: a reply to it goes to the mentions it was written with, those with no added_at."`
 	Mentions   []mentionRead            `json:"mentions"`
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
@@ -332,6 +333,7 @@ type shapedComment struct {
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
+	c.Moved = c.Comment.Moved
 	c.Mentions = make([]mentionRead, len(c.Comment.Mentions))
 	for index, mention := range c.Comment.Mentions {
 		c.Mentions[index] = mentionRead{Mention: mention, AddedAt: mention.AddedAt}

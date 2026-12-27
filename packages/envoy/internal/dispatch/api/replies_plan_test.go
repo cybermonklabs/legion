@@ -206,14 +206,13 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 	_, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	for _, seed := range []string{
-		`insert into comments (id, direct_session_id, author, body, created_at, send_key_form)
+		`insert into comments (id, direct_session_id, author, body, created_at)
 		 select gen_random_uuid(), 'session-' || (n % 50), jsonb_build_object('kind', 'user', 'id', 'Person-' || (n % 200)),
-		        'A direct post.', now() - n * interval '1 minute', 'message'
+		        'A direct post.', now() - n * interval '1 minute'
 		 from generate_series(1, 4000) n`,
-		`insert into comments (id, direct_session_id, reply_to, author, body, created_at, send_key_form)
+		`insert into comments (id, direct_session_id, reply_to, author, body, created_at)
 		 select gen_random_uuid(), root.direct_session_id, root.id,
-		        jsonb_build_object('kind', 'session', 'id', root.direct_session_id), 'A reply.', root.created_at + interval '1 second',
-		        'message'
+		        jsonb_build_object('kind', 'session', 'id', root.direct_session_id), 'A reply.', root.created_at + interval '1 second'
 		 from comments root where root.direct_session_id is not null and root.reply_to is null`,
 		`analyze comments`,
 	} {

@@ -83,7 +83,7 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 	if len(forwards) != 1 {
 		t.Fatalf("%s was sent %+v once its mention settled, want the route's one forward", holder, forwards)
 	}
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	if forwards[0].DedupeKey != want {
 		t.Fatalf("the copy forwarded to %s is keyed %q, want the key of the mention its sender pinned to that session %q, which its host drops",
 			holder, forwards[0].DedupeKey, want)

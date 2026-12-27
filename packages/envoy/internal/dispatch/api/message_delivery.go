@@ -104,8 +104,6 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-const supersededByModeChangeText = "superseded by a retry in another mode; it may already have been delivered"
-
 const roleHolderWait = roleholder.KeptRoleWindow
 
 type messageReplyInput struct {

@@ -1093,7 +1093,7 @@ func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *
 			if len(published) != 1 {
 				t.Fatalf("%s: Dispatch published %d envelopes, want exactly one", row.name, len(published))
 			}
-			assertQueuedEnvelope(t, published[0], "s1", model.Message{ID: id}, 1, "steer")
+			assertQueuedEnvelope(t, published[0], "s1", model.Message{ID: id}, "steer", 1, "steer")
 			if attempt.EnvelopeID == nil || *attempt.EnvelopeID != published[0].EventID || attempt.Duplicate {
 				t.Fatalf("%s's queued attempt names envelope %v (duplicate %v), want the published envelope %s",
 					row.name, attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
@@ -1102,8 +1102,8 @@ func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *
 				t.Fatalf("%s's delivery receipts = %#v, want one carrying queued", row.name, receipts)
 			}
 
-			// Its Retry in another mode keeps the mark, so its attempt is queued too, under that
-			// mode's own key.
+			// Its Retry in another mode keeps the mark, so its attempt is queued too, under a key of
+			// its own.
 			retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
 			if retry.Code != http.StatusCreated || decodeBody[model.MessageDelivery](t, retry).Attempt != 2 {
 				t.Fatalf("%s's Retry: status=%d body=%s, want attempt 2", row.name, retry.Code, retry.Body.String())
@@ -1115,7 +1115,7 @@ func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *
 			if published := publishedBy(t, deps); len(published) != 2 {
 				t.Fatalf("%s: Dispatch published %d envelopes after the Retry, want two", row.name, len(published))
 			} else {
-				assertQueuedEnvelope(t, published[1], "s1", model.Message{ID: id}, 2, "btw")
+				assertQueuedEnvelope(t, published[1], "s1", model.Message{ID: id}, "steer", 2, "btw")
 			}
 		})
 	}
@@ -1148,10 +1148,10 @@ func TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced(t *testi
 }
 
 // A queued issue message and its same-mode Retry reach the session's consumer once the session
-// registers: the queued envelope first, then nothing until a marker published after it. Production
-// change that fails it: the relay ignoring the stored queue mark (the post is never queued), a Retry
-// that does not carry the mark (its attempt fails), or a Retry under another key (a second copy
-// arrives ahead of the marker).
+// registers, each attempt as an envelope of its own, in their order, and nothing else before a marker
+// published after them. Production change that fails it: the relay ignoring the stored queue mark
+// (the post is never queued), a Retry that does not carry the mark (its attempt fails), or a Retry
+// under the first attempt's key (the stream drops its copy).
 func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -1178,8 +1178,9 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 		t.Fatalf("the Retry: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	relayOutOfItsRetries(t, database, post.ID)
-	if retried := settledMessageDelivery(t, database, post.ID, 2); retried.State != model.DeliveryStateQueued || !retried.Duplicate {
-		t.Fatalf("the Retry = %+v, want queued as the same stored copy", retried)
+	retried := settledMessageDelivery(t, database, post.ID, 2)
+	if retried.State != model.DeliveryStateQueued || retried.Duplicate || retried.EnvelopeID == nil {
+		t.Fatalf("the Retry = %+v, want queued with a stored envelope of its own", retried)
 	}
 	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
 	if err != nil {
@@ -1211,15 +1212,17 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 		}
 		return envelope
 	}
-	if delivered := next(); delivered.EventID != *attempt.EnvelopeID || !strings.Contains(delivered.Payload, post.ID) {
-		t.Fatalf("the registration received %+v, want the queued post's envelope %s", delivered, *attempt.EnvelopeID)
+	for _, queued := range []string{*attempt.EnvelopeID, *retried.EnvelopeID} {
+		if delivered := next(); delivered.EventID != queued || !strings.Contains(delivered.Payload, post.ID) {
+			t.Fatalf("the registration received %+v, want the queued post's envelope %s", delivered, queued)
+		}
 	}
 	marker := contracts.AgentSendEnvelope("s1", uuid.NewString(), contracts.Message{Source: "dispatch", Text: "After the queued post."})
 	if _, err := publisher.PublishReportingDuplicateWithin(ctx, marker); err != nil {
 		t.Fatalf("publish the marker: %v", err)
 	}
 	if delivered := next(); delivered.EventID != marker.EventID {
-		t.Fatalf("the next envelope = %+v, want the marker: the Retry must not store a second copy", delivered)
+		t.Fatalf("the next envelope = %+v, want the marker: each attempt is stored once", delivered)
 	}
 }
 

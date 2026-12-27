@@ -35,9 +35,10 @@ type owedAttempt struct {
 
 // intent is the delivery_intents row the attempt owes: its post, target and attempt, the
 // addressee and reason its target and kind name, and the dedupe id every send of it goes under
-// at the base - the mention's one key (model.CommentMentionIdempotencyKey) or the message's id
-// and the attempt's mode - so a send an older build already made is a repeat the recipient's
-// host drops (plan v9, D2).
+// - the attempt's key of a mention (model.CommentMentionIdempotencyKey) or the message's id and
+// the attempt's mode - so a send an older build already made of a mention's first attempt or of a
+// message is a repeat the recipient's host drops. That build keyed a later attempt of a mention as
+// its first, so such an attempt can reach the recipient twice.
 func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 	route, err := model.ParseRoute(a.target)
 	if err != nil {
@@ -64,7 +65,7 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 	switch a.postKind {
 	case model.IntentPostComment:
 		intent.Reason, intent.DedupeID = model.IntentReasonMention,
-			model.CommentMentionIdempotencyKey(a.postID, a.target, a.mode)
+			model.CommentMentionIdempotencyKey(a.postID, a.target, a.mode, a.attempt)
 	case model.IntentPostBroadcast:
 		intent.Reason = model.IntentReasonBroadcast
 	default:

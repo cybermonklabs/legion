@@ -177,10 +177,10 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			type wantPublish struct{ key, expectsReply, mode, postKind, postID string }
 			var wants []wantPublish
 			if tc.published {
-				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(message.ID, roleTarget, "aside"), expectsReply: "optional", mode: "aside", postKind: "comment", postID: message.ID})
+				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(message.ID, roleTarget, "aside", 1), expectsReply: "optional", mode: "aside", postKind: "comment", postID: message.ID})
 			}
 			if tc.published || tc.mentionKept {
-				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw"), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID})
+				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw", 1), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID})
 			}
 			published := listener.published()
 			if len(published) != len(wants) {

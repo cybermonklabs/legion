@@ -52,11 +52,14 @@ func decidePostIntentCopy(
 		rows, qErr := deps.Store.Pool.Query(ctx, `
 			select d.target,
 			       coalesce(m.delivery, d.delivery),
+			       d.attempt,
+			       i.dedupe_id,
 			       d.state,
 			       d.session_id is null and d.target like 'role:%',
 			       `+model.MentionAbandonedSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+			left join `+attemptIntentSQL+`
 			where d.comment_id = $1
 			  and d.target = any($3)
 			  and (`+model.MentionSessionSQL("d")+` = $2
@@ -68,17 +71,15 @@ func decidePostIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned)
+			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.unpinnedRole, &read.abandoned)
 		})
 		return qErr
 	}); err != nil {
 		return false, "", err
 	}
-	// The role reads below are made with no statement lane and no cursor held, and only for a
-	// role whose newest attempt is pending: a settled one decides the copy on its own.
 	seenNewest := map[string]bool{}
 	taken, pending := false, false
-	var failedTarget, failedMode string
+	var failed mentionAttempt
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
 			taken = true
@@ -93,8 +94,8 @@ func decidePostIntentCopy(
 				pending = true
 			}
 		case model.DeliveryStateFailed:
-			if failedTarget == "" || read.target < failedTarget {
-				failedTarget, failedMode = read.target, read.mode
+			if failed.target == "" || read.target < failed.target {
+				failed = read.mentionAttempt
 			}
 		}
 	}
@@ -103,20 +104,38 @@ func decidePostIntentCopy(
 		return true, "", nil
 	case pending:
 		return false, "", errIntentCopyWaits
-	case failedTarget != "":
-		mentionKey := model.CommentMentionIdempotencyKey(commentID, failedTarget, failedMode)
-		return false, contracts.AgentSendDedupeKey(sessionID, mentionKey), nil
+	case failed.target != "":
+		return false, contracts.AgentSendDedupeKey(sessionID, failed.key(commentID)), nil
 	}
 	return false, "", nil
 }
 
-// intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's target
-// and mode, the attempt's state, whether it is an attempt of a role target that names no session
+type mentionAttempt struct {
+	target   string
+	mode     string
+	attempt  int
+	dedupeID *string
+}
+
+func (a mentionAttempt) key(commentID string) string {
+	if a.dedupeID != nil {
+		return *a.dedupeID
+	}
+	return model.CommentMentionIdempotencyKey(commentID, a.target, a.mode, a.attempt)
+}
+
+var attemptIntentSQL = `lateral (
+				select sent.dedupe_id from delivery_intents sent
+				where ` + model.IntentAttemptSQL("sent", "d") + `
+				order by sent.created_at, sent.id limit 1
+			) i on true`
+
+// intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's attempt
+// and the key its sends go under (mentionAttempt), the attempt's state, whether it is an attempt of a role target that names no session
 // yet, and whether it reads abandoned (model.MentionAbandonedSQL), which bounds the wait on one
 // whose role the batch cannot resolve.
 type intentCopyAttempt struct {
-	target       string
-	mode         string
+	mentionAttempt
 	state        string
 	unpinnedRole bool
 	abandoned    bool
@@ -226,15 +245,17 @@ func decideKeptIntentCopy(
 	ctx context.Context, deps Deps, commentID, role string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
 	type keptCopyAttempt struct {
-		target, mode, state string
-		sessionID           *string
+		mentionAttempt
+		state     string
+		sessionID *string
 	}
 	var attempts []keptCopyAttempt
 	if err := deps.lanes.statement(func() error {
 		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.state, d.session_id
+			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, d.state, d.session_id
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+			left join `+attemptIntentSQL+`
 			where d.comment_id = $1 and d.target = any($2)
 			order by d.target, d.attempt desc
 		`, commentID, targets)
@@ -243,7 +264,7 @@ func decideKeptIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCopyAttempt, error) {
 			var read keptCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.sessionID)
+			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.sessionID)
 		})
 		return qErr
 	}); err != nil {
@@ -264,8 +285,7 @@ func decideKeptIntentCopy(
 			continue
 		}
 		chosen[*read.sessionID] = settled
-		settledKeys[*read.sessionID] = contracts.AgentSendDedupeKey(
-			*read.sessionID, model.CommentMentionIdempotencyKey(commentID, read.target, read.mode))
+		settledKeys[*read.sessionID] = contracts.AgentSendDedupeKey(*read.sessionID, read.key(commentID))
 	}
 	return false, settledKeys, nil
 }
