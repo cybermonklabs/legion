@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -13,6 +13,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DeliverySettings } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -585,6 +586,69 @@ test("a second Save before the read a landed save started answers sends the firs
   }
 });
 
+test("a Save with no answer frees the draft before its read ends, and that read cannot release a second Save", async () => {
+  const user = userEvent.setup();
+  const first = Promise.withResolvers<DeliverySettings>();
+  const second = Promise.withResolvers<DeliverySettings>();
+  const reread = Promise.withResolvers<DeliverySettings>();
+  const saved: DeliverySettings = {
+    ...record,
+    population_authors: ["alice", "bob"],
+    updated_at: "2026-10-08T12:00:00Z",
+  };
+  const getDeliverySettings = spyOn(api, "getDeliverySettings")
+    .mockResolvedValueOnce(record)
+    .mockReturnValue(reread.promise);
+  const putDeliverySettings = spyOn(api, "putDeliverySettings")
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValue(second.promise);
+  const queryClient = renderForm({ inMain: true });
+  try {
+    await screen.findByDisplayValue("acme/widgets");
+    await replace(user, "Population authors", "alice, bob\n");
+    const save = screen.getByRole("button", { name: "Save delivery settings" });
+    await user.click(save);
+    await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
+    await act(async () =>
+      first.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
+    );
+    await waitFor(() => expect(getDeliverySettings.mock.calls.length).toBeGreaterThan(1));
+    await afterFrameAndTasks();
+    expect(queryClient.getQueryState(["delivery-settings"])?.fetchStatus).toBe("fetching");
+    expect(field("Population authors")).not.toHaveAttribute("readonly");
+    expect(field("Population authors").value).toBe("alice, bob\n");
+    expect(save).not.toHaveAttribute("aria-disabled");
+
+    await user.type(field("Population authors"), "carol");
+    expect(field("Population authors").value).toBe("alice, bob\ncarol");
+    await user.click(save);
+    await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(2));
+    expect(putDeliverySettings.mock.calls[1]?.[0]).toMatchObject({
+      population_authors: ["alice", "bob", "carol"],
+    });
+    expect(queryClient.isMutating()).toBe(2);
+
+    await act(async () => reread.resolve(saved));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(1));
+    expect(field("Population authors").value).toBe("alice, bob\ncarol");
+    expect(field("Population authors")).toHaveAttribute("readonly");
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    await user.click(save);
+    act(() => save.closest("form")?.requestSubmit());
+    await afterFrameAndTasks();
+    expect(putDeliverySettings).toHaveBeenCalledTimes(2);
+    expect(save).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    first.resolve(saved);
+    second.resolve({ ...saved, population_authors: ["alice", "bob", "carol"] });
+    reread.resolve(saved);
+    cleanup();
+    queryClient.clear();
+    getDeliverySettings.mockRestore();
+    putDeliverySettings.mockRestore();
+  }
+});
+
 test("every commit from a save's landing draws the saved value, while the form's host still passes the record before it", async () => {
   const user = userEvent.setup();
   const commits = recordCommits<null>(
@@ -842,6 +906,59 @@ test("Enter in the Deploy workflow box submits, and the box keeps the focus thro
   } finally {
     answer.resolve(record);
     form.release();
+    putDeliverySettings.mockRestore();
+  }
+});
+
+test("a Save with no answer keeps its press through an offline refresh and hands focus to Retry when that read fails", async () => {
+  const online = onlineManager.isOnline();
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<DeliverySettings>();
+  const reread = Promise.withResolvers<DeliverySettings>();
+  const getDeliverySettings = spyOn(api, "getDeliverySettings")
+    .mockResolvedValueOnce(record)
+    .mockReturnValue(reread.promise);
+  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const restoreFocus = emulateChromiumFocusFixup();
+  renderForm({ inMain: true, queryClient: client });
+  try {
+    await screen.findByDisplayValue("acme/widgets");
+    await replace(user, "Deploy workflow", ".github/workflows/ship.yml");
+    const save = screen.getByRole("button", { name: "Save delivery settings" });
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
+    act(() => onlineManager.setOnline(false));
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(["delivery-settings"])?.fetchStatus).toBe("paused")
+    );
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(save).toHaveFocus();
+    expect(field("Deploy workflow").value).toBe(".github/workflows/ship.yml");
+
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(getDeliverySettings.mock.calls.length).toBeGreaterThan(1));
+    await act(async () => reread.reject(new ApiError(503, { error: "the read failed" })));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load the delivery settings.");
+    await afterFrameAndTasks();
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    expect(save).not.toBeInTheDocument();
+    expect(retry).toBeEnabled();
+    expect(focusedName(retry, "Retry")).toBe("Retry");
+  } finally {
+    answer.resolve(record);
+    reread.resolve(record);
+    cleanup();
+    client.clear();
+    onlineManager.setOnline(online);
+    restoreFocus();
+    getDeliverySettings.mockRestore();
     putDeliverySettings.mockRestore();
   }
 });

@@ -197,17 +197,18 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
     inline: true,
     label: () => "Delivery settings saved",
     onError: () => submitGuard.release(),
-    onSettled: (saved) => {
-      if (saved === null) submitGuard.release();
-    },
     onSuccess: (saved, input) => {
       if (saved !== null) {
         queryClient.setQueryData(deliverySettingsQuery().queryKey, (current) =>
           laterRecord(current, saved)
         );
         setChanges((current) => retired(current, input));
-        submitGuard.release();
+      } else {
+        setChanges((current) =>
+          current.sent?.save === input ? { ...current, sent: null } : current
+        );
       }
+      submitGuard.release();
       return queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
     },
   });
