@@ -1,19 +1,10 @@
 kind: Changed
 body: >-
-  The daemon takes a full commit id of either object format, 40 lower-case hex digits of a SHA-1
-  repository or 64 of a SHA-256 repository, wherever it checks a head: a review footer's head, a
-  reviewer's task sentences and launch head, a submitted review's head, the head the workflow
-  core keeps as a review step's reviewed head, a task branch's kept heads, the worker shim's
-  workspace-read frames, the merged heads a
-  workspace read leaves out, `legion tree-waits`, `legion review-read` and the build a NATS
-  connection name carries. Each
-  reads the form from `packages/envoy/commitid`. The head checks of `review_assignments` and
-  `submitted_reviews` use the existing widening from migration `20261224171038_review_heads_sha256`,
-  which preserves both formats and carries no way back. `assign_review` takes a head of either
-  format, and `submit_review`
-  a pull request recorded at one (daemon API entry `commit-id-formats`), and its refusal names a
-  full commit id rather than a count of digits. The reviewer's prompt asks for the full lower-case commit id in a
-  review's footer. The daemon refuses to start with a jj older than 0.44, where it refused one
+  The daemon's issue-record merged-head query takes a full commit id of either object format,
+  40 lower-case hex digits of a SHA-1 repository or 64 of a SHA-256 repository. A NATS connection's
+  build name takes either format too. Both read the form from `packages/envoy/commitid`.
+  A store test holds the head checks of `defects`, `review_assignments` and `submitted_reviews`
+  to `commitid.Valid`. The daemon refuses to start with a jj older than 0.44, where it refused one
   older than 0.38: a jj before 0.44 refuses `jj git init --colocate` in a SHA-256 repository and
   has no `jj git clone --object-hash`. The worker image's pinned jj meets that floor, so only a
   tmux host's older jj is refused.

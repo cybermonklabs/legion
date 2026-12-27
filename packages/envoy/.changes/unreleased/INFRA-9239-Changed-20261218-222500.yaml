@@ -11,8 +11,7 @@ body: |-
   visibility. Phone composer tests await the loaded dialog, and Agents round-trip tests await
   the committed Inbox before returning.
   Search reach tests bind the query's full argument list.
-  Browser tests use the current issue tabs and exact document-scoped issue reads on issue pages and
-  reply panes. Agent delivery
+  Browser tests use the current issue tabs. Agent delivery
   checks follow the same attempt from the pending send response to its queued record. The skip
   reader recognizes the restored-corpus search measurement without exempting behavior tests.
   Test tracing records actual batch completions.
