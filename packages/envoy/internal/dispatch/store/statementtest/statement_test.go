@@ -532,7 +532,7 @@ func TestTypedBatchAndWriteBatchBridges(t *testing.T) {
 		}
 	})
 
-	t.Run("Batch includes undeclared statements in its one send", func(t *testing.T) {
+	t.Run("QueueRead joins undeclared statements in their one send", func(t *testing.T) {
 		const undeclaredRead = `select count(*) from typed_statement_items where id = $1`
 		pool, wire := tracedPool(t, db)
 		var observed []store.RanStatement
@@ -544,45 +544,41 @@ func TestTypedBatchAndWriteBatchBridges(t *testing.T) {
 		defer tx.Rollback(ctx)
 		wire.take()
 		var order []string
-		var undeclared pgx.Batch
-		undeclared.Queue(undeclaredRead, 1).QueryRow(func(row pgx.Row) error {
+		var batch pgx.Batch
+		batch.Queue(undeclaredRead, 1).QueryRow(func(row pgx.Row) error {
 			var count int
 			err := row.Scan(&count)
 			order = append(order, fmt.Sprintf("undeclared %d", count))
 			return err
 		})
-		var batch store.Batch
-		batch.Include(&undeclared)
-		batch.Queue(readItems).Query(func(rows pgx.Rows) error {
+		queued, err := readItems.QueueRead(&batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued.Query(func(rows pgx.Rows) error {
 			ids, err := pgx.CollectRows(rows, pgx.RowTo[int32])
 			order = append(order, fmt.Sprintf("declared %d", len(ids)))
 			return err
 		})
-		if err := batch.Send(obsCtx, tx).Close(); err != nil {
+		if err := tx.SendBatch(obsCtx, &batch).Close(); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(order, []string{"undeclared 1", fmt.Sprintf("declared %d", len(itemIDs(t, ctx, db)))}) {
-			t.Fatalf("result callbacks = %q, want the included statement and then the declared one", order)
+			t.Fatalf("result callbacks = %q, want the undeclared statement and then the declared one", order)
 		}
 		if sent := wire.take(); len(sent) != 1 || !strings.Contains(sent[0], undeclaredRead) || !strings.Contains(sent[0], readItems.SQL()) {
 			t.Fatalf("sent %q, want one batch of both statements", sent)
 		}
-		want := []store.RanStatement{{Class: store.BatchClass}, {SQL: undeclaredRead, Class: store.Read}, {Name: "statementtest.readItems", SQL: readItems.SQL(), Class: store.Read}}
+		want := []store.RanStatement{{Class: store.BatchClass}, {SQL: undeclaredRead, Class: store.Read}, {SQL: readItems.SQL(), Class: store.Read}}
 		if !slices.Equal(observed, want) {
 			t.Fatalf("observed %+v, want %+v", observed, want)
 		}
 
-		var write pgx.Batch
-		write.Queue(`insert into typed_statement_items (id) values (71)`)
-		var refused store.Batch
-		refused.Include(&write)
-		refused.Queue(incorrectRead, 72)
-		var mismatch *store.StatementClassError
-		if err := refused.Send(obsCtx, tx).Close(); !errors.As(err, &mismatch) || mismatch.Name != "statementtest.incorrectRead" {
-			t.Fatalf("a batch with a wrong declaration = %v, want the refusal of statementtest.incorrectRead", err)
-		}
-		if sent := wire.take(); len(sent) != 0 {
-			t.Fatalf("the refused batch sent %q", sent)
+		for _, statement := range []store.Statement{insertItem, returningItem, writingFunction, rowLock, advisoryLock, writeQueue, incorrectRead} {
+			var refused pgx.Batch
+			if _, err := statement.QueueRead(&refused, 71); err == nil || !strings.Contains(err.Error(), statement.Name()) || refused.Len() != 0 {
+				t.Errorf("QueueRead of %s, a %s = %v with %d queued, want its refusal by name and nothing queued", statement.Name(), statement.Class(), err, refused.Len())
+			}
 		}
 	})
 

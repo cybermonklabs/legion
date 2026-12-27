@@ -28,14 +28,6 @@ func (b *Batch) Queue(statement Statement, args ...any) Queued {
 	return Queued{query: query}
 }
 
-// Include appends the statements queued on undeclared, so a caller can read SQL that is not declared yet
-// and declared statements in one round trip. Each keeps its callback, has no name, and takes the class
-// that the transaction reads in its SQL.
-func (b *Batch) Include(undeclared *pgx.Batch) {
-	b.batch.QueuedQueries = append(b.batch.QueuedQueries, undeclared.QueuedQueries...)
-	b.declarations = append(b.declarations, make([]statementDeclaration, undeclared.Len())...)
-}
-
 // Len counts all queued items, including timeout controls added by lock-wait helpers.
 func (b *Batch) Len() int { return b.batch.Len() }
 

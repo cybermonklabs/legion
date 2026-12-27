@@ -103,6 +103,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 var _ pgx.Rows
 var remove = store.NewStatement("alpha.remove", "delete from entries", store.Write)
 var hold = store.NewStatement("alpha.hold", "select pg_advisory_xact_lock(1)", store.Lock)
+var list = store.NewStatement("alpha.list", "select id from entries", store.Read)
 type entries interface { ExecStatement(context.Context, store.Statement, ...any) (int, error) }
 type wider struct { *store.Pool }
 type lookalike struct {}
@@ -123,7 +124,7 @@ func (lookalike) ExecStatement(context.Context, store.Statement, ...any) {}
 		{"a statement built in place", `func Use(ctx context.Context, db *store.Pool) { db.ExecStatement(ctx, store.NewStatement("alpha.local", "delete from entries", store.Write)) }`, "package-level declaration", 1},
 		{"the pool's own call", `func Use(ctx context.Context, db *store.Pool) { db.Exec(ctx, remove.SQL()) }`, "raw SQL execution", 1},
 		{"the pool's raw batch", `func Use(ctx context.Context, db *store.Pool, batch *pgx.Batch) { db.SendBatch(ctx, batch) }`, "raw batch execution", 1},
-		{"a raw batch in a typed one", `func Use(ctx context.Context, tx pgx.Tx, raw *pgx.Batch) { var batch store.Batch; batch.Include(raw); batch.Send(ctx, tx) }`, "raw batch execution", 1},
+		{"a declared read on a raw batch", `func Use(batch *pgx.Batch) { list.QueueRead(batch) }`, "", 1},
 		{"raw SQL in an argument", `func Use(ctx context.Context, db *store.Pool) { db.ExecStatement(ctx, remove, db.QueryRow(ctx, remove.SQL())) }`, "raw SQL execution", 2},
 		{"an unrelated method", `func Use(ctx context.Context, db lookalike) { db.ExecStatement(ctx, remove) }`, "", 0},
 	} {
@@ -148,20 +149,6 @@ func (lookalike) ExecStatement(context.Context, store.Statement, ...any) {}
 				t.Fatalf("the inventory holds %d executions, want %d: %+v", executions, test.executions, result.Inventory)
 			}
 		})
-	}
-}
-
-func TestARawBatchInATypedOneCountsOnlyItsSend(t *testing.T) {
-	fixture := newTypedFixture(t)
-	const header = `import "context"
-import "github.com/jackc/pgx/v5"
-import "github.com/sjawhar/envoy/internal/dispatch/store"
-var _ store.Batch
-`
-	direct := fixture.scan(t, header+`func Use(ctx context.Context, tx pgx.Tx, raw *pgx.Batch) { tx.SendBatch(ctx, raw) }`)
-	included := fixture.scan(t, header+`func Use(ctx context.Context, tx pgx.Tx, raw *pgx.Batch) { var batch store.Batch; batch.Include(raw); batch.Send(ctx, tx) }`)
-	if direct.SQLSites != 1 || included.SQLSites != direct.SQLSites {
-		t.Fatalf("a batch sent directly counts %d sites and the same batch in a typed one %d, want 1 each", direct.SQLSites, included.SQLSites)
 	}
 }
 
@@ -315,6 +302,7 @@ var timeout = NewStatement("timeout", "select 1", 0)
 type WriteBatch struct{}
 func (*WriteBatch) Queue(what,sql string,args ...any) {}
 func (s Statement) QueueWrite(batch *WriteBatch,what string,args ...any) { batch.Queue(what,s.sql,args...) }
+func (s Statement) QueueRead(batch *pgx.Batch,args ...any) { batch.Queue(s.sql,args...) }
 type Batch struct { batch pgx.Batch }
 func (b *Batch) Queue(statement Statement,args ...any) { b.batch.Queue(statement.sql,args...) }
 func (s Statement) Exec(ctx context.Context,tx pgx.Tx,args ...any) {}

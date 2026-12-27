@@ -35,13 +35,17 @@ func ResolveSessionTitles(ctx context.Context, db store.Queryer, sessionIDs []st
 
 // QueueSessionTitles queues the same stored-title lookup as ResolveSessionTitles on batch.
 // The returned map is populated when the batch runs and can be read after the batch completes.
-func QueueSessionTitles(batch *store.Batch, sessionIDs []string) map[string]string {
+func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) (map[string]string, error) {
 	if len(sessionIDs) == 0 {
-		return nil
+		return nil, nil
+	}
+	queued, err := SessionTitles.QueueRead(batch, sessionIDs)
+	if err != nil {
+		return nil, err
 	}
 	titles := make(map[string]string, len(sessionIDs))
-	batch.Queue(SessionTitles, sessionIDs).Query(func(rows pgx.Rows) error { return collectSessionTitles(rows, titles) })
-	return titles
+	queued.Query(func(rows pgx.Rows) error { return collectSessionTitles(rows, titles) })
+	return titles, nil
 }
 
 func collectSessionTitles(rows pgx.Rows, titles map[string]string) error {

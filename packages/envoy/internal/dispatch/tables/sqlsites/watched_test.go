@@ -63,7 +63,7 @@ func TestEverySQLMethodIsWatched(t *testing.T) {
 				continue
 			}
 			sig := fn.Signature()
-			if id == (typeName{storePath, "Statement"}) && (fn.Name() == "Exec" || fn.Name() == "Query" || fn.Name() == "QueryRow" || fn.Name() == "QueueWrite" || fn.Name() == "ExecLockWait" || fn.Name() == "ExecLockWaitTag" || fn.Name() == "QueueLockWait" || fn.Name() == "QueueWriteLockWait") {
+			if id == (typeName{storePath, "Statement"}) && (fn.Name() == "Exec" || fn.Name() == "Query" || fn.Name() == "QueryRow" || fn.Name() == "QueueRead" || fn.Name() == "QueueWrite" || fn.Name() == "ExecLockWait" || fn.Name() == "ExecLockWaitTag" || fn.Name() == "QueueLockWait" || fn.Name() == "QueueWriteLockWait") {
 				covered++
 				if got, ok := Execution(fn, recv); !ok || got != (ExecutionArgument{Kind: ReceiverStatementArgument}) {
 					t.Errorf("typed Statement.%s not recognized: %+v %v", fn.Name(), got, ok)
@@ -106,9 +106,6 @@ func inventoryKind(id typeName, method string, p *types.Var) (ArgumentKind, bool
 	case typeName{pgconnPath, "Batch"}:
 		return BatchArgument, id.pkg == pgconnPath
 	case typeName{pgxPath, "Batch"}:
-		if id == (typeName{storePath, "Batch"}) {
-			return IncludedBatchArgument, true
-		}
 		return BatchArgument, true
 	case typeName{pgconnPath, "StatementDescription"}:
 		return PreparedStatementArgument, method == "ExecStatement" || method == "SendQueryStatement"

@@ -313,6 +313,10 @@ func typedForwarding(info *types.Info, enclosing *types.Func, call *ast.CallExpr
 			statementSQLOf(info, input, outer.Recv()) {
 			return input, true
 		}
+		if outerName == "QueueRead" && innerType == (typeName{pgxPath, "Batch"}) && innerName == "Queue" &&
+			statementSQLOf(info, input, outer.Recv()) {
+			return input, true
+		}
 		if expressionObject(info, input) != outer.Recv() {
 			return nil, false
 		}

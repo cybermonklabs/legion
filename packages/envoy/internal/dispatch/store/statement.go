@@ -100,6 +100,21 @@ func (s Statement) QueryRow(ctx context.Context, tx pgx.Tx, args ...any) pgx.Row
 	return classed.QueryRow(ctx, s.sql, args...)
 }
 
+// QueueRead queues a declared Read on a raw batch that also holds undeclared SQL, so its caller keeps one
+// round trip. It returns an error and queues nothing where the declared or the observed class is not Read.
+// The transaction observes the item's class without its name.
+// It goes once no batch outside an owner store holds undeclared SQL.
+func (s Statement) QueueRead(batch *pgx.Batch, args ...any) (Queued, error) {
+	class, err := checkedStatementClass(s.sql, args, false, &s)
+	if err != nil {
+		return Queued{}, err
+	}
+	if class != Read {
+		return Queued{}, fmt.Errorf("store: QueueRead does not take statement %q, which is %s", s.name, class)
+	}
+	return Queued{query: batch.Queue(s.sql, args...)}, nil
+}
+
 // QueueWrite preserves a declared item's identity in a write phase that also holds legacy SQL.
 func (s Statement) QueueWrite(batch *WriteBatch, what string, args ...any) Queued {
 	queued := batch.Queue(what, s.sql, args...)
