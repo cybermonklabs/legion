@@ -10,8 +10,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
-	return refusedBy(kv.owner, subjects, call)
+func refusedReadOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
+	value, err := refusedBy(kv.owner, subjects, call)
+	return value, kv.owner.readConnectionError(err)
 }
 
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {
@@ -37,7 +38,10 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 	return refusedAfter(kv.owner, subjects, call)
 }
 
-func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error) {
+func writtenOn[T any](kv KeyValue, key string, write func() (T, error)) (T, error) {
+	send := func() (T, error) {
+		return endedWrite(context.Background(), kv, func(context.Context) (T, error) { return write() })
+	}
 	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
 		started := time.Now()
 		kv.countSend(key)
@@ -54,7 +58,8 @@ func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error
 	})
 }
 
-func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send func(context.Context) (T, error)) (T, error) {
+func writtenWithin[T any](kv KeyValue, caller context.Context, key string, write func(context.Context) (T, error)) (T, error) {
+	send := func(ctx context.Context) (T, error) { return endedWrite(ctx, kv, write) }
 	started := time.Now()
 	firstCtx := caller
 	if callerDeadline, ok := caller.Deadline(); ok {
@@ -126,7 +131,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 				return err
 			},
 			func(readCtx context.Context) (bool, error) {
-				return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+				return refusedReadOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
 					found := false
 					for name := range lister.Name() {
