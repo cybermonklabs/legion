@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,8 +78,15 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 	architect := r.worker(claim.RoleArchitect)
 	architect.attach(lastLaunch(t, r.rt, architect.token))
+	status, answer := r.d.request(http.MethodPost, "/legion/v1/roots/close",
+		map[string]any{"grantId": architect.grant(), "issue": root, "reason": "the change is moot"}, false)
+	var refused api.Failure
+	if err := json.Unmarshal(answer, &refused); status != http.StatusConflict || err != nil || refused.Code != "SIGNOFF_CHILD_OPEN" ||
+		!strings.Contains(refused.Error, child+" (") {
+		t.Fatalf("close_root of %s while its stopped child %s is open = %d %s, want 409 SIGNOFF_CHILD_OPEN naming %s", root, child, status, answer, child)
+	}
 	if stands := r.firstStep(); stands == phase.Done {
-		t.Fatalf("%s after its architect registered its gate again stands at done, want its tree running", root)
+		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)
 	}
 	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
 		return len(launchesOf(r.rt, childArchitect.token)) > 0 || len(launchesOf(r.rt, grandchildArchitect.token)) > 0 ||

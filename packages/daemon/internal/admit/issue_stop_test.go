@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -328,6 +329,88 @@ func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) 
 	if got := issue(t, rig.pool, ownerGrandchild); got.Phase != phase.Done {
 		t.Fatalf("%s after its parent's own todo stands at %s, want it still stopped until its own todo", ownerGrandchild, got.Phase)
 	}
+}
+
+// A stop holds the stopped child's own work, not its parent's: the parent's other work goes on,
+// while its close still waits for the child Dispatch shows open. The child's own todo then admits
+// it as any child, and the stop still holds the child's own child.
+func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.T) {
+	t.Parallel()
+	rig := seedStopTree(t, nil)
+	rig.mirrored = true
+	for key, parent := range map[string]string{ownerChild: ownerRoot, ownerSibling: ownerRoot, ownerGrandchild: ownerChild, ownerNephew: ownerSibling} {
+		seedMirrorChild(t, rig.pool, key, "in_progress", parent)
+	}
+	rig.personMove(ownerRoot, "backlog", true)
+	rig.personMove(ownerRoot, "todo", true)
+	settleOwedPasses(t, rig.pool, rig.admission)
+	stillStopped := func(when string, keys ...string) {
+		t.Helper()
+		for _, key := range keys {
+			if got := issue(t, rig.pool, key); got.Phase != phase.Done || got.StoppedBy != ownerRoot || got.DispatchStatus != "in_progress" {
+				t.Fatalf("%s %s: %s, stopped by %q, Dispatch %s; want done, stopped by %s, open in Dispatch",
+					key, when, got.Phase, got.StoppedBy, got.DispatchStatus, ownerRoot)
+			}
+			if starts := startsOf(t, rig.pool, key); len(starts) != 0 {
+				t.Fatalf("the starts of %s %s = %+v, want none", key, when, starts)
+			}
+		}
+	}
+	stillStopped("after its root's resume", ownerChild, ownerSibling, ownerGrandchild)
+	root := issue(t, rig.pool, ownerRoot)
+	if starts := startsOf(t, rig.pool, ownerRoot); root.Phase != phase.Admitted || !holdsSlot(t, rig.pool, ownerRoot) ||
+		len(starts) != 1 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
+		t.Fatalf("%s after its resume stands at %s, holding a slot %t, starts %+v; want its architect at work on its slot",
+			ownerRoot, root.Phase, holdsSlot(t, rig.pool, ownerRoot), starts)
+	}
+
+	closed, err := applyRankedFact(t, context.Background(), rig.pool, "api", "close-over-stopped",
+		intake.CloseRoot{Issue: ownerRoot, Reason: "moot"}, rig.admission.engine, rig.admission)
+	if err != nil || closed.Refusal == nil || closed.Refusal.Code != "SIGNOFF_CHILD_OPEN" ||
+		!strings.Contains(closed.Refusal.Message, ownerChild+" (in_progress), "+ownerSibling+" (in_progress)") {
+		t.Fatalf("close_root of %s over its stopped children = %+v, %v; want SIGNOFF_CHILD_OPEN naming %s and %s", ownerRoot, closed.Refusal, err,
+			ownerChild, ownerSibling)
+	}
+	if got := issue(t, rig.pool, ownerRoot); got.Phase != phase.Admitted || got.Lingers() {
+		t.Fatalf("%s after the refused close stands at %s, linger %v; want it admitted as it stood", ownerRoot, got.Phase, got.LingerUntil)
+	}
+
+	for _, step := range []struct {
+		id   string
+		fact intake.Fact
+	}{
+		{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
+		{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
+	} {
+		if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", step.id, step.fact, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
+			t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
+		}
+	}
+	settleOwedPasses(t, rig.pool, rig.admission)
+	root = issue(t, rig.pool, ownerRoot)
+	planner := slices.IndexFunc(startsOf(t, rig.pool, ownerRoot), func(start midPhaseStart) bool {
+		return start.role == claim.RolePlanner && start.claimable
+	})
+	if root.Phase != phase.Planning || planner < 0 || !holdsSlot(t, rig.pool, ownerRoot) || len(childrenFirstNotices(t, rig.pool, ownerRoot)) != 0 {
+		t.Fatalf("%s once its gate opened stands at %s, holding a slot %t, starts %+v, children-first notices %+v; want its planner at work: "+
+			"a stopped child does not hold its parent's work", ownerRoot, root.Phase, holdsSlot(t, rig.pool, ownerRoot),
+			startsOf(t, rig.pool, ownerRoot), childrenFirstNotices(t, rig.pool, ownerRoot))
+	}
+	stillStopped("while its root works", ownerChild, ownerSibling, ownerGrandchild)
+
+	rig.personMove(ownerChild, "backlog", false)
+	rig.personMove(ownerChild, "todo", false)
+	settleOwedPasses(t, rig.pool, rig.admission)
+	child := issue(t, rig.pool, ownerChild)
+	childPlanner := slices.IndexFunc(startsOf(t, rig.pool, ownerChild), func(start midPhaseStart) bool {
+		return start.role == claim.RolePlanner && start.claimable
+	})
+	if child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning || childPlanner < 0 || !holdsSlot(t, rig.pool, ownerChild) {
+		t.Fatalf("%s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t, starts %+v; "+
+			"want it admitted at generation 2 with its planner at work, as any child", ownerChild, child.Phase, child.Generation,
+			child.StoppedBy, holdsSlot(t, rig.pool, ownerChild), startsOf(t, rig.pool, ownerChild))
+	}
+	stillStopped("after its parent's own todo", ownerGrandchild, ownerSibling)
 }
 
 func TestARootsResumeAndAStaleWakeReenterNoStoppedMember(t *testing.T) {

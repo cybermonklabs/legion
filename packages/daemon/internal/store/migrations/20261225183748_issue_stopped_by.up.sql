@@ -8,9 +8,10 @@
 -- one that waits for its tree at done with Dispatch status todo, and clears it when a person, or the
 -- project's controller for an issue that is not a tree root, moves that issue's own status to todo.
 -- Until then the root's resume does not re-enter it, a done root's linger does not hand it over, the
--- admission does not take it as a queued root, its parent waits children first on it, and an
--- architect's rerun does not run it again. '' is an issue no stop holds, which is every row this
--- migration finds: no release before this one stopped an issue beneath the one a person moved.
+-- admission does not take it as a queued root, and an architect's rerun does not run it again. Its
+-- parent's close waits for it while Dispatch shows it open; the parent's other work does not. '' is
+-- an issue no stop holds, which is every row this migration finds: no release before this one
+-- stopped an issue beneath the one a person moved.
 --
 -- claims.stopped_start_row holds the outbox row that a stop queued to release the claim, or 0 if none.
 -- Neither an outbox start at or before that row nor a relaunch from a last_start_row at or before it

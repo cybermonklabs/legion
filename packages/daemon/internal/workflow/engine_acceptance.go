@@ -62,19 +62,11 @@ func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
 	return refused(h.code, fmt.Sprintf(text, key, h.names)), true
 }
 
-func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
-	members, err := e.treeMembers(ctx, tx, issue)
-	if err != nil {
-		return acceptanceHold{}, err
-	}
-	return e.acceptanceHeldOver(ctx, tx, issue, members)
-}
-
-func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
+func (e *Engine) closeHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
 	if open := record.WorkBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
 	}
-	children, err := e.childrenOpen(ctx, tx, issue, members)
+	children, err := e.childrenOpenBy(ctx, tx, issue, members, record.ChildOpenForClose)
 	if err != nil || len(children) == 0 {
 		return acceptanceHold{}, err
 	}
@@ -82,6 +74,12 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 }
 
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
+	return e.childrenOpenBy(ctx, tx, issue, members, record.ChildOpen)
+}
+
+func (e *Engine) childrenOpenBy(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue,
+	childOpen func(record.DispatchIssueRow, *record.Issue) bool,
+) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
@@ -95,7 +93,7 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return nil, err
 		}
 	}
-	waits, err := record.OpenChildWaits(ctx, tx, e.store, e.cfg.Project, members, map[string][]record.DispatchIssueRow{issue.Key: rows}, nil)
+	waits, err := record.OpenChildWaits(ctx, tx, e.store, e.cfg.Project, members, map[string][]record.DispatchIssueRow{issue.Key: rows}, nil, childOpen)
 	return waits[issue.Key].Open, err
 }
 
