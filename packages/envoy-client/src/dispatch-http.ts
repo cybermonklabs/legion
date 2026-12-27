@@ -517,7 +517,6 @@ export class DispatchUnreachableError extends Error {
 
 const PROJECT_DOCUMENT_PAGE = 200;
 
-// Each page takes a database connection of a server that other callers use.
 const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
 
 const PROJECT_DOCUMENT_READINGS = 3;
@@ -533,9 +532,6 @@ export class ProjectDocumentsMovedError extends Error {
   }
 }
 
-// Two documents that both exist never change their order in the list. So a page that starts with the
-// row that ends the page before it skips no document, whichever of the two pages was read first.
-// The total can be too low, so it plans pages and never ends the reading.
 async function readProjectDocumentPages(
   readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
 ): Promise<ArtifactV2[] | undefined> {
