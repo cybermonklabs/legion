@@ -64,14 +64,20 @@ print(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(), 
 apply('split')
 apply('fast')
 population = None
+failed = []
+worker = Path("packages/test-fixtures/src/remove-trees-client.ts")
 arms = ['stock', 'rm', 'persistent']
 for i in range(3):
     for arm in arms[i:] + arms[:i]:
         if arm != 'stock':
             apply(arm)
+            if arm == 'persistent':
+                assert worker.is_file(), 'persistent arm omits the removal worker source'
         try:
             result = run(f'{i+1}-{arm}')
-            if result is not None:
+            if result is None:
+                failed.append(f'{i+1}-{arm}')
+            else:
                 if population is None:
                     population = result
                 assert population == result, f'{arm}: changed case or assertion population'
@@ -79,3 +85,4 @@ for i in range(3):
             if arm != 'stock':
                 apply(arm, reverse=True)
 assert population is not None, 'no arm reported an intact population'
+assert not failed, f'no passing population for these arms: {failed}'
