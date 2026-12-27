@@ -35,8 +35,9 @@ type setting struct {
 }
 
 type integerRule struct {
-	Min, Max int64
-	Expected string
+	Min, Max    int64
+	Expected    string
+	RefuseBlank bool
 }
 
 var positiveInteger = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer"}
@@ -158,7 +159,9 @@ func blankFileSettings(env settingValues) []string {
 	return blank
 }
 
-func blankFileSetting(name string) error { return fmt.Errorf("%s is set but empty", name) }
+func blankFileSetting(name string) error {
+	return &settingFileError{name, "empty", fmt.Errorf("%s is set but empty", name)}
+}
 
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
@@ -231,9 +234,12 @@ func fileSetting(env settingValues, name string) (value, variable string, err er
 
 func integerSetting(env settingValues, name string) (int64, bool, error) {
 	rule := integerRuleOf(name)
-	raw, _ := env.lookup(name)
+	raw, set := env.lookup(name)
 	value := strings.TrimSpace(raw)
 	if value == "" {
+		if set && rule.RefuseBlank {
+			return 0, false, fmt.Errorf("%s is set but empty", name)
+		}
 		return 0, false, nil
 	}
 	if n, ok := text.Digits(value); ok && n >= rule.Min && n <= rule.Max {

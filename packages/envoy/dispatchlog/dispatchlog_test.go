@@ -447,6 +447,60 @@ func TestWithoutServerLinesAndEmbeddedServerLinesFindEachFormInAnotherWritersLin
 	}
 }
 
+func TestHasRawMessageAndHasRawField(t *testing.T) {
+	t.Parallel()
+	text := `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} status=101`
+	cloud := `{"time":"2026-12-18T23:34:38.894189908Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/ws/doc/{room}","status":101}`
+	slogJSON := `{"time":"2026-12-18T17:50:21.603Z","level":"INFO","msg":"dispatch: request","method":"GET","route":"/ws/doc/{room}","status":101}`
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"text cut before level", strings.TrimPrefix(text, "time=2026-12-18T17:50:21.603Z "), true},
+		{"text cut before msg", strings.TrimPrefix(text, "time=2026-12-18T17:50:21.603Z level=INFO "), true},
+		{"text unterminated quote before msg", strings.Replace(text, "level=INFO", `level="INFO`, 1), true},
+		{"text msg runs into next field", strings.Replace(text, `request" `, `request"x `, 1), true},
+		{"cloud JSON cut at end", cloud[:strings.Index(cloud, `,"status"`)], true},
+		{"cloud JSON duplicate message", strings.Replace(cloud, `"method":`, `"message":"dispatch: request","method":`, 1), true},
+		{"slog JSON cut at end", slogJSON[:strings.Index(slogJSON, `,"status"`)], true},
+		{"slog JSON spaced colon", strings.Replace(slogJSON, `"msg":"dispatch: request"`, `"msg": "dispatch: request"`, 1), true},
+		{"text prefix-sharing message", `level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2`, false},
+		{"cloud JSON prefix-sharing message", `{"time":"2026-12-18T23:34:38Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token"`, false},
+		{"slog JSON prefix-sharing message", `{"time":"2026-12-18T23:34:38Z","level":"WARN","msg":"dispatch: request authenticated with a previous shared agent token"`, false},
+		{"text mention in another field", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note" detail="dispatch: request"`, false},
+		{"JSON escaped message inside string", `{"time":"2026-12-18T23:34:38Z","severity":"INFO","message":"dispatch: note","detail":"\"message\":\"dispatch: request\""}`, false},
+	} {
+		if got := dispatchlog.HasRawMessage(tc.raw, "dispatch: request"); got != tc.want {
+			t.Errorf("%s: HasRawMessage = %t, want %t: %s", tc.name, got, tc.want, tc.raw)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"text bare route cut at start", strings.TrimPrefix(text, "time=2026-12-18T17:50:21.603Z "), true},
+		{"text quoted route", strings.Replace(text, `route=/ws/doc/{room}`, `route="/ws/doc/{room}"`, 1), true},
+		{"text unterminated quote before route", strings.Replace(text, "level=INFO", `level="INFO`, 1), true},
+		{"cloud JSON damage before route", strings.Replace(cloud, `"method":"GET",`, `"method":"GET" `, 1), true},
+		{"cloud JSON unterminated string before route", strings.Replace(cloud, `"method":"GET",`, `"method":"GET,`, 1), true},
+		{"cloud JSON cut at end", cloud[:strings.Index(cloud, `,"status"`)], true},
+		{"slog JSON cut at end", slogJSON[:strings.Index(slogJSON, `,"status"`)], true},
+		{"text different key suffix", strings.Replace(text, `route=/ws/doc/{room}`, `other_route=/ws/doc/{room}`, 1), false},
+		{"text longer route", strings.Replace(text, `route=/ws/doc/{room}`, `route=/ws/doc/{room}/extra`, 1), false},
+		{"text mention in detail", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note" detail="about /ws/doc/{room}"`, false},
+		{"JSON mention in detail", `{"time":"2026-12-18T23:34:38Z","severity":"INFO","message":"dispatch: note","detail":"about /ws/doc/{room}"}`, false},
+		{"JSON escaped route inside string", `{"time":"2026-12-18T23:34:38Z","severity":"INFO","message":"dispatch: note","detail":"\"route\":\"/ws/doc/{room}\""}`, false},
+	} {
+		if got := dispatchlog.HasRawField(tc.raw, "route", "/ws/doc/{room}"); got != tc.want {
+			t.Errorf("%s: HasRawField = %t, want %t: %s", tc.name, got, tc.want, tc.raw)
+		}
+	}
+}
+
 func messages(lines []dispatchlog.Line) []string {
 	var messages []string
 	for _, line := range lines {

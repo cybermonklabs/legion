@@ -148,7 +148,8 @@ baseline_read_extra_env() {
 listening_addr() {
   local addr
   addr="$(jq -Rrn "$entry_fields"'first(inputs | line_fields
-    | select(.message == "dispatch: listening") | .addr | strings)' "$1" 2>/dev/null)" || return 1
+    | select(.message == "dispatch: listening") | .addr | strings
+    | select(test("^127\\.0\\.0\\.1:[0-9]+$")))' "$1" 2>/dev/null)" || return 1
   [[ -n "$addr" ]] || return 1
   printf '%s\n' "$addr"
 }

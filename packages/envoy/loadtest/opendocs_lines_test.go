@@ -177,3 +177,94 @@ func TestOpenDocsDayFollowsTheLoggingPages(t *testing.T) {
 		t.Errorf("dropped copies = %d, want 3", res.DroppedCopies)
 	}
 }
+
+func TestOpenDocsReportsDamagedDocumentSocketLinesInEachForm(t *testing.T) {
+	textValid := `time=2026-11-30T23:13:00.125Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/252a131a-7989-4c88-bb7a-c40f95917c81 caller_kind=user caller=person-1 status=101 elapsed_ms=57602`
+	cloudValid := `{"time":"2026-11-30T23:13:00.126Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/ws/doc/{room}","path":"/ws/doc/490fe638-da20-4710-bcf8-977d6062ada9","caller_kind":"user","caller":"person-1","status":101,"elapsed_ms":58517}`
+	cloudPayloadValid := strings.Replace(cloudValid, `"severity":"INFO",`, "", 1)
+	slogJSONValid := `{"time":"2026-11-30T23:13:00.127Z","level":"INFO","msg":"dispatch: request","method":"GET","route":"/ws/doc/{room}","path":"/ws/doc/9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d","caller_kind":"user","caller":"person-1","status":101,"elapsed_ms":59000}`
+
+	t.Run("damaged document-socket lines return an error in each form", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			damaged string
+		}{
+			{"text cut before level", strings.TrimPrefix(textValid, "time=2026-11-30T23:13:00.125Z ")},
+			{"text unterminated quote before route", strings.Replace(textValid, "level=INFO", `level="INFO`, 1)},
+			{"text stray word before route", strings.Replace(textValid, "level=INFO", "level=INFO stray", 1)},
+			{"text duplicate key before route", strings.Replace(textValid, "level=INFO", "level=INFO time=2026-11-30T23:13:00.125Z", 1)},
+			{"cloud JSON syntax damage before route", strings.Replace(cloudValid, `"method":"GET",`, `"method":"GET" `, 1)},
+			{"cloud JSON unterminated string before route", strings.Replace(cloudValid, `"method":"GET",`, `"method":"GET,`, 1)},
+			{"cloud JSON cut at end", cloudValid[:strings.Index(cloudValid, `,"elapsed_ms"`)]},
+			{"cloud JSON duplicate route key", strings.Replace(cloudValid, `"path":`, `"route":"/ws/doc/{room}","path":`, 1)},
+			{"cloud payload syntax damage before route", strings.Replace(cloudPayloadValid, `"method":"GET",`, `"method":"GET" `, 1)},
+			{"slog JSON syntax damage before route", strings.Replace(slogJSONValid, `"method":"GET",`, `"method":"GET" `, 1)},
+			{"slog JSON unterminated string before route", strings.Replace(slogJSONValid, `"method":"GET",`, `"method":"GET,`, 1)},
+			{"slog JSON cut at end", slogJSONValid[:strings.Index(slogJSONValid, `,"elapsed_ms"`)]},
+			{"slog JSON duplicate route key", strings.Replace(slogJSONValid, `"path":`, `"route":"/ws/doc/{room}","path":`, 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, ok, err := openDocsParseAccessLine("", "dispatch-pod-a", tc.damaged)
+				if err == nil {
+					t.Errorf("openDocsParseAccessLine returned ok=%t, err=nil for %s; want non-nil error", ok, tc.damaged)
+				}
+				path := filepath.Join(t.TempDir(), "stderr.log")
+				if writeErr := os.WriteFile(path, []byte(textValid+"\n"+tc.damaged+"\n"), 0o644); writeErr != nil {
+					t.Fatal(writeErr)
+				}
+				if _, readErr := openDocsReadAccessLogs([]string{"dispatch-pod-a=" + path}, false); readErr == nil {
+					t.Errorf("openDocsReadAccessLogs returned nil error for %s", tc.damaged)
+				}
+			})
+		}
+	})
+
+	t.Run("valid forms and unrelated lines pass cleanly", func(t *testing.T) {
+		otherText := `time=2026-11-30T23:13:00.128Z level=INFO msg="dispatch: request" method=GET route=/api/v1/whoami path=/api/v1/whoami status=200 elapsed_ms=1`
+		otherCloud := `{"time":"2026-11-30T23:13:00.128Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/whoami","path":"/api/v1/whoami","status":200,"elapsed_ms":1}`
+		otherSlog := `{"time":"2026-11-30T23:13:00.128Z","level":"INFO","msg":"dispatch: request","method":"GET","route":"/api/v1/whoami","path":"/api/v1/whoami","status":200,"elapsed_ms":1}`
+		noteText := `time=2026-11-30T23:13:00.129Z level=INFO msg="dispatch: note" detail="about /ws/doc/{room}"`
+		noteCloud := `{"time":"2026-11-30T23:13:00.129Z","severity":"INFO","message":"dispatch: note","detail":"about /ws/doc/{room}"}`
+		damagedOtherCloud := otherCloud[:strings.Index(otherCloud, `,"elapsed_ms"`)]
+		plain := "gc 1 @0.010s 0%: 0.01+0.1+0.01 ms clock"
+
+		for _, line := range []string{otherText, otherCloud, otherSlog, noteText, noteCloud, damagedOtherCloud, plain} {
+			if _, ok, err := openDocsParseAccessLine("", "dispatch-pod-a", line); ok || err != nil {
+				t.Errorf("openDocsParseAccessLine(%q) = ok:%t err:%v, want false, nil", line, ok, err)
+			}
+		}
+
+		path := filepath.Join(t.TempDir(), "stderr.log")
+		content := strings.Join([]string{
+			textValid,
+			cloudValid,
+			slogJSONValid,
+			otherText,
+			otherCloud,
+			otherSlog,
+			noteText,
+			noteCloud,
+			damagedOtherCloud,
+			plain,
+		}, "\n") + "\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := openDocsReadAccessLogs([]string{"dispatch-pod-a=" + path}, false)
+		if err != nil {
+			t.Fatalf("openDocsReadAccessLogs failed: %v", err)
+		}
+		var rooms []string
+		for _, s := range res.Sockets {
+			rooms = append(rooms, s.Room)
+		}
+		want := []string{
+			"252a131a-7989-4c88-bb7a-c40f95917c81",
+			"490fe638-da20-4710-bcf8-977d6062ada9",
+			"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+		}
+		if !slices.Equal(rooms, want) {
+			t.Errorf("rooms = %v, want %v", rooms, want)
+		}
+	})
+}

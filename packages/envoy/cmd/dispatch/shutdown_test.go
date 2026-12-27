@@ -1769,7 +1769,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 	var failed error
 	testwait.UntilChanged(t, "Dispatch to log "+listening.String(), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
 		output, changed := p.Output.Snapshot()
-		return p.Output, exited() || listening.in(output), changed
+		return p.Output, exited() || slices.ContainsFunc(logtest.ServerLinesEitherForm(output), listening.holds), changed
 	})
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
@@ -2090,4 +2090,40 @@ func latestVersion(t *testing.T, database *store.Store, artifactID string) (int,
 		t.Fatalf("read the document's latest version: %v", err)
 	}
 	return number, markdown, authors
+}
+
+func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+	addr := server.Listener.Addr().(*net.TCPAddr)
+	address := fmt.Sprintf("127.0.0.1:%d", addr.Port)
+	for _, form := range []struct{ name, line string }{
+		{"text", fmt.Sprintf("time=2026-12-18T17:50:20.860Z level=INFO msg=\"dispatch: listening\" addr=%s\n", address)},
+		{"slog_json", fmt.Sprintf("{\"time\":\"2026-12-18T17:50:20.860Z\",\"level\":\"INFO\",\"msg\":\"dispatch: listening\",\"addr\":%q}\n", address)},
+		{"cloud_json", fmt.Sprintf("{\"time\":\"2026-12-18T17:50:20.860Z\",\"severity\":\"INFO\",\"message\":\"dispatch: listening\",\"addr\":%q}\n", address)},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			buf := &cmdtest.LockedBuffer{}
+			if _, err := buf.Write([]byte(form.line)); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			proc := &dispatchProcess{
+				Process:      &cmdtest.Process{Output: buf, Exited: exited},
+				port:         addr.Port,
+				earlierBuild: false,
+			}
+			if err := proc.healthy(t); err != nil {
+				t.Fatalf("healthy() failed on %s listening line without earlierBuild: %v", form.name, err)
+			}
+		})
+	}
 }

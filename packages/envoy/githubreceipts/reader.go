@@ -370,6 +370,10 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 			r.problem("%s:%d malformed receipt", name, line)
 			continue
 		}
+		if err := dropSlogEnvelope(attrs); err != nil {
+			r.problem("%s:%d malformed receipt: %v", name, line, err)
+			continue
+		}
 		receipt, err := receiptFields(attrs)
 		if err != nil {
 			r.problem("%s:%d malformed receipt: %v", name, line, err)
@@ -377,6 +381,29 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 		}
 		r.receive(receipt)
 	}
+}
+
+func dropSlogEnvelope(members map[string]jsontext.Value) error {
+	for _, name := range []string{"time", "level", "msg"} {
+		value, found := members[name]
+		if !found {
+			continue
+		}
+		if value.Kind() != '"' {
+			return fmt.Errorf("no string %s", name)
+		}
+		text := dispatchlog.MemberText(value)
+		if name == "msg" && text != githubrate.ReceiptMsg {
+			return fmt.Errorf("msg %q is not %q", text, githubrate.ReceiptMsg)
+		}
+		if name == "time" {
+			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
+				return fmt.Errorf("time %q is not RFC 3339", text)
+			}
+		}
+		delete(members, name)
+	}
+	return nil
 }
 
 var receiptMembers = func() map[string][]int {

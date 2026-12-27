@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
@@ -72,12 +73,15 @@ func (r *openDocsLineReadResult) add(sock openDocsSocket, line openDocsExtractLi
 
 func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, bool, error) {
 	read, readErr := readServerLine(line)
-	route, _ := read.Field("route")
-	if route != openDocsDocRoute {
+	route, hasRoute := read.Field("route")
+	if readErr != nil {
+		if route == openDocsDocRoute || (!hasRoute && dispatchlog.HasRawField(line, "route", openDocsDocRoute)) {
+			return openDocsSocket{}, false, fmt.Errorf("read access line: %w", readErr)
+		}
 		return openDocsSocket{}, false, nil
 	}
-	if readErr != nil {
-		return openDocsSocket{}, false, fmt.Errorf("read access line: %w", readErr)
+	if route != openDocsDocRoute {
+		return openDocsSocket{}, false, nil
 	}
 	path, _ := read.Field("path")
 	if !strings.HasPrefix(path, openDocsDocPathPrefix) {

@@ -160,6 +160,8 @@ Every record has these fields:
 
 The log handler that writes a record adds its own envelope: slog's JSON handler, which Dispatch and the daemon write receipts through, adds `time`, `level` and `msg`, and `logging.NewCloudHandler` adds `time`, `severity` and `message`.
 The reader takes either envelope, and neither affects the calculation.
+`time`, `level` and `msg` are each optional: a `time` that is present must be an RFC 3339 string, a `level` a string, and a `msg` exactly `github_native_cost_receipt`.
+A record with `severity` or `message` needs the whole Cloud envelope.
 A build with no source revision can emit receipts but cannot prove a manifest's deployed revision.
 Release binaries pass their stamped source commit; a clean unstamped checkout can use Go's VCS revision.
 A dirty unstamped build names no revision.

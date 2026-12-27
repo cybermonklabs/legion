@@ -52,6 +52,7 @@ base_instance=''
 
 retirement_prerequisites() {
   command -v sha256sum >/dev/null || fail "sha256sum is not on PATH"
+  command -v jq >/dev/null || fail "jq is not on PATH"
   case "$control" in
     '' | retire-while-earlier-serves | rollback-without-rebuild | rollback-if-not-exists | obsolete-graph-left) ;;
     *) fail "RETIREMENT_TWO_RELEASES_CONTROL '$control' is none of retire-while-earlier-serves, rollback-without-rebuild, rollback-if-not-exists and obsolete-graph-left" ;;

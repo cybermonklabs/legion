@@ -10,7 +10,21 @@ const requestLineMessage = "dispatch: request"
 
 func readServerLine(line string) (dispatchlog.Line, error) {
 	if strings.HasPrefix(line, "{") {
-		return dispatchlog.CloudLineOrPayload(line)
+		cloud, cloudErr := dispatchlog.CloudLineOrPayload(line)
+		if cloudErr == nil {
+			return cloud, nil
+		}
+		slogLine, slogErr := dispatchlog.SlogJSONLine(line)
+		if slogErr == nil {
+			return slogLine, nil
+		}
+		if cloud.Message != "" {
+			return cloud, cloudErr
+		}
+		if slogLine.Message != "" {
+			return slogLine, slogErr
+		}
+		return cloud, cloudErr
 	}
 	return dispatchlog.TextLine(line)
 }

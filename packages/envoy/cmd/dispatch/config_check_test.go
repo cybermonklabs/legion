@@ -354,6 +354,36 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	}
 }
 
+func TestConfigCheckRefusesABlankInheritedDescriptor(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"", " ", "\t\n"} {
+		out, errOut := requireConfigCheck(t, map[string]string{"DISPATCH_LISTEN_FD": value}, 1, "DISPATCH_LISTEN_FD: invalid")
+		if out != "" || errOut != "DISPATCH_LISTEN_FD: invalid\n" {
+			t.Errorf("DISPATCH_LISTEN_FD=%q: stdout = %q, stderr = %q; want only the invalid descriptor problem", value, out, errOut)
+		}
+	}
+}
+
+func TestSettingProblemsFileKeepsUnexpectedErrors(t *testing.T) {
+	t.Parallel()
+	unexpected := errors.New("unexpected configuration read failure")
+	var problems settingProblems
+	problems.file(unexpected)
+	if first := problems.first(); !errors.Is(first, unexpected) {
+		t.Errorf("first() = %v; want the unexpected error %v", first, unexpected)
+	}
+	var out, errOut bytes.Buffer
+	if printConfigCheck(problems.found, &out, &errOut) {
+		t.Error("config check reported success after an unexpected file-setting error")
+	}
+	if out.Len() != 0 || errOut.Len() == 0 {
+		t.Errorf("stdout = %q, stderr = %q; want an emitted problem and no success line", &out, &errOut)
+	}
+	if strings.Contains(errOut.String(), unexpected.Error()) {
+		t.Error("config check printed the unexpected error's details")
+	}
+}
+
 type configCheckException struct {
 	governing []string
 	fix       map[string]string

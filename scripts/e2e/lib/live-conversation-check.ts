@@ -5,7 +5,7 @@ import {
   isAgentStreamPiCardId,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
-import { type DispatchLogLine, dispatchLogLine } from "./dispatch-log-line";
+import { dispatchLogLineRefusal } from "./dispatch-log-line";
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
@@ -981,20 +981,8 @@ export class MainReference {
   }
 }
 
-function refusedStatus(parsed: DispatchLogLine): boolean {
-  const status = Number(parsed.fields.status);
-  return status >= 400 && status <= 599;
-}
 export function dispatchLogRefusals(log: string): string[] {
-  return log.split("\n").filter((line) => {
-    const parsed = dispatchLogLine(line);
-    if (parsed === undefined) return false;
-    return (
-      parsed.severity === "ERROR" ||
-      (parsed.severity === "WARNING" && /agent|frame|stream/i.test(line)) ||
-      refusedStatus(parsed)
-    );
-  });
+  return log.split("\n").filter(dispatchLogLineRefusal);
 }
 
 export type HistoryProbeRecord = Pick<

@@ -4,7 +4,7 @@ title: Access log
 ## Access log
 
 Dispatch writes one INFO access-log line, `dispatch: request`, when a covered request ends, with no setting to turn it off.
-Each field after the message is an attribute of that line; these are the keys every line holds, in the order the server writes them in either form, and the optional ones follow them:
+Each field after the message is an attribute of that line; these are the keys every request line holds, in the order the server writes them in either form, and the optional ones follow them (the line a failed member of a multi-read writes carries none of the timing fields or `github_calls`):
 
 ```
 method route path caller_kind caller host address peer user_agent status elapsed_ms bytes db_ms db_calls db_wait_ms roster_wait_ms github_calls

@@ -901,7 +901,7 @@ that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints on
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines in both forms; `request_fields`, the status and the elapsed time
+`gcloud logging read` of the access log's lines in both forms; `request_numbers`, the status and the elapsed time
 an access log line holds, in either form; `announcement`, the server's newest announcement
 of a build in those logs, in either form; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and

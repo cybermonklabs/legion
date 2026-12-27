@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// integerSetting reads decimal ASCII digits alone, trimmed, within the bounds of the setting's row,
-// and an empty value as unset, the row's default; every other value is refused in one form,
-// NAME="<value>" (expected <the row's words>). A name whose row has no integer kind is a bug of
-// the reader, and panics, as a name the table does not list does.
 func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 	t.Parallel()
 	const rooms = "DISPATCH_MAX_LIVE_ROOMS"
@@ -26,6 +22,9 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 		{"DISPATCH_PPROF_PORT", "0", 0},
 		{"DISPATCH_PPROF_PORT", "00", 0},
 		{"DISPATCH_PORT", "65535", 65535},
+		{"DISPATCH_LISTEN_FD", "3", 3},
+		{"DISPATCH_LISTEN_FD", " \t003\n", 3},
+		{"DISPATCH_LISTEN_FD", "2147483647", math.MaxInt32},
 		{"ENVOY_NATS_REPLICAS", "5", 5},
 		{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "9223372036854775807", math.MaxInt64},
 	}
@@ -40,8 +39,10 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 			t.Errorf("integerSetting(%s=%q) = %d, %t, %v; want unset, the row's default", rooms, value, got, set, err)
 		}
 	}
-	if got, set, err := integerSetting(envGetter(nil), rooms); err != nil || set || got != 0 {
-		t.Errorf("integerSetting with %s not set = %d, %t, %v; want unset", rooms, got, set, err)
+	for _, name := range []string{rooms, "DISPATCH_LISTEN_FD"} {
+		if got, set, err := integerSetting(envGetter(nil), name); err != nil || set || got != 0 {
+			t.Errorf("integerSetting with %s not set = %d, %t, %v; want unset", name, got, set, err)
+		}
 	}
 	refused := []struct {
 		name, value, refusal string
@@ -63,6 +64,9 @@ func TestTheIntegerParserReadsDigitsAlone(t *testing.T) {
 		{"ENVOY_NATS_REPLICAS", "6", `ENVOY_NATS_REPLICAS="6" (expected a whole number of copies from 1 to 5)`},
 		{"ENVOY_NATS_REPLICAS", "0", `ENVOY_NATS_REPLICAS="0" (expected a whole number of copies from 1 to 5)`},
 		{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "0", `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND="0" (expected a positive whole number of bytes, such as 2097152)`},
+		{"DISPATCH_LISTEN_FD", "", "DISPATCH_LISTEN_FD is set but empty"},
+		{"DISPATCH_LISTEN_FD", " ", "DISPATCH_LISTEN_FD is set but empty"},
+		{"DISPATCH_LISTEN_FD", "\t\n", "DISPATCH_LISTEN_FD is set but empty"},
 		{"DISPATCH_LISTEN_FD", "2", `DISPATCH_LISTEN_FD="2" (expected the number of an inherited descriptor, 3 or more)`},
 		{"DISPATCH_LISTEN_FD", "2147483648", `DISPATCH_LISTEN_FD="2147483648" (expected the number of an inherited descriptor, 3 or more)`},
 	}

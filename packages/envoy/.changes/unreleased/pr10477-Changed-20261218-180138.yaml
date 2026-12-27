@@ -17,13 +17,16 @@ body: |-
   Every integer setting (the ports, `DISPATCH_LISTEN_FD`, the App ids, the tokens-per-minute quotas,
   the room and connection caps, `ENVOY_NATS_REPLICAS` and the others `envoy-dispatch settings`
   lists as numbers) is decimal digits alone within its bounds, with whitespace at either end
-  trimmed and an empty value unset. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any
+  trimmed and an empty value unset, except `DISPATCH_LISTEN_FD`, which refuses an empty or
+  whitespace-only value (`DISPATCH_LISTEN_FD is set but empty`) so a failed socket hand-over never
+  falls back to binding a port. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any
   other character that is not a digit refuses startup, `NAME="<value>" (expected …)`. The same rule
   reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
   `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting
   of its own, from 1 to 2147483647, and any other value refuses startup in that one form, where the
-  refusal named both approval check settings. `DISPATCH_APP_ID` is read, by the same rule, only
-  where `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
+  refusal named both approval check settings. `DISPATCH_APP_ID` is read, by the same rule (including
+  trimming whitespace and reading a whitespace-only value as unset), only where
+  `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
   `DISPATCH_APP_ID` is not read and refuses no start.
 
   A fault of `envoy.json` is still refused naming its key as the file writes it, and several
@@ -63,11 +66,6 @@ body: |-
   repeated whitespace and reordered fields keep their measurements, and malformed fields on an
   unmeasured route remain excluded before validation. Measured routes retain their duplicate,
   quoting, missing-value and truncation checks.
-
-  The heads-read inventory includes the stored same-pull-request lookup used to carry check
-  results between commits, through the same `Attributor.HeadsAttributedTo` entry point as the
-  ordinary heads read. Its composed SQL retains one snapshot, and the heads-read inventory
-  analyzer requires both statements to keep that same owner.
 
   The shared text readers reject repeated field names and a quoted value followed immediately by
   other characters, rather than reading an overwritten field or a valid prefix. CI checks raw

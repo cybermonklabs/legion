@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"iter"
+	"strconv"
 	"strings"
 )
 
@@ -149,4 +150,81 @@ func isServerLine(raw string) bool {
 		return err == nil
 	}
 	return false
+}
+
+// HasRawMessage reports whether raw carries message as its exact message field in slog's text form,
+// slog's JSON form, or the Cloud JSON form, even when the line does not parse whole.
+func HasRawMessage(raw, message string) bool {
+	if strings.HasPrefix(raw, "{") {
+		return hasJSONStringMember(raw, "message", message) || hasJSONStringMember(raw, "msg", message)
+	}
+	return hasTextField(raw, "msg", message)
+}
+
+// HasRawField reports whether raw carries key with exact string value in slog's text form or a JSON
+// log form, even when the line does not parse whole.
+func HasRawField(raw, key, value string) bool {
+	if strings.HasPrefix(raw, "{") {
+		return hasJSONStringMember(raw, key, value)
+	}
+	return hasTextField(raw, key, value)
+}
+
+func hasTextField(raw, key, value string) bool {
+	if key == "" {
+		return false
+	}
+	prefix := key + "="
+	for rest := raw; ; {
+		at := strings.Index(rest, prefix)
+		if at < 0 {
+			return false
+		}
+		if at == 0 || rest[at-1] == ' ' {
+			after := rest[at+len(prefix):]
+			if strings.HasPrefix(after, `"`) {
+				if quoted, err := strconv.QuotedPrefix(after); err == nil {
+					if unquoted, err := strconv.Unquote(quoted); err == nil && unquoted == value {
+						return true
+					}
+				}
+			} else {
+				bare, _, _ := strings.Cut(after, " ")
+				if bare == value {
+					return true
+				}
+			}
+		}
+		rest = rest[at+len(prefix):]
+	}
+}
+
+func hasJSONStringMember(raw, key, value string) bool {
+	if key == "" {
+		return false
+	}
+	quotedKey, err := jsontext.AppendQuote(nil, key)
+	if err != nil {
+		return false
+	}
+	needle := string(quotedKey)
+	for rest := raw; ; {
+		at := strings.Index(rest, needle)
+		if at < 0 {
+			return false
+		}
+		if at == 0 || rest[at-1] != '\\' {
+			after := strings.TrimLeft(rest[at+len(needle):], " \t")
+			if strings.HasPrefix(after, ":") {
+				after = strings.TrimLeft(after[1:], " \t")
+				if strings.HasPrefix(after, `"`) {
+					tok, err := jsontext.NewDecoder(strings.NewReader(after)).ReadToken()
+					if err == nil && tok.Kind() == '"' && tok.String() == value {
+						return true
+					}
+				}
+			}
+		}
+		rest = rest[at+len(needle):]
+	}
 }

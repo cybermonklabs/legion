@@ -116,13 +116,14 @@ readonly log_terms=(
   "timestamp>=\"$probe_at\"" "$log_until")
 read_log() {
   local entry_at entry_method entry_route entry_path entry_agent entry_status entry_elapsed entry_bytes
+  local entry_has_agent
   local status elapsed
   access_log "${log_terms[@]}"
   reads_held=0 reads_over=0 reads_failed_status=0 reads_statuses=''
   : >"$work/elapsed"
   # shellcheck disable=SC2034 # the read names each value of a record, read or not
   while IFS=$'\x1f' read -r entry_at entry_method entry_route entry_path entry_agent entry_status \
-    entry_elapsed entry_bytes; do
+    entry_elapsed entry_bytes entry_has_agent; do
     [[ "$entry_method" == GET && "$entry_route" == /api/v1/issues && "$entry_agent" == "$agent_prefix/$probe_id" ]] ||
       continue
     request_numbers "$entry_status" "$entry_elapsed" "the line of probe $probe_id at $entry_at"

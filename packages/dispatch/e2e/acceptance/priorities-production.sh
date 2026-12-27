@@ -98,11 +98,11 @@ access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
 route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
 # shellcheck disable=SC2034 # the read names each value of a record, read or not
-while IFS=$'\x1f' read -r at method line_route path agent status elapsed bytes; do
+while IFS=$'\x1f' read -r at method line_route path agent status elapsed bytes has_agent; do
   [[ "$line_route" == "$route" ]] || continue
   route_lines=$((route_lines + 1))
-  [[ "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
-    cannot_measure "the line of $route at ${at:-unknown} holds no status, elapsed_ms and bytes"
+  [[ "$has_agent" == true && "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
+    cannot_measure "the line of $route at ${at:-unknown} holds no user_agent, status, elapsed_ms and bytes"
   status=$((10#$status))
   elapsed=$((10#$elapsed))
   bytes=$((10#$bytes))

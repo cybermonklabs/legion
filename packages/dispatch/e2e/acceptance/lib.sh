@@ -411,7 +411,8 @@ access_term='(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="di
 access_log() {
   container_log --format=json "$access_term" "$@"
   jq -r "$entry_fields"'.[] | fields as $f | select($f.message == "dispatch: request")
-    | [.timestamp, $f.method, $f.route, $f.path, $f.user_agent, $f.status, $f.elapsed_ms, $f.bytes]
+    | [.timestamp, $f.method, $f.route, $f.path, $f.user_agent, $f.status, $f.elapsed_ms, $f.bytes,
+       ($f.user_agent != null)]
     | record' "$work/log" >"$work/requests" 2>"$work/jq" ||
     cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
 }
@@ -638,6 +639,7 @@ probe_sent() {
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 read_probe_log() {
   local entry_at entry_method entry_route entry_path entry_agent entry_status entry_elapsed entry_bytes
+  local entry_has_agent
   local form names probe_agent status elapsed
   printf -v names '%s|' "${forms[@]}"
   probe_agent="^$agent_prefix/$probe_id/(${names%|})$"
@@ -648,7 +650,7 @@ read_probe_log() {
   done
   # shellcheck disable=SC2034 # the read names each value of a record, read or not
   while IFS=$'\x1f' read -r entry_at entry_method entry_route entry_path entry_agent entry_status \
-    entry_elapsed entry_bytes; do
+    entry_elapsed entry_bytes entry_has_agent; do
     [[ "$entry_method" == GET && "$entry_route" == "$probe_route" && "$entry_agent" =~ $probe_agent ]] ||
       continue
     form="${BASH_REMATCH[1]}"

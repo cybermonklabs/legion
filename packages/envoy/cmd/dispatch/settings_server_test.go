@@ -31,11 +31,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_LISTEN_FD": func(t *testing.T) {
 		descriptor, address := listeningFD(t, "tcp4", "127.0.0.1:0")
 		port := strconv.Itoa(address.Port)
-		if boot := resolveWith(t, nil); boot.ListenSocket != nil {
-			t.Errorf("unset: ListenSocket = %v, want none", boot.ListenSocket)
+		if boot := resolveWith(t, nil); boot.ListenSocket != nil || boot.ListenAddr != ":8766" {
+			t.Errorf("unset: ListenSocket = %v, ListenAddr = %q; want no socket and :8766", boot.ListenSocket, boot.ListenAddr)
+		}
+		for _, value := range []string{"", " ", "\t\n"} {
+			refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": value}, "DISPATCH_LISTEN_FD is set but empty")
 		}
 		for _, overrides := range []map[string]string{
 			{"DISPATCH_LISTEN_FD": descriptor},
+			{"DISPATCH_LISTEN_FD": " \t0" + descriptor + "\n"},
 			{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_PORT": port},
 			{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_LISTEN_HOST": " [127.0.0.1] ", "DISPATCH_PORT": " " + port + " "},
 			{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_LISTEN_HOST": "", "DISPATCH_PORT": ""},

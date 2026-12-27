@@ -739,25 +739,28 @@ func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 
 func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	var out []rhrAccess
+lines:
 	for _, line := range dispatchlog.ServerLines(output) {
-		if line.Message != "dispatch: request" {
+		if line.Level != "INFO" || line.Message != "dispatch: request" {
 			continue
 		}
-		stamp, _ := line.Field("time")
-		at, err := time.Parse(time.RFC3339Nano, stamp)
+		fields := map[string]string{}
+		for _, name := range []string{"time", "method", "route", "path", "caller_kind", "caller", "status"} {
+			value, ok := line.Field(name)
+			if !ok || value == "" && name != "caller" {
+				continue lines
+			}
+			fields[name] = value
+		}
+		at, err := time.Parse(time.RFC3339Nano, fields["time"])
 		if err != nil || at.Before(since) {
 			continue
 		}
-		statusText, _ := line.Field("status")
-		status, err := strconv.Atoi(statusText)
+		status, err := strconv.ParseUint(fields["status"], 10, 16)
 		if err != nil {
 			continue
 		}
-		method, _ := line.Field("method")
-		route, _ := line.Field("route")
-		path, _ := line.Field("path")
-		caller, _ := line.Field("caller")
-		out = append(out, rhrAccess{at: at, method: method, route: route, path: path, caller: caller, status: status})
+		out = append(out, rhrAccess{at: at, method: fields["method"], route: fields["route"], path: fields["path"], caller: fields["caller"], status: int(status)})
 	}
 	return out
 }
@@ -769,13 +772,38 @@ func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 		at               time.Time
 		status, message  string
 		badStatus, other string
+		breaks           [][2]string
 	}{
 		{"text.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
-			`status=200`, `msg="dispatch: request"`, `status=notastatus`, `msg="dispatch: requested"`},
+			`status=200`, `msg="dispatch: request"`, `status=notastatus`, `msg="dispatch: requested"`,
+			[][2]string{
+				{`level=INFO`, `level=WARN`},
+				{` route=`, ` other_route=`},
+				{` caller=`, ` other_caller=`},
+				{` method=`, ` other_method=`},
+				{` path=`, ` other_path=`},
+				{` caller_kind=`, ` other_kind=`},
+			}},
 		{"slog-json.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
-			`"status":200`, `"msg":"dispatch: request"`, `"status":"not a status"`, `"msg":"dispatch: requested"`},
+			`"status":200`, `"msg":"dispatch: request"`, `"status":"not a status"`, `"msg":"dispatch: requested"`,
+			[][2]string{
+				{`"level":"INFO"`, `"level":"WARN"`},
+				{`"route":"/api/v1/whoami"`, `"other_route":"/api/v1/whoami"`},
+				{`"caller":""`, `"other_caller":""`},
+				{`"method":"GET"`, `"other_method":"GET"`},
+				{`"path":"/api/v1/whoami"`, `"other_path":"/api/v1/whoami"`},
+				{`"caller_kind":"shared-token"`, `"other_kind":"shared-token"`},
+			}},
 		{"json.stderr", time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC),
-			`"status":200`, `"message":"dispatch: request"`, `"status":"not a status"`, `"message":"dispatch: requested"`},
+			`"status":200`, `"message":"dispatch: request"`, `"status":"not a status"`, `"message":"dispatch: requested"`,
+			[][2]string{
+				{`"severity":"INFO"`, `"severity":"WARNING"`},
+				{`"route":"/api/v1/whoami"`, `"other_route":"/api/v1/whoami"`},
+				{`"caller":""`, `"other_caller":""`},
+				{`"method":"GET"`, `"other_method":"GET"`},
+				{`"path":"/api/v1/whoami"`, `"other_path":"/api/v1/whoami"`},
+				{`"caller_kind":"shared-token"`, `"other_kind":"shared-token"`},
+			}},
 	} {
 		t.Run(form.fixture, func(t *testing.T) {
 			t.Parallel()
@@ -792,13 +820,14 @@ func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 			if later := rhrAccessLines(string(raw), form.at.Add(time.Nanosecond)); len(later) != 0 {
 				t.Errorf("a read since just after the request line read %+v, want none", later)
 			}
-			for _, change := range [][2]string{{form.status, form.badStatus}, {form.message, form.other}} {
+			changes := append([][2]string{{form.status, form.badStatus}, {form.message, form.other}}, form.breaks...)
+			for _, change := range changes {
 				broken := strings.ReplaceAll(string(raw), change[0], change[1])
 				if broken == string(raw) {
 					t.Fatalf("the captured lines hold no %s", change[0])
 				}
 				if got := rhrAccessLines(broken, form.at.Add(-time.Second)); len(got) != 0 {
-					t.Errorf("read access lines %+v from malformed or unrelated output: %s", got, broken)
+					t.Errorf("read access lines %+v from malformed or unrelated output (%s -> %s): %s", got, change[0], change[1], broken)
 				}
 			}
 		})

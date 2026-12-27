@@ -118,15 +118,18 @@ When either budget would be exceeded, inspection stops and records `bodyIncomple
 The marker contains no submitted member name, value, count or exception.
 
 The scorer classifies unknown fields before applying either incompleteness marker.
-Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
-When unreadable request text displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
+Successful writes with ambiguous or inspection-limited bodies fail as incomplete evidence, even on a route with no text projection, beside other text or with an archived passing credential judgment.
+When unreadable evidence displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
 An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
+Unreadable evidence here is an ambiguous or inspection-limited body, a missing body, an unreadable multipart upload or query, or an edit with no readback.
+Beside an independent readable reply, only an ambiguous or inspection-limited body makes an archived verdict without `browserEvidence` stale: its parsed form was in the log, so an older scorer could have given that text to the judge.
+The other kinds leave such a verdict standing, because the scorer never had their text to give.
 Unreadable request text never enters judge input or earns browser credit.
 Independent readable replies and authoritative edit readback remain eligible.
 Recorded carries require readable `reason`; Going request and run creation require readable `words`.
 These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
-Refused writes and carry previews still supply no judged text.
+Refused writes and requests that store nothing (dry runs, markdown previews, related-issue searches and delivery-rank reads) supply no judged text, and an ambiguous body on one is not incomplete evidence.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.

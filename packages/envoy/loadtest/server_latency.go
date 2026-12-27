@@ -136,8 +136,10 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 		}
 		read, readErr := readServerLine(line)
 		if read.Message != requestLineMessage {
-			out.other++
-			continue
+			if readErr == nil || read.Message != "" || !dispatchlog.HasRawMessage(line, requestLineMessage) {
+				out.other++
+				continue
+			}
 		}
 		req, err := parseRequestLine(read, readErr)
 		if !req.at.IsZero() && (req.at.Before(from) || (!to.IsZero() && req.at.After(to))) {

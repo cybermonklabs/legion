@@ -105,12 +105,8 @@ function drawDashboard(page: DashboardPage) {
 }
 
 async function expectDashboardDrawn(client: QueryClient): Promise<void> {
-  await waitFor(() =>
-    expect(screen.getByTestId("dashboard-waiting-count")).toHaveTextContent("1")
-  );
-  const stale = screen.getByTestId(
-    "dashboard-item-stale-cb7db029-25f3-403f-bc93-fceb1c93d52d"
-  );
+  await waitFor(() => expect(screen.getByTestId("dashboard-waiting-count")).toHaveTextContent("1"));
+  const stale = screen.getByTestId("dashboard-item-stale-cb7db029-25f3-403f-bc93-fceb1c93d52d");
   expect(within(stale).getByRole("button", { name: "Approve v2" })).toBeVisible();
   const children = screen.getByRole("meter", { name: "Children done" });
   expect(children).toHaveAttribute("aria-valuenow", "3");

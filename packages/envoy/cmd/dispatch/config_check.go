@@ -60,9 +60,14 @@ func (p *settingProblems) group(class string, err error, names ...string) {
 }
 
 func (p *settingProblems) file(err error) {
+	if err == nil {
+		return
+	}
 	if fileErr, ok := errors.AsType[*settingFileError](err); ok {
 		p.add(fileErr.name, fileErr.class, fileErr)
+		return
 	}
+	p.invalid("configuration", err)
 }
 
 func (p *settingProblems) has(names ...string) bool {

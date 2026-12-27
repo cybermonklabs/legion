@@ -664,6 +664,68 @@ func TestNativeCostReadsReceiptsInEitherLogForm(t *testing.T) {
 	}
 }
 
+func readNativeEnvelope(t *testing.T, envelope string) NativeCostResult {
+	t.Helper()
+	m, membership, events := nativeFixture(t)
+	path := writeNativeCase(t, m, membership, events)
+	file := filepath.Join(filepath.Dir(path), "receipts.jsonl")
+	body, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enveloped := bytes.ReplaceAll(body, []byte(`{"schema":`), []byte(`{`+envelope+`,"schema":`))
+	if bytes.Equal(enveloped, body) {
+		t.Fatal("no receipt line opens with its schema member")
+	}
+	if err := os.WriteFile(file, enveloped, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return ReadNativeCost(path)
+}
+
+func TestNativeCostReceiptEnvelopeMembersAreEachOptional(t *testing.T) {
+	const stamp, level, msg = `"time":"2030-01-01T00:59:00Z"`, `"level":"INFO"`, `"msg":"` + githubrate.ReceiptMsg + `"`
+	want := ReadNativeCost("testdata/native/pass.json")
+	for _, row := range []struct{ name, envelope string }{
+		{"only_time", stamp},
+		{"only_level", level},
+		{"only_msg", msg},
+		{"time_and_level", stamp + "," + level},
+		{"time_and_msg", stamp + "," + msg},
+		{"level_and_msg", level + "," + msg},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			result := readNativeEnvelope(t, row.envelope)
+			if result.Verdict != want.Verdict || !result.Complete || len(result.Problems) != 0 ||
+				!reflect.DeepEqual(result.Totals, want.Totals) || !reflect.DeepEqual(result.Budgets, want.Budgets) {
+				t.Fatalf("receipts with the envelope %s read %+v, want %+v", row.envelope, result, want)
+			}
+		})
+	}
+}
+
+func TestNativeCostRefusesReceiptsWithAWrongEnvelope(t *testing.T) {
+	for _, row := range []struct{ name, envelope string }{
+		{"only_another_msg", `"msg":"github_rate_reading"`},
+		{"another_msg_in_a_whole_slog_envelope", `"time":"2030-01-01T00:59:00Z","level":"INFO","msg":"github_rate_reading"`},
+		{"another_message_in_a_whole_cloud_envelope", `"time":"2030-01-01T00:59:00Z","severity":"INFO","message":"github_rate_reading"`},
+		{"msg_not_a_string", `"msg":1`},
+		{"time_not_a_string", `"time":1893459540`},
+		{"time_not_rfc3339", `"time":"2030-01-01 00:59:00"`},
+		{"level_not_a_string", `"level":4`},
+		{"unknown_member_beside_level", `"level":"INFO","unexpected":true`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			result := readNativeEnvelope(t, row.envelope)
+			if result.Verdict != "UNKNOWN" || result.Complete || !slices.ContainsFunc(result.Problems, func(problem string) bool {
+				return strings.Contains(problem, "malformed receipt")
+			}) {
+				t.Fatalf("receipts with the envelope %s were not refused: %+v", row.envelope, result)
+			}
+		})
+	}
+}
+
 func TestNativeCostAggregatesEverySendingProcess(t *testing.T) {
 	for _, row := range []struct {
 		name    string
