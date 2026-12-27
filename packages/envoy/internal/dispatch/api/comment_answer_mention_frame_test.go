@@ -14,21 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type answerMentionFrame struct {
-	Event struct {
-		IssueKey   *string                   `json:"issue_key"`
-		ArtifactID *string                   `json:"artifact_id"`
-		Project    string                    `json:"project"`
-		Type       string                    `json:"type"`
-		Actor      model.Actor               `json:"actor"`
-		Payload    model.CommentEventPayload `json:"payload"`
-	} `json:"event"`
-	Delivery struct {
-		Attempt   int    `json:"attempt"`
-		CommentID string `json:"comment_id"`
-	} `json:"delivery"`
-}
-
 // A comment the answer route wrote has no comment.created. A Retry of a mention that an edit
 // added to it opens its attempt on the event of the first one, and the session is handed the
 // frame that a comment of the create route in the same thread gives it: a comment.created with
@@ -37,7 +22,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]},{"session_id":"s2","title":"tester","capabilities":["steer"]}]`
 	var mu sync.Mutex
-	var frames []answerMentionFrame
+	var frames []mentionFrame
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/s1" || r.URL.Path == "/v1/registry/s2"):
@@ -55,7 +40,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			if !contracts.DispatchPayloadIsEvent([]byte(request.Payload)) {
 				t.Errorf("the listener and its clients take no event from the frame %s", request.Payload)
 			}
-			var frame answerMentionFrame
+			var frame mentionFrame
 			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 				t.Errorf("decode mention delivery frame %s: %v", request.Payload, err)
 			}
@@ -70,11 +55,11 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 	defer listener.Close()
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	createTestProject(t, handler, "OWN")
-	frameOf := func(t *testing.T, comment string, attempt int) answerMentionFrame {
+	frameOf := func(t *testing.T, comment string, attempt int) mentionFrame {
 		t.Helper()
 		mu.Lock()
 		defer mu.Unlock()
-		index := slices.IndexFunc(frames, func(frame answerMentionFrame) bool {
+		index := slices.IndexFunc(frames, func(frame mentionFrame) bool {
 			return frame.Delivery.CommentID == comment && frame.Delivery.Attempt == attempt
 		})
 		if index < 0 {
@@ -121,12 +106,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			if replied.Code != http.StatusCreated {
 				t.Fatalf("answer the mention: status=%d body=%s", replied.Code, replied.Body.String())
 			}
-			var answer string
-			if err := database.Pool.QueryRow(t.Context(), `
-				select reply_id::text from comment_deliveries where comment_id = $1 and attempt = 1
-			`, question.ID).Scan(&answer); err != nil {
-				t.Fatalf("read the answer: %v", err)
-			}
+			answer := decodeBody[model.Comment](t, replied).ID
 			body := "Step one is right. [planner](dispatch://agent/s1) wrote it."
 			edited := bearerRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+answer,
 				map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "body": body})
@@ -174,9 +154,12 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 					got.Type, got.Actor, got.Project, deref(got.IssueKey), deref(got.ArtifactID), project, deref(want.IssueKey), deref(want.ArtifactID))
 			}
 			comment := got.Payload
-			if comment.ID != answer || comment.Body != body || len(comment.Mentions) != 1 || comment.Mentions[0].Target != "session:s1" ||
-				len(comment.Deliveries) != 2 {
-				t.Errorf("the frame's comment is %+v, want the edited answer with its mention and both attempts", comment.Comment)
+			if comment.ID != answer || comment.Body != body || len(comment.Mentions) != 1 || comment.Mentions[0].Target != "session:s1" {
+				t.Errorf("the frame's comment is %+v, want the edited answer with its mention", comment.Comment)
+			}
+			if len(comment.Deliveries) != 0 || len(want.Payload.Deliveries) != 0 {
+				t.Errorf("the frame carries %d attempts and the create route's %d, want none in both: an attempt's error text has no small bound",
+					len(comment.Deliveries), len(want.Payload.Deliveries))
 			}
 			askID, _ := thread["ask_id"].(string)
 			root := question.ID
