@@ -262,6 +262,53 @@ func TestAHostReviewerCanReadBothRecordedSnapshotsWithoutAncestry(t *testing.T) 
 	}
 }
 
+func TestHostReviewUsesItsConfirmedComparisonWithoutInterveningHistory(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	git := f.builder.reviewGit
+	runner := fixturegit.Isolated(t, t.TempDir())
+	runner.Run(f.working.Clone, git, "checkout", "--quiet", "--detach", f.head)
+	if err := os.WriteFile(filepath.Join(f.working.Clone, "notes.txt"), []byte("head\nfinished\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner.Run(f.working.Clone, git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qam", "Finish review")
+	head := runner.Run(f.working.Clone, git, "rev-parse", "HEAD")
+	want := runner.Out(f.working.Clone, git, "diff", "--no-renames", f.ancestor, head)
+	if !strings.Contains(want, "\n-ancestor\n+head\n+finished\n") {
+		t.Fatalf("control: expected a full patch from the actual merge base, got %s", want)
+	}
+	if err := os.Remove(filepath.Join(f.working.Clone, ".git", "objects", f.head[:2], f.head[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Try(f.working.Clone, git, "merge-base", f.base, head); err == nil {
+		t.Fatal("control: ordinary Git still has the intervening commit")
+	}
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo = "acme/widgets"
+	ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
+		Definition: dispatch.WorkflowTask{Role: "reviewer"},
+		Placement:  report.Placement{Repository: repo, Revision: head, PullRequest: 7}, ConfirmedReviewBase: &f.base,
+		ReviewComparison: &report.ReviewComparison{Repository: repo, RepositoryID: 47, PullRequest: 7,
+			Base: f.base, Head: head, MergeBase: f.ancestor, State: "proved"},
+	})
+	spec, err := f.builder.SpawnSpec(ctx, supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleReviewer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := make([]string, 0, len(spec.Env))
+	for name, val := range spec.Env {
+		env = append(env, name+"="+val)
+	}
+	got, err := workspace.ReadWorkerReviewPullDiff(ctx, procgroup.NoReaper, spec.Env[workspace.ReviewGitExecEnv], f.working.Dir,
+		spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv], "", env)
+	if err != nil || got.From != f.ancestor || string(got.Patch) != want {
+		t.Fatalf("first diff in the host review's environment = %q from %s, %v; want Git's full patch", got.Patch, got.From, err)
+	}
+}
+
 func TestAHostReviewDoesNotUseTheBaseOfADifferentHead(t *testing.T) {
 	t.Parallel()
 	f := newSelectedReviewRange(t, true)

@@ -103,6 +103,7 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
 	owned[workspace.ReviewBaseRefEnv] = true
+	owned[workspace.ReviewComparisonEnv] = true
 	owned[workspace.ReviewCheckoutOnlyEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
 	owned[workspace.TaskRepositoryVariable] = true

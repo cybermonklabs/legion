@@ -176,11 +176,12 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			}
 		}
 		if err := store.fetchAbsentCommits(ctx, origin, missing[:n], tip, 1); err != nil {
+			err = fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
 			if slices.Contains(missing[:n], head) && (origin.IsZero() ||
 				strings.Contains(err.Error(), "not our ref "+head) || strings.Contains(err.Error(), "couldn't find remote ref "+head)) {
 				return "", &MissingReviewHead{Head: head, Err: err}
 			}
-			return "", fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
+			return "", err
 		}
 	}
 	if base == "" {

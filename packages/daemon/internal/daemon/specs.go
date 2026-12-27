@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -254,6 +255,13 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if reviewTask && task.ConfirmedReviewBase != nil {
 			baseCommit = *task.ConfirmedReviewBase
 		}
+		if reviewTask && task.ReviewComparison != nil {
+			evidence, err := json.Marshal(task.ReviewComparison)
+			if err != nil {
+				return runtime.SpawnSpec{}, fmt.Errorf("encode the recorded review comparison: %w", err)
+			}
+			spec.ReviewComparison = string(evidence)
+		}
 		if len(baseCommit) == len(spec.ReviewHead) && commitid.Valid(baseCommit) {
 			spec.ReviewBase = baseCommit
 			spec.ReviewCheckoutOnly = !reviewTask
@@ -358,6 +366,9 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 	}
 	if spec.ReviewBaseRef != "" {
 		env[workspace.ReviewBaseRefEnv] = spec.ReviewBaseRef
+	}
+	if spec.ReviewComparison != "" {
+		env[workspace.ReviewComparisonEnv] = spec.ReviewComparison
 	}
 	if spec.ReviewHead != "" && s.reviewFetchRepo != nil {
 		env[workspace.ReviewFetchRepoEnv] = s.reviewFetchRepo(spec.Repository).String()

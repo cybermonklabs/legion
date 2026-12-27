@@ -585,6 +585,7 @@ type SpawnSpec struct {
 	ReviewHead         string
 	ReviewBase         string
 	ReviewBaseRef      string
+	ReviewComparison   string
 	ReviewCheckoutOnly bool
 	// ReviewTask is the classification of a native task. A nil value uses the phase role.
 	ReviewTask   *bool

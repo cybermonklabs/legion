@@ -98,15 +98,17 @@ func (s *server) runReportWriter(r *http.Request) (issueWriter, error) {
 
 type runReportWrite struct {
 	runReportTarget
-	request     *http.Request
-	tx          pgx.Tx
-	writer      issueWriter
-	project     string
-	teamProject string
-	teamIssue   string
-	open        bool
-	events      []model.Event
-	defaultHead taskLaunchHead
+	request                   *http.Request
+	tx                        pgx.Tx
+	writer                    issueWriter
+	project                   string
+	teamProject               string
+	teamIssue                 string
+	open                      bool
+	events                    []model.Event
+	defaultHead               taskLaunchHead
+	reviewComparison          *report.ReviewComparison
+	reviewComparisonSupported bool
 }
 
 func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
@@ -227,7 +229,7 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareTaskLaunchHead, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
 }
 
 func bindReportLaunch(write *runReportWrite) (any, error) {

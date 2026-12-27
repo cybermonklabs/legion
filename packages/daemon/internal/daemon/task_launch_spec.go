@@ -23,6 +23,7 @@ type taskLaunchSpec struct {
 	Definition          dispatch.WorkflowTask
 	Placement           report.Placement
 	ConfirmedReviewBase *string
+	ReviewComparison    *report.ReviewComparison
 	Snapshot            dispatch.WorkflowSnapshot
 	Outside             bool
 	WorkerIssue         string

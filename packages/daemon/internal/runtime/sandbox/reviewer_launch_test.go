@@ -108,6 +108,9 @@ func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
 			isReview := true
 			review.ReviewTask = &isReview
 			review.ReviewHead, review.ReviewBase, review.ReviewBaseRef = tc.head, tc.base, tc.baseRef
+			evidence := fmt.Sprintf(`{"repository":%q,"repository_id":47,"pull_request":9,"base":%q,"head":%q,"state":"unavailable"}`,
+				review.Repository.String(), tc.base, tc.head)
+			review.ReviewComparison = evidence
 			review.TaskScope = tc.outside
 			var waitedPods []runtime.Locator
 			if tc.outside {
@@ -252,6 +255,9 @@ func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
 					start.Generation, env[workspace.ReviewHeadEnv], env[workspace.ReviewBaseEnv], env[workspace.ReviewBaseRefEnv],
 					review.Generation, tc.head, tc.base, tc.baseRef)
 			}
+			if env[workspace.ReviewComparisonEnv] != evidence {
+				t.Fatalf("the authenticated start got comparison %q, want %q", env[workspace.ReviewComparisonEnv], evidence)
+			}
 		})
 	}
 }
@@ -262,7 +268,7 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv, workspace.ReviewGitExecEnv} {
+	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv, workspace.ReviewGitExecEnv, "LEGION_REVIEW_COMPARISON"} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
@@ -314,6 +320,8 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	reviewer.ReviewHead, reviewer.ReviewBase = head, base
 	reviewer.ReviewBaseRef = "release"
+	const evidence = `{"repository":"acme/review","repository_id":47,"pull_request":9,"state":"unavailable"}`
+	reviewer.ReviewComparison = evidence
 	located, err := workspace.Location(TreeRoot, reviewer.Repository, reviewer.Issue)
 	if err != nil {
 		t.Fatal(err)
@@ -321,6 +329,7 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	want := map[string]string{
 		"LEGION_WORKSPACE": located.Dir, workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base,
 		workspace.ReviewBaseRefEnv: "release",
+		"LEGION_REVIEW_COMPARISON": evidence,
 		"GIT_CONFIG_COUNT":         strconv.Itoa(len(gitConfigPairs)),
 	}
 	for i, pair := range gitConfigPairs {
@@ -346,7 +355,7 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 	reviewer.ReviewHead, reviewer.ReviewBase = "", ""
 	for name, value := range environment(reviewer) {
-		if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv || name == workspace.ReviewBaseRefEnv {
+		if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv || name == workspace.ReviewBaseRefEnv || name == "LEGION_REVIEW_COMPARISON" {
 			t.Errorf("a reviewer given no head is told %s=%q", name, value)
 		}
 	}
@@ -417,6 +426,8 @@ func TestAPodLaunchCarriesTheSuppliedCommitsForAnyRole(t *testing.T) {
 		spec := testSpec(t, token, role, testTree)
 		spec.ReviewHead, spec.ReviewBase = head, base
 		spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
+		const comparison = `{"repository":"acme/review","repository_id":47,"pull_request":9,"state":"unavailable"}`
+		spec.ReviewComparison = comparison
 		env := map[string]string{}
 		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
 			env[entry.Name] = entry.Value
@@ -430,6 +441,17 @@ func TestAPodLaunchCarriesTheSuppliedCommitsForAnyRole(t *testing.T) {
 		}
 		if value, told := env[workspace.ReviewGitExecEnv]; told {
 			t.Errorf("%s is told %s=%q before role-init", role, workspace.ReviewGitExecEnv, value)
+		}
+		if got := env[workspace.ReviewComparisonEnv]; role == claim.RoleReviewer && got != comparison || role != claim.RoleReviewer && got != "" {
+			t.Errorf("%s got comparison %q for its recorded checkout", role, got)
+		}
+		if role != claim.RoleReviewer {
+			spec.ReviewTask = new(false)
+			spec.ReviewBase = ""
+			env := startEnv(launcherCommand(launchOf(t, r, spec), r))
+			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != "" || env[workspace.ReviewComparisonEnv] != "" {
+				t.Errorf("the native %s without an exact base lost its selected checkout or received review proof", role)
+			}
 		}
 	}
 }
@@ -575,7 +597,7 @@ func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer := testSpec(t, token, "critic", testTree)
-	writer.PlanRole, writer.ReviewHead, writer.ReviewBase = true, head, base
+	writer.PlanRole = true
 	writer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: true}
 	small, err := r.prepare(writer)
 	if err != nil {
@@ -591,6 +613,8 @@ func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 	}
 	reviewer := writer
 	reviewer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: false}
+	reviewer.ReviewHead, reviewer.ReviewBase = head, base
+	reviewer.ReviewComparison = `{"repository":"acme/review","repository_id":47,"pull_request":9,"state":"unavailable"}`
 	_, err = r.prepare(reviewer)
 	var refused *runtime.PromptTooLarge
 	if !errors.As(err, &refused) || refused.Frame <= shimwire.MaxFrameBytes {

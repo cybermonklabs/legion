@@ -219,6 +219,9 @@ This includes built-in reviews, custom reviewing tasks and reviews assigned to t
 Starting a review with a recorded head and no exact base requires `20261226084404_head-only-review-start`.
 Dispatch confirms a pull review with the exact base observed for its head and branch, when available.
 The confirmation keeps that base or its absence across retries of the same launch.
+When the Dispatch conflict worker proves a comparison, confirmation keeps the exact basis and the preceding review evidence with the launch.
+Use the nullable launch migration before rolling Dispatch. Roll the comparison worker before Dispatch to enable the new proof promptly.
+An older worker or Dispatch without a comparison worker leaves the optional record absent. New processes can still use their existing verified on-demand comparison in that case.
 The launch waits for a replacement before it binds a process if its retained pod lacks either required capability.
 The update sweep uses the wait for that pod and claim generation to open the round.
 The selected task can try again with the same confirmed revision.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -654,9 +655,14 @@ func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
 		confirmed  *string
+		comparison *report.ReviewComparison
 	}{
-		{name: "frozen observed commit", want: base, confirmed: new(base)},
-		{name: "frozen absence", confirmed: new("")},
+		{name: "frozen observed commit", want: base, confirmed: new(base), comparison: &report.ReviewComparison{
+			Repository: repo, RepositoryID: 47, PullRequest: 17, Head: head, Base: base, MergeBase: later, State: "proved",
+		}},
+		{name: "frozen absence", confirmed: new(""), comparison: &report.ReviewComparison{
+			Repository: repo, PullRequest: 17, Head: head, State: "unavailable",
+		}},
 		{name: "exact snapshot observation before confirmation", want: later},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -664,6 +670,7 @@ func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
 				Definition:          dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
 				Placement:           report.Placement{Repository: repo, Revision: head, PullRequest: 17},
 				ConfirmedReviewBase: tc.confirmed,
+				ReviewComparison:    tc.comparison,
 				Snapshot: dispatch.WorkflowSnapshot{Issue: issue,
 					PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 17, Head: head, Base: "main", BaseCommit: later}}},
 			}
@@ -674,6 +681,17 @@ func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
 			if got.ReviewHead != head || got.ReviewBase != tc.want || got.Env[workspace.ReviewBaseEnv] != tc.want || got.ReviewBaseRef != "main" {
 				t.Fatalf("review range %s to %s (environment base %q; branch %q), want %s to %s and branch main",
 					got.ReviewBase, got.ReviewHead, got.Env[workspace.ReviewBaseEnv], got.ReviewBaseRef, tc.want, head)
+			}
+			env, found := got.Env["LEGION_REVIEW_COMPARISON"]
+			if tc.comparison == nil {
+				if found {
+					t.Fatalf("an unconfirmed launch has comparison evidence %q", env)
+				}
+				return
+			}
+			var actual report.ReviewComparison
+			if err := json.Unmarshal([]byte(env), &actual); err != nil || actual != *tc.comparison {
+				t.Fatalf("host launch comparison = %+v (%v), want %+v", actual, err, *tc.comparison)
 			}
 		})
 	}

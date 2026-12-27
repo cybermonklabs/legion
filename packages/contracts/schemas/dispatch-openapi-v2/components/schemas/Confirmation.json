@@ -4,8 +4,14 @@
     "placement": {
       "$ref": "#/components/schemas/Placement"
     },
+    "preceding_review": {
+      "$ref": "#/components/schemas/Receipt"
+    },
     "review_base": {
       "type": "string"
+    },
+    "review_comparison": {
+      "$ref": "#/components/schemas/ReviewComparison"
     },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"

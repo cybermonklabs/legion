@@ -3,15 +3,20 @@ package workspace
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
+
+const ReviewComparisonEnv = "LEGION_REVIEW_COMPARISON"
 
 type ReviewDiff struct {
 	Patch []byte
@@ -51,6 +56,23 @@ func readReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, 
 		return ReviewDiff{}, err
 	}
 	defer store.close()
+	var comparison *report.ReviewComparison
+	for _, entry := range environ {
+		if value, found := strings.CutPrefix(entry, ReviewComparisonEnv+"="); found {
+			var recorded report.ReviewComparison
+			if err := json.Unmarshal([]byte(value), &recorded); err != nil {
+				return ReviewDiff{}, fmt.Errorf("invalid recorded review comparison: %w", err)
+			}
+			comparison = &recorded
+		}
+	}
+	var recorded ReviewDiff
+	if comparison != nil {
+		recorded, err = store.recordedReviewRange(*comparison, base, head, previous)
+		if err != nil {
+			return ReviewDiff{}, err
+		}
+	}
 	var origin ReviewOrigin
 	if executable != "" {
 		origin, err = store.workerReviewOrigin(start, git, executable, environ)
@@ -58,7 +80,40 @@ func readReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, 
 			return ReviewDiff{}, err
 		}
 	}
+	if comparison != nil {
+		if _, err := store.prepare(ctx, base, head, origin, false); err != nil {
+			return ReviewDiff{}, err
+		}
+		if recorded.From != base && recorded.From != head {
+			if _, err := store.prepare(ctx, "", recorded.From, origin, false); err != nil {
+				return ReviewDiff{}, err
+			}
+		}
+		return store.renderReviewRange(ctx, recorded, head)
+	}
 	return store.pullDiff(ctx, base, head, previous, origin)
+}
+
+func (store *reviewObjectStore) recordedReviewRange(c report.ReviewComparison, base, head, previous string) (ReviewDiff, error) {
+	if !strings.EqualFold(c.Repository, store.repo.String()) || c.PullRequest <= 0 || c.Base != base || c.Head != head {
+		return ReviewDiff{}, errors.New("the recorded comparison belongs to a different review checkout")
+	}
+	if c.State == report.ReviewComparisonAmbiguous {
+		return ReviewDiff{}, errors.New("the recorded target and head have more than one merge base")
+	}
+	if !c.ProvesFull() {
+		return ReviewDiff{}, errors.New("Dispatch did not prove a merge base for this review")
+	}
+	switch {
+	case previous == "":
+		return ReviewDiff{From: c.MergeBase, Full: "no previous head was given"}, nil
+	case previous != c.Previous || c.PreviousReceipt == "" || c.PreviousAncestor == nil:
+		return ReviewDiff{}, errors.New("Dispatch did not prove the requested previous head for this review")
+	case *c.PreviousAncestor:
+		return ReviewDiff{From: previous}, nil
+	default:
+		return ReviewDiff{From: c.MergeBase, Full: "the recorded previous head is not an ancestor"}, nil
+	}
 }
 
 func (store *reviewObjectStore) workerReviewOrigin(start procgroup.Starter, git, executable string, environ []string) (ReviewOrigin, error) {
@@ -93,11 +148,7 @@ func (store *reviewObjectStore) pullDiff(ctx context.Context, base, head, previo
 	if err != nil {
 		return ReviewDiff{}, err
 	}
-	diff, err := store.renderReviewDiff(ctx, mergeBase, head, previous)
-	if errors.Is(err, errReviewTooLarge) {
-		return ReviewDiff{}, fmt.Errorf("%w; read the files it changes one at a time", err)
-	}
-	return diff, err
+	return store.renderReviewDiff(ctx, mergeBase, head, previous)
 }
 
 func (store *reviewObjectStore) renderReviewDiff(ctx context.Context, mergeBase, head, previous string) (ReviewDiff, error) {
@@ -109,6 +160,15 @@ func (store *reviewObjectStore) renderReviewDiff(ctx context.Context, mergeBase,
 	if full != "" {
 		diff.From = mergeBase
 	}
+	return store.renderReviewRange(ctx, diff, head)
+}
+
+func (store *reviewObjectStore) renderReviewRange(ctx context.Context, diff ReviewDiff, head string) (_ ReviewDiff, err error) {
+	defer func() {
+		if errors.Is(err, errReviewTooLarge) {
+			err = fmt.Errorf("%w; read the files it changes one at a time", err)
+		}
+	}()
 	before, err := store.rootTree(ctx, diff.From)
 	if err != nil {
 		return ReviewDiff{}, err

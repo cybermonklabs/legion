@@ -1,12 +1,17 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -38,7 +43,7 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 			{"fix":"other","repository":"acme/widgets","check":"unrelated-ci"}
 		]
 	}`
-	got := deliverTaskBriefForTest(t, input, claim.RoleImplementer)
+	got := deliverTaskBriefForTest(t, input, claim.RoleImplementer, false)
 	for _, want := range []string{
 		"Repair the retry loop.\n\nRetain the timeout paragraph.", "skill://test-driven-development", "docs/retry.md",
 		"Preserve caller-visible outcomes.", "acme/widgets#17", "2222222222222222222222222222222222222222",
@@ -90,7 +95,7 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 	}`
 	const reference = "/api/v2/issues/LEGION-209/runs/review-previous/reports/previous-receipt"
 	t.Run("repeat review", func(t *testing.T) {
-		got := deliverTaskBriefForTest(t, input, claim.RoleReviewer)
+		got := deliverTaskBriefForTest(t, input, claim.RoleReviewer, false)
 		for _, want := range []string{
 			reference + " at revision 1111111111111111111111111111111111111111.",
 			"Use acme/widgets at revision 4444444444444444444444444444444444444444.",
@@ -110,7 +115,7 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 		first := strings.Replace(input, `"previous_attempt":"review-previous",`, "", 1)
 		first = strings.Replace(first, `"block_id":"LEGION-209/plan-md#audit@1","role":"tester"`,
 			`"block_id":"LEGION-209/plan-md#audit@2","role":"reviewer"`, 1)
-		got := deliverTaskBriefForTest(t, first, claim.RoleReviewer)
+		got := deliverTaskBriefForTest(t, first, claim.RoleReviewer, false)
 		if strings.Contains(got, "review-previous") || strings.Contains(got, "1111111111111111111111111111111111111111") {
 			t.Errorf("the first review received another attempt's report:\n%s", got)
 		}
@@ -118,9 +123,64 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 			t.Errorf("the first review received instructions from a different occurrence of the audit task:\n%s", got)
 		}
 	})
+	t.Run("older Dispatch reconfirms the same binding", func(t *testing.T) {
+		if got := deliverTaskBriefForTest(t, input, claim.RoleReviewer, true); !strings.Contains(got, reference) {
+			t.Fatalf("older Dispatch did not deliver the same review: %s", got)
+		}
+	})
 }
 
-func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string {
+func TestRepeatReviewBriefUsesTheConfirmedReceipt(t *testing.T) {
+	t.Parallel()
+	const prior = "1111111111111111111111111111111111111111"
+	const current = "4444444444444444444444444444444444444444"
+	const body = "The earlier comparison omitted the cancellation path."
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal([]byte(`{"issue":"LEGION-209","attempts":[
+		{"id":"earlier-run","task_key":"default/review","definition":{"role":"reviewer"},
+		 "launches":[{"number":1,"placement":{"revision":"`+prior+`"}},{"number":2,"placement":{"revision":"`+current+`"}}],
+		 "report":{"id":"different-receipt","run":"earlier-run","commit":"2222222222222222222222222222222222222222","summary":"Stale summary."}}
+	]}`), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	attempt := dispatch.WorkflowAttempt{Previous: "earlier-run", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}}
+	for _, tc := range []struct {
+		name, previous, command string
+		proved                  *bool
+		imported                bool
+	}{
+		{name: "proved ancestor", previous: prior, proved: new(true), command: "run `legion review-read diff " + prior + "`"},
+		{name: "proved divergence", previous: prior, proved: new(false), command: "Do not pass a preceding revision"},
+		{name: "missing ancestry", previous: prior, command: "Do not pass a preceding revision"},
+		{name: "earlier report from another pull", command: "Do not pass a preceding revision"},
+		{name: "imported report uses its exact launch", imported: true, command: "Do not pass a preceding revision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var text strings.Builder
+			commit := prior
+			if tc.imported {
+				commit = ""
+			}
+			writePrecedingTaskReview(&text, snapshot, attempt, report.Confirmation{
+				ReviewComparison: &report.ReviewComparison{
+					Repository: "acme/widgets", RepositoryID: 47, PullRequest: 17,
+					State: "proved", Base: prior, Head: current, MergeBase: prior,
+					PreviousReceipt: "confirmed-receipt", Previous: tc.previous, PreviousAncestor: tc.proved,
+				},
+				PrecedingReview: &report.Receipt{Issue: snapshot.Issue, ID: "confirmed-receipt", Run: "earlier-run", Launch: 1,
+					Facts: report.Facts{Commit: commit, Summary: "Rework the cancellation path.", Body: body}},
+			})
+			got := text.String()
+			if !strings.Contains(got, "/runs/earlier-run/reports/confirmed-receipt at revision "+prior) ||
+				!strings.Contains(got, tc.command) || !strings.Contains(got, body) ||
+				strings.Contains(got, "different-receipt") || strings.Contains(got, "Stale summary.") {
+				t.Fatalf("the repeat brief must use the confirmed receipt and comparison: %s", got)
+			}
+		})
+	}
+}
+
+func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role, firstResponseHasComparison bool) string {
 	t.Helper()
 	ctx := t.Context()
 	var snapshot dispatch.WorkflowSnapshot
@@ -131,7 +191,7 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
 	rig.sup.store, rig.sup.deps.Store = st, st
-	rig.sup.deps.Specs = reuseModelSpecs{specs{models: []string{attempt.Definition.Model}}}
+	rig.sup.deps.Specs = briefLaunchSpecs{reuseModelSpecs{specs{models: []string{attempt.Definition.Model}}}}
 	lifecycle, err := st.OpenTreeLifecycle(ctx, rig.project, snapshot.Issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -157,20 +217,28 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	conn := fake.NewConn()
 	rig.conns.Register(worker, conn)
-	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: attempt.Definition})
-	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
+	client := &briefLaunchConfirmations{
+		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: slot.ReadinessRevision},
+		firstResponseHasComparison: firstResponseHasComparison,
+	}
+	workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
+	if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
+	started := rig.rt.CallsOf("Spawn")
+	if len(started) != 1 || len(conn.Prompts()) != 0 || client.placement == nil || client.confirmations != 2 {
+		t.Fatalf("before registering the selected worker: starts=%d prompts=%d confirmations=%d placement=%+v",
+			len(started), len(conn.Prompts()), client.confirmations, client.placement)
+	}
+	attempt.Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: client.placement}}
 	rig.sayReady(worker, machine)
-	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: slot.ReadinessRevision}
-	workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}}
 	if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Returns(t, "the bound task brief to reach the worker", machine.Wait)
 	prompts := conn.Prompts()
-	if len(prompts) != 1 || client.confirmations != 1 {
-		t.Fatalf("worker got %d prompts and Dispatch confirmed %d launches, want one of each", len(prompts), client.confirmations)
+	if len(prompts) != 1 || client.confirmations != 3 {
+		t.Fatalf("worker got %d prompts and Dispatch saw %d confirmations of the same launch, want one prompt and three confirmations", len(prompts), client.confirmations)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
 	if err != nil || !found || launch.BindingID == "" || prompts[0].DeliveryID != launch.BindingID {
@@ -186,4 +254,40 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 		t.Fatalf("worker report identity %q did not bind the actual launch %+v: %v", encoded, launch, err)
 	}
 	return prompts[0].Message
+}
+
+type briefLaunchSpecs struct{ reuseModelSpecs }
+
+func (s briefLaunchSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.reuseModelSpecs.SpawnSpec(ctx, c)
+	if err != nil {
+		return spec, err
+	}
+	launch, _ := taskLaunchFrom(ctx)
+	spec.Repository, err = ghrepo.Parse("brief fixture placement", launch.Placement.Repository)
+	return spec, err
+}
+
+type briefLaunchConfirmations struct {
+	taskConfirmationTestClient
+	placement                  *report.Placement
+	bindingID                  string
+	firstResponseHasComparison bool
+}
+
+func (c *briefLaunchConfirmations) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, b report.Binding) (report.Confirmation, error) {
+	result, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, b)
+	if err != nil {
+		return result, err
+	}
+	if c.placement == nil {
+		c.placement, c.bindingID = result.Placement, b.BindingID
+		if c.firstResponseHasComparison {
+			result.ReviewComparison = &report.ReviewComparison{Repository: result.Placement.Repository,
+				PullRequest: result.Placement.PullRequest, Head: result.Placement.Revision, State: "unavailable"}
+		}
+	} else if *result.Placement != *c.placement || b.BindingID != c.bindingID {
+		return report.Confirmation{}, &dispatch.Error{Status: 409}
+	}
+	return result, nil
 }
