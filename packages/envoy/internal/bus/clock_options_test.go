@@ -466,9 +466,13 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 // end with context.DeadlineExceeded. A start whose dial the row needs connected takes answered,
 // even one the row expects to fail at a later step.
 func answeredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
+	}
+	if time.Until(end) <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
 	}
 	giveUp := clock.DeadlineAt(end, bounded)
 	return append([]ConnectOption{WithStartHangGuardUntil(giveUp), WithRequestWaitUntil(giveUp)}, options...)
