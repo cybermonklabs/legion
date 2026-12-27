@@ -248,14 +248,15 @@ func readLimitOf(ctx context.Context) *readLimit {
 	return &readLimit{first: first, limit: first, clock: clock.Real()}
 }
 
-type keeperStepKey struct{}
+type durableWaitKey struct{}
 
 func durableLimitOf(ctx context.Context) *readLimit {
 	run := readLimitOf(ctx)
-	if ctx.Value(keeperStepKey{}) == nil {
+	wait, ok := ctx.Value(durableWaitKey{}).(time.Duration)
+	if !ok {
 		return run
 	}
-	return &readLimit{first: RequestTimeout, limit: RequestTimeout, clock: run.clock}
+	return &readLimit{first: wait, limit: wait, clock: run.clock}
 }
 
 func withTwoSendsBefore(ctx context.Context, end time.Time) context.Context {
@@ -383,6 +384,10 @@ func firstAnswer[T any](ctx context.Context, logger *slog.Logger, answers <-chan
 			return got, true
 		}
 	}
+}
+
+func readNotificationStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext) (*nats.StreamInfo, error) {
+	return readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 }
 
 func readDurable(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, name string) (*nats.ConsumerInfo, error) {

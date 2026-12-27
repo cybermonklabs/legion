@@ -187,7 +187,7 @@ func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStr
 	if !c.makesRetentionSteps() {
 		return nil
 	}
-	info, err := readAgain(ctx, c.log(), Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	info, err := readNotificationStream(ctx, c.log(), js)
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return nil
 	}
@@ -206,11 +206,14 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		return nil
 	}
 	logger := c.log()
-	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	info, err := readNotificationStream(ctx, logger, js)
 	if err != nil {
 		return err
 	}
-	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
+	ofThisBuild := func(info *nats.StreamInfo) bool {
+		return MetadataGeneration(info.Config.Metadata, streamGenerationKey) == streamConfigGeneration
+	}
+	if !ofThisBuild(info) {
 		return nil
 	}
 	if ours, err := c.ensureRetentionDurableLogged(ctx, js, info); !ours || err != nil {
@@ -232,6 +235,13 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if !switching {
 		return nil
 	}
+	info, err = readNotificationStream(ctx, logger, js)
+	if err != nil {
+		return err
+	}
+	if !ofThisBuild(info) {
+		return nil
+	}
 	covering := coveringFilters(older)
 	if uncovered := uncoveredSubjects(info.Config.Subjects, covering); len(uncovered) > 0 {
 		if !c.retention.uncoveredLogged.Swap(true) {
@@ -241,17 +251,12 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		return nil
 	}
 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if MetadataGeneration(current.Config.Metadata, streamGenerationKey) != streamConfigGeneration ||
-			len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 || current.Config.Retention == nats.InterestPolicy {
+		if !ofThisBuild(current) || len(uncoveredSubjects(current.Config.Subjects, covering)) > 0 || current.Config.Retention == nats.InterestPolicy {
 			return nats.StreamConfig{}, false
 		}
 		update := current.Config
 		update.Retention = nats.InterestPolicy
 		return update, true
-	}
-	info, err = readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
-	if err != nil {
-		return err
 	}
 	update, err := updateStream(ctx, logger, js, info, retained, func(again *nats.StreamInfo) bool {
 		return again.Config.Retention == nats.InterestPolicy
