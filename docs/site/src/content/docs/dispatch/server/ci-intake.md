@@ -77,7 +77,8 @@ A process that loses the hold sets all three to 0, so the largest value across D
 `--seq <n>` removes every copy before sequence `<n>`, capped at one past the last sequence the command reads when it inspects the stream.
 `--all` removes every copy the stream holds when the command inspects it.
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.
-Every consumer of `ENVOY_CI_COPIES` loses those copies. The command does not purge `ENVOY_NOTIFICATIONS`.
+Every consumer of `ENVOY_CI_COPIES` loses those copies.
+The command does not purge `ENVOY_NOTIFICATIONS`.
 Before you purge, list the consumers with `nats consumer ls ENVOY_CI_COPIES` and confirm that each can lose those copies.
 It is the only purge that writes gap rows.
 The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
@@ -86,14 +87,17 @@ it presents the operator's platform identity token from that file to the hub's a
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
 Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records one closed gap row, from the first such copy to the last sequence it purges, with the server's time, before it sends the purge request;
 the span can include messages acknowledged out of order.
-The command marks that row as a purge only after the purge succeeds. A command that fails after it records the row leaves the row unmarked and exits 1 naming the cause.
+The command marks that row as a purge only after the purge succeeds.
+A command that fails after it records the row leaves the row unmarked and exits 1 naming the cause.
 Where the floor already reaches the cutoff, or the stream holds no copy above the floor and below the cutoff, no copy it purges can be unread, and it purges without a gap row.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 
-To recover an unmarked row, confirm that the purge succeeded and identify the exact row. These two lines from the same invocation are sufficient:
+To recover an unmarked row, confirm that the purge succeeded and identify the exact row.
+These two lines from the same invocation are sufficient:
 
 - Standard output: `ci-purge: purged stream messages before sequence <n>`.
+
 - Standard error: `ci-purge: the purge succeeded, but its gap row <id> is not marked as purged, so the intake counts the loss again: <error>`.
 
 In the database used by that invocation, set the `psql` variable `purge_gap_id` to `<id>` and inspect only that row:
@@ -104,9 +108,12 @@ from ci_event_gaps
 where id = :'purge_gap_id'::bigint and not operator_purge;
 ```
 
-Do not use `where not operator_purge` alone. It also selects intake gaps and failed purges.
-The stream's current first sequence is not proof of a purge. Retention or stream recreation can also remove those messages.
-Mark the row only after you confirm both its ID and the purge's success. Otherwise, leave it unmarked.
+Do not use `where not operator_purge` alone.
+It also selects intake gaps and failed purges.
+The stream's current first sequence is not proof of a purge.
+Retention or stream recreation can also remove those messages.
+Mark the row only after you confirm both its ID and the purge's success.
+Otherwise, leave it unmarked.
 
 A wrong mark makes `uncoveredCIGaps` (`packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go`) treat the range as already covered.
 If those sequences later leave the prefix of the same stream epoch, the intake writes no new gap row for that range.
