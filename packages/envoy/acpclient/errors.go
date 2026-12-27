@@ -9,17 +9,26 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-// The errors this package names. Each one that an agent's answer caused wraps that answer's
-// *acp.RequestError, so errors.As reads the agent's own code, message and Data from it.
+// The errors this package names. ErrNotOffered, ErrNoSession, ErrBusy and ErrNoSteering wrap the
+// agent's *acp.RequestError where one caused them. The others come from an answer that is no
+// error, or from no answer at all.
 //
-// Where the caller's own ctx ended as well, its cause is joined to the answer, so both read with
-// errors.Is. The agent's answer is the reason: a Resume that is both ErrNoSession and
-// context.Canceled was refused, and sending it again changes nothing. Read the named error
-// first, and the cancellation only where there is none.
+// Where the caller's own ctx ended as well, context.Canceled or context.DeadlineExceeded is joined
+// to the error, so both read with errors.Is. The agent's answer is the reason: a Resume that is
+// both ErrNoSession and context.Canceled was refused, and sending it again changes nothing. Read
+// the named error first, and the cancellation only where there is none.
 var (
-	// ErrBacklog ends the connection when the agent sends updates faster than Handler.Update
-	// takes them and the queue of backlogSize fills. No update is dropped without it.
+	// ErrBacklog ends the connection when the agent sends notifications faster than the handler
+	// takes them and the queue of backlogSize fills. None is dropped without it.
 	ErrBacklog = errors.New("acpclient: the agent sent updates faster than the handler took them")
+	// ErrLost answers a call where the connection ended before the agent answered. Whether the
+	// agent acted on the call is unknown: a message that was sent may be in the conversation. It
+	// wraps what Conn.Err says, and Conn.Done is closed when a caller reads it.
+	ErrLost = errors.New("acpclient: the connection ended before the agent answered")
+	// ErrNotSent answers a call whose ctx had ended before it began. The agent got nothing of it.
+	// It is joined with context.Canceled or context.DeadlineExceeded. Those without ErrNotSent
+	// mean that the call was under way, and what the agent did with it is unknown.
+	ErrNotSent = errors.New("acpclient: nothing was sent, because the context had ended")
 	// ErrNotOffered answers Resume or Load where the agent's initialize answer does not offer
 	// that method. Nothing is sent.
 	ErrNotOffered = errors.New("acpclient: the agent does not offer this method")
@@ -153,16 +162,103 @@ func named(name, err error) error {
 	return fmt.Errorf("%w: %w", name, err)
 }
 
-// asked keeps a caller's own cancellation readable. The SDK answers a request whose ctx ended
-// with a *acp.RequestError of its own making (-32800, or -32603 where the peer went first), so
-// errors.Is(err, context.Canceled) would be false for a call the caller itself stopped. Where
-// ctx has ended, its cause joins the agent's answer, and both read.
-func asked(ctx context.Context, err error) error {
+// request runs send, one request of the SDK, and returns with its answer or when ctx ends. The SDK
+// writes the request before it looks at ctx, so where the agent has stopped reading its input,
+// send itself returns only when the connection ends.
+func request[T any](ctx context.Context, c *Conn, send func(context.Context) (T, error)) (T, error) {
+	var none T
+	if ctx.Err() != nil {
+		return none, stopped(ctx, ErrNotSent)
+	}
+	type answer struct {
+		value T
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		value, err := send(ctx)
+		answered <- answer{value, err}
+	}()
+	select {
+	case a := <-answered:
+		return a.value, c.answer(ctx, a.err)
+	case <-ctx.Done():
+	}
+	// The agent can have answered at the same moment, and an answer is worth more than the stop.
+	select {
+	case a := <-answered:
+		return a.value, c.answer(ctx, a.err)
+	default:
+		return none, stopped(ctx, nil)
+	}
+}
+
+// answer is err as the caller of a request reads it. The SDK makes a *acp.RequestError of its own
+// where the agent never answered: the caller's ctx ended, a write failed or the connection ended.
+// Only an answer of the agent stays one here.
+func (c *Conn) answer(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	if cause := context.Cause(ctx); cause != nil {
-		return errors.Join(cause, err)
+	if madeBySDK(err) {
+		switch {
+		case c.lost():
+			err = fmt.Errorf("%w: %w", ErrLost, c.Err())
+		case ctx.Err() != nil:
+			err = nil
+		}
 	}
-	return err
+	return stopped(ctx, err)
 }
+
+// lost reports whether the connection has ended. Where it has, Done is closed and Err says why
+// before lost returns: the SDK lets go of a waiting call at the same moment as it wakes the
+// goroutine that watches for the end, so the call can come first.
+func (c *Conn) lost() bool {
+	select {
+	case <-c.csc.Done():
+	default:
+		if c.Err() == nil {
+			return false
+		}
+	}
+	c.end(nil)
+	return true
+}
+
+// stopped joins to err why ctx ended, where it has.
+func stopped(ctx context.Context, err error) error {
+	reason := ctx.Err()
+	if reason == nil {
+		return err
+	}
+	if cause := context.Cause(ctx); cause != reason {
+		return errors.Join(err, reason, cause)
+	}
+	return errors.Join(err, reason)
+}
+
+// madeBySDK reports whether err has the shape of the errors that acp-go-sdk v0.20.0 makes for a
+// request that the agent did not answer (connection.go, SendRequest and waitForResponse; errors.go,
+// toReqErr): -32800, or -32603 whose data has "error" and nothing else. An agent can answer the
+// same, so answer reads it only where the connection or the caller's ctx has ended.
+func madeBySDK(err error) bool {
+	re, ok := requestError(err)
+	if !ok {
+		return false
+	}
+	if re.Code == codeRequestCancelled {
+		return true
+	}
+	var data map[string]json.RawMessage
+	if re.Code != codeInternalError || json.Unmarshal(re.Data, &data) != nil {
+		return false
+	}
+	_, has := data["error"]
+	return has && len(data) == 1
+}
+
+const (
+	codeRequestCancelled = -32800
+	codeInternalError    = -32603
+)

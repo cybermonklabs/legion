@@ -690,13 +690,13 @@ func TestConnectRefusesAnotherProtocolVersion(t *testing.T) {
 	}
 }
 
-// Connect refuses a nil handler rather than failing in a goroutine later.
+// Connect refuses a nil handler, and does not leave it to fail at the agent's first update. The
+// agent answers here, so a Connect that goes on succeeds.
 func TestConnectRefusesANilHandler(t *testing.T) {
 	t.Parallel()
-	clientEnd, agentEnd := net.Pipe()
+	_, clientEnd := startAgent(t, resumeAndLoad, nil)
 	defer clientEnd.Close()
-	defer agentEnd.Close()
 	if _, err := Connect(t.Context(), clientEnd, Options{}); err == nil {
-		t.Fatal("Connect = nil error with no Handler")
+		t.Fatal("Connect took no Handler")
 	}
 }
