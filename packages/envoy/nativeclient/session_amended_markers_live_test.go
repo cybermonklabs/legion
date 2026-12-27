@@ -287,8 +287,9 @@ func TestGoVAmendedMarkersCase1OtherMailboxMarkers(t *testing.T) {
 			t.Fatalf("new context writes %+v lack OutcomeGap advance for marker seq %d keeping mailbox_seq 0, empty source, identity %s and registration %d", written, seq, identity, nReg)
 		}
 	}
-	if regs := sentOn(tap.carried.all(), serviceSubject(t, listenerwire.CatchupVerbRegister, n)); len(regs) != 1 {
-		t.Fatalf("new context sent %d registrations, want 1", len(regs))
+	regs, acknowledged := len(sentOn(tap.carried.all(), serviceSubject(t, listenerwire.CatchupVerbRegister, n))), len(acknowledgingRegistrations(t, tap, n))
+	if regs != 2 || acknowledged != 1 {
+		t.Fatalf("new context sent %d registrations, %d of them acknowledging a challenge, want its first and the one that acknowledges its missing head", regs, acknowledged)
 	}
 	afterOld, _, ok := r.storedPosition(r.ctx)
 	if !ok || afterOld != oldPos {
@@ -480,16 +481,20 @@ func TestGoVAmendedMarkersCase3FrameRetentionGap(t *testing.T) {
 		t.Fatalf("frame retention gap moved position to %+v past copy %d", pos, c2Seq)
 	}
 
-	host2 := newAmendedMarkerHost(durable.run(nil))
+	host2, tap := newAmendedMarkerHost(durable.run(nil)), newWireTap()
 	s2 := r.startWith(r.cluster.URLs(), "nativeclient-run2-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
 		cfg.Host = host2
 	})
 	r.awaitView(s2, "restarted session handled copy 2", func(v nativeclient.ContextView) bool {
 		return v.MailboxSeq >= c2Seq && !v.Reading
 	})
-	r.positionOf(r.ctx, "copy 2 durable after restart", func(p native.NativePosition) bool {
+	r.positionOf(r.ctx, "copy 2 durable after restart", func(p native.NativePosition) bool { return p.MailboxSeq == c2Seq })
+	if written := positionsWritten(t, tap.carried.all(), r.ctx); !slices.ContainsFunc(written, func(p native.NativePosition) bool {
 		return p.MailboxSeq == c2Seq && p.Outcome == native.OutcomeHandled
-	})
+	}) {
+		t.Fatalf("the restarted session wrote %q, want copy %d handled", writeLines(written), c2Seq)
+	}
 	durable.shownOnce(t, c2)
 }
 

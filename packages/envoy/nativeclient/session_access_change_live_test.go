@@ -858,13 +858,18 @@ func TestGoVAccessChangeCase4AReturnWhileTheFirstRunOwesWorkOnRealNATS(t *testin
 	r.released(r.s, n, "the context the session left retired")
 	accessStillHeld(t, r.liveRig, r.s, tap, r.ctx)
 	written := positionsWritten(t, tap.carried.all(), r.ctx)
-	fresh := slices.IndexFunc(written, func(p native.NativePosition) bool { return p.RegistrationSeq != r.registration })
-	if fresh < 1 || written[fresh-1].MailboxSeq != firstSeq {
-		t.Fatalf("the context wrote %q, want its earlier run to end at copy %d before the new registration", writeLines(written), firstSeq)
+	start := 0
+	for i := 1; i < len(written) && start == 0; i++ {
+		if written[i] == written[i-1] {
+			start = i
+		}
 	}
-	for _, p := range written[fresh:] {
-		if p.RegistrationSeq == r.registration {
-			t.Fatalf("the earlier run wrote %s after the later run's first write: %q", writeLine(p), writeLines(written))
+	if start == 0 || written[start].MailboxSeq != firstSeq {
+		t.Fatalf("the context wrote %q, want its new run to start by confirming copy %d, the last one its earlier run wrote", writeLines(written), firstSeq)
+	}
+	for i := start + 1; i < len(written); i++ {
+		if written[i].MailboxSeq < written[i-1].MailboxSeq || written[i].ReadSeq < written[i-1].ReadSeq {
+			t.Fatalf("a write of the earlier run moved the new one back: %q", writeLines(written))
 		}
 	}
 }
