@@ -449,7 +449,6 @@ go_test(
         "cloudsqlcpu_test.go",
         "cluster_hub_size_test.go",
         "conditionalreads_test.go",
-        "copy_triggers_test.go",
         "copy_vocabulary_test.go",
         "copyinv_search_kinds_test.go",
         "credential_file_test.go",
@@ -590,7 +589,6 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
-        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/fixtureenv",
@@ -1015,6 +1013,7 @@ go_test(
 # gazelle:exclude copy_payload_keys_test.go
 # gazelle:exclude copy_scope_marks_test.go
 # gazelle:exclude copy_trigger_owners_test.go
+# gazelle:exclude copy_triggers_test.go
 # gazelle:exclude copy_vectors_test.go
 # keep
 go_test(
@@ -1028,6 +1027,7 @@ go_test(
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_trigger_owners_test.go",
+        "copy_triggers_test.go",
         "copy_vectors_test.go",
         "testmain_test.go",
     ],
@@ -1494,11 +1494,14 @@ go_test(
     name = "loadtest_pg_wire_test",
     size = "medium",
     srcs = [
+        "isolated_database_test.go",
         "pgclock_test.go",
         "pgwire_test.go",
     ],
     embed = [":loadtest_lib"],
     deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],

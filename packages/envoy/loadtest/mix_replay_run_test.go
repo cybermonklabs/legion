@@ -6,65 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// TestTheReplaysDocumentSocketCarriesTheBrowsersDeleteFence: on a server built at the head, the
-// replay opens a document socket with the query a page of today's web app sends, in its order:
-// schema_creatable, schema_version, delete_count and web_capabilities=document-delete, delete_count
-// being the document's count of deletes, which the replay read with its document pools before the
-// window: 2 for a document deleted twice and restored. The control is the socket as the replay
-// opened it before, with neither delete_count nor web_capabilities, which the server takes for an
-// earlier page's.
-func TestTheReplaysDocumentSocketCarriesTheBrowsersDeleteFence(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	handler := newAgentTestServer(t, database)
-	editTestOK(t, handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "TD", "name": "Document sockets"})
-	editTestOK(t, handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "TD", "title": "Open the document", "spec": "# Spec\n\nThe page opens the document.\n"})
-	var spec string
-	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'TD-1' and is_primary`).Scan(&spec); err != nil {
-		t.Fatalf("read TD-1's spec: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into artifact_deletions (artifact_id, delete_count) values ($1::uuid, 2)`, spec); err != nil {
-		t.Fatalf("record two deletes of TD-1's spec: %v", err)
-	}
-	wire := &treesWire{handler: handler, path: "/ws/doc/"}
-	server := httptest.NewServer(wire)
-	t.Cleanup(server.Close)
-	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{readRoute(http.MethodGet, "/api/v1/artifacts/{id}/text", 2*mixRefuseAbove)},
-		Sockets: []mixSocket{{Route: mixDocSocketRoute, MeanConcurrent: 1}}}
-	mr, _ := changedDrawer(t, isolatedTestDatabaseURL(t, ctx, database), doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "TD", Issues: 1}}})
-	st := &step{lg: newLogger("test", io.Discard), mix: mr}
-	st.cfg.ep.dispatch = server.URL
-	running, cancel := context.WithCancel(ctx)
-	sockets := st.startDocSockets(running)
-	read := wire.first(t, "the replay's document socket to reach the server")
-	cancel()
-	sockets.Wait()
-	want := "schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable()) + "&schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) +
-		"&delete_count=2&web_capabilities=document-delete"
-	if read.path != "/ws/doc/"+spec || read.query != want {
-		t.Errorf("the replay opened %s?%s at the server, want /ws/doc/%s?%s", read.path, read.query, spec, want)
-	}
-}
 
 // TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel: the mix record's doc_sockets.open is
 // the count execute captured before cancel (mr.docs.Open), not the live atomic, which every socket
@@ -488,21 +443,5 @@ func TestTheClientsLiveP99IsGatedAtTheLiveLimit(t *testing.T) {
 		if failed := c.want == measureFail; slices.Contains(named, "live.client.p99") != failed || failed && code != exitFailed {
 			t.Errorf("with frames %d ms after their created_at the exit is %d naming %q, want live.client.p99 named, with exit 1, only when it fails", c.after/ms, code, named)
 		}
-	}
-}
-
-// TestTheRunReadsTheOffsetOfPostgresClock: against the test Postgres, whose clock agrees with the
-// runner's, the offset is near 0 and its bound, half the round trip of the read it came from, is
-// positive. A Postgres that does not answer leaves both absent and says why.
-func TestTheRunReadsTheOffsetOfPostgresClock(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	got := readPGClockOffset(ctx, isolatedTestDatabaseURL(t, ctx, storetest.Open(t)))
-	if got.Error != "" || got.AheadS == nil || got.BoundS == nil || math.Abs(*got.AheadS) > 0.5 || *got.BoundS <= 0 {
-		t.Errorf("the offset read is %+v (ahead %v s, bound %v s), want one within 0.5 s of 0 and a positive bound", got, shown(got.AheadS), shown(got.BoundS))
-	}
-	failed := readPGClockOffset(ctx, missingPostgresForProbe(t))
-	if failed.Error == "" || failed.AheadS != nil || failed.BoundS != nil {
-		t.Errorf("a Postgres that does not answer gives the offset %+v, want no offset or bound and the error", failed)
 	}
 }
