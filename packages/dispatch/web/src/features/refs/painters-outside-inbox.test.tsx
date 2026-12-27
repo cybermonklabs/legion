@@ -556,7 +556,7 @@ const MAIN_DOM = {
 <span class="-ml-2 mr-1 w-1 shrink-0 text-center ">
 <span aria-hidden="true" class="shrink-0">·</span>
 </span>
-<time class="shrink-0" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">
+<time class="shrink-0" data-list-part="age" data-list-form="relative" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">
 <span class="@max-[32rem]/ask-body:hidden" data-time-form="long">4 days ago</span>
 <span class="hidden @max-[32rem]/ask-body:inline" data-time-form="short">4d ago</span>
 </time>
@@ -712,8 +712,8 @@ const MAIN_DOM = {
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
 </span>
 <a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/abcdef1234567890/live">Planner live</a> (for alice)</span>
-<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
-<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Answered by <span class="font-semibold" data-ask-answer-at="2026-10-08T01:00:00Z" data-ask-answer-result="ask-1" elementtiming="issue-answer-result">alice</span> <time datetime="2026-10-08T01:00:00Z" title="${local("2026-10-08T01:00:00Z")}">4 days ago</time>
+<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time data-list-part="age" data-list-form="relative" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
+<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Answered by <span class="font-semibold" data-ask-answer-at="2026-10-08T01:00:00Z" data-ask-answer-result="ask-1" elementtiming="issue-answer-result">alice</span> <time data-list-part="age" data-list-form="relative" datetime="2026-10-08T01:00:00Z" title="${local("2026-10-08T01:00:00Z")}">4 days ago</time>
 </span>
 <span class="contents" data-copy-ref="">
 <button aria-label="Copy reference dispatch://CORE-1/ask/ask-1" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover shrink-0" title="Copy reference dispatch://CORE-1/ask/ask-1" type="button">
@@ -771,8 +771,8 @@ const MAIN_DOM = {
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
 </span>
 <a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/abcdef1234567890/live">Planner live</a> (for alice)</span>
-<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
-<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Answered by <span class="font-semibold" data-ask-answer-at="2026-10-08T01:00:00Z" data-ask-answer-result="ask-1" elementtiming="issue-answer-result">alice</span> <time datetime="2026-10-08T01:00:00Z" title="${local("2026-10-08T01:00:00Z")}">4 days ago</time>
+<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time data-list-part="age" data-list-form="relative" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
+<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Answered by <span class="font-semibold" data-ask-answer-at="2026-10-08T01:00:00Z" data-ask-answer-result="ask-1" elementtiming="issue-answer-result">alice</span> <time data-list-part="age" data-list-form="relative" datetime="2026-10-08T01:00:00Z" title="${local("2026-10-08T01:00:00Z")}">4 days ago</time>
 </span>
 <span class="contents" data-copy-ref="">
 <button aria-label="Copy reference dispatch://CORE-1/ask/ask-1" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover shrink-0" title="Copy reference dispatch://CORE-1/ask/ask-1" type="button">
@@ -825,7 +825,7 @@ const MAIN_DOM = {
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
 </span>
 <a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/abcdef1234567890/live">Planner live</a> (for alice)</span>
-<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
+<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time data-list-part="age" data-list-form="relative" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
 <span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Resolved by carol - <span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span>
 </span>
 <span class="contents" data-copy-ref="">
@@ -859,7 +859,7 @@ const MAIN_DOM = {
 <span class="-ml-2 mr-1 w-1 shrink-0 text-center ">
 <span aria-hidden="true" class="shrink-0">·</span>
 </span>
-<time class="shrink-0" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">
+<time class="shrink-0" data-list-part="age" data-list-form="relative" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">
 <span class="@max-[32rem]/ask-body:hidden" data-time-form="long">4 days ago</span>
 <span class="hidden @max-[32rem]/ask-body:inline" data-time-form="short">4d ago</span>
 </time>
@@ -901,7 +901,7 @@ const MAIN_DOM = {
 </span>
 <span aria-hidden="true" class="shrink-0">·</span>
 <span class="shrink-0">
-<time datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
+<time data-list-part="age" data-list-form="relative" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
 </span>
 </span>
 </span>
@@ -927,7 +927,7 @@ const MAIN_DOM = {
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
 </span>
 <a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/abcdef1234567890/live">Planner live</a> (for alice)</span>
-<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
+<span class="[-webkit-nbsp-mode:normal]">&nbsp;·&nbsp;</span>Asked <time data-list-part="age" data-list-form="relative" datetime="2026-10-08T00:00:00Z" title="${local("2026-10-08T00:00:00Z")}">4 days ago</time>
 </span>
 <span class="contents" data-copy-ref="">
 <button aria-label="Copy reference dispatch://CORE-1/ask/ask-1" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover shrink-0" title="Copy reference dispatch://CORE-1/ask/ask-1" type="button">
@@ -993,7 +993,7 @@ const MAIN_DOM = {
 </div>
 </div>
 <p class="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-ink-muted-strong">
-<span>carol · <time datetime="2026-10-12T09:30:00Z" title="${local("2026-10-12T09:30:00Z")}">2 hours ago</time>
+<span>carol · <time data-list-part="age" data-list-form="relative" datetime="2026-10-12T09:30:00Z" title="${local("2026-10-12T09:30:00Z")}">2 hours ago</time>
 </span>
 <span class="contents" data-copy-ref="">
 <button aria-label="Copy reference dispatch://CORE-1/comment/comment-1" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover " title="Copy reference dispatch://CORE-1/comment/comment-1" type="button">
@@ -1020,7 +1020,7 @@ const MAIN_DOM = {
 <span class="min-w-0 [overflow-wrap:anywhere]" data-agent-name="abcdef1234567890" data-agent-state="running">
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
 </span>
-<a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/abcdef1234567890/live">Planner live</a> (for alice)</span> · <time datetime="2026-10-12T10:30:00Z" title="${local("2026-10-12T10:30:00Z")}">1 hour ago</time>
+<a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/abcdef1234567890/live">Planner live</a> (for alice)</span> · <time data-list-part="age" data-list-form="relative" datetime="2026-10-12T10:30:00Z" title="${local("2026-10-12T10:30:00Z")}">1 hour ago</time>
 </span>
 <span class="contents" data-copy-ref="">
 <button aria-label="Copy reference dispatch://CORE-1/comment/comment-2" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover " title="Copy reference dispatch://CORE-1/comment/comment-2" type="button">
@@ -1046,7 +1046,7 @@ const MAIN_DOM = {
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
 </span>
 <a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/fedcba9876543210/live">Worker live</a>
-</span> · <time datetime="2026-10-12T11:30:00Z" title="${local("2026-10-12T11:30:00Z")}">30 minutes ago</time> · edited</span>
+</span> · <time data-list-part="age" data-list-form="relative" datetime="2026-10-12T11:30:00Z" title="${local("2026-10-12T11:30:00Z")}">30 minutes ago</time> · edited</span>
 <span class="contents" data-copy-ref="">
 <button aria-label="Copy reference dispatch://CORE-1/comment/comment-3" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover " title="Copy reference dispatch://CORE-1/comment/comment-3" type="button">
 <svg aria-hidden="true" class="size-4 shrink-0" fill="none" viewBox="0 0 20 20">
@@ -1101,16 +1101,16 @@ const MAIN_DOM = {
 </div>
 <span class="italic text-ink-muted " data-post-deleted="">Deleted by <span class="min-w-0 [overflow-wrap:anywhere]" data-agent-name="abcdef1234567890" data-agent-state="running">
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
-</span>Planner live (for alice)</span> · <time datetime="2026-10-12T09:00:00Z" title="${local("2026-10-12T09:00:00Z")}">3 hours ago</time>
+</span>Planner live (for alice)</span> · <time data-list-part="age" data-list-form="relative" datetime="2026-10-12T09:00:00Z" title="${local("2026-10-12T09:00:00Z")}">3 hours ago</time>
 </span>`,
   PostMarks: `<span class="italic text-ink-muted " data-post-deleted="">Deleted by <span class="min-w-0 [overflow-wrap:anywhere]" data-agent-name="abcdef1234567890" data-agent-state="running">
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
-</span>Planner live (for alice)</span> · <time datetime="2026-10-12T09:00:00Z" title="${local("2026-10-12T09:00:00Z")}">3 hours ago</time>
+</span>Planner live (for alice)</span> · <time data-list-part="age" data-list-form="relative" datetime="2026-10-12T09:00:00Z" title="${local("2026-10-12T09:00:00Z")}">3 hours ago</time>
 </span>
-<span class="italic text-ink-muted " data-post-deleted="">Deleted by carol · <time datetime="2026-10-12T09:00:00Z" title="${local("2026-10-12T09:00:00Z")}">3 hours ago</time>
+<span class="italic text-ink-muted " data-post-deleted="">Deleted by carol · <time data-list-part="age" data-list-form="relative" datetime="2026-10-12T09:00:00Z" title="${local("2026-10-12T09:00:00Z")}">3 hours ago</time>
 </span>
 <span class="italic text-ink-muted " data-post-deleted="" data-page-chrome="">Deleted by <span data-author-text="">Planner</span> · <span data-author-text="">
-<time class="max-w-full [overflow-wrap:anywhere]" datetime="2026-10-12T09:00:00Z" data-author-text="">3 hours ago</time>
+<time class="max-w-full [overflow-wrap:anywhere]" data-list-part="age" data-list-form="relative" datetime="2026-10-12T09:00:00Z" data-author-text="">3 hours ago</time>
 </span>
 </span>`,
   SessionName: `<span class="min-w-0 [overflow-wrap:anywhere]" data-agent-name="abcdef1234567890" data-agent-state="running">

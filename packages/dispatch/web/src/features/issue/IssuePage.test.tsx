@@ -51,7 +51,7 @@ import type {
 import { thePageLeftItThere } from "../../lib/readers-offset";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
-import { DocumentRuntime } from "../doc/runtime";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -267,6 +267,34 @@ function CurrentRoute() {
   return <output data-testid="current-route">{`${location.pathname}${location.search}`}</output>;
 }
 
+function syncingRuntime(runtime: FakeDocumentRuntime): {
+  readonly runtime: DocumentRuntimeValue;
+  readonly syncOpenedDocuments: () => void;
+} {
+  const told = new Set<ConnectionCallbacks>();
+  const syncOpenedDocuments = () => {
+    for (const callbacks of runtime.callbacks) {
+      if (told.has(callbacks)) continue;
+      told.add(callbacks);
+      callbacks.onSynced();
+    }
+  };
+  return {
+    runtime: {
+      createEditor: runtime.runtime.createEditor,
+      async loadTransport() {
+        const connect = await runtime.runtime.loadTransport();
+        return (artifactId, callbacks) => {
+          const connection = connect(artifactId, callbacks);
+          queueMicrotask(syncOpenedDocuments);
+          return connection;
+        };
+      },
+    },
+    syncOpenedDocuments,
+  };
+}
+
 function renderIssuePage(
   path = "/issues/CORE-1",
   navigateTo?: string,
@@ -276,20 +304,13 @@ function renderIssuePage(
   })
 ) {
   const runtime = fakeDocumentRuntime({ text: seedText });
-  const told = new Set<ConnectionCallbacks>();
-  const syncOpenedDocuments = () => {
-    for (const callbacks of runtime.callbacks) {
-      if (told.has(callbacks)) continue;
-      told.add(callbacks);
-      callbacks.onSynced();
-    }
-  };
+  const { runtime: runtimeValue, syncOpenedDocuments } = syncingRuntime(runtime);
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <DocumentRuntime.Provider value={runtime.runtime}>
+          <DocumentRuntime.Provider value={runtimeValue}>
             <MarginProvider>
               <CurrentRoute />
               {navigateTo === undefined ? null : (
@@ -304,7 +325,6 @@ function renderIssuePage(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  window.setTimeout(syncOpenedDocuments);
   return { ...view, runtime, syncOpenedDocuments };
 }
 
@@ -3971,12 +3991,13 @@ function renderLandingHistory(entries: string[]) {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const runtime = fakeDocumentRuntime({});
+  const { runtime: runtimeValue } = syncingRuntime(runtime);
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <DocumentRuntime.Provider value={runtime.runtime}>
+          <DocumentRuntime.Provider value={runtimeValue}>
             <MarginProvider>
               <CurrentRoute />
               <GoBack />
@@ -3989,7 +4010,6 @@ function renderLandingHistory(entries: string[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  window.setTimeout(runtime.sync);
   return view;
 }
 
