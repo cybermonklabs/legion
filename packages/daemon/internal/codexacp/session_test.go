@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,19 +76,25 @@ func TestMoveReportsWhichStepFailed(t *testing.T) {
 	closing.closeErr = refused
 	if _, err := Move(t.Context(), closing, closing, closing.home, dir); !errors.Is(err, refused) {
 		t.Errorf("a refused close answered %v", err)
+	} else if !errors.Is(err, ErrStayed) {
+		t.Errorf("a refused close does not say that the session is open: %v", err)
 	}
 	if want := []string{"close"}; !reflect.DeepEqual(closing.calls, want) {
 		t.Errorf("after a refused close Codex got %q", closing.calls)
 	}
 	reopening := newMovingCodex(t)
 	reopening.next, reopening.resumeErr = nil, refused
-	if moved, err := Move(t.Context(), reopening, reopening, reopening.home, dir); !errors.Is(err, refused) || moved != nil {
+	if moved, err := Move(t.Context(), reopening, reopening, reopening.home, dir); !errors.Is(err, refused) || errors.Is(err, ErrStayed) || moved != nil {
 		t.Errorf("a refused resume answered %v, %v", moved, err)
 	}
 	unsettled := newMovingCodex(t)
 	unsettled.resumeErr = context.Canceled
 	if moved, err := Move(t.Context(), unsettled, unsettled, unsettled.home, dir); !errors.Is(err, context.Canceled) || moved != unsettled.next {
 		t.Errorf("a session that Codex reopened beside an error answered %v, %v: Codex holds it open", moved, err)
+	}
+	missing := newMovingCodex(t)
+	if _, err := Move(t.Context(), missing, missing, missing.home, filepath.Join(dir, "not-yet")); !errors.Is(err, ErrStayed) || !errors.Is(err, fs.ErrNotExist) || len(missing.calls) != 0 {
+		t.Errorf("a checkout that does not exist yet answered %v after %q", err, missing.calls)
 	}
 	relative := newMovingCodex(t)
 	if _, err := Move(t.Context(), relative, relative, relative.home, "widgets-7"); err == nil || len(relative.calls) != 0 {

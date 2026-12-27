@@ -74,12 +74,12 @@ func open(ctx context.Context, env []string, dir string, start func(context.Cont
 	}
 	env = shimwire.WithoutEnv(env, launchLockFDEnv)
 	register := exec.CommandContext(ctx, bun, runtime.CodexRoleArgs(entry, "register")...)
-	register.Env, register.Dir, register.Stderr = env, dir, os.Stderr
+	register.Env, register.Dir, register.Stderr = env, prepared.Dir, os.Stderr
 	if err := register.Run(); err != nil {
 		return nil, errors.Join(fmt.Errorf("register the Codex role: %w", err), prepared.Close())
 	}
 	return &Launch{
-		Env: AdapterEnv(env, cfg.Codex), Dir: dir, SessionID: prepared.ThreadID,
+		Env: AdapterEnv(env, cfg.Codex), Dir: prepared.Dir, SessionID: prepared.ThreadID,
 		prepared: prepared, private: private, commands: cfg.ThreadFile + ".given-commands",
 	}, nil
 }

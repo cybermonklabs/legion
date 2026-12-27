@@ -115,10 +115,17 @@ func TestTurnUsageReadsWhatThePinnedAdapterSent(t *testing.T) {
 	if err := json.Unmarshal(data, &answer); err != nil {
 		t.Fatal(err)
 	}
-	usage, known := ReadUsage(answer)
-	want := Usage{Model: "gpt-5.5", InputTokens: 120, CachedInputTokens: 80, OutputTokens: 14, ReasoningTokens: 4}
-	if !known || usage != want {
-		t.Fatalf("the turn's usage = %+v, %v, want %+v", usage, known, want)
+	want := []Usage{{Model: "gpt-5.5", InputTokens: 120, CachedInputTokens: 80, OutputTokens: 14, ReasoningTokens: 4}}
+	if used := ReadUsage(answer); !reflect.DeepEqual(used, want) {
+		t.Fatalf("the turn's usage = %+v, want %+v", used, want)
+	}
+	var two acp.PromptResponse
+	if err := json.Unmarshal([]byte(`{"stopReason":"end_turn","_meta":{"quota":{"model_usage":[
+		{"model":"a","token_count":{"inputTokens":1}},{"model":"b","token_count":{"outputTokens":2}}]}}}`), &two); err != nil {
+		t.Fatal(err)
+	}
+	if used := ReadUsage(two); !reflect.DeepEqual(used, []Usage{{Model: "a", InputTokens: 1}, {Model: "b", OutputTokens: 2}}) {
+		t.Errorf("a turn on two models used %+v", used)
 	}
 	for name, unmeasured := range map[string]string{
 		"a turn with no model call": `{"stopReason":"end_turn","usage":null,"_meta":{"quota":{"token_count":null,"model_usage":[]}}}`,
@@ -128,8 +135,8 @@ func TestTurnUsageReadsWhatThePinnedAdapterSent(t *testing.T) {
 		if err := json.Unmarshal([]byte(unmeasured), &answer); err != nil {
 			t.Fatal(err)
 		}
-		if usage, known := ReadUsage(answer); known {
-			t.Errorf("%s reads as %+v", name, usage)
+		if used := ReadUsage(answer); len(used) != 0 {
+			t.Errorf("%s reads as %+v", name, used)
 		}
 	}
 }

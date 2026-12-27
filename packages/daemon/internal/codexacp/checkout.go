@@ -59,13 +59,17 @@ func distrust(root *os.Root, dir string) error {
 	if err != nil {
 		return err
 	}
-	table := "[projects." + string(quoted) + "]"
-	for line := range bytes.Lines(config) {
-		if string(bytes.TrimSpace(line)) == table {
-			return nil
-		}
+	table := "[projects." + string(quoted) + "]\ntrust_level = "
+	untrusted, trusted := []byte(table+"\"untrusted\"\n"), []byte(table+"\"trusted\"\n")
+	switch {
+	case bytes.Contains(config, untrusted):
+		return nil
+	case bytes.Contains(config, trusted):
+		config = bytes.Replace(config, trusted, untrusted, 1)
+	default:
+		config = append(append(config, '\n'), untrusted...)
 	}
-	if err := replacePrivateFile(root, "config.toml", append(config, "\n"+table+"\ntrust_level = \"untrusted\"\n"...)); err != nil {
+	if err := replacePrivateFile(root, "config.toml", config); err != nil {
 		return fmt.Errorf("record the Codex trust decision for the checkout: %w", err)
 	}
 	return nil

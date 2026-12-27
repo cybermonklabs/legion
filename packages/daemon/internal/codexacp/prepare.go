@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -41,10 +42,12 @@ type Config struct {
 }
 
 // Prepared is a Codex home that is ready for the ACP adapter: its plugin is installed and trusted, and its thread
-// exists on disk. The adapter resumes ThreadID and never opens a session of its own.
+// exists on disk. The adapter resumes ThreadID in Dir and never opens a session of its own. Dir is where the
+// conversation's last turn ran, or the launch's own directory for a new conversation and for a checkout that is gone.
 type Prepared struct {
 	ThreadID   string
 	Transcript string
+	Dir        string
 	lock       *os.File
 }
 
@@ -107,47 +110,71 @@ func Prepare(ctx context.Context, cfg Config) (prepared *Prepared, err error) {
 	if err != nil {
 		return nil, err
 	}
-	thread, err := native.prepare(cfg, root, home, markerPath, kept)
+	thread, dir, err := native.prepare(cfg, root, home, markerPath, kept)
 	if err := errors.Join(err, native.stop()); err != nil {
 		return nil, errors.Join(context.Cause(ctx), err)
 	}
-	return &Prepared{ThreadID: thread.ThreadID, Transcript: thread.TranscriptPath, lock: lock}, nil
+	return &Prepared{ThreadID: thread.ThreadID, Transcript: thread.TranscriptPath, Dir: dir, lock: lock}, nil
 }
 
-func (n *nativeServer) prepare(cfg Config, root *os.Root, home, markerPath string, kept threadMarker) (threadMarker, error) {
+func (n *nativeServer) prepare(cfg Config, root *os.Root, home, markerPath string, kept threadMarker) (threadMarker, string, error) {
 	if _, err := n.call("initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "legion", "version": "1"},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}); err != nil {
-		return threadMarker{}, err
+		return threadMarker{}, "", err
 	}
 	if err := n.send("initialized", 0, nil); err != nil {
-		return threadMarker{}, err
+		return threadMarker{}, "", err
 	}
-	marker := kept
+	marker, dir := kept, cfg.Dir
 	if marker.ThreadID == "" {
 		opened, err := n.openThread(cfg, root, home)
 		if err != nil {
-			return threadMarker{}, err
+			return threadMarker{}, "", err
 		}
 		marker = opened
-	}
-	if err := bindThread(cfg, root, home, markerPath, marker); err != nil {
-		return threadMarker{}, err
-	}
-	if cfg.Marketplace != "" {
-		if err := n.installEnvoy(root, home, cfg.Marketplace, cfg.Dir); err != nil {
-			return threadMarker{}, err
+	} else if last := n.lastDirectory(marker.ThreadID); last != "" && last != dir {
+		dir = last
+		if err := enterCheckout(home, dir); err != nil {
+			return threadMarker{}, "", err
 		}
 	}
-	return marker, nil
+	if err := bindThread(cfg, root, home, markerPath, marker); err != nil {
+		return threadMarker{}, "", err
+	}
+	if cfg.Marketplace != "" {
+		if err := n.installEnvoy(root, home, cfg.Marketplace, dir); err != nil {
+			return threadMarker{}, "", err
+		}
+	}
+	return marker, dir, nil
+}
+
+func (n *nativeServer) lastDirectory(thread string) string {
+	data, err := n.call("thread/read", map[string]any{"threadId": thread, "includeTurns": false})
+	if err != nil {
+		return ""
+	}
+	var read struct {
+		Thread struct {
+			Cwd string `json:"cwd"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(data, &read) != nil || !filepath.IsAbs(read.Thread.Cwd) {
+		return ""
+	}
+	if info, err := os.Stat(read.Thread.Cwd); err != nil || !info.IsDir() {
+		return ""
+	}
+	return read.Thread.Cwd
 }
 
 type nativeServer struct {
 	stream io.ReadWriteCloser
 	lines  *bufio.Scanner
 	nextID int
-	done   func() bool
+	close  func() error
 }
 
 type nativeMessage struct {
@@ -170,12 +197,13 @@ func startNative(ctx context.Context, cfg Config) (*nativeServer, error) {
 	}
 	lines := bufio.NewScanner(stream)
 	lines.Buffer(make([]byte, 64<<10), maxNativeFrame)
-	return &nativeServer{stream: stream, lines: lines, done: context.AfterFunc(ctx, func() { _ = stream.Close() })}, nil
+	end := sync.OnceValue(stream.Close)
+	context.AfterFunc(ctx, func() { _ = end() })
+	return &nativeServer{stream: stream, lines: lines, close: end}, nil
 }
 
 func (n *nativeServer) stop() error {
-	n.done()
-	if err := n.stream.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+	if err := n.close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		return fmt.Errorf("end Codex app-server: %w", err)
 	}
 	return nil

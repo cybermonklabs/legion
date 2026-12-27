@@ -3,7 +3,9 @@ package codexacp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -11,16 +13,25 @@ const (
 	childStartGrace    = 2 * time.Second
 	childCompletedCall = "subagent-completed-"
 	childStarting      = "starting"
+	childLost          = "lost with the Codex process that ran it"
 )
 
 type liveChild struct {
 	thread string
 	path   string
+	after  string
 	turn   string
 	mailed time.Time
 	ended  map[string]bool
+	owed   []string
+	codex  []int
 	file   *tail
 	unread bool
+}
+
+func turnsSince(at time.Time) string {
+	stamp := fmt.Sprintf("%012x", at.UnixMilli())
+	return stamp[:8] + "-" + stamp[8:]
 }
 
 func (c *liveChild) running() bool {
@@ -39,6 +50,11 @@ func (c *liveChild) stopped(turn string) bool {
 }
 
 func (w *Wakes) readChildren() {
+	if slices.ContainsFunc(w.children, (*liveChild).running) {
+		if codex, known := w.codex(); known {
+			defer w.loseChildren(codex)
+		}
+	}
 	for _, child := range w.children {
 		if child.unread {
 			continue
@@ -76,7 +92,7 @@ func (w *Wakes) readChild(child *liveChild) error {
 			continue
 		}
 		turn := record.Payload.Turn
-		if turn <= child.thread {
+		if turn <= child.after {
 			continue
 		}
 		switch record.Payload.Type {
@@ -99,6 +115,29 @@ func (w *Wakes) readChild(child *liveChild) error {
 
 func (w *Wakes) childEnded(child *liveChild, turn, state string) {
 	if child.stopped(turn) {
-		w.ended = append(w.ended, endedItem{id: child.path, kind: runningSubagent, name: child.path, state: state})
+		child.owed = append(child.owed, turn)
+		w.ended = append(w.ended, endedItem{id: child.path, turn: turn, kind: runningSubagent, name: child.path, state: state})
+	}
+}
+
+func (w *Wakes) answered(path string) string {
+	for _, child := range w.children {
+		if child.path == path && len(child.owed) != 0 {
+			first := slices.Min(child.owed)
+			child.owed = slices.DeleteFunc(child.owed, func(turn string) bool { return turn == first })
+			return first
+		}
+	}
+	return ""
+}
+
+func (w *Wakes) loseChildren(codex []int) {
+	for _, child := range w.children {
+		if len(child.codex) == 0 || !child.running() ||
+			slices.ContainsFunc(child.codex, func(pid int) bool { return slices.Contains(codex, pid) }) {
+			continue
+		}
+		child.turn, child.mailed, child.owed = "", time.Time{}, nil
+		w.ended = append(w.ended, endedItem{id: child.path, turn: childLost, kind: runningSubagent, name: child.path, state: childLost})
 	}
 }

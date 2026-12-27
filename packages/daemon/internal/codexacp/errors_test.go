@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	acp "github.com/coder/acp-go-sdk"
 )
 
 func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
@@ -28,14 +28,29 @@ func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
 	if err := json.Unmarshal(raw, &recorded); err != nil {
 		t.Fatalf("decode %s: %v", path, err)
 	}
-	want := map[int]*shimwire.PromptError{
-		529: {Message: "Codex reported a provider error (HTTP 529)", HTTPStatus: 529, Retryable: true},
-		429: {Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429, Retryable: true},
+	want := map[int]*TurnFailure{
+		529: {Message: "Codex reported a provider error (HTTP 529)", HTTPStatus: 529},
+		429: {Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429},
 		400: {Message: "Codex reported a failed turn (other)"},
 		401: {Message: "Codex reported a provider error: Authentication required"},
 	}
-	got := map[int]*shimwire.PromptError{}
+	refusals := map[int]*TurnFailure{
+		codeQuotaExceeded: {Message: "Codex reported a provider error: Quota exceeded. Check your plan and billing details."},
+		codeAppServerLost: nil,
+	}
+	got := map[int]*TurnFailure{}
 	for _, failure := range recorded {
+		if failure.HTTPStatus == 0 {
+			read, wanted := TurnError(failure.Error.Code, failure.Error.Message, failure.Error.Data), refusals[failure.Error.Code]
+			if !reflect.DeepEqual(read, wanted) {
+				t.Errorf("the refusal %d reads as %+v, want %+v", failure.Error.Code, read, wanted)
+			}
+			if lost := AgentLost(&acp.RequestError{Code: failure.Error.Code}); lost != (wanted == nil) {
+				t.Errorf("the refusal %d tells a dead Codex: %v", failure.Error.Code, lost)
+			}
+			delete(refusals, failure.Error.Code)
+			continue
+		}
 		got[failure.HTTPStatus] = TurnError(failure.Error.Code, failure.Error.Message, failure.Error.Data)
 	}
 	for status, wanted := range want {
@@ -48,6 +63,9 @@ func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
 			t.Errorf("the answer to a model's HTTP %d reads as %+v, want %+v", status, read, wanted)
 		}
 	}
+	if len(refusals) != 0 {
+		t.Errorf("%s holds no recording of %v", path, refusals)
+	}
 	if len(got) != len(want) {
 		t.Errorf("%s holds answers to %d statuses, want %d", path, len(got), len(want))
 	}
@@ -55,26 +73,26 @@ func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
 
 func TestTurnErrorJudgesWhatCodexNames(t *testing.T) {
 	t.Parallel()
-	failed := func(kind string) *shimwire.PromptError {
-		return &shimwire.PromptError{Message: "Codex reported a failed turn" + kind}
+	failed := func(kind string) *TurnFailure {
+		return &TurnFailure{Message: "Codex reported a failed turn" + kind}
 	}
 	for _, tc := range []struct {
 		name, info string
-		want       *shimwire.PromptError
+		want       *TurnFailure
 	}{
-		{"a cyber policy refusal", `"cyberPolicy"`, &shimwire.PromptError{Message: "Codex reported a failed turn (cyberPolicy)", Code: "cyber_policy"}},
+		{"a cyber policy refusal", `"cyberPolicy"`, &TurnFailure{Message: "Codex reported a failed turn (cyberPolicy)", Code: "cyber_policy"}},
 		{"a conversation too long for the model", `"contextWindowExceeded"`, failed(" (contextWindowExceeded)")},
 		{"a kind of a later Codex", `"aKindOfALaterCodex"`, failed(" (aKindOfALaterCodex)")},
 		{"a kind that is no name", `"a line\nof text"`, failed("")},
 
 		{"a failed connection", `{"httpConnectionFailed":{"httpStatusCode":503}}`,
-			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 503)", HTTPStatus: 503, Retryable: true}},
+			&TurnFailure{Message: "Codex reported a provider error (HTTP 503)", HTTPStatus: 503}},
 		{"a response stream that broke", `{"responseStreamDisconnected":{"httpStatusCode":429}}`,
-			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429, Retryable: true}},
+			&TurnFailure{Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429}},
 		{"the lowest error status", `{"responseTooManyFailedAttempts":{"httpStatusCode":400}}`,
-			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 400)", HTTPStatus: 400}},
+			&TurnFailure{Message: "Codex reported a provider error (HTTP 400)", HTTPStatus: 400}},
 		{"the highest error status", `{"httpConnectionFailed":{"httpStatusCode":599}}`,
-			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 599)", HTTPStatus: 599, Retryable: true}},
+			&TurnFailure{Message: "Codex reported a provider error (HTTP 599)", HTTPStatus: 599}},
 		{"no status", `{"responseStreamDisconnected":{"httpStatusCode":null}}`, failed(" (responseStreamDisconnected)")},
 		{"status 0", `{"httpConnectionFailed":{"httpStatusCode":0}}`, failed(" (httpConnectionFailed)")},
 		{"status 399", `{"httpConnectionFailed":{"httpStatusCode":399}}`, failed(" (httpConnectionFailed)")},
@@ -97,7 +115,7 @@ func TestTurnErrorJudgesWhatCodexNames(t *testing.T) {
 
 func TestTurnErrorReadsAnExhaustedQuotaFromItsCode(t *testing.T) {
 	t.Parallel()
-	want := &shimwire.PromptError{Message: "Codex reported a provider error: Project spend cap reached"}
+	want := &TurnFailure{Message: "Codex reported a provider error: Project spend cap reached"}
 	for name, data := range map[string]string{
 		"with the pool that is empty": `{"poolId":"codex","meterId":"primary","resetsAt":"2026-12-28T00:00:00.000Z"}`,
 		"with no data":                ``,
@@ -113,7 +131,7 @@ func TestTurnErrorReadsAnExhaustedQuotaFromItsCode(t *testing.T) {
 
 func TestTurnErrorKnowsAFailedTurnWithoutItsReason(t *testing.T) {
 	t.Parallel()
-	want := &shimwire.PromptError{Message: "Codex reported a failed turn"}
+	want := &TurnFailure{Message: "Codex reported a failed turn"}
 	for name, data := range map[string]string{
 		"a failure whose kind the adapter withholds": `{"message":"Codex turn failed."}`,
 		"no data":                "",

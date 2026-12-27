@@ -14,5 +14,13 @@
   {
     "httpStatus": 401,
     "error": {"code": -32000, "message": "Authentication required"}
+  },
+  {
+    "failure": "the quota is exhausted",
+    "error": {"code": -32003, "message": "Quota exceeded. Check your plan and billing details."}
+  },
+  {
+    "failure": "SIGKILL of Codex during a turn; its log lines are cut",
+    "error": {"code": 1001, "message": "The Codex app-server was killed by SIGKILL, which usually means it ran out of memory. The agent starts it again on the next request."}
   }
 ]

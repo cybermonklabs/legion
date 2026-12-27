@@ -13,6 +13,9 @@ func pinnedCodex(t *testing.T) string {
 	t.Helper()
 	binary := os.Getenv("LEGION_TEST_CODEX")
 	if binary == "" {
+		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+			t.Fatal("the test target did not supply the pinned Codex executable")
+		}
 		t.Skip("set LEGION_TEST_CODEX to the native Codex binary from .codex-pin")
 	}
 	binary, err := filepath.Abs(binary)

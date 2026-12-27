@@ -2,11 +2,14 @@ package codexacp
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -199,4 +202,92 @@ func TestUptakeTakesOrdinaryMailOfAChildForNoAnswer(t *testing.T) {
 	wantGiven(t, given)
 	appendTo(t, transcript, answers)
 	wantGiven(t, given, "/root/child_a", "/root/child_b")
+}
+
+func TestAChildOfAnEarlierLaunchWakesAtItsNextEnd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(time.Date(2026, 12, 27, 9, 58, 43, 0, time.UTC)))
+		c := childOf(t, "restart")
+		c.writes(t, c.Thread[:2]...)
+		c.wakes.Update(c.Updates[0])
+		c.requireRunning(t, true)
+		requireNothingDue(t, c.wakes)
+		c.writes(t, c.Thread[2])
+		time.Sleep(childStartGrace)
+		c.requireRunning(t, true)
+		c.writes(t, c.Thread[3])
+		requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+		c.requireRunning(t, false)
+		c.wakes.Update(c.Updates[1])
+		requireNothingDue(t, c.wakes)
+	})
+}
+
+func TestEachAnswerTheModelGotDropsItsOwnEnd(t *testing.T) {
+	t.Parallel()
+	c := childOf(t, "follow-up")
+	c.wakes.Update(c.Updates[0])
+	c.writes(t, c.Thread[:3]...)
+	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+	c.wakes.TurnStarted()
+	c.wakes.Update(c.Updates[2])
+	c.writes(t, c.Thread[3:]...)
+	c.wakes.Given("/root/one")
+	c.wakes.TurnEnded()
+	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+	requireNothingDue(t, c.wakes)
+}
+
+//nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
+func TestAChildOfADeadCodexEndsWithIt(t *testing.T) {
+	c := childOf(t, "follow-up")
+	adapter := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 60 & echo $!; read -r line")
+	hold, err := adapter.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, err := adapter.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = hold.Close(), adapter.Wait() })
+	var codex int
+	if _, err := fmt.Fscan(said, &codex); err != nil {
+		t.Fatal(err)
+	}
+	c.wakes.Watch(adapter.Process.Pid)
+	c.wakes.Update(c.Updates[0])
+	c.writes(t, c.Thread[0])
+	requireNothingDue(t, c.wakes)
+	c.requireRunning(t, true)
+	if err := syscall.Kill(codex, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); len(c.wakes.Running()) != 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a subagent of a Codex that is gone runs for ever")
+		}
+	}
+	text := requireDue(t, c.wakes)
+	requireSays(t, text, "/root/one ended: "+childLost)
+	requireSaysNothingOf(t, text, "wait_agent")
+	requireNothingDue(t, c.wakes)
+}
+
+func TestAChildIsNotLostWhereItsCodexCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, adapter := range map[string]int{"no adapter is watched": 0, "the adapter is gone": 1 << 30} {
+		c := childOf(t, "follow-up")
+		c.wakes.Watch(adapter)
+		c.wakes.Update(c.Updates[0])
+		c.wakes.children[0].codex = []int{1 << 30}
+		c.requireRunning(t, true)
+		if text, due := c.wakes.Due(); due {
+			t.Errorf("%s: a child was lost: %q", name, text)
+		}
+	}
 }

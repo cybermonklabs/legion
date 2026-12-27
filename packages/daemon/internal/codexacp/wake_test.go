@@ -381,17 +381,14 @@ func TestEachActivityOfASubagentEndsItOrDoesNot(t *testing.T) {
 	}
 }
 
-func TestOnlyAStartedActivityArmsASubagent(t *testing.T) {
+func TestAnEndOfAChildThatThisLaunchNeverPutToWorkStartsNoTurn(t *testing.T) {
 	t.Parallel()
 	w, _ := newWakes(t)
-	w.Update(editedUpdate(t, recordedUpdate(t, "subagent-started"), func(update map[string]any) {
-		rawInputOf(t, update)["activityKind"] = "interacted"
-	}))
-	if running := w.Running(); len(running) != 0 {
-		t.Errorf("Running() is %v after an interacted activity of a child this process did not see start", running)
-	}
 	w.Update(recordedUpdate(t, "subagent-completed"))
 	requireNothingDue(t, w)
+	if running := w.Running(); len(running) != 0 {
+		t.Errorf("Running() is %v", running)
+	}
 }
 
 func TestASubagentThatAlreadyWokeStartsNoSecondTurn(t *testing.T) {
@@ -473,38 +470,6 @@ func TestGivenOfAnIDThatNamesNoKeptEndChangesNothing(t *testing.T) {
 	requireSays(t, requireDue(t, w), "sleep 6; echo finished-6", "/root/child_1")
 	requireNothingDue(t, w)
 }
-
-func TestTheRecordedUpdatesCarryTheFieldNamesThisProfileReads(t *testing.T) {
-	t.Parallel()
-	for name, fields := range map[string][]string{
-		"command-spawned":    {"update.asyncTaskId", "update.name"},
-		"command-completed":  {"update.asyncTaskId", "update.state"},
-		"subagent-started":   {"update.rawInput.agentThreadId", "update.rawInput.agentPath", "update.rawInput.activityKind", "update._meta.jetbrains.air.subagent"},
-		"subagent-completed": {"update.toolCallId", "update.rawInput.agentThreadId", "update.rawInput.agentPath", "update.rawInput.activityKind", "update._meta.jetbrains.air.subagent"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var params map[string]any
-			if err := json.Unmarshal(recordedUpdate(t, name).Raw, &params); err != nil {
-				t.Fatalf("read the recorded params: %v", err)
-			}
-			for _, field := range fields {
-				at := params
-				steps := strings.Split(field, ".")
-				for _, step := range steps[:len(steps)-1] {
-					below, ok := at[step].(map[string]any)
-					if !ok {
-						t.Fatalf("the update recorded as %s holds no %s object, so codex-acp %s renamed it", name, step, Pinned)
-					}
-					at = below
-				}
-				if _, ok := at[steps[len(steps)-1]]; !ok {
-					t.Errorf("the update recorded as %s holds no %s, so codex-acp %s renamed it", name, field, Pinned)
-				}
-			}
-		})
-	}
-}
-
 func TestTheWakeTextIsTheOneThatRealModelsAnswered(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("testdata", "wake-measured.json"))

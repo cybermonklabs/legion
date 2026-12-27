@@ -4,8 +4,10 @@ import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { Readable } from "node:stream"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import { bootToken, entry, registration } from "./codex-role-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -41,7 +43,7 @@ function startCodex(binary: string, cwd: string, env: Record<string, string>) {
     const id = ++next
     const answered = receive(String(id))
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
-    const { error, result } = await answered
+    const { error, result } = await settled(`Codex to answer ${method}`, answered)
     if (error !== undefined) throw new Error(`Codex refused ${method}: ${JSON.stringify(error)}`)
     return result
   }
@@ -57,7 +59,7 @@ function startCodex(binary: string, cwd: string, env: Record<string, string>) {
     async turn(threadId: string) {
       const ended = receive("turn/completed")
       await call("turn/start", { threadId, input: [{ type: "text", text: "Read your record." }] })
-      await ended
+      await settled("Codex to end its turn", ended)
     },
     async stop() {
       await child.stdin.end()
@@ -67,6 +69,7 @@ function startCodex(binary: string, cwd: string, env: Record<string, string>) {
 }
 
 test("a second session in one Codex process does not get the first session's Legion tool", async () => {
+  useRowGuard(60_000)
   const native = process.env["LEGION_TEST_CODEX"]
   if (native === undefined) throw new Error("the test target must supply the pinned Codex")
   const codex = resolve(native)

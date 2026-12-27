@@ -37,6 +37,7 @@ type codexFixture struct {
 	hookTrust         string
 	openedID          string
 	openedPath        string
+	lastDir           string
 	refuse            string
 }
 
@@ -115,6 +116,8 @@ func (f *codexFixture) serve(conn net.Conn) {
 
 func (f *codexFixture) answer(r request) any {
 	switch r.Method {
+	case "thread/read":
+		return map[string]any{"thread": map[string]string{"id": rootThread, "cwd": f.lastDir}}
 	case "thread/start":
 		return map[string]any{"thread": map[string]string{"id": f.openedID, "path": f.openedPath}}
 	case "thread/name/set":
@@ -290,7 +293,7 @@ func TestPrepareResumesTheRecordedThreadAndOpensNone(t *testing.T) {
 		t.Fatalf("the resumed launch is bound to %q, marker %+v", again.ThreadID, f.marker(t, "thread-8.json"))
 	}
 	for _, method := range f.methods() {
-		if strings.HasPrefix(method, "thread/") {
+		if strings.HasPrefix(method, "thread/") && method != "thread/read" {
 			t.Errorf("a resume sent %s", method)
 		}
 	}
@@ -394,6 +397,91 @@ func TestPrepareHoldsTheClaimUntilItIsClosed(t *testing.T) {
 	}
 	if _, err := f.prepare(t); err != nil {
 		t.Fatalf("a launch after the first one closed: %v", err)
+	}
+}
+
+//nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
+func TestPrepareEndsWithItsContextAlthoughCodexIgnoresTheInterrupt(t *testing.T) {
+	f := newCodexFixture(t)
+	started := filepath.Join(f.home, "started")
+	f.cfg.Codex = filepath.Join(f.home, "codex")
+	if err := os.WriteFile(f.cfg.Codex, []byte("#!/bin/sh\ntrap '' INT\n: > "+started+"\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.start = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		_, err := Prepare(ctx, f.cfg)
+		ended <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stand-in for Codex never started")
+		}
+	}
+	cancel()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("a cancelled preparation answered %v", err)
+		}
+	case <-time.After(5 * nativeStopGrace):
+		t.Fatal("a cancelled preparation never ended, and it keeps the claim's lock")
+	}
+	f.cfg.start, f.cfg.ThreadFile = f.start, filepath.Join(f.home, "thread-8.json")
+	if _, err := f.prepare(t); err != nil {
+		t.Fatalf("the next launch of the claim: %v", err)
+	}
+}
+
+func TestPrepareReopensAConversationWhereItWasLast(t *testing.T) {
+	t.Parallel()
+	for name, last := range map[string]string{"another checkout": "widgets", "a checkout that is gone": "gone"} {
+		f := newCodexFixture(t)
+		first, err := f.prepare(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.Dir != f.cfg.Dir {
+			t.Fatalf("a new conversation opens in %q, want %q", first.Dir, f.cfg.Dir)
+		}
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+		checkout := filepath.Join(filepath.Dir(f.home), "widgets")
+		if err := os.Mkdir(checkout, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, filepath.Join(checkout, "AGENTS.md"), "the guide of widgets\n")
+		f.lastDir = filepath.Join(filepath.Dir(f.home), last)
+		f.cfg.ThreadFile = filepath.Join(f.home, "thread-8.json")
+		f.cfg.ResumeMarker = filepath.Join(f.home, "thread-7.json")
+		f.cfg.ResumeThreadID, f.cfg.ResumeTranscript = rootThread, f.openedPath
+		again, err := f.prepare(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, guide := checkout, "the guide of widgets\n"
+		if last == "gone" {
+			want, guide = f.cfg.Dir, ""
+		}
+		if again.Dir != want {
+			t.Errorf("%s: the conversation reopens in %q, want %q", name, again.Dir, want)
+		}
+		if got, _ := os.ReadFile(filepath.Join(f.home, homeGuide)); string(got) != guide {
+			t.Errorf("%s: the home's guide is %q, want %q", name, got, guide)
+		}
+		config, err := os.ReadFile(filepath.Join(f.home, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quoted, _ := json.Marshal(want); !strings.Contains(string(config), "[projects."+string(quoted)+"]\ntrust_level = \"untrusted\"") {
+			t.Errorf("%s: %s is not recorded as untrusted:\n%s", name, want, config)
+		}
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 )
 
 // AdapterEnv is env for the ACP adapter: it runs codex, and it takes its settings from the launch's CODEX_HOME alone.
-// Each variable that the adapter reads for a setting of its own is dropped, because it would override that home.
+// A variable that would override that home is dropped.
 // The adapter otherwise makes one more model call after each turn, to suggest the next prompt.
 func AdapterEnv(env []string, codex string) []string {
 	return append(shimwire.WithoutEnv(env,
@@ -48,7 +48,8 @@ func Compact(ctx context.Context, session Prompter) error {
 	return nil
 }
 
-// Usage is the tokens of one turn, over all its model calls. InputTokens are the ones read outside the cache.
+// Usage is the tokens that one turn used on one model, over all its calls. InputTokens are the ones read outside the
+// cache.
 type Usage struct {
 	Model             string
 	InputTokens       int64
@@ -57,8 +58,9 @@ type Usage struct {
 	ReasoningTokens   int64
 }
 
-// ReadUsage reads the tokens of the turn that answer ended. It answers false where Codex measured none.
-func ReadUsage(answer acp.PromptResponse) (Usage, bool) {
+// ReadUsage reads the tokens of the turn that answer ended, for each model it called. It answers none where Codex
+// measured none.
+func ReadUsage(answer acp.PromptResponse) []Usage {
 	var quota struct {
 		Models []struct {
 			Model  string `json:"model"`
@@ -70,12 +72,15 @@ func ReadUsage(answer acp.PromptResponse) (Usage, bool) {
 			} `json:"token_count"`
 		} `json:"model_usage"`
 	}
-	if json.Unmarshal(answer.Meta["quota"], &quota) != nil || len(quota.Models) != 1 {
-		return Usage{}, false
+	if json.Unmarshal(answer.Meta["quota"], &quota) != nil {
+		return nil
 	}
-	turn := quota.Models[0]
-	return Usage{
-		Model: turn.Model, InputTokens: turn.Tokens.Input, CachedInputTokens: turn.Tokens.CachedInput,
-		OutputTokens: turn.Tokens.Output, ReasoningTokens: turn.Tokens.Reasoning,
-	}, true
+	var used []Usage
+	for _, turn := range quota.Models {
+		used = append(used, Usage{
+			Model: turn.Model, InputTokens: turn.Tokens.Input, CachedInputTokens: turn.Tokens.CachedInput,
+			OutputTokens: turn.Tokens.Output, ReasoningTokens: turn.Tokens.Reasoning,
+		})
+	}
+	return used
 }

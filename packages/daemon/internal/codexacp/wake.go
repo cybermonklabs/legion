@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/acpclient"
 )
 
 const (
@@ -21,11 +23,9 @@ const (
 	runningSubagent = "subagent"
 )
 
-// Update is one session/update of a Codex session, as the ACP client read it.
-type Update struct {
-	Kind string
-	Raw  json.RawMessage // the notification's params, byte for byte
-}
+// Update is one session/update, as the ACP client read it. The client's handler gets the updates of every session of
+// its connection, so the caller gives a Wakes only those whose SessionID is its session's.
+type Update = acpclient.Update
 
 type asyncTask struct {
 	AsyncTaskID string `json:"asyncTaskId"`
@@ -56,6 +56,7 @@ type liveCommand struct {
 
 type endedItem struct {
 	id    string
+	turn  string
 	kind  string
 	name  string
 	state string
@@ -78,6 +79,8 @@ type Wakes struct {
 	inTurn    bool
 	commands  map[string]*liveCommand
 	sessions  string
+	since     string
+	adapter   int
 	children  []*liveChild
 	ended     []endedItem
 }
@@ -86,7 +89,15 @@ type Wakes struct {
 // It logs every update that starts no turn: at debug where this profile acts on nothing for the update, and at warn
 // where the update is of a kind this profile reads and could not be read.
 func New(log *slog.Logger, sessions string) *Wakes {
-	return &Wakes{log: log, sessions: sessions, commands: map[string]*liveCommand{}}
+	return &Wakes{log: log, sessions: sessions, since: turnsSince(time.Now()), commands: map[string]*liveCommand{}}
+}
+
+// Watch names the adapter's process. Codex runs under it, and nothing tells an idle client that Codex died: the adapter
+// starts another one for the next prompt. A subagent that ran in the dead one has then ended without an answer.
+func (w *Wakes) Watch(adapter int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.adapter = adapter
 }
 
 // Replaying tells the decider whether the session is replaying its stored history. An update that
@@ -115,7 +126,7 @@ func (w *Wakes) TurnEnded() {
 
 // Update reads one session/update. An async_task_spawned arms a background command, and an async_task_state_update of
 // completed, failed or stopped ends it. A tool_call of a subagent (_meta.jetbrains.air.subagent) arms a child on the
-// activityKind started and ends one turn of it on completed. Each turn of a child ends at most once, whether the update
+// activityKind started, or on interacted for a child of an earlier launch, and ends one turn of it on completed. Each turn of a child ends at most once, whether the update
 // or the child's thread tells it first. An interrupted child has no answer to collect and starts no turn, and neither
 // does an end of work this process did not see start, or an update this profile does not read.
 func (w *Wakes) Update(u Update) {
@@ -139,7 +150,7 @@ func (w *Wakes) Update(u Update) {
 
 // Due answers the text of the turn the client must start and true, where work this session started has
 // ended and no turn runs, and clears the ends that text names: a later call with nothing new answers
-// false. It answers false while a turn runs and while the session replays its history.
+// false. So a caller whose turn failed keeps the text and starts a turn with it again. It answers false while a turn runs and while the session replays its history.
 func (w *Wakes) Due() (string, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -168,7 +179,8 @@ func (w *Wakes) Given(ids ...string) {
 	defer w.mu.Unlock()
 	w.readChildren()
 	for _, id := range ids {
-		at := slices.IndexFunc(w.ended, func(item endedItem) bool { return item.id == id })
+		turn := w.answered(id)
+		at := slices.IndexFunc(w.ended, func(item endedItem) bool { return item.id == id && item.turn == turn })
 		if at < 0 {
 			continue
 		}
@@ -271,20 +283,28 @@ func (w *Wakes) toolCall(u Update) {
 		return
 	}
 	at := slices.IndexFunc(w.children, func(child *liveChild) bool { return child.thread == input.AgentThreadID })
-	if at < 0 && input.ActivityKind != "started" {
+	if at < 0 && input.ActivityKind != "started" && input.ActivityKind != "interacted" {
 		w.log.Debug("codex: an activity of a subagent this process did not see start starts no turn",
 			"agentThreadId", input.AgentThreadID, "agentPath", input.AgentPath, "activityKind", input.ActivityKind)
 		return
 	}
+	codex, _ := w.codex()
 	switch input.ActivityKind {
 	case "started":
 		if at < 0 {
 			w.children = append(w.children, &liveChild{
-				thread: input.AgentThreadID, path: input.AgentPath, turn: childStarting, ended: map[string]bool{},
+				thread: input.AgentThreadID, path: input.AgentPath, after: input.AgentThreadID,
+				turn: childStarting, ended: map[string]bool{}, codex: codex,
 			})
 		}
 	case "interacted":
-		w.children[at].mailed = time.Now()
+		if at < 0 {
+			at = len(w.children)
+			w.children = append(w.children, &liveChild{
+				thread: input.AgentThreadID, path: input.AgentPath, after: w.since, ended: map[string]bool{},
+			})
+		}
+		w.children[at].mailed, w.children[at].codex = time.Now(), codex
 	case "completed":
 		turn, named := strings.CutPrefix(call.ToolCallID, childCompletedCall)
 		if !named {
@@ -327,7 +347,7 @@ func wakeText(ended []endedItem) string {
 	for _, item := range ended {
 		switch item.kind {
 		case runningSubagent:
-			children = true
+			children = children || item.state != childLost
 			fmt.Fprintf(&text, "\n- the subagent %s ended: %s", item.name, item.state)
 		case runningAsyncJob:
 			commands = true

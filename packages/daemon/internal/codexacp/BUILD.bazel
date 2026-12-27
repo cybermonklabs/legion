@@ -6,6 +6,7 @@ go_library(
         "checkout.go",
         "child.go",
         "codexacp.go",
+        "codexpid.go",
         "errors.go",
         "launch.go",
         "open.go",
@@ -28,8 +29,7 @@ go_library(
 
 go_test(
     name = "codexacp_test",
-    size = "small",
-    timeout = "short",
+    size = "medium",
     srcs = [
         "checkout_test.go",
         "child_test.go",

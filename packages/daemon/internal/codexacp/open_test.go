@@ -154,6 +154,31 @@ func TestARefusedRegistrationLeavesTheClaimFreeAndNoPrivateFile(t *testing.T) {
 }
 
 //nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
+func TestARefusedPreparationLeavesTheClaimFreeAndNoPrivateFile(t *testing.T) {
+	f := newLaunchedFixture(t, `: > "$OUT"
+`)
+	f.refuse = "plugin/install"
+	if _, err := f.open(t); err == nil || !strings.Contains(err.Error(), "plugin/install") {
+		t.Fatalf("a refused preparation answered %v", err)
+	}
+	if left := f.leftovers(t); len(left) != 0 {
+		t.Errorf("a refused preparation leaves %q", left)
+	}
+	if _, err := os.Lstat(f.registered); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the role registered although its preparation failed: %v", err)
+	}
+	f.refuse = ""
+	f.env = append(shimwire.WithoutEnv(f.env, "LEGION_CODEX_THREAD_FILE"), "LEGION_CODEX_THREAD_FILE="+filepath.Join(f.home, "thread-8.json"))
+	launch, err := f.open(t)
+	if err != nil {
+		t.Fatalf("the next launch of the claim: %v", err)
+	}
+	if launch.SessionID != rootThread {
+		t.Errorf("the next launch resumes %q, want the thread that the refused one opened", launch.SessionID)
+	}
+}
+
+//nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.
 func TestOpenReadsWhichEndsTheModelWasGivenFromItsOwnFiles(t *testing.T) {
 	f := newLaunchedFixture(t, "exit 0\n")
 	launch, err := f.open(t)

@@ -51,6 +51,11 @@ func TestEnterCheckoutRecordsADirectoryOnce(t *testing.T) {
 	if string(config) != want {
 		t.Fatalf("config.toml = %q, want %q", config, want)
 	}
+	writeFixture(t, filepath.Join(home, "config.toml"), strings.Replace(want, `"untrusted"`, `"trusted"`, 1))
+	enter(t, home, first)
+	if config, err = os.ReadFile(filepath.Join(home, "config.toml")); err != nil || string(config) != want {
+		t.Errorf("a checkout that Codex had trusted reads %q, %v, want %q", config, err, want)
+	}
 	if err := enterCheckout(home, "relative"); err == nil {
 		t.Fatal("a relative directory was recorded")
 	}
