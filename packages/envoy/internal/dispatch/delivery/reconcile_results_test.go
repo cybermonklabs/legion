@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,6 +172,68 @@ func TestTheDeliveryReconcileReadsAnUnreadRowAgain(t *testing.T) {
 	}
 	if sends, calls := allowanceSends(t, ctx, pool, ResultsRepairAllowance), counted.count(); sends != calls || calls == 0 {
 		t.Errorf("the %s share counts %d sends for %d GitHub calls, want one permit a send", ResultsRepairAllowance, sends, calls)
+	}
+}
+
+func TestTheResultsRepairDoesNotReadRefusedFactsAgain(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip    = "7272727272727272727272727272727272727272"
+		commit = "7474747474747474747474747474747474747474"
+		merge  = "7575757575757575757575757575757575757575"
+	)
+	for _, tc := range []struct {
+		name string
+		fact MissingFact
+		path string
+	}{
+		{"commit pulls", MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit}, "/repos/acme/widgets/commits/" + commit + "/pulls"},
+		{"on branch", MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip}, "/repos/acme/widgets/compare/" + tip + "..." + commit},
+		{"holds", MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}, "/repos/acme/widgets/compare/" + commit + "..." + merge},
+		{"pull request", MissingFact{Kind: FactPullRequest, Repo: repo, Number: 51}, "/repos/acme/widgets/pulls/51"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			ctx = WithReadID(ctx, "repair-7")
+			mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
+			mustStoreUnread(t, ctx, pool, tc.fact, UnreadReadBound, "delivery-7", nil)
+			if listed := listUnread(t, ctx, pool); !slices.Equal(listed, []MissingFact{tc.fact}) {
+				t.Fatalf("unread facts before a repair pass = %v, want %v", listed, tc.fact)
+			}
+			fake := newFakeGitHub(t)
+			var requests, status atomic.Int32
+			status.Store(http.StatusBadGateway)
+			fake.handle("GET "+tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				http.Error(w, "the fact is unavailable", int(status.Load()))
+			})
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+			if err := reconcile.reconcileResultsReads(ctx); err != nil {
+				t.Fatalf("repair pass with a transient failure: %v", err)
+			}
+			if got := requests.Swap(0); got == 0 {
+				t.Fatalf("repair pass made no request to %s", tc.path)
+			}
+			if listed := listUnread(t, ctx, pool); !slices.Equal(listed, []MissingFact{tc.fact}) {
+				t.Fatalf("unread facts after a transient failure = %v, want %v", listed, tc.fact)
+			}
+			status.Store(http.StatusNotFound)
+			if err := reconcile.reconcileResultsReads(ctx); err != nil {
+				t.Fatalf("first repair pass: %v", err)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Fatalf("first repair pass made %d requests to %s, want 1", got, tc.path)
+			}
+			mustStoreUnread(t, ctx, pool, tc.fact, UnreadReadFailed, "a-later-writer", &testReadFailure{})
+			if err := reconcile.reconcileResultsReads(ctx); err != nil {
+				t.Fatalf("second repair pass: %v", err)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Errorf("second repair pass made %d more requests to %s, want 0", got-1, tc.path)
+			}
+		})
 	}
 }
 

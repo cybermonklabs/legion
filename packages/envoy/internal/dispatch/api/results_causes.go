@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -115,6 +116,10 @@ func notRecordedCause(key causeKey, err error) *readCause {
 }
 
 func unreadCause(key causeKey, unread delivery.EarlierRead) *readCause {
+	if unread.Reason == delivery.ReadRefused {
+		refusal := fmt.Errorf("%w: %s", delivery.ErrFactRefused, unread.Cause)
+		return &readCause{key: key, err: notKnownErr(model.ReasonRepositoryUnreadable, earlierReadErr(refusal, unread))}
+	}
 	if unread.Reason == delivery.UnreadReadBound {
 		return &readCause{key: key, err: notKnownErr(model.ReasonNotRecorded, &delivery.EarlierReadError{Err: errReadBound, Read: unread})}
 	}
@@ -127,7 +132,9 @@ func (c *comparisonReader) notRecorded(key causeKey, fact delivery.MissingFact, 
 }
 
 func (c *comparisonReader) storedUnread(key causeKey, fact delivery.MissingFact, unread delivery.EarlierRead) *readCause {
-	c.miss(fact, true)
+	if unread.Reason != delivery.ReadRefused {
+		c.miss(fact, true)
+	}
 	return unreadCause(key, unread)
 }
 
@@ -148,7 +155,7 @@ func (c *comparisonReader) unattributedCauses(sha string, heads []delivery.Store
 }
 
 func (c *comparisonReader) pullCause(key causeKey, repo string, number int, stamp delivery.EarlierRead, err error) *readCause {
-	if c.keyed {
+	if c.keyed && stamp.Reason != delivery.ReadRefused {
 		c.miss(delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: repo, Number: number}, stamp != (delivery.EarlierRead{}))
 	}
 	return c.unlistedPullCause(key, stamp, err)
@@ -158,6 +165,8 @@ func (c *comparisonReader) pullCause(key causeKey, repo string, number int, stam
 // rests on, for a pull request a read names though no answer of it could change the answer.
 func (c *comparisonReader) unlistedPullCause(key causeKey, stamp delivery.EarlierRead, err error) *readCause {
 	switch {
+	case stamp.Reason == delivery.ReadRefused:
+		return unreadCause(key, stamp)
 	case !c.keyed:
 		return &readCause{key: key, err: earlierReadErr(err, stamp)}
 	case stamp != (delivery.EarlierRead{}):

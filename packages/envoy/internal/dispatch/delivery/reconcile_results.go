@@ -30,9 +30,8 @@ const resultsRepairPriorityEvery = 20
 // reconcileResultsReads reads again, through the results_repair share, the facts a writer stored
 // unread (ListUnreadResultsFacts): a repository's default branch, a commit's pull requests, a
 // branch's history holding a commit, a merge-hold pair and a merged pull request's merge state.
-// Each read that answers replaces the unread row with the answer; a read GitHub refuses is an
-// answer of its own and leaves no row; any other failed read stamps the row with the failure and
-// the pass's read id, for a later pass.
+// A read that answers replaces the unread row. A refusal ends the retries for that fact. Other
+// failed reads stamp the row with the failure and the pass's read id for a later pass.
 //
 // The step holds the share's priority while it runs, so the history fill, the share's last caller,
 // yields its sends to the rows a reader is waiting on. A refused permit ends the step: the hour's
