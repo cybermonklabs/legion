@@ -49,12 +49,16 @@ The object's keys, in this order:
 - `checks`: the four checks, in the order they run, each `{name, status}`: `writer_census`, `legacy_agent_waits`, `obsolete_holds` and `suspension_preservation`.
   A check's status is `clean`, `refused`, `already_applied` (the store records the migration the check guards), `uninitialized` (the store lacks a table or column the check reads) or `unknown`.
 
-- `findings`: one `{migration, condition, rows, issues}` for each condition that refuses, with the migration it stops or loses data in, how many rows meet the condition and their issues; a `writer_census` finding names migration 0 and lists the other `projects`.
+- `findings`: one `{migration, condition, rows, issues}` for each class that refuses, with the migration whose statement loses it, how many of its rows belong to issues still in the workflow and which issues; a `writer_census` finding names migration 0 and lists the other `projects`.
 
 - `error`: `null`, or why the store could not be checked: `dsn_file` (the file is missing, unreadable, empty, too large or no regular file), `dsn_invalid` (the DSN does not parse, names several hosts, lacks a user, a database or, without the proxy, a host, names a service, a password file or a host address, or `PGSERVICE` selects a service that cannot be read), `connect`, `permission`, `timeout`, `schema`, `query` or `writer_unknown`.
 
-- `suspension_versions`: the four migrations that remove a claim's suspension, `20261225235258` to `20261225235301`, each with whether the store records it (`applied`) and its `history`: `not_applied`, or `unavailable_history` where it was applied and nothing kept what it rewrote.
+- `suspension_versions`: the migrations that take a claim's suspension or the mark of its stop, `20261223231252` and `20261225235258` to `20261225235305`, each with whether the store records it (`applied`) and its `history`: `not_applied`, or `unavailable_history` where it was applied and nothing kept what it rewrote.
   The list is empty where the command could not read which migrations the store records.
+
+- `reported`: one `{migration, condition, rows, issues, out_of_workflow}` for each class the upgrade rewrites or deletes without losing stored work, and one for the rows of a refusing class that belong to an issue the workflow has left (`triage`, `icebox`, `backlog`, `done`), which never refuse.
+  Each class of a migration the store does not record is listed even at 0 rows, ordered by migration and then by the order of the cold upgrade path's class table; a non-refusing class is listed twice, first its rows in the workflow and then its rows out of it.
+  `condition` is the class name the cold upgrade path's check file prints, such as `claim.suspended.operator`, so a run of that file and a run of this command can be read row by row.
 
 The first check that refuses makes the status `refused`; otherwise the first that is `unknown` or `uninitialized` makes it `unknown`, with that check's error.
 Every check runs whatever another answers, so a refusal lists every finding the command could read.
@@ -67,7 +71,7 @@ The checks:
 
 - `obsolete_holds` runs `packages/daemon/internal/store/obsolete_holds_precheck.sql` and refuses on each of its rows whose `rows` is not 0; [the rollback page of that migration](../rollbacks/20261223231252_obsolete_holds.md#when-the-upgrade-stops-at-this-migration) says how to end each hold.
 
-- `suspension_preservation` refuses on each row a migration of `suspension_versions` that the store does not record would rewrite or delete, and with it why a claim was stopped.
+- `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow. Every other class, and the out-of-workflow rows of those six, go to `reported`.
 
 ## What to do with the answer
 

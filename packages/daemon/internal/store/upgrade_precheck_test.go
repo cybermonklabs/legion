@@ -60,13 +60,105 @@ func TestAPrecheckOfACleanStoreBeforeTheObsoleteHoldsMigrationPrintsTheContract(
 	if err != nil {
 		t.Fatalf("marshal the precheck: %v", err)
 	}
-	const want = `{"status":"clean","checks":[{"name":"writer_census","status":"clean"},` +
-		`{"name":"legacy_agent_waits","status":"already_applied"},{"name":"obsolete_holds","status":"clean"},` +
-		`{"name":"suspension_preservation","status":"clean"}],"findings":[],"error":null,` +
-		`"suspension_versions":[{"migration":20261225235258,"applied":false,"history":"not_applied"},` +
+	const want = `{"status":"clean","checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"already_applied"},{"name":"obsolete_holds","status":"clean"},{"name":"suspension_preservation","status":"clean"}],"findings":[],"error":null,` +
+		`"suspension_versions":[` +
+		`{"migration":20261223231252,"applied":false,"history":"not_applied"},` +
+		`{"migration":20261225235258,"applied":false,"history":"not_applied"},` +
 		`{"migration":20261225235259,"applied":false,"history":"not_applied"},` +
 		`{"migration":20261225235300,"applied":false,"history":"not_applied"},` +
-		`{"migration":20261225235301,"applied":false,"history":"not_applied"}]}`
+		`{"migration":20261225235301,"applied":false,"history":"not_applied"},` +
+		`{"migration":20261225235303,"applied":false,"history":"not_applied"},` +
+		`{"migration":20261225235304,"applied":false,"history":"not_applied"},` +
+		`{"migration":20261225235305,"applied":false,"history":"not_applied"}],` +
+		`"reported":[` +
+		`{"migration":20261223231252,"condition":"hold.person","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261223231252,"condition":"hold.daemon","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261223231252,"condition":"hold.daemon","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261223231252,"condition":"notice.hold_notices","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261223231252,"condition":"notice.hold_notices","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261224031636,"condition":"task.git_writes","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261224031636,"condition":"task.git_writes","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261224031636,"condition":"task.join_wait","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261224031636,"condition":"task.join_wait","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261224031758,"condition":"task.branch_prep","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261224031758,"condition":"task.branch_prep","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"claim.suspended.released_idle","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"claim.suspended.released_idle","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"claim.suspended.released_by_open_pause","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"claim.suspended.released_by_open_pause","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"pause.held_wake","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"pause.held_wake","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"pause.pod_hold","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"pause.pod_hold","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"pause.replacement_hold","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"pause.replacement_hold","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"release.idle.uncommitted","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"release.idle.uncommitted","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"release.idle.uncommitted.start_added","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"release.idle.uncommitted.start_added","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"release.idle.uncommitted.rows_deleted","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"release.idle.uncommitted.rows_deleted","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"release.queued.role_stop","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"release.queued.role_stop","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"release.resume_mark","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"release.resume_mark","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"release.give_up","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"release.give_up","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"wake.open","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"wake.open","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"wake.backstop_armed","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"wake.backstop_armed","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235258,"condition":"wake.listener_report","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235258,"condition":"wake.listener_report","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235259,"condition":"claim.suspended.operator","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235259,"condition":"claim.suspended.controller","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235259,"condition":"release.unowned_operator_hold","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235259,"condition":"release.unowned_operator_hold","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235300,"condition":"wake.backstop_start","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235300,"condition":"wake.backstop_start","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.project_release","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.project_release","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.daemon","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.daemon","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.exit","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.exit","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.no_source","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.no_source","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.locator","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.locator","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.step_suspended","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"claim.suspended.step_suspended","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"wake.exit_start","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"wake.exit_start","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235301,"condition":"stop.queued_suspend","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235301,"condition":"stop.queued_suspend","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235302,"condition":"pause.open","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235302,"condition":"pause.open","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235302,"condition":"pause.owed_stop","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235302,"condition":"pause.owed_stop","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235303,"condition":"claim.retired.stop_marked","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235303,"condition":"claim.retired.start_outlived","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235304,"condition":"claim.retired.unmarked","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235304,"condition":"claim.retired.unmarked","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235304,"condition":"claim.launch_uncertain","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235304,"condition":"claim.launch_uncertain","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235305,"condition":"claim.suspended.kept_phase_task","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235355,"condition":"notice.controller_provider_errors","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235355,"condition":"notice.controller_provider_errors","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235356,"condition":"release.idle.committed","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235356,"condition":"release.idle.committed","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235356,"condition":"release.idle.recorded","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235356,"condition":"release.idle.recorded","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235356,"condition":"release.unowned","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235356,"condition":"release.unowned","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235356,"condition":"release.queued.teardown","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235356,"condition":"release.queued.teardown","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235356,"condition":"release.queued.workspace_check","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235356,"condition":"release.queued.workspace_check","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235356,"condition":"release.history","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235356,"condition":"release.history","rows":0,"issues":[],"out_of_workflow":true},` +
+		`{"migration":20261225235356,"condition":"release.session_snapshot","rows":0,"issues":[],"out_of_workflow":false},` +
+		`{"migration":20261225235356,"condition":"release.session_snapshot","rows":0,"issues":[],"out_of_workflow":true}]}`
 	if string(printed) != want {
 		t.Fatalf("the precheck of a clean store prints\n%s\nwant\n%s", printed, want)
 	}
@@ -116,6 +208,7 @@ func TestTheGuardedVersionsAreTheVersionsTheChecksGuard(t *testing.T) {
 		}
 	}
 	slices.Sort(union)
+	union = slices.Compact(union)
 	if !slices.Equal(union, guarded) {
 		t.Fatalf("the checks guard %v; the guarded versions are %v", union, guarded)
 	}
