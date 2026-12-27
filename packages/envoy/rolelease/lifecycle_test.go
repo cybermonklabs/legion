@@ -121,12 +121,27 @@ func lifePrepare(ctx context.Context, b *leasetest.Bucket, id string, mover role
 	return lifeApply(ctx, b, note(prepared.Batch))
 }
 
+func lifeDrain(ctx context.Context, b *leasetest.Bucket, id string) (rolelease.DrainState, error) {
+	listing, err := b.List(ctx, ctlHeadKey(), ctlHeadKey()+".*")
+	if err != nil {
+		return rolelease.DrainState{}, err
+	}
+	return rolelease.DecideDrain(s3Gen, recRole, id, 0, ctlAnswer(listing), nil)
+}
+
 func lifeQuiesce(ctx context.Context, b *leasetest.Bucket, id string, note func(*rolelease.Batch) *rolelease.Batch) (rolelease.RoleRecord, error) {
 	record, err := rolelease.ReadRoleRecord(ctx, b, s3Gen, recRole)
 	if err != nil {
 		return rolelease.RoleRecord{}, err
 	}
-	quiesced, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: id, At: time.Now(), Evidence: drainEvidence()})
+	if record.State == rolelease.RecordQuiesced {
+		return record, nil
+	}
+	drain, err := lifeDrain(ctx, b, id)
+	if err != nil {
+		return rolelease.RoleRecord{}, err
+	}
+	quiesced, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: id, At: time.Now(), Evidence: answeredAt(drainEvidence(), drain), Drain: drain})
 	if err != nil {
 		return rolelease.RoleRecord{}, err
 	}
@@ -145,7 +160,11 @@ func lifeCommit(ctx context.Context, b *leasetest.Bucket, id string, mover rolel
 	if err != nil {
 		return err
 	}
-	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: holder, Stages: stages})
+	drain, err := lifeDrain(ctx, b, id)
+	if err != nil {
+		return err
+	}
+	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Claim: rolelease.ClaimSnapshot{Base: record.Lease.Activating.Quiesced.LegacyBase, Holder: holder}, Stages: stages, Drain: drain})
 	if err != nil {
 		return err
 	}
@@ -353,7 +372,7 @@ func lifeActivationAndControl(lifeImpl) error {
 	if err != nil {
 		return err
 	}
-	drain, err := rolelease.DrainDelete(s3Gen, recRole, head.Head, head.Revision, drained.Remaining)
+	drain, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drained, ctlClaimReset)
 	if err != nil {
 		return err
 	}

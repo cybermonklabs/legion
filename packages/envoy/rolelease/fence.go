@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const longestTurnMS = uint64(math.MaxInt64 / time.Millisecond)
+const (
+	longestTurnMS    = uint64(math.MaxInt64 / time.Millisecond)
+	roleFenceSubject = "notifications.envoy.kept.fence."
+)
 
 // TurnKind is the kind of a message on a role's fence subject F(R).
 type TurnKind string
@@ -158,8 +161,9 @@ type StoredTurn struct {
 
 // FenceLog is the leader's complete read of F(R) of Role: every message that the stream StreamID
 // retains on Subject, in order. Read is false for a read that was not made, failed or was cut off,
-// which proves nothing about any message. The reader names the role whose subject it read, so that no
-// other role's mark or fence gives an activation authority.
+// which proves nothing about any message. The reader names the role whose subject it read, and only
+// notifications.envoy.kept.fence.<role> is that role's, so that no other role's mark or fence gives an
+// activation authority.
 type FenceLog struct {
 	Read     bool
 	Role     string
@@ -172,7 +176,7 @@ func (l FenceLog) check(role string) error {
 	switch {
 	case !l.Read:
 		return fmt.Errorf("%w: the role's fence subject was not read whole", ErrIncompleteEvidence)
-	case l.Role != role || l.Subject == "":
+	case l.Role != role || l.Subject != roleFenceSubject+role:
 		return fmt.Errorf("%w: the fence read is of role %q on %q, not of %q", ErrInvalidRequest, l.Role, l.Subject, role)
 	case !isStreamID(l.StreamID):
 		return fmt.Errorf("%w: %q is no stream identity", ErrInvalidRequest, l.StreamID)
@@ -185,10 +189,10 @@ func (l FenceLog) check(role string) error {
 // Last returns the read of the last message, as the turn decisions take it.
 func (l FenceLog) Last() FenceRead {
 	if len(l.Messages) == 0 {
-		return FenceRead{}
+		return FenceRead{Subject: l.Subject}
 	}
 	last := l.Messages[len(l.Messages)-1]
-	return FenceRead{Sequence: last.Sequence, Message: &last.RoleTurn, StoredAt: last.StoredAt}
+	return FenceRead{Subject: l.Subject, Sequence: last.Sequence, Message: &last.RoleTurn, StoredAt: last.StoredAt}
 }
 
 // Find returns the last message of kind that names activationID, or nil.

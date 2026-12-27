@@ -102,11 +102,7 @@ func (w *rcWorld) takeTurn(ctx context.Context) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var held *rolelease.Lease
-	if lease := w.lease(); lease.Generation != 0 {
-		held = &lease
-	}
-	d := w.rc.turn(log.Last(), held, time.Now())
+	d := w.rc.turn(log.Last(), legacyRoute(w.leases, w.gen).Lease, time.Now())
 	if !d.Admit {
 		return 0, errOldRefused
 	}
@@ -379,17 +375,8 @@ func (w *rcWorld) lossInput(ctx context.Context, entry rolelease.Entry, lanes ro
 			}
 		}
 	}
-	listing, err := w.leases.List(ctx, fmt.Sprintf("kimp.%d.>", w.gen))
-	for _, group := range listing.Entries {
-		if group.Deleted {
-			continue
-		}
-		decoded, err := rolelease.DecodeImportGroup(group.Key, group.Value)
-		if err != nil {
-			return in, err
-		}
-		in.Groups = append(in.Groups, decoded)
-	}
+	var err error
+	in.Keys, err = w.leases.List(ctx, fmt.Sprintf("kimp.%d.>", w.gen))
 	return in, err
 }
 
@@ -851,25 +838,88 @@ func (w *rcWorld) openKeep(ctx context.Context, pub string) (string, error) {
 	send.Send.Envelope = []byte(rcOldEnvelope(pub, "event-"+pub))
 	w.ids[pub] = rolelease.SendKeyHash(*send.Send.Caller, pub)
 	w.byPub[pub] = rolelease.AdmissionKey(w.gen, w.ids[pub])
-	_, batch, err := rolelease.AdmitLegacyAction(w.byPub[pub], send, nil)
+	_, batch, err := rolelease.AdmitLegacyAction(w.byPub[pub], send, legacyRoute(w.leases, w.gen), nil)
 	if err != nil {
 		return "", err
 	}
 	return w.byPub[pub], w.apply(ctx, &batch)
 }
 
+func (w *rcWorld) stageDecision(ctx context.Context, action string, decide func(rolelease.SendRecord) rolelease.MoveDecision) error {
+	record, read, err := w.record(action)
+	if err != nil {
+		return err
+	}
+	digest, err := rolelease.RecordDigest(record)
+	if err != nil {
+		return err
+	}
+	decision := decide(record)
+	decision.ActivationID, decision.Digest = rcMover, digest.String()
+	lease, err := w.read().Record()
+	if err != nil {
+		return err
+	}
+	batch, err := rolelease.StageMoveDecision(rolelease.MoveStage{Lease: lease, ActivationID: rcMover, Action: read}, decision)
+	if err != nil {
+		return err
+	}
+	return w.apply(ctx, batch)
+}
+
 func rcPriorImport(impl rcImpl) error {
+	return rcStagedAction(impl, func(record rolelease.SendRecord) rolelease.MoveDecision {
+		return rolelease.MoveDecision{Canonical: record.Action.Mode}
+	}, func(action rolelease.SendRecord) error {
+		return s2Expect(action.Converted && action.State == rolelease.SendAccepting && action.Answer != nil && action.Answer.Outcome == rolelease.OutcomeStored,
+			"the open legacy action is %s, converted %t, with the answer %+v; want a move's canonical conversion", action.State, action.Converted, action.Answer)
+	})
+}
+
+func rcPartialLists(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		cut := w.leases.Cut()
+		m, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		w.leases.Restore(cut)
+		w.blind = func(in *rolelease.RecoveryInput) {
+			if !slices.ContainsFunc(w.steps, func(s rolelease.RecoveryStep) bool { return s.Action == rolelease.RecoverStages }) {
+				in.Read, in.Copies = false, nil
+			}
+		}
+		if err := w.recover(ctx, true); err != nil {
+			return err
+		}
+		record, err := w.recordAt(m.pub)
+		return errors.Join(err, s2Expect(record.State == rolelease.SendStored && record.Decision == nil, "a recovery whose first list held no copy left the unread message %s with %+v", record.State, record.Decision))
+	})
+}
+
+func rcStagedLoss(impl rcImpl) error {
+	return rcStagedAction(impl, func(rolelease.SendRecord) rolelease.MoveDecision {
+		return rolelease.MoveDecision{Lost: true}
+	}, func(action rolelease.SendRecord) error {
+		return s2Expect(!action.Converted && action.Decision != nil && action.Decision.Reason == rolelease.NoticeLost,
+			"the open legacy action is %s, converted %t, with the decision %+v; want the loss that the move staged", action.State, action.Converted, action.Decision)
+	})
+}
+
+func rcStagedAction(impl rcImpl, decide func(rolelease.SendRecord) rolelease.MoveDecision, check func(rolelease.SendRecord) error) error {
 	return rcOldRun(impl, func(ctx context.Context, w *rcWorld) error {
 		if _, err := rcOldSends(ctx, w, "a"); err != nil {
 			return err
 		}
-		if _, err := w.openKeep(ctx, "pub-open"); err != nil {
+		action, err := w.openKeep(ctx, "pub-open")
+		if err != nil {
 			return err
 		}
 		if _, err := w.frame(ctx, rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: rcMover}); err != nil {
 			return err
 		}
 		w.put(rolelease.Lease{Generation: w.gen, Role: recRole, Activating: quiesced(rcMover, rolelease.MoverFirstUse, time.Now().Add(rolelease.ActivationWindow), drainEvidence())})
+		putClosedHead(w.leases, w.gen, recRole, rcMover)
 		lanes, err := w.scanOld(ctx)
 		if err != nil {
 			return err
@@ -881,6 +931,9 @@ func rcPriorImport(impl rcImpl) error {
 		if _, _, _, err := StageImport(ctx, w.leases, w.mailbox, lease, rcMover, lanes.Candidates[0]); err != nil {
 			return err
 		}
+		if err := w.stageDecision(ctx, action, decide); err != nil {
+			return err
+		}
 		if lease, err = w.read().Record(); err != nil {
 			return err
 		}
@@ -889,8 +942,9 @@ func rcPriorImport(impl rcImpl) error {
 			return err
 		}
 		committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
-			Lease: lease, ActivationID: rcMover, Mover: rolelease.MoverFirstUse, At: time.Now(), ScanID: lanes.ScanID,
+			Lease: lease, ActivationID: rcMover, Mover: rolelease.MoverFirstUse, At: time.Now(), ScanID: lanes.ScanID, Claim: rolelease.ClaimSnapshot{Base: drainEvidence().LegacyBase},
 			Stages: rolelease.ImportStageRead{Read: true, Listing: listing, Copies: w.roleCopies()},
+			Drain:  drainRead(w.leases, w.gen, recRole, rcMover, nil),
 		})
 		if err != nil {
 			return err
@@ -904,10 +958,8 @@ func rcPriorImport(impl rcImpl) error {
 		}); err != nil {
 			return err
 		}
-		action, err := w.recordAt("pub-open")
-		return errors.Join(err, rcCommitted(ctx, w, rolelease.RecoveryPriorActivation(rcActivation(w.gen)), rcActivation(w.gen)), rcOnce(ctx, w, "a", "b"),
-			s2Expect(action.Converted && action.State == rolelease.SendAccepting && action.Answer != nil && action.Answer.Outcome == rolelease.OutcomeStored,
-				"the open legacy action is %s, converted %t, with the answer %+v; want a move's canonical conversion", action.State, action.Converted, action.Answer))
+		record, err := w.recordAt("pub-open")
+		return errors.Join(err, rcCommitted(ctx, w, rolelease.RecoveryPriorActivation(rcActivation(w.gen)), rcActivation(w.gen)), rcOnce(ctx, w, "a", "b"), check(record))
 	})
 }
 
@@ -953,10 +1005,16 @@ func rcJoins(impl rcImpl) error {
 
 func rcLegacyRecordAlone(impl rcImpl) error {
 	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		leased := w.lease()
+		unleased := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteMoveAbort}, rolelease.DeleteOp(w.key, w.revision()))
+		if err := w.apply(ctx, &unleased); err != nil {
+			return err
+		}
 		key, err := w.openKeep(ctx, "pub-kept")
 		if err != nil {
 			return err
 		}
+		w.put(leased)
 		open, read, err := w.record(key)
 		if err != nil {
 			return err
@@ -1272,6 +1330,8 @@ func rcOldPathRows() []recRow[rcImpl] {
 		{"restored-active-takes-old-path-mail", rcRestoredActive},
 		{"restored-active-with-nothing-to-import", rcNothingToImport},
 		{"restored-active-with-a-pending-import", rcPriorImport},
+		{"restored-active-with-a-staged-loss", rcStagedLoss},
+		{"partial-lists", rcPartialLists},
 		{"original-with-a-canonical-target", rcJoins},
 		{"original-with-a-legacy-record-alone", rcLegacyRecordAlone},
 		{"surviving-collision-target", rcCollision},
@@ -1442,8 +1502,8 @@ func rcOldPathFaults() []recFault[rcImpl] {
 		{"append-without-a-join", "original-with-a-canonical-target", apart},
 		{"append-without-a-join", "surviving-collision-target", apart},
 		{"take-a-retry-before-completion-as-a-new-send", "committed-move-lost-its-lease", rcReal().with(func(i *rcImpl) {
-			i.lookup = func(ctx context.Context, bucket rolelease.Bucket, generation uint64, send rolelease.SendIdentity) (rolelease.SendLookup, error) {
-				found, err := rolelease.LookUpSend(ctx, bucket, generation, send)
+			i.lookup = func(ctx context.Context, bucket rolelease.Bucket, lease rolelease.RoleRecord, send rolelease.SendIdentity) (rolelease.SendLookup, error) {
+				found, err := rolelease.LookUpSend(ctx, bucket, lease, send)
 				if err != nil || found.Step != rolelease.LookupImported {
 					return found, err
 				}
@@ -1455,7 +1515,7 @@ func rcOldPathFaults() []recFault[rcImpl] {
 				if err != nil || record.Send == nil || record.Send.StagedBy == "" {
 					return found, err
 				}
-				return rolelease.SendLookup{Step: rolelease.LookupNew, Key: rolelease.AdmissionKey(generation, rolelease.SendKeyHash(rcSending(send.Sender.Caller), send.PublicationID))}, nil
+				return rolelease.SendLookup{Step: rolelease.LookupNew, Key: rolelease.AdmissionKey(lease.Lease.Generation, rolelease.SendKeyHash(rcSending(send.Sender.Caller), send.PublicationID)), Lease: lease}, nil
 			}
 		})},
 		{"read-only-the-present-holders-lane", "staged-copies-alone", dropCandidates(formerOnly)},
@@ -1512,6 +1572,10 @@ func rcOldPathFaults() []recFault[rcImpl] {
 		{"serve-an-overdue-copy-as-mail", "overdue-copy-whose-original-is-gone", rcInputWith(func(in *rolelease.RecoveryInput) { in.Now = in.Now.Add(-10 * time.Hour) })},
 		{"write-a-pending-import-with-nothing-to-import", "restored-active-with-nothing-to-import", emptyPending},
 		{"finish-a-prior-import-without-its-mark", "restored-active-with-a-pending-import", onePriorMark},
+		{"decide-on-partial-lists", "partial-lists", rcInputWith(func(in *rolelease.RecoveryInput) { in.Read = true })},
+		{"decide-an-action-again-over-its-stored-decision", "restored-active-with-a-staged-loss", rcInputWith(func(in *rolelease.RecoveryInput) {
+			in.Keys.Entries = slices.DeleteFunc(slices.Clone(in.Keys.Entries), func(e rolelease.Entry) bool { return strings.HasPrefix(e.Key, "kdec.") })
+		})},
 		{"leave-an-open-legacy-action-undecided", "restored-active-with-a-pending-import", rcReal().with(func(i *rcImpl) {
 			i.decide = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
 				in.Keys.Entries = slices.DeleteFunc(slices.Clone(in.Keys.Entries), func(e rolelease.Entry) bool {
@@ -1545,9 +1609,9 @@ func rcOldPathFaults() []recFault[rcImpl] {
 			}
 		})},
 		{"admit-a-turn-under-the-guard", "old-writers-after-the-scan", rcReal().with(func(i *rcImpl) {
-			i.turn = func(read rolelease.FenceRead, lease *rolelease.Lease, now time.Time) rolelease.TurnDecision {
-				if lease != nil && lease.Activating != nil && lease.Activating.Phase == rolelease.PhaseGuard {
-					lease = nil
+			i.turn = func(read rolelease.FenceRead, lease rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+				if held, err := lease.Record(); err == nil && held.State == rolelease.RecordGuarded {
+					lease = rolelease.LeaseRead{Key: lease.Key, Absent: true}
 				}
 				return rolelease.DecideTurn(read, lease, now)
 			}

@@ -1,9 +1,11 @@
 package rolelease
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
@@ -369,12 +371,13 @@ const (
 
 // KeepAgainJoin is the keep-again join's decision. A bound join names the group's canonical copy,
 // original deadline and recorded outcome, which the send's admission record takes; it appends no
-// copy and restarts no retention.
+// copy and restarts no retention. Group is the key that JoinKeepAgain read.
 type KeepAgainJoin struct {
 	Case     JoinCase
 	Copy     StoredCopy
 	Deadline time.Time
 	Outcome  ImportOutcome
+	Group    string
 }
 
 // Unavailable reports whether the send answers unavailable and records nothing.
@@ -415,6 +418,52 @@ func DecideKeepAgainJoin(send KeepAgainSend, read GroupRead) KeepAgainJoin {
 		return KeepAgainJoin{Case: JoinMismatch}
 	}
 	return KeepAgainJoin{Case: JoinBound, Copy: group.Target, Deadline: group.Deadline, Outcome: group.Outcome}
+}
+
+// JoinKeepAgain takes the keep-again join of a send that lookup shows new, and returns lookup with
+// the decision. It reads the group of the send's pair after the lease that lookup followed, by the
+// rule of FindAdmission: a group that counts as absent on an older reading is ErrReadBehind.
+func JoinKeepAgain(ctx context.Context, bucket Bucket, lookup SendLookup, send KeepAgainSend) (SendLookup, error) {
+	if lookup.Step != LookupNew {
+		return SendLookup{}, fmt.Errorf("%w: it found %q", ErrLookupUnbound, lookup.Step)
+	}
+	if !IsKeepAgainSend(send) {
+		lookup.Join = &KeepAgainJoin{Case: JoinNotKeepAgain}
+		return lookup, nil
+	}
+	info, err := keyOf(KindAdmission, lookup.Key)
+	if err != nil {
+		return SendLookup{}, err
+	}
+	key, err := keepAgainGroupKey(info.Generation, send.Role, send.EventID, send.SourceEventID)
+	if err != nil {
+		return SendLookup{}, err
+	}
+	read, held, err := leaderRead(ctx, bucket, key)
+	if err != nil {
+		return SendLookup{}, err
+	}
+	group := GroupRead{Lease: lookup.Lease}
+	if held {
+		decoded, err := DecodeImportGroup(key, read.Value)
+		if err != nil {
+			return SendLookup{}, err
+		}
+		group.Group = &decoded
+	}
+	join := DecideKeepAgainJoin(send, group)
+	if join.Case == JoinNoGroup {
+		if err := absentSince(lookup.Lease, read); err != nil {
+			return SendLookup{}, err
+		}
+	}
+	join.Group = key
+	lookup.Join = &join
+	return lookup, nil
+}
+
+func keepAgainGroupKey(generation uint64, role, eventID, sourceEventID string) (string, error) {
+	return FormatKey(KeyInfo{Kind: KindImportGroup, Generation: generation, Role: role, GroupID: ImportGroupID(role, KeepAgainSource, eventID, sourceEventID)})
 }
 
 func parseEventNumber(text string) (int64, bool) {

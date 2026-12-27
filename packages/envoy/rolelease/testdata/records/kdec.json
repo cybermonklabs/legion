@@ -1,0 +1,135 @@
+{
+  "kind": "kdec",
+  "valid": [
+    {
+      "name": "canonical-connected-only",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"canonical\":\"connected_only\"}"
+    },
+    {
+      "name": "canonical-ordinary",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"canonical\":\"ordinary\"}"
+    },
+    {
+      "name": "effect-unknown",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"close\":\"effect_unknown\"}"
+    },
+    {
+      "name": "never-executed",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"close\":\"never_executed\"}"
+    },
+    {
+      "name": "old-record-end",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"lost\":true}"
+    },
+    {
+      "name": "refused",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"refused\":{\"outcome\":\"refused\",\"reason\":\"unclaimed\"}}"
+    },
+    {
+      "name": "refused-too-large",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"refused\":{\"outcome\":\"refused\",\"reason\":\"too_large\"}}"
+    },
+    {
+      "name": "stored-bound-copy",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":10,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"keep_until\":\"2026-12-27T17:33:01.762298000Z\"}}"
+    },
+    {
+      "name": "stored-on-a-duplicate",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"duplicate_at\":\"2026-12-24T18:33:01.762298000Z\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":11,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\"}}"
+    },
+    {
+      "name": "stored-own-copy",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\"}}"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "no-outcome",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
+    },
+    {
+      "name": "mixed-outcomes",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"canonical\":\"ordinary\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}}"
+    },
+    {
+      "name": "canonical-of-no-delivery-mode",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"canonical\":\"require_running\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
+    },
+    {
+      "name": "canonical-without-mode",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"canonical\":\"\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
+    },
+    {
+      "name": "convert-selects-at-decision",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"convert\":{\"holder\":{\"holder_state\":\"live\",\"process\":\"proc-1\",\"session\":\"ses_01holder\"},\"outcome\":\"delivered\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
+    },
+    {
+      "name": "keep-deadline-in-seconds",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"keep_until\":\"2026-12-27T17:33:01Z\",\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}}"
+    },
+    {
+      "name": "close-of-another-state",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"close\":\"done\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
+    },
+    {
+      "name": "with-no-action",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"stored\":{\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}}"
+    },
+    {
+      "name": "close-with-no-control",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"close\":\"never_executed\"}"
+    },
+    {
+      "name": "duplicate-without-a-copy",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"duplicate_at\":\"2026-12-24T17:33:01.762298000Z\",\"lost\":true}"
+    },
+    {
+      "name": "superseded-close",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"close\":\"never_executed\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"supersedes\":\"11111111222222223333333344444444\"}"
+    },
+    {
+      "name": "under-its-actions-key",
+      "key": "adm.3.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\"}}"
+    },
+    {
+      "name": "key-without-its-action",
+      "key": "kdec.3.INFRA.reviewer",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\"}}"
+    },
+    {
+      "name": "empty",
+      "key": "kdec.3.INFRA.reviewer.c367c58ed8469b066bc993a16e82b48abea8dd5e4dd9595f1e7d1d486f78f518",
+      "value": ""
+    }
+  ],
+  "largest_value": {
+    "name": "stored-on-a-duplicate",
+    "bytes": 293
+  },
+  "longest_key": {
+    "name": "canonical-connected-only",
+    "bytes": 86
+  }
+}

@@ -138,6 +138,8 @@ func FormatKey(info KeyInfo) (string, error) {
 		key = "kimp." + g + "." + info.Role + "." + info.GroupID
 	case KindImportCoverage:
 		key = "kcov." + g + "." + info.Role
+	case KindMoveDecision:
+		key = "kdec." + g + "." + info.Role + "." + info.IDHash
 	case KindControlHead:
 		key = "ctl." + g + "." + info.Role
 	case KindControlOperation:
@@ -193,6 +195,7 @@ var keyForms = map[string]keyForm{
 	"fwd":      {KindForward, formGenerationOnly},
 	"kimp":     {KindImportGroup, formImportGroup},
 	"kcov":     {KindImportCoverage, formRoleOnly},
+	"kdec":     {KindMoveDecision, formMoveDecision},
 	"ctl":      {KindControlHead, formControl},
 	"markers":  {KindMarkerCheckpoint, formGenerationOnly},
 }
@@ -248,6 +251,14 @@ func formIndex(info *KeyInfo, tail []string) error {
 	}
 	info.Project, info.Sequence = project, seq
 	return takeRole(info, tail[:len(tail)-2])
+}
+
+func formMoveDecision(info *KeyInfo, tail []string) error {
+	if len(tail) < 2 || !isLowerHex(tail[len(tail)-1], 64) {
+		return malformed(info.Kind, info.Key, "the key names no 64-character lowercase hex id hash")
+	}
+	info.IDHash = tail[len(tail)-1]
+	return takeRole(info, tail[:len(tail)-1])
 }
 
 func formImportGroup(info *KeyInfo, tail []string) error {

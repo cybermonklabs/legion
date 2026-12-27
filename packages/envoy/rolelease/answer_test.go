@@ -64,9 +64,14 @@ func (w *s3World) newSend(ctx context.Context, generation uint64, in rolelease.S
 	caller, _, ok := rolelease.SendingCallerOf(in.Sender)
 	retry := s3Retry()
 	retry.Projects = caller.Projects
-	var key string
+	var found rolelease.SendLookup
 	if ok {
-		found, err := w.impl.lookUp(ctx, w.leases, generation, rolelease.SendIdentity{Sender: in.Sender, PublicationID: send.PublicationID, StatedSender: send.StatedSender})
+		lease := rolelease.RoleRecord{Key: s3LeaseKey(generation, send.Role), State: rolelease.RecordAbsent}
+		if in.Authority == rolelease.AuthorityLease {
+			lease = s3ActiveLease(generation, send.Role)
+		}
+		var err error
+		found, err = w.impl.lookUp(ctx, w.leases, lease, rolelease.SendIdentity{Sender: in.Sender, PublicationID: send.PublicationID, StatedSender: send.StatedSender})
 		if err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
@@ -76,8 +81,8 @@ func (w *s3World) newSend(ctx context.Context, generation uint64, in rolelease.S
 		case rolelease.LookupRefused:
 			return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionRefused, Reason: rolelease.ReasonForbiddenCaller})
 		}
-		key = found.Key
 	}
+	key := found.Key
 	d, err := w.impl.decideAdmission(in)
 	if err != nil {
 		return rolelease.RoleSendAnswer{}, err
@@ -92,7 +97,8 @@ func (w *s3World) newSend(ctx context.Context, generation uint64, in rolelease.S
 	case rolelease.ChooseUnavailable:
 		return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionPending})
 	case rolelease.ChooseRefusal:
-		_, batch, err := w.impl.admitRefusal(key, send, *d.Answer)
+		route := legacyRoute(w.leases, generation)
+		_, batch, err := w.impl.admitRefusal(send, found, &route, *d.Answer)
 		if err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
@@ -109,7 +115,7 @@ func (w *s3World) newSend(ctx context.Context, generation uint64, in rolelease.S
 		}
 		return w.retry(ctx, key, retry)
 	}
-	cond, err := w.sendSelected(ctx, key, send, *d.Answer, "")
+	cond, err := w.sendSelected(ctx, found, send, *d.Answer, "")
 	switch {
 	case errors.Is(err, rolelease.ErrStoreFull):
 		return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionPending})
@@ -600,15 +606,15 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 			}
 		})},
 		{"close-the-record-at-the-full-store", "full-mailbox", s3With(real, func(i *s3Impl) {
-			i.decidePass = func(r rolelease.SendRecord, found []rolelease.MailboxCopy, now time.Time) (rolelease.PassDecision, error) {
+			i.decidePass = func(r rolelease.SendRecord, found rolelease.RoleCopyRead, now time.Time) (rolelease.PassDecision, error) {
 				d, err := rolelease.DecidePass(r, found, now)
 				if d.Step == rolelease.PassStore {
 					d.Step = rolelease.PassEnd
 				}
 				return d, err
 			}
-			i.endRecord = func(key string, read rolelease.Entry, now time.Time) (rolelease.SendRecord, rolelease.Batch, error) {
-				return rolelease.EndRecord(key, read, now.Add(rolelease.OldRecordAge))
+			i.endRecord = func(key string, read rolelease.Entry, found rolelease.RoleCopyRead, now time.Time) (rolelease.SendRecord, rolelease.Batch, error) {
+				return rolelease.EndRecord(key, read, wholeReadAt(found.Copies, now.Add(rolelease.OldRecordAge)), now.Add(rolelease.OldRecordAge))
 			}
 		})},
 		{"answer-from-an-unlanded-write", "full-mailbox", answerUnlanded},
@@ -620,7 +626,7 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 				if err != nil {
 					return "", err
 				}
-				_, batch, err := rolelease.EndRecord(key, read, time.Now().Add(rolelease.OldRecordAge))
+				_, batch, err := rolelease.EndRecord(key, read, wholeReadAt(w.copies(ctx), time.Now().Add(rolelease.OldRecordAge)), time.Now().Add(rolelease.OldRecordAge))
 				if err != nil {
 					return "", err
 				}
@@ -628,8 +634,8 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 			}
 		})},
 		{"create-the-record-accepting-then-refuse-it", "recorded-refusal", s3With(real, func(i *s3Impl) {
-			i.admitRefusal = func(key string, send rolelease.CanonicalSend, _ rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
-				return rolelease.AdmitSend(key, send, s3Selected())
+			i.admitRefusal = func(send rolelease.CanonicalSend, found rolelease.SendLookup, _ *rolelease.LegacyRoute, _ rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+				return rolelease.AdmitSend(send, s3NewAt(found.Key, send), s3Selected())
 			}
 		})},
 		{"net-out-a-replaced-or-deleted-key-version", "full-lease", s3With(real, func(i *s3Impl) {
@@ -853,7 +859,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 		{"missing-answer-evidence", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				key := s3Key(1)
-				_, batch, err := impl.admitRefusal(key, s3Send("pub-1"), rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed})
+				_, batch, err := impl.admitRefusal(s3Send("pub-1"), s3NewAt(key, s3Send("pub-1")), nil, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed})
 				if err != nil {
 					return err
 				}
@@ -1312,9 +1318,10 @@ func TestARetryAfterAMoveReadsTheRecordOfTheEarlierGeneration(t *testing.T) {
 		{"not-found-once", func(impl s3Impl) error { return moved(impl, true) }},
 	}
 	onlyPrevious := s3With(real, func(i *s3Impl) {
-		i.lookUp = func(ctx context.Context, b rolelease.Bucket, g uint64, send rolelease.SendIdentity) (rolelease.SendLookup, error) {
+		i.lookUp = func(ctx context.Context, b rolelease.Bucket, lease rolelease.RoleRecord, send rolelease.SendIdentity) (rolelease.SendLookup, error) {
 			caller, _, _ := rolelease.SendingCallerOf(send.Sender)
 			hash := rolelease.SendKeyHash(rolelease.SendingCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session}, send.PublicationID)
+			g := lease.Lease.Generation
 			for _, gen := range []uint64{g, g - 1} {
 				key := rolelease.AdmissionKey(gen, hash)
 				if e, err := b.Get(ctx, key); err == nil && !e.Deleted {
@@ -1322,7 +1329,7 @@ func TestARetryAfterAMoveReadsTheRecordOfTheEarlierGeneration(t *testing.T) {
 					return rolelease.SendLookup{Step: rolelease.LookupOwn, Key: key, Read: e, Record: record}, err
 				}
 			}
-			return rolelease.SendLookup{Step: rolelease.LookupNew, Key: rolelease.AdmissionKey(g, hash)}, nil
+			return rolelease.SendLookup{Step: rolelease.LookupNew, Key: rolelease.AdmissionKey(g, hash), Lease: lease}, nil
 		}
 	})
 	faults := []recFault[s3Impl]{

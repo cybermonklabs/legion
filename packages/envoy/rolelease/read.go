@@ -19,20 +19,32 @@ const (
 )
 
 // ErrAbsenceUnconfirmed is a not-found answer for a lease key that the leader's check of a reading
-// of absence does not confirm. It is no absence: the read is made again.
+// of absence does not confirm, or a confirmed one that is older than the record that a decision
+// takes with it. It is no absence: the read is made again.
 var ErrAbsenceUnconfirmed = errors.New("rolelease: the leader does not confirm the not-found answer as absence")
 
 // LeaseRead is one read of a role's lease key as a decision takes it. Found reports a version: a
 // value, or a delete or purge marker, which proves the key absent. Without one, the read is an
 // absence only where Absent reports the leader's check of a reading of absence; a bare "not
 // found" answer is no absence. Unreadable is that check's answer that the stream lists the key
-// but cannot read its last message.
+// but cannot read its last message. UpTo is the stream's last sequence that the check of an absence
+// without a version reflects, 0 where the caller knows none; the Entry of a found version states
+// its own. An absence says nothing about a write after that sequence, so a decision that takes a
+// record for one of a role with no lease refuses an absence that is older than the record.
 type LeaseRead struct {
 	Key        string
 	Found      bool
 	Entry      Entry
 	Absent     bool
 	Unreadable bool
+	UpTo       uint64
+}
+
+func (read LeaseRead) reflects() uint64 {
+	if read.Found {
+		return max(read.Entry.Revision, read.Entry.UpTo)
+	}
+	return read.UpTo
 }
 
 // RoleRecord is the internal activation-aware read of lease.<generation>.<role>: its key, the state

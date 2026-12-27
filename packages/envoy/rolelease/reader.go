@@ -22,7 +22,8 @@ const ReadTryLimit = 2 * time.Second
 // ErrReadUnavailable is a role read that tells nothing of the role: ServiceRead or ListenerRead
 // failed, a request that got no answer and NATS's no-responders answer among the failures; an
 // answer is none that the shared lease-read wire or the listener's role route gives; or the role
-// service's read that follows a listener answer with holder_generation answers no lease. It is no
+// service's read that follows a listener answer with holder_generation answers no lease, or one
+// whose pair is behind the listener's. It is no
 // absence, no no_lease, no holder and no answer that the stack runs no role service, and it
 // permits no effect.
 var ErrReadUnavailable = errors.New("rolelease: the role read is unavailable")
@@ -80,7 +81,7 @@ type Reader struct {
 // held or vacant on either adapter side, is the answer. Only its explicit no_lease answer makes
 // Read call ListenerRead: a listener answer that carries holder_generation shows that the role's
 // lease was acquired between the reads, so Read reads the role service again and answers its
-// lease, and any other listener answer gives today's claim. Every other outcome is
+// lease unless that is behind the listener's, and any other listener answer gives today's claim. Every other outcome is
 // ErrReadUnavailable, wrapping its cause, and so is a read whose caller's deadline ends with no
 // answer. A role that names no role mailbox is ErrInvalidRequest, and Read sends nothing for it.
 func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
@@ -107,6 +108,7 @@ func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 	if err != nil || generation == nil {
 		return read, err
 	}
+	named := Pair{Generation: *generation, Count: read.Pair.Count}
 	lease, err = r.serviceRead(ctx, request)
 	switch {
 	case err != nil:
@@ -114,7 +116,11 @@ func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 	case lease.Result != native.LeaseResultLease:
 		return RoleRead{}, fmt.Errorf("%w: the listener names holder generation %d, and the role service's next read answers %s", ErrReadUnavailable, *generation, lease.Result)
 	}
-	return leasedRead(lease), nil
+	leased := leasedRead(lease)
+	if leased.Pair.Less(named) {
+		return RoleRead{}, fmt.Errorf("%w: the listener names the pair %+v, and the role service's next read is behind it at %+v", ErrReadUnavailable, named, leased.Pair)
+	}
+	return leased, nil
 }
 
 func (r Reader) serviceRead(ctx context.Context, request []byte) (native.RoleLeaseRead, error) {

@@ -80,8 +80,8 @@ func classS2(rec *classRecorder) s2Impl {
 			d.Write = rec.batch(d.Write)
 			return d, err
 		}
-		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			d, err := rolelease.DecideExpiry(read, c, record, now)
+		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 			d.Write = rec.batch(d.Write)
 			return d, err
 		}
@@ -127,16 +127,16 @@ func classS2(rec *classRecorder) s2Impl {
 			}
 			return rec.publish(p), nil
 		}
-		s.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error) {
-			b, err := rolelease.MoveRefusedPosition(read, project, r, p)
+		s.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
+			b, err := rolelease.MoveRefusedPosition(read, project, r, p, decided)
 			return rec.batch(b), err
 		}
 		s.clearRefusal = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
 			b, err := rolelease.ClearRefusal(read, project, r, p, decided)
 			return rec.batch(b), err
 		}
-		s.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error) {
-			d, err := rolelease.DecideRetention(read, project, copies, now)
+		s.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error) {
+			d, err := rolelease.DecideRetention(read, project, copies, records, now)
 			d.Write = rec.batch(d.Write)
 			return d, err
 		}
@@ -200,7 +200,7 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 	send.CreatedAt = time.Now().UTC()
 	key := s3Key(1)
 	w.byPub[send.PublicationID] = key
-	record, admit, err := rolelease.AdmitSend(key, send, s3Selected())
+	record, admit, err := rolelease.AdmitSend(send, s3NewAt(key, send), s3Selected())
 	if err != nil {
 		return err
 	}
@@ -371,8 +371,8 @@ func classExpiry(ctx context.Context, rec *classRecorder) error {
 
 func classControl(ctx context.Context, rec *classRecorder) error {
 	w := newCtlWorld(ctlWith(realCtl(), func(c *s3Ctl) {
-		c.admit = func(key string, req rolelease.ControlRequest) (rolelease.ControlRecord, rolelease.Batch, error) {
-			r, b, err := rolelease.AdmitControl(key, req)
+		c.admit = func(key string, req rolelease.ControlRequest, route rolelease.LegacyRoute) (rolelease.ControlRecord, rolelease.Batch, error) {
+			r, b, err := rolelease.AdmitControl(key, req, route)
 			if err != nil {
 				return r, b, err
 			}
@@ -397,8 +397,8 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 			d.Batch = rec.batch(d.Batch)
 			return d, err
 		}
-		c.moveApply = func(key string, read rolelease.Entry, d rolelease.MoveDecision) (*rolelease.Batch, error) {
-			b, err := rolelease.ApplyMoveControl(key, read, d)
+		c.moveApply = func(key string, read rolelease.Entry, a rolelease.MoveApply) (*rolelease.Batch, error) {
+			b, err := rolelease.ApplyMoveControl(key, read, a)
 			return rec.batch(b), err
 		}
 	}))
@@ -408,10 +408,7 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 	if err := w.resultOf(ctx, 1, ctlOpKey(s3ID(1)), "conn-1", "released"); err != nil {
 		return err
 	}
-	if err := w.admit(ctx, 2); err != nil {
-		return err
-	}
-	if err := w.dispatchClaim(ctx, 2); err != nil {
+	if err := s3Check(w.admit(ctx, 2), w.dispatchClaim(ctx, 2), w.running(ctx, 3, "conn-3"), ctlRecordUncertain(w, ctx, 3)); err != nil {
 		return err
 	}
 	if err := w.close(ctx, 2, recActivation); err != nil {
@@ -421,17 +418,11 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	_, superseding, err := rolelease.AdmitSupersedingControl(ctlKey(2), closed, ctlRequest(2))
+	_, superseding, err := rolelease.AdmitSupersedingControl(ctlKey(2), closed, ctlRequest(2), legacyRoute(w.leases, s3Gen))
 	if err != nil {
 		return err
 	}
 	if err := w.apply(ctx, rec.value(superseding)); err != nil {
-		return err
-	}
-	if err := w.running(ctx, 3, "conn-3"); err != nil {
-		return err
-	}
-	if err := ctlRecordUncertain(w, ctx, 3); err != nil {
 		return err
 	}
 	head, revision, err := w.head()
@@ -462,7 +453,7 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	drain, err := rolelease.DrainDelete(s3Gen, recRole, *head, revision, drained.Remaining)
+	drain, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drained, ctlClaimReset)
 	if err != nil {
 		return err
 	}
@@ -564,7 +555,6 @@ func classGuard(ctx context.Context, rec *classRecorder) error {
 
 func classForward(ctx context.Context, rec *classRecorder) error {
 	w := newS2World(classS2(rec))
-	w.put(s2Lease(true))
 	start, err := rolelease.StartForward(s3Gen, time.Now().UTC(), nil)
 	if err := classNeed("the forward start", start, err); err != nil {
 		return err
@@ -577,7 +567,7 @@ func classForward(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	_, creation, err := rolelease.AdmitLegacyAction(s3Key(91), s3Legacy("pub-91", rolelease.ActionForward), &forward)
+	_, creation, err := rolelease.AdmitLegacyAction(s3Key(91), s3Legacy("pub-91", rolelease.ActionForward), legacyRoute(w.leases, s3Gen), &forward)
 	if err != nil {
 		return err
 	}
@@ -772,18 +762,26 @@ const classFenceSubject = "notifications.envoy.kept.fence.INFRA.reviewer"
 func classFenceRead(ctx context.Context, m *leasetest.Mailbox) (rolelease.FenceRead, error) {
 	copies, err := m.Copies(ctx, classFenceSubject, 0, 1000)
 	if err != nil || len(copies) == 0 {
-		return rolelease.FenceRead{}, err
+		return rolelease.FenceRead{Subject: classFenceSubject}, err
 	}
 	last := copies[len(copies)-1]
 	turn, err := rolelease.DecodeRoleTurn(last.Body)
 	if err != nil {
 		return rolelease.FenceRead{}, err
 	}
-	return rolelease.FenceRead{Sequence: last.Sequence, Message: &turn, StoredAt: last.StoredAt}, nil
+	return rolelease.FenceRead{Subject: classFenceSubject, Sequence: last.Sequence, Message: &turn, StoredAt: last.StoredAt}, nil
 }
 
 func classMove(activationID string) *rolelease.Lease {
 	return &rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: &rolelease.Activating{ActivationID: activationID, Phase: rolelease.PhasePrepared}}
+}
+
+func classUnleased() rolelease.LeaseRead {
+	key, err := rolelease.LeaseKey(s3Gen, recRole)
+	if err != nil {
+		panic(err)
+	}
+	return rolelease.LeaseRead{Key: key, Absent: true}
 }
 
 var errTurnNotAdmitted = errors.New("the turn decision admits no write at the sequence read")
@@ -795,7 +793,7 @@ func classTurnWrite(ctx context.Context, m *leasetest.Mailbox, rec *classRecorde
 	}
 	expect := read.Sequence
 	if turn.Kind != rolelease.TurnRelease {
-		d := rolelease.DecideTurn(read, nil, time.Now())
+		d := rolelease.DecideTurn(read, classUnleased(), time.Now())
 		if turn.Kind == rolelease.TurnFence {
 			d = rolelease.DecideFence(read, classMove(turn.ActivationID), turn.ActivationID, rolelease.FenceMove)
 		}
@@ -1138,7 +1136,7 @@ func classRefusedTurns(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	lateA, err := rolelease.RoleTurnWrite(classFenceSubject, turnA, rolelease.DecideTurn(read, nil, time.Now()).ExpectLastSequence)
+	lateA, err := rolelease.RoleTurnWrite(classFenceSubject, turnA, rolelease.DecideTurn(read, classUnleased(), time.Now()).ExpectLastSequence)
 	if err != nil {
 		return err
 	}
@@ -1362,7 +1360,7 @@ func classStopAt(impl classImpl) error {
 	rec := &classRecorder{describe: impl.describe}
 	send := s3Send("pub-1")
 	send.CreatedAt = time.Date(2026, 12, 24, 17, 33, 1, 762298000, time.UTC)
-	record, _, err := rolelease.AdmitSend(s3Key(1), send, s3Selected())
+	record, _, err := rolelease.AdmitSend(send, s3NewAt(s3Key(1), send), s3Selected())
 	if err != nil {
 		return err
 	}

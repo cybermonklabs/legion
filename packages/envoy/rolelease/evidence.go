@@ -42,6 +42,24 @@ func gapOf(c MailboxCopy, digest string) (scalarGap, bool) {
 	return scalarGap{}, false
 }
 
+func (g scalarGap) marks(n PendingNotice, send *SendRecord) bool {
+	at := g.copy.Sequence
+	switch {
+	case g.id != n.Reason:
+		return false
+	case g.covers != 0:
+		return g.covers == n.Sequence || at == n.Sequence
+	case at < n.Sequence:
+		return false
+	case at == n.Sequence || send == nil:
+		return true
+	}
+	if d := send.Decision; d != nil && d.Evidence != nil && d.Evidence.same(*g.stored()) {
+		return true
+	}
+	return !g.copy.StoredAt.Before(begun(*send, send.OriginalCopy()))
+}
+
 func boundTo(s SendRecord, c MailboxCopy) bool {
 	digest, err := RecordDigest(s)
 	if err != nil || s.Copy == nil {
@@ -58,7 +76,7 @@ func slotNames(slot *PendingSlot, s SendRecord) bool {
 	idHash, c := admissionIDHash(AdmissionRecord{Send: &s}), s.Copy
 	if n := slot.Notice; n != nil {
 		if n.Sequence == 0 {
-			return idHash == n.IDHash && c == nil && s.State != SendRefused
+			return idHash == n.IDHash && c == nil && s.State != SendRefused && (s.Decision == nil || s.Decision.Nonce == n.Nonce)
 		}
 		return idHash == n.IDHash && c != nil && c.Sequence == n.Sequence
 	}

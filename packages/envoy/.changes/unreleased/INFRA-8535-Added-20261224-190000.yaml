@@ -72,6 +72,21 @@ body: |-
   keys in one call, which its caller repeats.
   A CONTROL drain decides only on one whole server answer: its messages chain from the first to the
   last, and the server's own end holds nothing back. `N_ctl` is at most 1,000.
+  A move stores its decision on each open legacy action under `kdec.<generation>.<role>.<id-hash>`
+  before it commits. The first application deletes that key in its own batch, the import ends only
+  once no such key is left, and the next move removes what an aborted one stored. Quiescing and
+  committing both need a drain that left no CONTROL operation. A legacy send or CONTROL admission
+  is refused once a move holds the role.
+  An authorized cancellation needs proof for the current and for every earlier attempt. Expiry takes
+  only the first undecided copy, and the old-record end needs a complete read of the mailbox. A
+  receipt or an input claim needs the copy together with its record. A same-id retry answers `lost`
+  as soon as that loss's own notice is stored.
+  A send is admitted only on a lookup made after a read of its role's lease and no older than that
+  lease. Removing an aborted move's copy first claims the copy's index key (`disposed`). A recovery
+  decides nothing until its lists were read whole. A lease read that is behind the holder that the
+  listener named is unavailable.
+  Clearing a decided slot does not depend on the message stored at its sequence, so a new stream
+  history that reuses the sequence leaves no project blocked.
   A message of no project is visible to every caller in claims, sends, retries, receipts and
   refusals, by the rule that reads already had.
   Model holding cases run one focus each, and independent legacy replay traces use isolated

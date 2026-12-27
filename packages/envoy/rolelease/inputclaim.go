@@ -84,7 +84,8 @@ type InputClaimDecision struct {
 
 // DecideInputClaim decides one input claim on a read of the role's lease, with stored, the
 // leader-stored copy at the binding's sequence (nil when the stream holds none), and record, that
-// copy's admission record (nil where stored is). It first checks
+// copy's admission record (nil where stored is); a copy read without its record is Unresolved. It
+// first checks
 // the authority: the caller is the holder at the lease's pair, the binding names the lease's
 // role, and the current token sees the binding's project; a claim that fails one writes nothing
 // and leaves E, K and O as they were. It then classifies the sequence in order: handled, expired,
@@ -129,6 +130,8 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 		return end(InputExpired)
 	case state.Pending != nil && state.Pending.Refusal != nil && state.Pending.Refusal.movesTo() == s:
 		return end(InputRefused)
+	case stored != nil && record == nil:
+		return end(InputUnresolved)
 	case record.owed(s) && record.Decision.Reason == NoticeRefused:
 		return end(InputRefused)
 	case record.owed(s):
@@ -139,6 +142,9 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 	}
 	if project, ok := copyProjectOf(current.Role, *stored); !ok || project != b.Project {
 		return end(InputUnresolved)
+	}
+	if _, _, err := recordsCopy(*record, current.Role, b.Project, *stored); err != nil {
+		return InputClaimDecision{}, err
 	}
 	owner := InputOwner{
 		Session: req.Session, ClientInstanceID: req.ClientInstanceID, Pair: a.Pair, AttemptID: b.AttemptID,
@@ -247,19 +253,20 @@ func DecideOwnerClear(read LeaseRead, owner InputOwner, evidence AttemptEvidence
 }
 
 // CancellationProof is the host's evidence before an authorized-cancellation receipt: about the
-// attempts of the current owner, and about every attempt behind inherited uncertainty from
-// earlier owners, holders and sessions.
+// attempts of the current owner, and about every attempt of an earlier owner, holder or session,
+// which proof that there was none also covers.
 type CancellationProof struct {
 	Current   AttemptEvidence
 	Inherited AttemptEvidence
 }
 
-// CancellationPermitted reports whether the host may send an authorized-cancellation receipt for
-// the project's input at seq, the ordinary receipt that moves handled progress past an input that
-// no attempt admitted. It needs positive proof for the current attempts, and also for the
-// inherited ones while K covers seq; a current-session join alone, a timeout, a negative read or
-// a local stop permits none. Without it the input stays unread for the successor or reaches its
-// fixed expiry with read_state unknown.
-func CancellationPermitted(state ProjectState, seq uint64, proof CancellationProof) bool {
-	return proof.Current.proves() && (seq > state.UncertainThrough || proof.Inherited.proves())
+// CancellationPermitted reports whether the host may send an authorized-cancellation receipt, the
+// ordinary receipt that moves handled progress past an input that no attempt admitted. It needs
+// positive proof for the current attempts and for every inherited one, or that there was none: K
+// cannot stand in for that, since a restored lease can hold a K from before an attempt that can still
+// commit. A current-session join alone, a timeout, a negative read or a local stop permits none.
+// Without it the input stays unread for the successor or reaches its fixed expiry with read_state
+// unknown.
+func CancellationPermitted(proof CancellationProof) bool {
+	return proof.Current.proves() && proof.Inherited.proves()
 }

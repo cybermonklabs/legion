@@ -153,13 +153,8 @@ func (r SendRecord) sourceSession() string {
 }
 
 func (r SendRecord) sentBy(routing native.DeadLetterSenderRouting) bool {
-	switch routing.Kind {
-	case "":
-		return routing.SessionID != "" && routing.SessionID == r.sourceSession()
-	case native.DeadLetterUnknownKind:
-		return r.Unaddressed()
-	}
-	return routing.Kind == string(r.SenderKind)
+	own, ok := r.SenderRouting(routing.Subject)
+	return ok && own == routing
 }
 
 func (r *SendRecord) owed(seq uint64) bool {
@@ -399,6 +394,9 @@ func checkRetained(c *recordCheck, r SendRecord) {
 	}
 	if r.MarkerOnly && (r.Copy == nil || r.Original != nil || d == nil || d.Reason == NoticeRefused && d.Owed) {
 		c.fail("member \"marker_only\" is set on a %s record that is no decided send with its marker alone, or on a refusal that still owes a dead letter naming its copy", r.State)
+	}
+	if d != nil && d.Origin == LossOldRecord && (r.Original != nil || r.MarkerOnly) {
+		c.fail("member \"decision.origin\" is %q on a %s record that keeps the copy it stored, which the old-record rule never ends", d.Origin, r.State)
 	}
 	switch {
 	case d == nil:

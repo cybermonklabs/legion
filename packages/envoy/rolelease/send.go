@@ -19,6 +19,7 @@ var (
 	ErrCopyUnverified = errors.New("rolelease: the leader-stored copy is not the record's copy")
 	ErrIndexMissing   = errors.New("rolelease: the copy's index key has not landed")
 	ErrAdmissionReuse = errors.New("rolelease: the request reuses an id that another kind, owner or command binds")
+	ErrLookupUnbound  = errors.New("rolelease: no lookup after a read of the role's Active lease shows the send new")
 )
 
 // CallerListener is the kind of an outer listener's verified caller, the one caller that can
@@ -252,30 +253,82 @@ func (s CanonicalSend) newRecord(state SendState) SendRecord {
 	}
 }
 
-// AdmitSend is step 1 of a canonical send: the create-if-absent of its record at key, accepting
-// with its message and answer, the positive answer that DecideSendAdmission selected, so that the
-// copy and every retry carry it. key is the admission key that the send's verified sending caller
-// and publication id give.
-func AdmitSend(key string, send CanonicalSend, answer SelectedAnswer) (SendRecord, Batch, error) {
+// AdmitSend is step 1 of a canonical send: the create-if-absent of its record at lookup's key,
+// accepting with its message and answer, the positive answer that DecideSendAdmission selected, so
+// that the copy and every retry carry it.
+//
+// It needs the LookupNew that LookUpSend gave for this send after a read of its role's Active lease,
+// and for a keep-again send the JoinNoGroup of JoinKeepAgain on that lookup. Without them the send
+// can be a second delivery of a message that a move imported, so ErrLookupUnbound has the caller read
+// the lease and look up again. The lease's revision is no condition of the write: a claim or a
+// receipt beside the send makes nothing that the lookup found untrue.
+func AdmitSend(send CanonicalSend, lookup SendLookup, answer SelectedAnswer) (SendRecord, Batch, error) {
+	if err := lookup.showsNew(send); err != nil {
+		return SendRecord{}, Batch{}, err
+	}
 	record := send.newRecord(SendAccepting)
 	record.Message, record.Answer = string(send.Envelope), &answer
-	return createSend(key, record)
+	return createSend(lookup.Key, record)
 }
 
 // AdmitRefusal records an admitted refusal as the record's first write: refused with answer, no
-// message and no copy.
-func AdmitRefusal(key string, send CanonicalSend, answer SelectedAnswer) (SendRecord, Batch, error) {
+// message and no copy. Under an Active lease it takes the lookup of AdmitSend, since a refusal would
+// hide an imported message's answer from every retry. A role with no lease takes route, by the rule
+// of AdmitLegacyAction, beside a LookupNew.
+func AdmitRefusal(send CanonicalSend, lookup SendLookup, route *LegacyRoute, answer SelectedAnswer) (SendRecord, Batch, error) {
 	record := send.newRecord(SendRefused)
 	record.Answer = &answer
-	return createSend(key, record)
+	if route == nil || lookup.Lease.State == RecordActive {
+		if err := lookup.showsNew(send); err != nil {
+			return SendRecord{}, Batch{}, err
+		}
+		return createSend(lookup.Key, record)
+	}
+	if lookup.Step != LookupNew {
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: it found %q", ErrLookupUnbound, lookup.Step)
+	}
+	guard, err := route.guard(lookup.Key, send.Role)
+	if err != nil {
+		return SendRecord{}, Batch{}, err
+	}
+	return createSend(lookup.Key, record, guard)
 }
 
-func createSend(key string, record SendRecord) (SendRecord, Batch, error) {
+func (l SendLookup) showsNew(send CanonicalSend) error {
+	info, err := keyOf(KindAdmission, l.Key)
+	if err != nil {
+		return err
+	}
+	lease := l.Lease.Lease
+	if l.Step != LookupNew || l.Lease.State != RecordActive || lease.Role != send.Role || lease.Generation != info.Generation {
+		return fmt.Errorf("%w: the lookup of %s found %q after the lease of %q in generation %d, read as %s", ErrLookupUnbound, l.Key, l.Step, lease.Role, lease.Generation, l.Lease.State)
+	}
+	if send.Caller == nil || send.Caller.Kind != CallerDispatch {
+		return nil
+	}
+	source, err := noticeSourceOf(send.Envelope)
+	if err != nil {
+		return err
+	}
+	if !IsKeepAgainSend(KeepAgainSend{Caller: *send.Caller, Source: source.Source, EventID: source.EventID, SourceEventID: source.SourceEventID}) {
+		return nil
+	}
+	group, err := keepAgainGroupKey(info.Generation, send.Role, source.EventID, source.SourceEventID)
+	if err != nil {
+		return err
+	}
+	if l.Join == nil || l.Join.Group != group || l.Join.Case != JoinNoGroup {
+		return fmt.Errorf("%w: the keep-again send joined no lookup of %s that found no group", ErrLookupUnbound, group)
+	}
+	return nil
+}
+
+func createSend(key string, record SendRecord, guards ...KeyOp) (SendRecord, Batch, error) {
 	value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &record})
 	if err != nil {
 		return SendRecord{}, Batch{}, err
 	}
-	return record, NewBatch(LeaseBucket, []WriteKind{WriteNewAdmission}, CreateOp(key, value)), nil
+	return record, NewBatch(LeaseBucket, []WriteKind{WriteNewAdmission}, append([]KeyOp{CreateOp(key, value)}, guards...)...), nil
 }
 
 // SendCopy is step 2: the wrapped canonical copy of an accepting record's message, canonical or
@@ -436,21 +489,36 @@ type PassDecision struct {
 	Copy StoredCopy
 }
 
-// DecidePass decides an accepting record from found, the leader-stored copies of its mailbox subject
-// from its creation time: the record's copy completes it; with no copy, a record younger than
-// CopyWindow stores the copy, and one at or past OldRecordAge ends.
-func DecidePass(record SendRecord, found []MailboxCopy, now time.Time) (PassDecision, error) {
-	copy, ok, err := FindRoleCopy(record, found)
+// RoleCopyRead is a leader read of a record's mailbox subject from the record's creation time: the
+// copies stored there, whether it reached the subject's end, and when it was captured.
+type RoleCopyRead struct {
+	Copies     []MailboxCopy
+	Complete   bool
+	CapturedAt time.Time
+}
+
+func (r RoleCopyRead) showsNoCopy(record SendRecord) bool {
+	return r.Complete && !r.CapturedAt.Before(record.CreatedAt.Add(CopyWindow))
+}
+
+// DecidePass decides an accepting record from found, the read of its mailbox subject: the record's
+// copy completes it, also from a read that did not reach the end. With no copy on a complete read, a
+// record younger than CopyWindow stores the copy, and one at or past OldRecordAge ends once the read
+// was captured after the window in which a copy can be stored. Any other read waits for the next.
+func DecidePass(record SendRecord, found RoleCopyRead, now time.Time) (PassDecision, error) {
+	copy, ok, err := FindRoleCopy(record, found.Copies)
 	switch {
 	case err != nil:
 		return PassDecision{}, err
 	case ok:
 		return PassDecision{Step: PassComplete, Copy: copy}, nil
+	case !found.Complete:
+		return PassDecision{Step: PassWait}, nil
 	}
 	switch age := now.Sub(record.CreatedAt); {
 	case age < CopyWindow:
 		return PassDecision{Step: PassStore}, nil
-	case age >= OldRecordAge:
+	case age >= OldRecordAge && found.showsNoCopy(record):
 		return PassDecision{Step: PassEnd}, nil
 	}
 	return PassDecision{Step: PassWait}, nil
@@ -459,8 +527,9 @@ func DecidePass(record SendRecord, found []MailboxCopy, now time.Time) (PassDeci
 // EndRecord is the old-record end of an accepting record at now, at or past OldRecordAge of its
 // creation time: the one compare-and-set that ends the record, answered refused with the reason
 // lost, and records the loss as an owed decision. It waits for no slot and no store, so a retry is
-// answered at once, and DecideOwed finishes the loss's marker and notice.
-func EndRecord(key string, read Entry, now time.Time) (SendRecord, Batch, error) {
+// answered at once, and DecideOwed finishes the loss's marker and notice. It refuses unless found is
+// complete, was captured at or after the last moment at which a copy can be stored, and holds none.
+func EndRecord(key string, read Entry, found RoleCopyRead, now time.Time) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
 		return SendRecord{}, Batch{}, err
@@ -470,6 +539,12 @@ func EndRecord(key string, read Entry, now time.Time) (SendRecord, Batch, error)
 	}
 	if now.Sub(record.CreatedAt) < OldRecordAge {
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record is younger than %v", ErrRecordState, OldRecordAge)
+	}
+	switch _, ok, err := FindRoleCopy(record, found.Copies); {
+	case err != nil:
+		return SendRecord{}, Batch{}, err
+	case ok || !found.showsNoCopy(record):
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: the read captured at %s, complete %t, found a copy: %t", ErrIncompleteEvidence, found.CapturedAt, found.Complete, ok)
 	}
 	if err := record.dropMessage(); err != nil {
 		return SendRecord{}, Batch{}, err

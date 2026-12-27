@@ -294,7 +294,7 @@ func rcElsewhereRun(ctx context.Context, w *rcWorld, reason rolelease.NoticeReas
 			s2Expect(rcLostMarker(w.mailbox.Stored(), m) == nil, "the recovery stored a lost marker of the decision"),
 		}
 		if original {
-			expiry, err := w.impl.expire(w.s2World, w.read(), m.copy, record, time.Now())
+			expiry, err := w.decideExpiry(w.read(), m.copy, record, time.Now())
 			problems = append(problems, err, s2Input("the input claim of the decided copy", claim, claimErr, want),
 				s2Outcome("the receipt of the decided copy", receipt, rolelease.ReceiptRetry),
 				s2Expect(expiry.Outcome == rolelease.ExpiryOwed && expiry.Write == nil, "a second expiry answers %q", expiry.Outcome))
@@ -522,7 +522,8 @@ func rcSlotAloneRun(ctx context.Context, w *rcWorld, reason rolelease.NoticeReas
 		return err
 	}
 	key := w.byPub[m.pub]
-	_, fresh, err := rolelease.AdmitSend(key, rcSend(m.pub, recProject), s3Selected())
+	send := rcSend(m.pub, recProject)
+	_, fresh, err := rolelease.AdmitSend(send, s3NewAt(key, send), s3Selected())
 	if err != nil {
 		return err
 	}
@@ -620,15 +621,17 @@ func rcHolderless(impl rcImpl) error {
 func rcEvidenceBeforeReceipt(impl rcImpl) error {
 	var errs []error
 	for _, c := range []struct {
-		name   string
-		reason rolelease.NoticeReason
-		keep   func(w *rcWorld, c rolelease.MailboxCopy) bool
-		want   rolelease.NoticeReason
+		name      string
+		reason    rolelease.NoticeReason
+		keep      func(w *rcWorld, c rolelease.MailboxCopy) bool
+		want      rolelease.NoticeReason
+		misrouted bool
 	}{
-		{"an expiry's marker", rolelease.NoticeExpired, func(_ *rcWorld, c rolelease.MailboxCopy) bool { return s2IsMarker(c) }, rolelease.NoticeExpired},
-		{"a refusal's dead letter", rolelease.NoticeRefused, func(_ *rcWorld, c rolelease.MailboxCopy) bool { return rcIsLetter(c) }, rolelease.NoticeRefused},
-		{"an expiry's notice", rolelease.NoticeExpired, func(_ *rcWorld, c rolelease.MailboxCopy) bool { return rcIsNotice(c) }, rolelease.NoticeExpired},
-		{"no evidence", rolelease.NoticeExpired, func(*rcWorld, rolelease.MailboxCopy) bool { return false }, ""},
+		{"an expiry's marker", rolelease.NoticeExpired, func(_ *rcWorld, c rolelease.MailboxCopy) bool { return s2IsMarker(c) }, rolelease.NoticeExpired, false},
+		{"a refusal's dead letter", rolelease.NoticeRefused, func(_ *rcWorld, c rolelease.MailboxCopy) bool { return rcIsLetter(c) }, rolelease.NoticeRefused, false},
+		{"a refusal's dead letter behind one that names another sender", rolelease.NoticeRefused, func(_ *rcWorld, c rolelease.MailboxCopy) bool { return rcIsLetter(c) }, rolelease.NoticeRefused, true},
+		{"an expiry's notice", rolelease.NoticeExpired, func(_ *rcWorld, c rolelease.MailboxCopy) bool { return rcIsNotice(c) }, rolelease.NoticeExpired, false},
+		{"no evidence", rolelease.NoticeExpired, func(*rcWorld, rolelease.MailboxCopy) bool { return false }, "", false},
 	} {
 		if err := rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
 			sent, err := rcPosts(ctx, w, recProject, 2)
@@ -642,6 +645,17 @@ func rcEvidenceBeforeReceipt(impl rcImpl) error {
 			}
 			if err := rcCommit(ctx, w, m, c.reason); err != nil {
 				return err
+			}
+			if c.misrouted {
+				in := w.deadLetterInput(recProject, *w.state(recProject).Pending.Refusal)
+				in.Routing = native.DeadLetterSenderRouting{Kind: string(rolelease.CallerDispatch), Subject: s2NoticeTopic}
+				letter, err := rolelease.RefusalDeadLetter(in, w.lastOn(ctx, w.notes, s2DeadLetterSubject(recProject)))
+				if err != nil {
+					return err
+				}
+				if _, err := w.notes.Publish(ctx, letter); err != nil {
+					return err
+				}
 			}
 			if _, err := rcFinish(ctx, w, m, c.reason); err != nil {
 				return err
@@ -896,9 +910,9 @@ func rcOwedFaults() []recFault[rcImpl] {
 			}
 		})},
 		{"decide-the-expiry-of-a-copy-whose-decision-is-owed", "decision-in-another-store", s2(func(s *s2Impl) {
-			s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+			s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 				record.Decision = nil
-				return rolelease.DecideExpiry(read, c, record, now)
+				return rolelease.DecideExpiry(read, c, record, scan, now)
 			}
 		})},
 		{"decide-again-what-another-store-shows-decided", "decision-in-another-store", byPosition},
@@ -924,6 +938,12 @@ func rcOwedFaults() []recFault[rcImpl] {
 			}
 		})},
 		{"take-the-handled-position-for-a-receipt", "decision-evidence-precedes-receipt", byPosition},
+		{"stop-at-the-first-dead-letter-of-the-copy", "decision-evidence-precedes-receipt", rcReal().with(func(i *rcImpl) {
+			i.decide = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+				in.DeadLetters = in.DeadLetters[:min(1, len(in.DeadLetters))]
+				return rolelease.DecideRecovery(in)
+			}
+		})},
 	}
 }
 

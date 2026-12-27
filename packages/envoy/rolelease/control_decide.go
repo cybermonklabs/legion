@@ -41,9 +41,14 @@ func ControlCommandDigest(command string) string {
 }
 
 // AdmitControl persists a CONTROL request before its dispatch: the create-if-absent at key of its
-// record, admitted, with the command, digest, owner, scope and original attempt.
-func AdmitControl(key string, req ControlRequest) (ControlRecord, Batch, error) {
+// record, admitted, with the command, digest, owner, scope and original attempt. It takes the role's
+// open head in the same batch, by the rule of AdmitLegacyAction.
+func AdmitControl(key string, req ControlRequest, route LegacyRoute) (ControlRecord, Batch, error) {
 	record, err := controlOf(req)
+	if err != nil {
+		return ControlRecord{}, Batch{}, err
+	}
+	guard, err := route.guard(key, record.Role)
 	if err != nil {
 		return ControlRecord{}, Batch{}, err
 	}
@@ -51,13 +56,18 @@ func AdmitControl(key string, req ControlRequest) (ControlRecord, Batch, error) 
 	if err != nil {
 		return ControlRecord{}, Batch{}, err
 	}
-	return record, NewBatch(LeaseBucket, []WriteKind{WriteNewAdmission}, CreateOp(key, value)), nil
+	return record, NewBatch(LeaseBucket, []WriteKind{WriteNewAdmission}, CreateOp(key, value), guard), nil
 }
 
 // AdmitSupersedingControl is the fresh admission of a same-id CONTROL retry over a record that a move
 // closed failed, never executed: the compare-and-set at that record's revision, so exactly one
 // retry is admitted. It refuses every other record, and a request that the record does not bind.
-func AdmitSupersedingControl(key string, closed Entry, req ControlRequest) (ControlRecord, Batch, error) {
+//
+// The retry takes the routing of any new request on the role's state. Under an Active lease the
+// record's revision is its only condition: the lease stays for its generation, so no later move has to
+// list the retry. With no lease, after a loss, it takes the open head by the rule of AdmitLegacyAction,
+// and while a move holds the role it is refused with ErrConflictingPreparation.
+func AdmitSupersedingControl(key string, closed Entry, req ControlRequest, route LegacyRoute) (ControlRecord, Batch, error) {
 	read, err := readAdmission(key, closed)
 	if err != nil {
 		return ControlRecord{}, Batch{}, err
@@ -76,7 +86,15 @@ func AdmitSupersedingControl(key string, closed Entry, req ControlRequest) (Cont
 	if err != nil {
 		return ControlRecord{}, Batch{}, err
 	}
-	return record, NewBatch(LeaseBucket, []WriteKind{WriteSupersedingAdmission}, op), nil
+	ops := []KeyOp{op}
+	switch guard, err := route.guard(key, record.Role); {
+	case errors.Is(err, ErrRoleLeased):
+	case err != nil:
+		return ControlRecord{}, Batch{}, err
+	default:
+		ops = append(ops, guard)
+	}
+	return record, NewBatch(LeaseBucket, []WriteKind{WriteSupersedingAdmission}, ops...), nil
 }
 
 // CheckControlRequest refuses a CONTROL request under an id whose record binds another kind, owner,
@@ -181,6 +199,42 @@ type LiveOperation struct {
 	Ended     bool
 }
 
+type operationSet struct {
+	counted  map[string]bool
+	clearing *LiveOperation
+}
+
+func readOperationSet(generation uint64, role string, operations []LiveOperation) (operationSet, error) {
+	set := operationSet{counted: make(map[string]bool, len(operations))}
+	for i, op := range operations {
+		id, err := OperationRead{Key: op.Key, Operation: op.Operation, Found: true}.id(generation, role)
+		switch {
+		case err != nil:
+			return operationSet{}, err
+		case set.counted[id] || set.clearing != nil && set.clearing.Key == op.Key:
+			return operationSet{}, fmt.Errorf("%w: %s is named twice", ErrInvalidRequest, op.Key)
+		case op.Operation.Kind != ControlOperationClearingReset:
+			set.counted[id] = true
+		case set.clearing != nil:
+			return operationSet{}, fmt.Errorf("%w: %s and %s are both a clearing reset's key", ErrInvalidRequest, set.clearing.Key, op.Key)
+		default:
+			set.clearing = &operations[i]
+		}
+	}
+	return set, nil
+}
+
+func (s operationSet) accounts(head ControlHead) error {
+	var clearing string
+	if s.clearing != nil {
+		clearing = s.clearing.Operation.ID
+	}
+	if uint64(len(s.counted)) != head.Open || clearing != head.Clearing {
+		return fmt.Errorf("the keys are %d counted ones and the clearing reset %q, and the head counts %d and names %q", len(s.counted), clearing, head.Open, head.Clearing)
+	}
+	return nil
+}
+
 // ControlClaim is a caller-visible CONTROL's admission record as read, and the time its claim
 // records.
 type ControlClaim struct {
@@ -219,21 +273,28 @@ type ControlStart struct {
 // DecideControlStart is the start of a legacy CONTROL operation: one batch with the head
 // compare-and-set, the create of the operation key, and a caller-visible CONTROL's executor-start
 // claim, which moves its dispatched record to started, so one claim permits one legacy act. It refuses
-// a caller-visible start that states no instance id before any effect, and one whose record a move
-// closed. It answers ErrControlUnavailable while the head is closed and while Clearing names a
-// clearing reset that Operations does not list with its attempt ended. Any other operation than a
-// clearing reset answers ErrControlUnavailable while Open is at N_ctl, and its start raises Open. A
-// clearing reset takes the one place reserved beyond N_ctl, only while every other key's attempt has
-// ended and for a counted ended key, which its Clears names: its start writes its id into Clearing,
-// leaves Open as it is, and deletes the key of an ended clearing reset, whose place it takes. It
-// answers ErrControlUnavailable over a listing older than the head, or one that holds another number
-// of keys than Open counts, since such a listing can omit a live key.
+// a caller-visible start that states no instance id before any effect, one whose record a move
+// closed, and any start over a listing that names a key twice or a key of another role or generation.
+// It answers ErrControlUnavailable while the head is closed and while Clearing names a clearing reset
+// that Operations does not list with its attempt ended. Any other operation than a clearing reset
+// answers ErrControlUnavailable while Open is at N_ctl, and its start raises Open. A clearing reset
+// takes the one place reserved beyond N_ctl, only while every other key's attempt has ended and for a
+// counted ended key, which its Clears names; one that takes the place of an ended reset names that
+// reset's counted key while that key still exists. Its start writes its id into Clearing, leaves Open
+// as it is, and deletes the key of an ended clearing reset, whose place it takes. It answers
+// ErrControlUnavailable over a listing older than the head, or one that does not account for it, as
+// many counted keys as Open says and a clearing reset's key exactly when Clearing names it, since
+// such a listing can omit a live key.
 func DecideControlStart(s ControlStart) (Batch, error) {
 	if s.Operation.Kind == ControlOperationCaller && s.Instance == "" {
 		return Batch{}, fmt.Errorf("%w: the start states no executor instance", ErrInvalidRequest)
 	}
 	if s.NCtl > MaxControlOpen {
 		return Batch{}, fmt.Errorf("%w: N_ctl %d is above %d", ErrInvalidRequest, s.NCtl, MaxControlOpen)
+	}
+	set, err := readOperationSet(s.Generation, s.Role, s.Operations)
+	if err != nil {
+		return Batch{}, err
 	}
 	head := ControlHead{}
 	if s.Head != nil {
@@ -242,12 +303,12 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	if head.Closed != "" {
 		return Batch{}, fmt.Errorf("%w: a move holds the role's head", ErrControlUnavailable)
 	}
-	if head.Clearing != "" && !slices.ContainsFunc(s.Operations, func(op LiveOperation) bool { return op.Operation.ID == head.Clearing && op.Ended }) {
+	if head.Clearing != "" && (set.clearing == nil || set.clearing.Operation.ID != head.Clearing || !set.clearing.Ended) {
 		return Batch{}, fmt.Errorf("%w: clearing reset %s holds the reserved place, and no listed key shows its attempt ended", ErrControlUnavailable, head.Clearing)
 	}
 	var ops []KeyOp
 	if s.Operation.Kind == ControlOperationClearingReset {
-		taken, err := clearingResetStart(s, head.Open)
+		taken, err := clearingResetStart(s, head, set)
 		if err != nil {
 			return Batch{}, err
 		}
@@ -282,31 +343,28 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	return NewBatch(LeaseBucket, []WriteKind{WriteControlStart}, ops...), nil
 }
 
-func clearingResetStart(s ControlStart, open uint64) ([]KeyOp, error) {
+func clearingResetStart(s ControlStart, head ControlHead, set operationSet) ([]KeyOp, error) {
 	if s.OperationsUpTo < s.HeadRevision {
 		return nil, fmt.Errorf("%w: the operation keys were listed at %d, before the head's revision %d", ErrControlUnavailable, s.OperationsUpTo, s.HeadRevision)
 	}
-	var ops []KeyOp
-	var counted uint64
-	clears := false
-	for _, op := range s.Operations {
-		switch {
-		case !op.Ended:
-			return nil, fmt.Errorf("%w: the attempt of %s has not ended", ErrControlUnavailable, op.Key)
-		case op.Operation.Kind == ControlOperationClearingReset:
-			ops = append(ops, DeleteOp(op.Key, op.Revision))
-		default:
-			counted++
-			clears = clears || op.Operation.ID == s.Operation.Clears
-		}
+	if live := slices.IndexFunc(s.Operations, func(op LiveOperation) bool { return !op.Ended }); live >= 0 {
+		return nil, fmt.Errorf("%w: the attempt of %s has not ended", ErrControlUnavailable, s.Operations[live].Key)
 	}
-	if counted != open {
-		return nil, fmt.Errorf("%w: the listing holds %d of the %d keys that open counts", ErrControlUnavailable, counted, open)
+	if err := set.accounts(head); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrControlUnavailable, err)
 	}
-	if !clears {
-		return nil, fmt.Errorf("%w: clears %q names no counted ended operation key of the role", ErrInvalidRequest, s.Operation.Clears)
+	clears := s.Operation.Clears
+	if !set.counted[clears] {
+		return nil, fmt.Errorf("%w: clears %q names no counted ended operation key of the role", ErrInvalidRequest, clears)
 	}
-	return ops, nil
+	replaced := set.clearing
+	if replaced == nil {
+		return nil, nil
+	}
+	if held := replaced.Operation.Clears; clears != held && set.counted[held] {
+		return nil, fmt.Errorf("%w: clears %q, and the ended reset's counted key %s still exists", ErrInvalidRequest, clears, held)
+	}
+	return []KeyOp{DeleteOp(replaced.Key, replaced.Revision)}, nil
 }
 
 func startClaimOp(s ControlStart) (KeyOp, error) {
@@ -576,11 +634,15 @@ func (a DrainAnswer) whole() error {
 		return fmt.Errorf("%w: the server did not end it", ErrDrainAnswer)
 	}
 	var last uint64
+	named := make(map[string]bool, len(a.Messages))
 	for _, m := range a.Messages {
 		if m.Previous != last || m.Entry.Revision <= last {
 			return fmt.Errorf("%w: the message at %d names %d as the one before it, and %d came before it", ErrDrainAnswer, m.Entry.Revision, m.Previous, last)
 		}
-		last = m.Entry.Revision
+		if named[m.Entry.Key] {
+			return fmt.Errorf("%w: it holds two versions of %s", ErrDrainAnswer, m.Entry.Key)
+		}
+		last, named[m.Entry.Key] = m.Entry.Revision, true
 	}
 	if a.End.Pending != 0 || a.End.Last != last {
 		return fmt.Errorf("%w: its end names %d pending and the last sequence %d, after the message at %d", ErrDrainAnswer, a.End.Pending, a.End.Last, last)
@@ -588,17 +650,29 @@ func (a DrainAnswer) whole() error {
 	return nil
 }
 
-// DrainState is the drain decided from one answer: complete when every operation key is gone by a
-// real result or is effect-unknown with its attempt ended, and those remaining keys.
+// DrainState is the drain decided from one answer: the head that the answer held, complete when every
+// operation key is gone by a real result or is effect-unknown with its attempt ended, and those
+// remaining keys.
 type DrainState struct {
+	Head      HeadRead
 	Complete  bool
 	Remaining []LiveOperation
 }
 
+func (d DrainState) empty(activationID string) error {
+	head := d.Head.Head
+	if !d.Complete || len(d.Remaining) > 0 || !d.Head.Found || head.Closed != activationID || head.Open != 0 || head.Clearing != "" {
+		return fmt.Errorf("%w: the CONTROL drain of activation %q is not empty: complete %t, %d keys left, head %+v", ErrIncompleteEvidence, activationID, d.Complete, len(d.Remaining), d.Head)
+	}
+	return nil
+}
+
 // DecideDrain decides a move's drain of the role's operations from one answer. Only a whole answer
-// counts, an unbroken chain up to the server's end with nothing pending, that holds the head, closed
-// by this activation, at or above the prepare's acknowledged sequence. A delete marker is not a key.
-// A key whose attempt has not ended, by ended, keeps the drain open.
+// counts, an unbroken chain up to the server's end with nothing pending, that names each key once and
+// no key but the role's, holds the head, closed by this activation, at or above the prepare's
+// acknowledged sequence, and accounts for it: as many counted keys as Open says, and a clearing
+// reset's key exactly when Clearing names it. A delete marker is not a key. A key whose attempt has
+// not ended, by ended, keeps the drain open.
 func DecideDrain(generation uint64, role, activationID string, prepareAck uint64, answer DrainAnswer, ended map[string]bool) (DrainState, error) {
 	headKey, err := FormatKey(KeyInfo{Kind: KindControlHead, Generation: generation, Role: role})
 	if err != nil {
@@ -607,71 +681,86 @@ func DecideDrain(generation uint64, role, activationID string, prepareAck uint64
 	if err := answer.whole(); err != nil {
 		return DrainState{}, err
 	}
-	var head *Entry
-	var keys []Entry
+	var head HeadRead
+	var operations []LiveOperation
 	for _, m := range answer.Messages {
-		switch e := m.Entry; {
-		case e.Key == headKey && !e.Deleted:
-			head = &e
-		case strings.HasPrefix(e.Key, headKey+".") && !e.Deleted:
-			keys = append(keys, e)
+		e := m.Entry
+		switch {
+		case e.Key != headKey && !strings.HasPrefix(e.Key, headKey+"."):
+			return DrainState{}, fmt.Errorf("%w: it holds %s, no CONTROL key of role %s", ErrDrainAnswer, e.Key, role)
+		case e.Deleted:
+		case e.Key == headKey:
+			head = HeadRead{Revision: e.Revision, Found: true}
+			if head.Head, err = DecodeControlHead(headKey, e.Value); err != nil {
+				return DrainState{}, err
+			}
+		default:
+			operation, err := DecodeControlOperation(e.Key, e.Value)
+			if err != nil {
+				return DrainState{}, err
+			}
+			operations = append(operations, LiveOperation{Key: e.Key, Revision: e.Revision, Operation: operation, Ended: ended[e.Key]})
 		}
-	}
-	if head == nil {
-		return DrainState{}, fmt.Errorf("%w: it holds no head", ErrDrainAnswer)
-	}
-	decoded, err := DecodeControlHead(headKey, head.Value)
-	if err != nil {
-		return DrainState{}, err
 	}
 	switch {
+	case !head.Found:
+		return DrainState{}, fmt.Errorf("%w: it holds no head", ErrDrainAnswer)
 	case head.Revision < prepareAck:
 		return DrainState{}, fmt.Errorf("%w: its head at %d predates the prepare at %d", ErrDrainAnswer, head.Revision, prepareAck)
-	case decoded.Closed != activationID:
-		return DrainState{}, fmt.Errorf("%w: its head is closed by %q", ErrDrainAnswer, decoded.Closed)
+	case head.Head.Closed != activationID:
+		return DrainState{}, fmt.Errorf("%w: its head is closed by %q", ErrDrainAnswer, head.Head.Closed)
 	}
-	state := DrainState{Complete: true}
-	for _, e := range keys {
-		operation, err := DecodeControlOperation(e.Key, e.Value)
-		if err != nil {
-			return DrainState{}, err
-		}
-		if !ended[e.Key] {
-			state.Complete = false
-			continue
-		}
-		state.Remaining = append(state.Remaining, LiveOperation{Key: e.Key, Revision: e.Revision, Operation: operation, Ended: true})
+	set, err := readOperationSet(generation, role, operations)
+	if err == nil {
+		err = set.accounts(head.Head)
 	}
-	if !state.Complete {
-		state.Remaining = nil
+	if err != nil {
+		return DrainState{}, fmt.Errorf("%w: %w", ErrDrainAnswer, err)
 	}
-	return state, nil
+	if slices.ContainsFunc(operations, func(op LiveOperation) bool { return !op.Ended }) {
+		return DrainState{Head: head}, nil
+	}
+	return DrainState{Head: head, Complete: true, Remaining: operations}, nil
 }
 
-// DrainDelete is the batch after the claim reset's answer that deletes the drain's remaining
-// effect-unknown keys, with the head compare-and-set that lowers Open by the number of them other
-// than a clearing reset's and clears Clearing when it deletes the clearing reset's key that it names.
-// It deletes at most what one batch holds beside the head: the caller deletes the rest with the head
-// that the batch wrote.
-func DrainDelete(generation uint64, role string, head ControlHead, headRevision uint64, remaining []LiveOperation) (Batch, error) {
-	var deletes []KeyOp
-	for _, op := range remaining[:min(len(remaining), MaxBatchOps-1)] {
-		switch {
-		case op.Operation.Kind != ControlOperationClearingReset:
-			if head.Open == 0 {
-				return Batch{}, fmt.Errorf("%w: open is 0 beside %s", ErrControlHead, op.Key)
-			}
-			head.Open--
-		case op.Operation.ID == head.Clearing:
-			head.Clearing = ""
-		}
-		deletes = append(deletes, DeleteOp(op.Key, op.Revision))
+// DrainDelete is one slice of the delete, after the claim reset's answer, of the remaining
+// effect-unknown keys of a complete drain, with the compare-and-set of its head. That lowers Open by
+// the number of the slice's keys other than a clearing reset's, and clears Clearing when the slice
+// deletes the clearing reset's key. reset is the leader read that the claim reset answered. A slice
+// deletes at most what one batch holds beside the head: after each one the caller reads the whole set
+// again and decides its drain anew. It refuses a drain of another activation, role or generation, one
+// that is not complete or does not account for its head, and a reset with no revision.
+func DrainDelete(generation uint64, role, activationID string, drain DrainState, reset LegacyBase) (Batch, error) {
+	head := drain.Head.Head
+	switch {
+	case !drain.Head.Found || head.Closed == "" || head.Closed != activationID:
+		return Batch{}, fmt.Errorf("%w: the drain's head, found %t, is closed by %q, not by %q", ErrControlHead, drain.Head.Found, head.Closed, activationID)
+	case !drain.Complete || slices.ContainsFunc(drain.Remaining, func(op LiveOperation) bool { return !op.Ended }):
+		return Batch{}, fmt.Errorf("%w: the attempts of the role's operations have not all ended", ErrIncompleteEvidence)
+	case reset.Revision == 0:
+		return Batch{}, fmt.Errorf("%w: the claim reset names no leader revision", ErrIncompleteEvidence)
 	}
-	lowered, err := headOp(generation, role, head, HeadRead{Revision: headRevision, Found: true})
+	set, err := readOperationSet(generation, role, drain.Remaining)
 	if err != nil {
 		return Batch{}, err
 	}
-	return NewBatch(LeaseBucket, []WriteKind{WriteDrainDelete}, append([]KeyOp{lowered}, deletes...)...), nil
+	if err := set.accounts(head); err != nil {
+		return Batch{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	slice := drain.Remaining[:min(len(drain.Remaining), MaxBatchOps-1)]
+	ops := make([]KeyOp, 1, len(slice)+1)
+	for _, op := range slice {
+		if op.Operation.Kind == ControlOperationClearingReset {
+			head.Clearing = ""
+		} else {
+			head.Open--
+		}
+		ops = append(ops, DeleteOp(op.Key, op.Revision))
+	}
+	if ops[0], err = headOp(generation, role, head, drain.Head); err != nil {
+		return Batch{}, err
+	}
+	return NewBatch(LeaseBucket, []WriteKind{WriteDrainDelete}, ops...), nil
 }
 
 func controlOf(req ControlRequest) (ControlRecord, error) {
