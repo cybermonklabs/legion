@@ -24,13 +24,19 @@ What the process and its children used between the two marks is that unit's. A m
 to everything below that process, never to the whole request: eight test programs side by side, each with its own mark, are
 eight spans and nothing of the eight is mixed.
 
-Everything else is shared for that process, and counts for each unit whose end mark had not come yet: what the process did
-before the first begin can have gone into a later unit, what it does after a unit's end cannot have gone into that unit.
-Where one process tree has two marks open at once, nothing is guessed: it is shared for both.
+Everything else is shared, and counts for each unit that ends after it: what the process did before a unit can have gone
+into that unit, and what it does after the unit's end can not. Where a process and those above it have two marks open at
+once, nothing is guessed: it is shared for both.
 
-These say that a record may not be used: a begin mark with no end; a begin mark that never came while other units of the
-process have one; and a process that the unit started and that was still running at its end mark, which can answer a later
-unit with what it read for this one.
+A record says that it may not be used where the begin or the end mark is missing, and where a process that the unit started
+was still running at its end mark: it can answer a later unit with what it read for this one.
+
+A file that one unit made or changed is an input of every other unit that reads it, and a server that one unit started is a
+gap for the others.
+
+What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
+ask a question for that. A child process that only reads its pipes, and never makes a call that stops, is not found at the
+end mark either.
 
 ## What the client has to say
 
@@ -42,9 +48,14 @@ None of it is about a language (`Settings`):
   input of that unit. A result that it reads and that another unit made is an input like any other file.
 - `variables`: the variables that the work is given. No recorder sees which of them were read, so each counts for every
   unit of the process. A variable that the process has and that nobody named here is a gap.
-- `accepted`: the gaps that the client accepts, by kind (`host`) or by kind and the start of the text
-  (`host: /work: how much space`). An accepted gap does not make a record incomplete and is not compared; every record that
-  has one names it.
+- `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
+  (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
+  incomplete, and every record that has one names it. `plug-in` accepts what the first process itself does outside the
+  units, for a program that only hands out the work.
+
+A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
+a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
+one read it.
 
 ## How it watches
 
@@ -66,6 +77,12 @@ cargo run --bin incremental-observe -- check record.json
 `check` exits 0 where nothing changed, 10 where something did, and 11 where the record is incomplete. `probe` says what this
 machine lets a recorder do.
 
+## How it is tested
+
+`tests/cases.rs` runs small programs that each use one input in one way, changes the input, and asks the record. Its
+control takes every call that `src/world.rs` reads, from its text, and hides one at a time from the recorder (`--blind`).
+For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy worker.
+
 ## What it does not do
 
 - **x86-64 Linux only.** The call numbers and the filter in `src/filter.rs` are of that machine, and `src/trace.rs` reads
@@ -77,5 +94,5 @@ machine lets a recorder do.
   macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
-- Where the work makes a world of its own (a mount or user namespace, `chroot`), a path does not mean to it what it means
+- Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

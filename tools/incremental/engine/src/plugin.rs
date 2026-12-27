@@ -1,12 +1,14 @@
 //! A plug-in, and the program that is one.
 
-use crate::message::{Asked, Do, Full, Given, Handed, Named, Part, Question, Ran, Reply, Request, SPEAKS};
+use crate::message::{
+    Asked, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply, Request, SPEAKS,
+};
+use crate::start::{Plain, Start, Started};
 use crate::{Error, On, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Instant;
 
@@ -40,6 +42,8 @@ pub enum Event {
     Shared(String, Vec<Asked>),
     /// A unit ended.
     Ran(Ran),
+    /// A unit ended, and the engine itself saw what it used. What it says of itself is with that.
+    Watched(Ran),
     /// Nothing more comes for this request.
     Done(u64),
 }
@@ -113,8 +117,9 @@ impl Names {
 pub struct Program {
     command: Vec<OsString>,
     root: PathBuf,
-    process: Child,
-    to: Option<BufWriter<ChildStdin>>,
+    starter: Box<dyn Start>,
+    process: Box<dyn Started>,
+    to: Option<BufWriter<Box<dyn Write>>>,
     from: Receiver<Result<Reply>>,
     events: VecDeque<Event>,
     open: HashMap<u64, HashSet<String>>,
@@ -127,13 +132,19 @@ pub struct Program {
 }
 
 impl Program {
-    /// Starts the program in `root` and waits for its first line.
+    /// Starts the program in `root` and waits for its first line. Nobody watches what it does.
     pub fn start(command: Vec<OsString>, root: PathBuf) -> Result<Self> {
-        let (process, to, from) = spawn(&command, &root)?;
+        Self::start_with(Box::new(Plain), command, root)
+    }
+
+    /// The same, started in this way.
+    pub fn start_with(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
+        let (process, to, from) = spawn(&mut *starter, &command, &root)?;
         let name = command[0].display().to_string();
         let mut plugin = Self {
             command,
             root,
+            starter,
             process,
             to: Some(to),
             from,
@@ -167,8 +178,10 @@ impl Program {
     /// Lets the program end, and says if it failed.
     pub fn end(mut self) -> Result<()> {
         self.to = None;
-        let status = self.process.wait().on(format_args!("plug-in {}", self.name))?;
-        if status.success() { Ok(()) } else { Err(self.wrong(&format!("it ended with {status}"))) }
+        match self.process.wait()? {
+            None => Ok(()),
+            Some(how) => Err(self.wrong(&format!("it ended with {how}"))),
+        }
     }
 
     fn wrong(&self, what: &str) -> Error {
@@ -203,7 +216,8 @@ impl Program {
                     return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
                 }
                 self.ended += 1;
-                Event::Ran(self.said.ran(ran)?)
+                let ran = self.said.ran(ran)?;
+                self.watched(ran)
             }
             Reply::Done(id) => match self.open.remove(&id) {
                 None => return Err(self.wrong(&format!("no request that is open has the number {id}"))),
@@ -217,6 +231,34 @@ impl Program {
         };
         self.events.push_back(event);
         Ok(None)
+    }
+
+    /// Adds what the engine saw of a unit that ended, if it watched.
+    fn watched(&mut self, mut ran: Ran) -> Event {
+        let made = |output: &Output| match output {
+            Output::Path(path) => Some(self.root.join(path)),
+            Output::Text(_) => None,
+        };
+        let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
+        let Some(seen) = self.process.seen(&ran.unit, &made) else { return Event::Ran(ran) };
+        for (name, used) in seen.lists {
+            let used = used.into_iter().map(|(question, answer)| Asked::Got(question, answer)).collect();
+            self.events.push_back(Event::Shared(name, used));
+        }
+        ran.shared.extend(seen.names);
+        // The recorder names a file by its path from the root.
+        for file in ran.parts.iter_mut().flat_map(|part| &mut part.files) {
+            if let Some(below) = Path::new(&*file).strip_prefix(&self.root).ok().and_then(Path::to_str) {
+                *file = below.to_owned();
+            }
+        }
+        ran.complete = match (ran.complete, seen.missing) {
+            // The plug-in knows of something that nobody can see.
+            (Complete::No(why), _) => Complete::No(why),
+            (_, Some(why)) => Complete::No(why),
+            (_, None) => Complete::Yes,
+        };
+        if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran) }
     }
 
     fn ask(&mut self, request: &Request) -> Result<()> {
@@ -308,9 +350,8 @@ impl Plugin for Program {
     }
 
     fn restart(&mut self) -> Result<()> {
-        let _ = self.process.kill();
-        self.process.wait().on(format_args!("plug-in {}", self.name))?;
-        let (process, to, from) = spawn(&self.command, &self.root)?;
+        self.process.kill();
+        let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
         (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
         let before = (self.name.clone(), self.version.clone());
@@ -323,19 +364,15 @@ impl Plugin for Program {
     }
 }
 
-fn spawn(command: &[OsString], root: &Path) -> Result<(Child, BufWriter<ChildStdin>, Receiver<Result<Reply>>)> {
-    let [program, arguments @ ..] = command else {
+/// A program that runs, what goes to it, and what it says.
+type Running = (Box<dyn Started>, BufWriter<Box<dyn Write>>, Receiver<Result<Reply>>);
+
+fn spawn(starter: &mut dyn Start, command: &[OsString], root: &Path) -> Result<Running> {
+    let [program, ..] = command else {
         return Err(Error::new("no plug-in is given: put its command after --"));
     };
-    let mut process = Command::new(program)
-        .args(arguments)
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .on(format_args!("the plug-in {}", program.display()))?;
-    let pipes = process.stdin.take().zip(process.stdout.take());
-    let (to, from) = pipes.ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
+    let mut process = starter.start(command, root).on(format_args!("the plug-in {}", program.display()))?;
+    let (to, from) = process.pipes().ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
     let (say, said) = channel();
     std::thread::spawn(move || {
         for reply in replies(from) {
@@ -347,7 +384,7 @@ fn spawn(command: &[OsString], root: &Path) -> Result<(Child, BufWriter<ChildStd
     Ok((process, BufWriter::new(to), said))
 }
 
-fn replies(from: ChildStdout) -> impl Iterator<Item = Result<Reply>> {
+fn replies(from: impl Read) -> impl Iterator<Item = Result<Reply>> {
     BufReader::new(from).split(b'\n').map(|line| {
         let line = line.on("its output")?;
         serde_json::from_slice(&line).map_err(|error| {
@@ -360,8 +397,7 @@ fn replies(from: ChildStdout) -> impl Iterator<Item = Result<Reply>> {
 impl Drop for Program {
     fn drop(&mut self) {
         if self.to.is_some() {
-            let _ = self.process.kill();
-            let _ = self.process.wait();
+            self.process.kill();
         }
     }
 }

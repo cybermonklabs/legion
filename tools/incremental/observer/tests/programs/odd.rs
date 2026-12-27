@@ -139,6 +139,8 @@ fn raw(call: &str, one: &str, two: &str) {
                     "futimesat" => syscall(SYS_futimesat, here, a, old.as_ptr()),
                     "utimensat" => syscall(SYS_utimensat, here, a, old.as_ptr(), 0),
                     "setxattr" => syscall(SYS_setxattr, a, c"user.x".as_ptr(), a, 1, 0),
+                    "removexattr" => syscall(SYS_removexattr, a, c"user.x".as_ptr()),
+                    "lremovexattr" => syscall(SYS_lremovexattr, a, c"user.x".as_ptr()),
                     "lsetxattr" => syscall(SYS_lsetxattr, a, c"user.x".as_ptr(), a, 1, 0),
                     other => {
                         eprintln!("odd: no call named {other}");
@@ -393,6 +395,19 @@ fn main() {
         },
         "shm" => unsafe { println!("{}", shmget(0x6f6273, 4096, 0)) },
         "raw" => raw(s(1), s(2), s(3)),
+        // The kernel refuses each of these here. What counts is that the recorder sees that it was tried.
+        "try" => unsafe {
+            let call = match s(1) {
+                "umount2" => SYS_umount2,
+                "pivot_root" => SYS_pivot_root,
+                "move_mount" => SYS_move_mount,
+                "fsmount" => SYS_fsmount,
+                "seccomp" => SYS_seccomp,
+                other => panic!("odd: no call named {other}"),
+            };
+            // For seccomp: a new filter with a listener. It gets no program, so nothing is installed.
+            println!("{}", syscall(call, 1, 8, 0, 0, 0));
+        },
         "fstatfs" => unsafe {
             let mut b: libc::statfs = std::mem::zeroed();
             println!("{}", libc::fstatfs(must(open(c(s(1)).as_ptr(), O_RDONLY) as _, "open"), &mut b));

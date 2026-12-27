@@ -836,40 +836,14 @@ impl<'a> Engine<'a> {
                     return Err(Error::new(format!("two shared lists have the name {name}")));
                 }
             }
-            Event::Ran(mut ran) => {
-                let unit = ran.unit.clone();
-                if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
-                    return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
-                }
-                if ran.observed_by == Some(Observer::Engine) {
-                    return Err(Error::new(format!(
-                        "of {unit} it says that the engine saw it, which only the engine can say"
-                    )));
-                }
-                let mut outputs = BTreeMap::new();
-                if ran.ended == Ended::Done {
-                    for (name, output) in &ran.outputs {
-                        match self.keep(output)? {
-                            Ok(kept) => drop(outputs.insert(name.clone(), kept)),
-                            Err(why) => {
-                                ran.ended = Ended::Failed;
-                                ran.word = Some(why);
-                            }
-                        }
-                    }
-                    if let Some(why) = self.other_maker(&unit, &outputs) {
-                        ran.ended = Ended::Failed;
-                        ran.word = Some(why);
-                    }
-                }
-                if ran.ended == Ended::Done {
-                    self.out.remove(&unit);
-                    self.settle_with(&unit, outputs.clone());
-                }
-                let (ended, word) = (ran.ended, ran.word.clone());
-                self.ran.insert(unit.clone(), (ran, outputs));
-                return Ok(Heard::Ended { unit, ended, word });
+            Event::Ran(ran) if ran.observed_by == Some(Observer::Engine) => {
+                return Err(Error::new(format!(
+                    "of {} it says that the engine saw it, which only the engine can say",
+                    ran.unit
+                )));
             }
+            Event::Ran(ran) => return self.hear_end(ran),
+            Event::Watched(ran) => return self.hear_end(Ran { observed_by: Some(Observer::Engine), ..ran }),
             Event::Done(id) => {
                 let units = self.open.remove(&id);
                 self.finish(units.ok_or_else(|| Error::new(format!("no request has the number {id}")))?, false)?;
@@ -877,6 +851,37 @@ impl<'a> Engine<'a> {
             }
         }
         Ok(Heard::More)
+    }
+
+    /// Takes that a unit ended.
+    fn hear_end(&mut self, mut ran: Ran) -> Result<Heard> {
+        let unit = ran.unit.clone();
+        if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
+            return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
+        }
+        let mut outputs = BTreeMap::new();
+        if ran.ended == Ended::Done {
+            for (name, output) in &ran.outputs {
+                match self.keep(output)? {
+                    Ok(kept) => drop(outputs.insert(name.clone(), kept)),
+                    Err(why) => {
+                        ran.ended = Ended::Failed;
+                        ran.word = Some(why);
+                    }
+                }
+            }
+            if let Some(why) = self.other_maker(&unit, &outputs) {
+                ran.ended = Ended::Failed;
+                ran.word = Some(why);
+            }
+        }
+        if ran.ended == Ended::Done {
+            self.out.remove(&unit);
+            self.settle_with(&unit, outputs.clone());
+        }
+        let (ended, word) = (ran.ended, ran.word.clone());
+        self.ran.insert(unit.clone(), (ran, outputs));
+        Ok(Heard::Ended { unit, ended, word })
     }
 
     fn told(&mut self, asked: Asked) -> Result<Told> {

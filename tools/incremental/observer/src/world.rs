@@ -885,12 +885,15 @@ impl World {
             },
             SYS_statfs => with(cwd, args[0], &|path| {
                 self.look(tid, path);
-                let what = format!("{}: how much space is free in its file system", answer::text(path));
-                self.gap(tid, "host", what);
+                // Where nothing is, that is the answer, and the look has it. What the kernel makes up takes no space.
+                if answer::stat(path, true).is_ok() && !answer::is_made_up(path) {
+                    let what = format!("{}: how much space is free in its file system", answer::text(path));
+                    self.gap(tid, "host", what);
+                }
             }),
             SYS_fstatfs => {
                 let path = mem::fd_path(tid, args[0] as i32).unwrap_or_default();
-                if path.starts_with(b"/") {
+                if path.starts_with(b"/") && !answer::is_made_up(&path) {
                     let what = format!("{}: how much space is free in its file system", answer::text(&path));
                     self.gap(tid, "host", what);
                 }

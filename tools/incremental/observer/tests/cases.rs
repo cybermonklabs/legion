@@ -394,6 +394,8 @@ fn cases() -> Vec<Case> {
         odd("an extended attribute of a descriptor", &["fxattr", "{d}/a"], gap("attribute: ")).setup(old()),
         odd("shared memory of the system", &["shm"], gap("call: call 29")),
         odd("the free space of a disk", &["statfs", "{d}"], gap("how much space is free")),
+        odd("the free space of what the kernel makes up", &["statfs", "/sys"], Want::Same),
+        odd("the free space where nothing is", &["statfs", "{d}/a"], changed("file a: was nothing")).change(old()),
         odd("the free space of a disk, by descriptor", &["fstatfs", "{d}"], gap("how much space is free")),
         odd("a file handle", &["handle", "{d}/a"], gap("call: call 303")).setup(old()),
         odd("a program run from memory", &["memfd-exec"], gap("program: ")),
@@ -453,6 +455,17 @@ fn cases() -> Vec<Case> {
     for call in ["chown", "lchown", "fchownat", "utime", "utimes", "futimesat", "utimensat", "setxattr", "lsetxattr"] {
         all.push(odd("something else changed by one call", &["raw", call, "{d}/a"], Want::Same).setup(old()));
     }
+    for call in ["removexattr", "lremovexattr"] {
+        let step = odd("an attribute taken away by one call", &["raw", call, "{d}/a"], Want::Same);
+        all.push(step.setup(both(old(), |d| {
+            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
+            assert!(set.status.success(), "{set:?}");
+        })));
+    }
+    for call in ["umount2", "pivot_root", "move_mount", "fsmount"] {
+        all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
+    }
+    all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
     for call in ["sendmsg", "sendmmsg"] {
         all.push(odd("a datagram in a list", &[call, &udp], gap(&format!("network: {udp}"))));
     }

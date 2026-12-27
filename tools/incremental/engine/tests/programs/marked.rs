@@ -1,0 +1,78 @@
+//! A plug-in that says nothing of what its units use. It only marks where each begins and ends.
+//!
+//! Its arguments are the units: `name=how:what`, such as `one=read:a.txt`. A unit gives what it found as a text.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, Write, stdin, stdout};
+use std::path::PathBuf;
+
+fn mark(word: &str, unit: &str) {
+    if let Some(at) = std::env::var_os("INCREMENTAL_MARK") {
+        let _ = PathBuf::from(at).join(word).join(unit).exists();
+    }
+}
+
+fn names(dir: &str) -> std::io::Result<String> {
+    let names = std::fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name().display().to_string()));
+    let mut names = names.collect::<std::io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names.join(" "))
+}
+
+fn work(how: &str, what: &str) -> Value {
+    let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
+    let found = match how {
+        "read" => text(std::fs::read_to_string(what)),
+        "list" => text(names(what)),
+        "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
+        "variable" => std::env::var(what).unwrap_or_else(|_| "not set".to_owned()),
+        "shell" => {
+            let out = std::process::Command::new("/bin/sh").args(["-c", what]).output();
+            text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
+        }
+        // Reads a file and writes it in capitals beside it.
+        "copy" => {
+            let made = format!("{what}.made");
+            std::fs::write(&made, text(std::fs::read_to_string(what)).to_uppercase()).expect("its output");
+            return json!({"file": {"path": made}});
+        }
+        _ => panic!("no unit works like {how}"),
+    };
+    json!({"found": {"text": found}})
+}
+
+fn say(reply: &Value) {
+    let mut out = stdout().lock();
+    writeln!(out, "{reply}").and_then(|()| out.flush()).expect("the engine reads");
+}
+
+fn main() {
+    let units: Vec<String> = std::env::args().skip(1).collect();
+    let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
+    say(&json!({"plugin": {"speaks": 3, "name": "marked", "version": "1"}}));
+    for request in stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
+        if let Some(asked) = request["answer"]["questions"].as_array() {
+            let all: Vec<Value> = units.iter().map(|unit| json!({"unit": unit.split('=').next()})).collect();
+            let answer = |question: &Value| match question {
+                _ if question.get("units").is_some() => json!({"value": all}),
+                _ if question.get("asks").is_some() => json!({"value": {}}),
+                _ => json!("yes"),
+            };
+            say(&json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
+            continue;
+        }
+        for unit in request["run"]["units"].as_array().into_iter().flatten() {
+            let name = unit["unit"].as_str().expect("its name");
+            let (how, what) = how_of(name).split_once(':').expect("how and what");
+            mark("begin", name);
+            let outputs = work(how, what);
+            // One that forgets to say where it ends.
+            if name != "open" {
+                mark("end", name);
+            }
+            say(&json!({"ran": {"unit": name, "ended": "done", "outputs": outputs}}));
+        }
+        say(&json!({"done": request["run"]["id"]}));
+    }
+}

@@ -4,6 +4,7 @@ use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{Answer, Observer, Why};
 use incremental::plugin::{Plugin, Program};
+use incremental::start::{Plain, Start, Watch, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host};
@@ -15,11 +16,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
-       incremental-engine status --store <dir> [--root <dir>] [<unit>...] -- <plug-in>...
-       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine status --store <dir> [--root <dir>] [--accept <what>]... [<unit>...] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
-       incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
+       incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
 
@@ -31,6 +32,11 @@ show      prints the records of these units, the newest first, one line of JSON 
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, and outputs that no record names
+
+<watch> is --watch [--give <variable>]... [--accept <what>]...
+--watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
+--give    a variable that the plug-in gets, beside PATH. When watched it gets no other, and each counts for each unit
+--accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work.";
@@ -48,6 +54,8 @@ struct Options {
     drop_refused: bool,
     units: Vec<String>,
     plugin: Vec<OsString>,
+    is_watched: bool,
+    watch: Watch,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
@@ -70,6 +78,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
                 options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
             }
             Some("--drop-refused") => options.drop_refused = true,
+            Some("--watch") => options.is_watched = true,
+            Some("--give") => options.watch.given.push(text(value()?)?),
+            Some("--accept") => options.watch.accepted.push(text(value()?)?),
             Some("--rerun") => {
                 options.rerun = text(value()?)?.parse().map_err(|_| Error::new("--rerun needs a number"))?;
             }
@@ -103,13 +114,19 @@ fn open(options: &Options) -> Result<(World, Store)> {
     }
     let root =
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-    Ok((World::new(root), store))
+    Ok((World::new(root).accepting(options.watch.accepted.clone()), store))
+}
+
+/// Starts the plug-in, under the recorder if this run is watched.
+fn start(options: &Options, world: &World) -> Result<Program> {
+    let starter: Box<dyn Start> = if options.is_watched { recorder(options.watch.clone())? } else { Box::new(Plain) };
+    Program::start_with(starter, options.plugin.clone(), world.place(""))
 }
 
 fn run(options: &Options) -> Result<bool> {
     let (world, store) = open(options)?;
     let _lock = world.lock()?;
-    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut plugin = start(options, &world)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     drop(engine);
@@ -121,7 +138,7 @@ fn run(options: &Options) -> Result<bool> {
 fn say_status(options: &Options) -> Result<()> {
     let (world, store) = open(options)?;
     let _lock = world.lock()?;
-    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut plugin = start(options, &world)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     for (unit, now) in status(&mut engine, &options.units)? {
         match now {
@@ -138,7 +155,7 @@ fn say_status(options: &Options) -> Result<()> {
 fn check(options: &Options) -> Result<bool> {
     let (world, store) = open(options)?;
     let _lock = world.lock()?;
-    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut plugin = start(options, &world)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let (answers, differences) = engine.check()?;
     for one in &differences {
@@ -227,7 +244,7 @@ fn serve(options: &Options) -> Result<()> {
     if options.plugin.is_empty() {
         return host::serve(&mut Engine::new(world, store, None, options.maker.clone())?, from, to);
     }
-    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut plugin = start(options, &world)?;
     let plugged: &mut dyn Plugin = &mut plugin;
     host::serve(&mut Engine::new(world, store, Some(plugged), options.maker.clone())?, from, to)?;
     plugin.end()

@@ -43,6 +43,7 @@ pub const NEVER_SEEN: &[&str] = &[
     "who connects to a port that the work opens",
     "how much time and memory the work used",
     "where the root is: a path below it is named from there",
+    "which file system is mounted at a path below /proc or /sys",
     "a question to the kernel that a netlink socket sends with `write`, or with `send` and no address",
     "which of the given variables were read, so every given variable counts",
 ];

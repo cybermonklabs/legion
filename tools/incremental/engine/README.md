@@ -57,7 +57,7 @@ Four questions exist for every language:
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
   Name them by what they ask, not by who asks or how you came to them.
 
-The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program` and `output`.
+The engine itself answers `file`, `link`, `dir`, `dir_without`, `tree`, `variable`, `program`, `host` and `output`.
 Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if the file may be executed.
 It says nothing of the other rights, the owner or the times of the file.
 If a unit depends on one of those, ask a question of your own.
@@ -172,6 +172,41 @@ See to it that what your program started ends with it.
 
 - `{"facts": [[question, answer], …]}` gives numbers to facts, from 0 on.
   `asked` can then hold those numbers.
+
+## Let the engine see what your units use
+
+With `--watch`, the engine starts your program under the [general recorder](../observer/README.md).
+Your program then says nothing of what a unit used: the engine finds the files, links, directories, absent paths, variables and facts of the machine itself, and `observed_by` is `engine`.
+
+```sh
+incremental-engine run --watch --give HOME --store store --root project -- my-plugin
+```
+
+- Mark where each unit begins and ends: look at `$INCREMENTAL_MARK/begin/<unit>` right before its work and at `$INCREMENTAL_MARK/end/<unit>` right after it, and before you write its `ran` line.
+  Nothing is there, and the look itself is what counts.
+  Write each byte of the unit's name outside `A-Z a-z 0-9 . _ -` as `%XX`.
+  What your program and all that it starts use outside the marks counts for each unit that ends later.
+
+- Do not call the known questions of a unit all (`complete`).
+  A run asks more than you know, such as the libraries of the programs that it starts, and its record would not be used.
+
+- Your program gets `PATH` and the variables that `--give` names, and no other.
+  Nobody sees which unit reads a variable, so each counts for every unit.
+
+- If your program itself reads much to find out which units there are, use `--accept plug-in`.
+  Then what this one process does outside the marks does not count, and it is on you to ask a question for what matters of it.
+  What it starts is still seen.
+
+- `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
+
+What the engine could not see is the reason in `complete`, and the record is not used.
+`--accept <kind>` or `--accept "<kind>: <start of the text>"` accepts such a gap, or a fact of the machine that is not to be compared, such as `--accept "host: cpus"`.
+Each record then has the question `{"accepted": "host: cpus"}`, and it holds only for a client that still accepts that.
+
+Watching costs time, so it is a choice for each run.
+A run without `--watch` still uses the records of watched runs.
+If your program does not vouch for its units, such a run makes results and no record that can be used.
+It works on Linux with an x86-64 processor.
 
 ## See what the engine sees
 

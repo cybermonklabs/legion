@@ -1,0 +1,223 @@
+//! A plug-in under the recorder. It declares nothing, so each keep here rests on what the engine itself saw.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![allow(missing_docs)]
+
+mod common;
+
+use common::Scratch;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::process::Command;
+
+/// Runs these units with the program. Gives for each what it says: `kept`, `restored`, `ran`, and why.
+struct Project {
+    scratch: Scratch,
+    units: Vec<&'static str>,
+    options: Vec<&'static str>,
+    level: Option<&'static str>,
+}
+
+impl Project {
+    fn new(units: &[&'static str], options: &[&'static str]) -> Self {
+        Self { scratch: Scratch::new(), units: units.to_vec(), options: options.to_vec(), level: None }
+    }
+
+    fn engine(&self, command: &str) -> Command {
+        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        engine.arg(command).arg("--store").arg(self.scratch.store_dir());
+        engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
+        engine
+    }
+
+    fn run(&self) -> BTreeMap<String, String> {
+        let mut engine = self.engine("run");
+        engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
+        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
+        let ran = engine.output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        let lines = String::from_utf8(ran.stdout).unwrap();
+        let line = |line: &str| {
+            let (word, rest) = line.split_once(' ')?;
+            let (unit, why) = rest.trim_start().split_once(": ")?;
+            Some((unit.to_owned(), format!("{word}: {why}")))
+        };
+        lines.lines().map(|one| line(one).unwrap()).collect()
+    }
+
+    /// The units that ran.
+    fn ran(&self) -> Vec<String> {
+        self.run().into_iter().filter(|(_, how)| how.starts_with("ran")).map(|(unit, _)| unit).collect()
+    }
+
+    fn records(&self, unit: &str) -> Vec<Value> {
+        let shown = self.engine("show").arg(unit).output().unwrap();
+        String::from_utf8(shown.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+}
+
+const NONE: &[String] = &[];
+
+#[test]
+fn a_change_of_an_undeclared_file_or_variable_runs_what_used_it_and_nothing_else() {
+    let units = ["file=read:config/extra.txt", "level=variable:DEMO_LEVEL", "other=read:other.txt"];
+    let mut project = Project::new(&units, &["--watch", "--give", "DEMO_LEVEL"]);
+    project.scratch.write("config/extra.txt", "one");
+    project.scratch.write("other.txt", "one");
+    project.level = Some("1");
+    assert_eq!(project.ran(), ["file", "level", "other"]);
+    let again = project.run();
+    assert!(again.values().all(|how| how == "kept: nothing that it used changed; the engine saw its run"), "{again:?}");
+    project.scratch.write("config/extra.txt", "two");
+    assert_eq!(project.ran(), ["file"]);
+    // Nobody sees which unit of the process read the variable.
+    project.level = Some("2");
+    assert_eq!(project.ran(), ["file", "level", "other"]);
+    project.level = None;
+    assert_eq!(project.ran(), ["file", "level", "other"]);
+    assert_eq!(project.ran(), NONE);
+    // An edit undone finds the older record.
+    project.level = Some("2");
+    assert_eq!(project.ran(), NONE);
+}
+
+#[test]
+fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
+    let mut project = Project::new(&["file=read:a.txt"], &[]);
+    project.scratch.write("a.txt", "one");
+    assert_eq!(project.ran(), ["file"]);
+    assert_eq!(project.ran(), ["file"]);
+    project.options = vec!["--watch"];
+    assert_eq!(project.ran(), ["file"], "nobody saw the runs before");
+    // What was seen once is used in a run that is not watched.
+    project.options = vec![];
+    assert_eq!(project.ran(), NONE);
+    project.scratch.write("a.txt", "two");
+    assert_eq!(project.ran(), ["file"]);
+    project.scratch.write("a.txt", "one");
+    assert_eq!(project.ran(), NONE, "the record of the watched run is still there");
+}
+
+#[test]
+fn a_variable_that_nobody_gives_does_not_reach_the_plug_in() {
+    let mut project = Project::new(&["level=variable:DEMO_LEVEL"], &["--watch"]);
+    project.level = Some("1");
+    project.run();
+    assert_eq!(project.records("level")[0]["outputs"]["found"]["text"], "not set");
+}
+
+/// The recorder and the engine answer each question in the same words, or none of these would be kept.
+#[test]
+fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
+    let units = [
+        "absent=read:nothing.txt",
+        "dir=list:dir",
+        "link=link:link",
+        "program=shell:./tool",
+        "refused=read:secret.txt",
+        "root=shell:pwd; ls",
+        "machine=shell:uname -r; nproc; id -u; ulimit -n",
+        "copy=copy:a.txt",
+    ];
+    let project = Project::new(&units, &["--watch"]);
+    for (name, text) in
+        [("a.txt", "one"), ("dir/a", ""), ("dir/b/c", ""), ("secret.txt", "s"), ("tool", "#!/bin/sh\necho x\n")]
+    {
+        project.scratch.write(name, text);
+    }
+    symlink("a.txt", project.scratch.path("link")).unwrap();
+    symlink("a", project.scratch.path("dir/link")).unwrap();
+    fs::set_permissions(project.scratch.path("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(project.scratch.path("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(project.ran().len(), units.len());
+    // The listing of the root has what `copy` made after it, or what the engine made when it kept that.
+    let again = project.run();
+    let ran: Vec<_> = again.iter().filter(|(unit, how)| !how.starts_with("kept") && *unit != "root").collect();
+    assert!(ran.is_empty(), "{ran:?}");
+    assert_eq!(project.ran(), NONE);
+
+    let changes: [(&str, Box<dyn Fn(&Project)>); 6] = [
+        ("absent", Box::new(|one| one.scratch.write("nothing.txt", ""))),
+        ("dir", Box::new(|one| one.scratch.write("dir/new", ""))),
+        (
+            "link",
+            Box::new(|one| {
+                fs::remove_file(one.scratch.path("link")).unwrap();
+                symlink("dir", one.scratch.path("link")).unwrap();
+            }),
+        ),
+        ("program", Box::new(|one| one.scratch.write("tool", "#!/bin/sh\necho y\n"))),
+        (
+            "refused",
+            Box::new(|one| {
+                fs::set_permissions(one.scratch.path("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+            }),
+        ),
+        ("copy", Box::new(|one| one.scratch.write("a.txt", "two"))),
+    ];
+    for (unit, change) in changes {
+        change(&project);
+        let ran = project.ran();
+        // Whoever runs as the owner of everything is refused nothing.
+        let is_refused = unit != "refused" || project.records("refused")[0]["outputs"]["found"]["text"] == "s";
+        assert!(ran.contains(&unit.to_owned()) || !is_refused, "{unit}: {ran:?}");
+        assert!(ran.iter().all(|one| one == unit || one == "root"), "{unit}: {ran:?}");
+        project.run();
+    }
+}
+
+#[test]
+fn what_the_recorder_could_not_see_forbids_a_keep_unless_the_client_accepts_it() {
+    let space = "space=shell:df . > /dev/null; echo same";
+    let mut project = Project::new(&[space], &["--watch"]);
+    project.run();
+    let again = project.run();
+    assert!(again["space"].contains("how much space is free"), "{again:?}");
+    project.options = vec!["--watch", "--accept", "host"];
+    assert_eq!(project.ran(), ["space"]);
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("space")[0].to_string();
+    assert!(record.contains(r#"{"accepted":"host: /"#) && record.contains("how much space is free"), "{record}");
+    // A client that no longer accepts it does not get what was made while it did.
+    project.options = vec!["--watch"];
+    let strict = project.run();
+    assert!(strict["space"].starts_with("ran: "), "{strict:?}");
+}
+
+#[test]
+fn a_fact_of_the_machine_that_is_accepted_is_named_and_not_compared() {
+    let mut project = Project::new(&["name=shell:uname"], &["--watch"]);
+    project.run();
+    assert!(project.records("name")[0].to_string().contains(r#"{"host":"uname"}"#));
+    project.options = vec!["--watch", "--accept", "host: uname", "--accept", "host: identity"];
+    let project = Project { scratch: Scratch::new(), ..project };
+    project.run();
+    let record = project.records("name")[0].to_string();
+    assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
+    assert_eq!(project.ran(), NONE);
+}
+
+#[test]
+fn a_unit_without_an_end_mark_runs_each_time() {
+    let project = Project::new(&["open=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.run();
+    let again = project.run();
+    assert!(again["open"].contains("its end mark is missing"), "{again:?}");
+}
+
+#[test]
+fn a_unit_that_reads_what_another_made_runs_when_that_comes_out_different() {
+    let project = Project::new(&["copy=copy:a.txt", "reads=read:a.txt.made", "other=read:b.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("b.txt", "one");
+    project.run();
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    project.scratch.write("a.txt", "ONE");
+    assert_eq!(project.ran(), ["copy"], "its output came out equal");
+    project.scratch.write("a.txt", "two");
+    assert_eq!(project.ran(), ["copy", "reads"]);
+    assert_eq!(project.records("reads")[0]["outputs"]["found"]["text"], "TWO");
+}
