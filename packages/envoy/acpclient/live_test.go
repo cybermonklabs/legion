@@ -24,13 +24,13 @@ import (
 //	ACPCLIENT_LIVE_AGENT  a command, run by /bin/sh, that serves ACP on its stdin and stdout
 //	ACPCLIENT_LIVE_CWD    the working directory a session opens in
 //	ACPCLIENT_LIVE_CLI    the agent program itself, for the one test that seeds a session
-//
-// The run of 2026-12-27 used claude-agent-acp 0.120.1 with Claude Code 2.1.355 and
-// anthropic/claude-haiku-5-5 through the pod's model gateway; its output is in the pull request.
+//	ACPCLIENT_LIVE_ENV    the names, with commas between, of the variables that the programs get
+//	                      from this process, such as the model's address; they get no other
 const (
 	liveAgentEnv = "ACPCLIENT_LIVE_AGENT"
 	liveCwdEnv   = "ACPCLIENT_LIVE_CWD"
 	liveCLIEnv   = "ACPCLIENT_LIVE_CLI"
+	liveEnvEnv   = "ACPCLIENT_LIVE_ENV"
 )
 
 // liveHandler keeps what the agent sent, and answers every permission.
@@ -128,6 +128,18 @@ func (a *agentProcess) Close() error {
 	return err
 }
 
+// liveEnv is the whole environment of a program that these tests start: PATH, and the variables
+// that the caller named. This process's own can hold credentials of paid models.
+func liveEnv() []string {
+	env := []string{"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8"}
+	for name := range strings.SplitSeq(os.Getenv(liveEnvEnv), ",") {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
 func startLiveAgent(t *testing.T) *agentProcess {
 	t.Helper()
 	command := os.Getenv(liveAgentEnv)
@@ -136,6 +148,7 @@ func startLiveAgent(t *testing.T) *agentProcess {
 	}
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = os.Getenv(liveCwdEnv)
+	cmd.Env = liveEnv()
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -358,6 +371,7 @@ func TestLiveSeededSessionID(t *testing.T) {
 
 	seed := exec.Command("/bin/sh", "-c", cli+" -p --session-id "+chosen+" 'Remember this word: NARWHAL8. Reply with exactly one word: OK'")
 	seed.Dir = os.Getenv(liveCwdEnv)
+	seed.Env = liveEnv()
 	seed.Stderr = os.Stderr
 	out, err := seed.Output()
 	if err != nil {

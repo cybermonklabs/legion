@@ -84,9 +84,10 @@ func startAgent(t *testing.T, capabilities acp.AgentCapabilities, meta acp.Meta)
 	return a, clientEnd
 }
 
-// send writes one raw line to the client.
+// send writes one raw line to the client, and fails the test where the client does not read it.
 func (a *agent) send(line string) {
 	a.t.Helper()
+	_ = a.conn.SetWriteDeadline(time.Now().Add(wait))
 	if _, err := fmt.Fprintf(a.conn, "%s\n", line); err != nil {
 		a.t.Errorf("the agent could not write %s: %v", line, err)
 	}

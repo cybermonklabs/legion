@@ -149,7 +149,7 @@ func TestBacklogLeavesNoGap(t *testing.T) {
 // first is then seen to end it, on every run.
 func TestTheReadersCauseIsKeptBeforeThePipeEnds(t *testing.T) {
 	t.Parallel()
-	c := &Conn{updates: make(chan Update, 1)}
+	c := &Conn{queue: make(chan notification, 1)}
 	c.cond = sync.NewCond(&c.mu)
 	toSDK, fromSplit := io.Pipe()
 
