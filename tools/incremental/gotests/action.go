@@ -191,13 +191,14 @@ func (h *hired) hold(b *analysis.Binary, tests []string) ([]string, error) {
 	if err := h.to.say(map[string]any{"give": map[string]any{"units": holds}}); err != nil {
 		return nil, err
 	}
-	return stale, h.each(func(name string, verdict json.RawMessage) {
+	err = h.each(func(name string, verdict json.RawMessage) {
 		if !strings.HasPrefix(string(verdict), `{"keep"`) {
 			_, test, _ := strings.Cut(name, " ")
 			stale = append(stale, test)
 			fmt.Printf("run  %s after all: %s\n", test, verdict)
 		}
 	})
+	return stale, err
 }
 
 // each reads the engine's verdicts up to its done.
