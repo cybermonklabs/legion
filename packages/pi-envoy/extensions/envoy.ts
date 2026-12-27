@@ -232,6 +232,7 @@ import {
   handledAttemptKey,
   handledAttempts,
   handledMessages,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
@@ -581,8 +582,6 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
-
-const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
 
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
@@ -993,7 +992,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let dispatchCommands = new Map<string, CommandReceipt>();
   const acceptingDispatchAttempts = new Map<
     string,
-    Promise<AcceptedUserTurnDelivery | undefined>
+    Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined>
   >();
   const movedSendReplies = new Set<Promise<void>>();
   const notedSessionIDs = new Set<string>();
@@ -1439,6 +1438,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     },
     handCard,
     cardNotShown,
+    recordTake,
     handNotice: (content) => {
       void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
@@ -1911,7 +1911,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     owner: Relay,
     address: CommandAddress,
     frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
     acceptUserTurn({
       actorId: owner.sessionID,
       checkRecipient: () => {
@@ -1919,7 +1919,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (commandKind(rendered.delivery.body) !== undefined) markCommand(address, "refuse");
         throw new Error("the accepting session's relay is closed");
       },
-      dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
+      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => owner.sessionID),
       frame,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
@@ -1944,6 +1944,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (refusal.reason === "handled") {
           logger.warn(
             "envoy: a frame names a Dispatch attempt this session already delivered; it arrives as a card",
+            fields
+          );
+          return;
+        }
+        if (refusal.reason === "withdrawn") {
+          logger.warn(
+            "envoy: Dispatch refused the take of a direct message because a Stop of this session withdrew it; it is dropped",
             fields
           );
           return;
@@ -2099,9 +2106,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     key: string,
     held: DeliveryClaim,
     frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> => {
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> => {
     const accepted = await acceptedUserTurn(rendered, owner, address, frame);
-    if (accepted === undefined) return undefined;
+    if (accepted === undefined || accepted === "withdrawn") return accepted;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
       logger.warn("envoy: Dispatch's accept answered for another message", {
@@ -2214,7 +2221,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const thread = await client.getComment(
         delivery.id,
         {},
-        { session, target: delivery.replyFields.target, attempt: delivery.attempt }
+        { session, target: delivery.replyFields.target, attempt: delivery.attempt },
+        delivery.direct === true ? session : undefined
       );
       const stored =
         thread.comment.id === delivery.id
@@ -2389,6 +2397,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         rendered = renderFrame(raw, session, subject, { body: checked.body });
       }
       let accepted: AcceptedUserTurnDelivery | undefined;
+      let withdrawnPost: string | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
       let acceptance: Promise<void> | undefined;
@@ -2476,8 +2485,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             acceptance = accepting
               .finally(() => acceptingDispatchAttempts.delete(scoped))
               .then(async (result) => {
-                accepted = result;
-                if (result === undefined || commandKind(result.turn.body) === "shell") {
+                if (result === "withdrawn") withdrawnPost = address.message_id;
+                else accepted = result;
+                if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
                   claim.releaseReservation();
                   input = undefined;
                 } else if (input !== undefined && relayOpen(owner)) {
@@ -2507,6 +2517,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const handoff = owner.handoff.then(async () => {
         await acceptance;
         if (returnBtw?.() === true) return;
+        if (withdrawnPost !== undefined && held !== undefined && claim !== undefined) {
+          owner.waitingHandoffs.delete(held);
+          await unwritten.withdrawUnhanded(withdrawnPost, { sessionID: session, identity, claim });
+          return;
+        }
         if (
           rendered.delivery === undefined &&
           rendered.envelope?.source === "dispatch" &&
@@ -2582,8 +2597,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let rendered = initial;
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
     const envelope = rendered.envelope;
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
+    const deliveredMessage = isTargetedPost(rendered.delivery) ? rendered.delivery.id : undefined;
+    const cardTake = deliveredMessage === undefined ? rendered.delivery?.id : undefined;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -2769,7 +2784,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "inert",
           identity,
           claim,
-          deliveredMessage
+          deliveredMessage,
+          cardTake
         );
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(identity?.event_id);
@@ -2787,7 +2803,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             try {
               const reply = await answer({ prompt: delivery.body });
               await postDispatchReply(delivery, { body: reply.replyText }, session);
-              if (delivery.resource === "message") recordTake(session, delivery.id);
+              recordTake(session, delivery.id);
               await taken();
             } catch (error) {
               if (writeStillRunning(error)) {
@@ -2844,7 +2860,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
-            deliveredMessage
+            deliveredMessage,
+            cardTake
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {

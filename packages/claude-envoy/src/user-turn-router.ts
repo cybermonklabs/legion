@@ -38,8 +38,6 @@ import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
 
-const ACCEPT_TIMEOUT_MS = 10_000
-
 const PICTURES_TIMEOUT_MS = 20_000
 
 export const COMMAND_WAITING_MS = 10_000
@@ -91,6 +89,21 @@ export function thinkingPicked(effort: ModEffort): string {
 
 export function acceptLanded(messageId: string, error: DispatchWriteLandedError): string {
   return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn follows; it arrives as a card`
+}
+
+export function takeWithdrawn(messageId: string): string {
+  return `Dispatch refused the take of message ${messageId} because a Stop of this session withdrew it; it is dropped, neither a turn nor a card`
+}
+
+/** The handoff of a post whose take Dispatch refused because a Stop of this session withdrew it:
+ *  the session dropped the post at that Stop, so nothing reaches Claude Code or Codex. */
+export function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
+  return {
+    handoff: () => {
+      startHandoff()
+      return Promise.resolve("withdrawn" as const)
+    },
+  }
 }
 
 function mayHaveBeenPosted(error: unknown): boolean {
@@ -342,11 +355,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     actorId: string,
     checkRecipient: () => void,
     frame: UserTurnAcceptFrame | undefined,
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
     acceptUserTurn({
       actorId,
       checkRecipient,
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: options.dispatch,
       frame,
       handle: state.handle,
       handled: state.handled,
@@ -357,6 +370,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           warn(
             `a frame names the Dispatch attempt ${delivery.attempt} of message ${delivery.id}, which this session has already delivered; it arrives as a card`,
           )
+          return
+        }
+        if (refusal.reason === "withdrawn") {
+          warn(takeWithdrawn(delivery.id))
           return
         }
         if (refusal.reason === "no-body") {
@@ -401,6 +418,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             content: blocks,
             ...(eventId === undefined ? {} : { eventId }),
             messageId: turn.messageId,
+            attempt: delivery.attempt,
             text: turn.body,
             recordRecovered: async (uuid) => {
               forgetRow(expected)
@@ -610,6 +628,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       const accept = await accepted(rendered, acceptingSessionId, checkRecipient, frame)
       if (accept === undefined) return undefined
+      if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
         return {

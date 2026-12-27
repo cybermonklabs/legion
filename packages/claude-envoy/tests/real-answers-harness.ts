@@ -25,7 +25,12 @@ import { connect, headers, StringCodec } from "nats"
 import { replayStateFile } from "../src/replay-state"
 import { roleStateFile } from "../src/session-identity"
 import { sessionTitleFile } from "../src/session-state"
-import { QUEUED_SUFFIX, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import {
+  QUEUED_SUFFIX,
+  receivedDeliveriesDirectory,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 
 export type Cleanup = (() => Promise<void>)[]
@@ -556,6 +561,7 @@ export async function sessionStatePaths(
   const pending = [
     userTurnStateFile(stateDirectory, sessionId),
     takenMessagesDirectory(stateDirectory, sessionId),
+    receivedDeliveriesDirectory(stateDirectory, sessionId),
     join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${QUEUED_SUFFIX}`),
     replayStateFile(stateDirectory, sessionId),
     roleStateFile(stateDirectory, sessionId),
@@ -686,6 +692,10 @@ export async function exerciseRealTakeRetention(options: {
   await sweep("real cleanup after 32 untouched days", turns)
   expect(await pathPresent(turns), "production cleanup removes the turns snapshot").toBe(false)
   expect(await pathPresent(markers), "production cleanup removes the take directory").toBe(false)
+  expect(
+    await pathPresent(receivedDeliveriesDirectory(pluginData, session)),
+    "production cleanup removes the received-delivery directory",
+  ).toBe(false)
   expect(
     await pathPresent(join(pluginData, "turns", `${encodeURIComponent(session)}${QUEUED_SUFFIX}`)),
   ).toBe(false)

@@ -468,6 +468,10 @@ once as the mention and once directly. Treat the second copy as the same comment
 comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
 reach you before the comment itself; that is not a bug, and the comment follows.
 
+Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
+A higher number means a new request for the same post, as **Retry** sends.
+The card shows the number as `attempt`; a card without one counts as attempt 1.
+
 Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.

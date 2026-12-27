@@ -109,6 +109,7 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -221,7 +222,7 @@ import {
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
-import { recordTakenMessage, type TakenMessage } from "./taken-messages"
+import { recordReceivedDelivery, recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
@@ -555,7 +556,7 @@ interface WaitingPersonDelivery {
 }
 
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
-  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
+  if (rendered.envelope?.source !== "dispatch" || !isTargetedPost(rendered.delivery)) {
     return undefined
   }
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
@@ -568,6 +569,7 @@ export function createChannelDelivery(input: {
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
+  readonly received?: (delivery: TakenMessage) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
   readonly unreadPersonMessages?: () => Promise<readonly string[]>
@@ -636,7 +638,7 @@ export function createChannelDelivery(input: {
       content,
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
       ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-      ...(rendered.delivery?.resource === "message"
+      ...(rendered.delivery !== undefined
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
         : {}),
     }
@@ -820,6 +822,9 @@ export function createChannelDelivery(input: {
         return tail.then(() => false)
       }
       if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
+      if (rendered.delivery !== undefined) {
+        input.received?.({ sessionId: recipient, messageId: rendered.delivery.id })
+      }
       const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
@@ -985,11 +990,7 @@ export function createChannelDelivery(input: {
         }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
-        if (
-          write === undefined &&
-          outcome === "taken" &&
-          rendered.delivery?.resource === "message"
-        ) {
+        if (write === undefined && outcome === "taken" && rendered.delivery !== undefined) {
           input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
         }
         list(rendered)
@@ -1198,10 +1199,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
+  const received = (receipt: TakenMessage): Promise<void> =>
+    landing.track(
+      recordReceivedDelivery(options.stateDirectory, receipt).catch((error: unknown) => {
+        sessionStderr(
+          `envoy-channel: could not record a received delivery — ${messageFor(error)}\n`,
+        )
+      }),
+    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
     taken,
+    received,
     reply: (target, result, recipient) =>
       postDispatchReply(
         { id: recipient, directory: identity.directory },

@@ -275,6 +275,12 @@ text. Other messages stay cards unless the recipient check stops an accept for a
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
 
+A post of the session's direct conversation can also be a comment, in a `comment.created` frame
+that names the session in `direct_session_id`, or that names no issue and no document. It is taken
+the same way, at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`. While a Dispatch process
+without that route answers, the take is sent again after about 1, 2 and 4 s, and then the post
+arrives as a card. Every other comment stays a card.
+
 If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.

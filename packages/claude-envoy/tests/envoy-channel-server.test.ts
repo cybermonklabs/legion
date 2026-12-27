@@ -59,7 +59,12 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
+import {
+  readReceivedDeliveries,
+  recordReceivedDelivery,
+  recordTakenMessage,
+  type TakenMessage,
+} from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -76,6 +81,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
@@ -344,6 +350,8 @@ async function paneSendHarness(
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
   const replies: { messageId: string; query: string; request: unknown }[] = []
+  const takes: { commentId: string; request: unknown; handled: string[] }[] = []
+  const commentReplies: { path: string; query: string; request: unknown }[] = []
   const sideTurns: string[] = []
   const pictureReads: string[] = []
   const writes: ChannelNotification[] = []
@@ -384,6 +392,24 @@ async function paneSendHarness(
           replies.push({ messageId: repliedTo, query: search, request: read })
           await options.replyGate
           return Response.json({})
+        }
+        const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
+        if (request.method === "POST" && commentReplied) {
+          commentReplies.push({ path, query: search, request: read })
+          return Response.json({})
+        }
+        const commentId = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
+        if (request.method === "PUT" && commentId !== undefined) {
+          const taken: unknown = await request.json()
+          const { handled } = await readUserTurnState(
+            userTurnStateFile(stateDirectory, identity.id),
+          )
+          takes.push({ commentId, request: taken, handled })
+          return Response.json({
+            comment_id: commentId,
+            body: options.acceptedBody ?? `stored ${commentId}`,
+            delivery: "steer",
+          })
         }
         const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
         if (request.method !== "POST" || messageId === undefined) {
@@ -499,6 +525,7 @@ async function paneSendHarness(
     }
     return {
       accepts,
+      commentReplies,
       channel,
       firstWrite,
       nextIdleOf: (index: number): Promise<void> => {
@@ -516,6 +543,7 @@ async function paneSendHarness(
       sideTurns,
       takeLanded: takeLanded.promise,
       takeStarted: takeStarted.promise,
+      takes,
       stateDirectory,
       writes,
       async stop(stopping = channel.shutdown()) {
@@ -607,6 +635,126 @@ for (const first of ["Send", "card"] as const) {
         firstEvent,
         "evt-second",
       ])
+    } finally {
+      await stop()
+    }
+  })
+}
+
+const DIRECT_POST = "77777777-7777-4777-8777-777777777777"
+
+for (const host of ["Claude Code", "Codex"] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`a ${host} session takes a person's direct post at the comment take route as its own turn`, async () => {
+    const { firstWrite, nats, stop, takes, writes } = await paneSendHarness({ host })
+    try {
+      firstWrite.resolve()
+      const storedAt = relayed(
+        nats,
+        1,
+        personPostFrame({
+          session: "ses_claude",
+          eventId: "evt-post",
+          postId: DIRECT_POST,
+          body: "a forger's words",
+        }),
+      )
+      await waitFor(async () => writes.length === 1, "the post's write")
+
+      expect(takes).toEqual([
+        {
+          commentId: DIRECT_POST,
+          request: {
+            state: "accepted",
+            actor: { id: "ses_claude", kind: "session" },
+            ...expectedRelayTiming(takes[0]?.request, storedAt),
+          },
+          handled: [handledAttemptKey(DIRECT_POST, 1)],
+        },
+      ])
+      expect(writes[0]?.content).toBe(`stored ${DIRECT_POST}`)
+    } finally {
+      await stop()
+    }
+  })
+}
+
+// If this test fails because it is brittle, delete it.
+test("a Codex session answers a person's direct post that is a command at the direct-reply route", async () => {
+  const { commentReplies, nats, stop } = await paneSendHarness({
+    host: "Codex",
+    acceptedBody: "/compact",
+  })
+  try {
+    relayed(
+      nats,
+      1,
+      personPostFrame({
+        session: "ses_claude",
+        eventId: "evt-post",
+        postId: DIRECT_POST,
+        body: "/compact",
+      }),
+    )
+    await waitFor(async () => commentReplies.length === 1, "the command's answer")
+
+    expect(commentReplies).toEqual([
+      {
+        path: `/api/v1/comments/${DIRECT_POST}/direct-replies`,
+        query: "",
+        request: {
+          actor: { kind: "session", id: "ses_claude" },
+          attempt: 1,
+          target: "session:ses_claude",
+          body: `/compact was not run: ${CODEX_COMMAND_REFUSAL}`,
+          command_outcome: "refused",
+        },
+      },
+    ])
+  } finally {
+    await stop()
+  }
+})
+
+for (const [name, frame, route] of [
+  ["a direct post", {}, "direct-replies"],
+  ["a broadcast copy", { broadcastId: "66666666-6666-4666-8666-666666666666" }, "direct-replies"],
+  [
+    "an ownerless carried role post",
+    {
+      target: "role:reviewer",
+      owner: { direct_session_id: null, issue_key: null, artifact_id: null },
+    },
+    "direct-replies",
+  ],
+  [
+    "an issue comment's mention",
+    { owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null } },
+    "reply",
+  ],
+] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`a session answers ${name} at /api/v1/comments/{id}/${route}`, async () => {
+    const { commentReplies, nats, stop } = await paneSendHarness({ host: "Codex" })
+    try {
+      relayed(
+        nats,
+        1,
+        personPostFrame({
+          session: "ses_claude",
+          eventId: "evt-post",
+          postId: DIRECT_POST,
+          body: "which file?",
+          mode: "btw",
+          ...frame,
+        }),
+      )
+      await waitFor(async () => commentReplies.length === 1, "the answer")
+
+      expect(commentReplies.map(({ path }) => path)).toEqual([
+        `/api/v1/comments/${DIRECT_POST}/${route}`,
+      ])
+      expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: "which file?" })
     } finally {
       await stop()
     }
@@ -1064,6 +1212,45 @@ test("a card of any Dispatch message names that message, whoever wrote it", asyn
     "33333333-3333-4333-8333-333333333333",
   ])
 })
+
+for (const host of ["Claude Code", "Codex"] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`the card a ${host} session gets of a targeted post shows its attempt`, async () => {
+    const cards: string[] = []
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity("ses_claude", "/tmp"),
+      notifier:
+        host === "Codex"
+          ? codexCardNotifier(async ({ content }) => void cards.push(content))
+          : { notification: async ({ content }) => void cards.push(content) },
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const onIssue = { direct_session_id: null, issue_key: "CORE-1", artifact_id: null }
+    const post = { session: "ses_claude", eventId: "evt-attempt", body: "Look at the build." }
+    for (const attempt of [1, 2]) {
+      for (const raw of [
+        personPostFrame({ ...post, postId: DIRECT_POST, attempt }),
+        personSendFrame({ ...post, messageId: FIRST_SEND, attempt }),
+        personPostFrame({ ...post, postId: DIRECT_POST, attempt, owner: onIssue }),
+        personPostFrame({
+          ...post,
+          postId: DIRECT_POST,
+          attempt,
+          owner: onIssue,
+          target: "role:reviewer",
+        }),
+      ]) {
+        await delivery.enqueue({ subject: directSubject, raw }, openDelivery)
+      }
+    }
+
+    expect(cards.map((card) => /^ {4}attempt: (\d+)$/m.exec(card)?.[1])).toEqual([
+      ...Array<string>(4).fill("1"),
+      ...Array<string>(4).fill("2"),
+    ])
+  })
+}
 
 const WHOLE = "The whole stored body, past the cut."
 const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
@@ -2983,3 +3170,63 @@ for (const outcome of ["taken", "stored", "failed"] as const) {
     }
   })
 }
+
+for (const frame of ["comment", "base message"] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`a ${frame} frame writes its received-delivery marker under the post id`, async () => {
+    const stateDirectory = scratchState()
+    const recipient = "received-recipient"
+    const writes: Promise<void>[] = []
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: { notification: async () => "taken" as const },
+      received: (receipt) => {
+        writes.push(recordReceivedDelivery(stateDirectory, receipt))
+      },
+      reply: async () => undefined,
+      stderr: () => undefined,
+    })
+    const post = frame === "comment" ? DIRECT_POST : FIRST_SEND
+    const raw =
+      frame === "comment"
+        ? personPostFrame({
+            session: recipient,
+            eventId: "evt-received-comment",
+            postId: post,
+            body: "Look at CORE-7.",
+            mode: "aside",
+            owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
+          })
+        : listenerSend("received-message", { recipient, messageId: post, issueKey: "CORE-1" })
+    await delivery.enqueue({ subject: legacyAgentSubject(recipient), raw }, openDelivery)
+    await Promise.all(writes)
+    expect(
+      await readReceivedDeliveries(stateDirectory, recipient, new Set([post, "other-post"])),
+    ).toEqual(new Set([post]))
+  })
+}
+
+// If this test fails because it is brittle, delete it.
+test("a late BTW that the session passes over writes no received-delivery marker, so the answers list keeps it", async () => {
+  const received: TakenMessage[] = []
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity("ses_claude", "/tmp"),
+    notifier: new FakeNotifier(),
+    received: (receipt) => received.push(receipt),
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const raw = personPostFrame({
+    session: "ses_claude",
+    eventId: "evt-late-btw",
+    postId: DIRECT_POST,
+    body: "Which file?",
+    mode: "btw",
+    owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
+  })
+
+  expect(await delivery.enqueue({ subject: directSubject, raw, late: true }, openDelivery)).toBe(
+    "passed over",
+  )
+  expect(received).toEqual([])
+})

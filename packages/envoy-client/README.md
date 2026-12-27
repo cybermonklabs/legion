@@ -104,7 +104,8 @@ bound, as an array chain 1,400 levels deep does from a 3 KB frame. A Dispatch ev
 and payload or compact record the card lays out from the event `readDispatchPayload` read, with a
 body read whole in place of the part the frame carried - never as the frame's payload, so a key
 the reader drops reaches no card; an event too deep to write as JSON, or whose
-text still passes the bound, shows its owner, its type, its actor's `kind` and `id`, the
+text still passes the bound, shows its owner, its type, a targeted post's `attempt`, id and
+`edited_at`, its actor's `kind` and `id`, the
 `act` of the agent or token that acted for its person (`act: "not shown"` for an act
 `ActorActSchema` does not read) and a session's `service`, the verified service token that made
 the write (`service: "not shown"` when it is no string), no other key of the actor, and the
@@ -126,8 +127,10 @@ Malformed input is safe: a non-JSON frame becomes a TOON block naming its topic 
 (`source: "dispatch"`) render through the same TOON path as every other source, nesting the
 parsed event under `dispatch` as a block. Its `owner` is the issue key, else `PROJECT / slug` from a
 document topic, else the artifact id; an event with none of those, as a direct message, has no
-`owner`. The block has `type`, `actor`, and `relation` where the card says why it reached the
+`owner`. The block has `type`, `attempt` where the frame carries a delivery request (the number of
+that request), `actor`, and `relation` where the card says why it reached the
 session, and in place of `payload` a compact record where the card has one (an ask's `question`,
+a reply on an ask with its `comment` id, `edited_at` where it was edited, `question`,
 `reply` and `state`, a human edit's `edit`) - with `payload` typed per event type. The card's `payload`
 leaves out each field that states nothing (`null`, `""`, `false`,
 `[]`, or an object left empty; a list keeps every item), each field that repeats the card
@@ -1199,7 +1202,7 @@ A call that stores nothing with a body under a megabyte, such as a conversion, a
 Without evidence of a running write, no ask starts more than 55 s after the client was made.
 
 A caller's named `deadlineMs` or `signal` still ends the wait.
-In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and accept clients a 10 s deadline of their own, rather than holding an agent's turn or delivery queue for a whole server run.
+In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and takes of a person's post a deadline of their own (`USER_TURN_ACCEPT_TIMEOUT_MS` in `@legion/pi-shared/accept-user-turn`: 10 s for a message, 18.75 s for a comment, which leaves time for the no-route waits), rather than holding an agent's turn or delivery queue for a whole server run.
 At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
 The same request under that key collects the outcome once Dispatch's run ends.
 Callers post no replacement error reply over a reply that may still be running.

@@ -121,6 +121,86 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswersAfterTakes(read, both)).toBe(read);
   });
 
+  // If this test fails because it is brittle, delete it.
+  test("a printed targeted comment the session has not taken leaves the list as a targeted message does; an untargeted item under its id stays", () => {
+    const post = targeted({
+      ...message("c-direct", hoursAgo(1), "Ship the fix."),
+      kind: "comment",
+    });
+    const underItsId = message(post.id, hoursAgo(3), "An untargeted message under the post's id.");
+    const read = readOf([post, taken, underItsId]);
+
+    const untaken = sessionAnswersAfterTakes(read, new Set([taken.id]));
+    expect(untaken.text).toBe(renderSessionAnswers([taken, underItsId], { now: NOW }).text);
+    expect(untaken.snapshot?.shown).toEqual([
+      { kind: "message", id: taken.id },
+      { kind: "message", id: underItsId.id },
+    ]);
+    expect(sessionAnswersAfterTakes(read, new Set([post.id, taken.id]))).toBe(read);
+  });
+
+  const mention: SessionAnswer = {
+    kind: "comment",
+    relation: "mentioned_you",
+    id: "c-mention",
+    at: hoursAgo(1),
+    author: { kind: "user", id: "ana@example.com" },
+    text: "Take a look at the flaky test.",
+    owner: { issue: { key: "CORE-7", title: "Flaky test" } },
+    ref: "dispatch://CORE-7/comment/c-mention",
+    href: "/issues/CORE-7#comment-c-mention",
+  };
+
+  // If this test fails because it is brittle, delete it.
+  test("an unmarked item whose delivery the caller received is held while untaken and dropped once taken", () => {
+    const read = readOf([mention, taken]);
+    const received = new Set([mention.id]);
+
+    const untaken = sessionAnswersAfterTakes(read, new Set([taken.id]), undefined, received);
+    expect(untaken.text).toBe(renderSessionAnswers([taken], { now: NOW }).text);
+    expect(untaken.snapshot?.shown).toEqual([{ kind: "message", id: taken.id }]);
+
+    const both = new Set([mention.id, taken.id]);
+    expect(sessionAnswersAfterTakes(read, both, new Set([mention.id]), received).text).toBe(
+      renderSessionAnswers([taken], { now: NOW }).text
+    );
+    expect(sessionAnswersAfterTakes(read, both, undefined, received)).toBe(read);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("an unmarked item not received shows", () => {
+    const read = readOf([mention, taken]);
+    expect(sessionAnswersAfterTakes(read, new Set([taken.id]))).toBe(read);
+    expect(sessionAnswersAfterTakes(read, new Set([taken.id]), undefined, new Set(["other"]))).toBe(
+      read
+    );
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("an unmarked comment item whose message frame was received is held, then dropped on its take and on Stop", () => {
+    const sent = targeted(message("m-moved", hoursAgo(1), "Rebase onto main."));
+    const twin: SessionAnswer = {
+      ...mention,
+      id: sent.id,
+      at: hoursAgo(1.5),
+      text: sent.text,
+      ref: `dispatch://CORE-7/comment/${sent.id}`,
+      href: `/issues/CORE-7#comment-${sent.id}`,
+    };
+    const read = readOf([sent, twin, taken]);
+    const frameReceived = new Set([sent.id]);
+    const onlyTaken = renderSessionAnswers([taken], { now: NOW }).text;
+
+    expect(sessionAnswersAfterTakes(read, new Set([taken.id]), undefined, frameReceived).text).toBe(
+      onlyTaken
+    );
+    const both = new Set([sent.id, taken.id]);
+    expect(sessionAnswersAfterTakes(read, both, new Set([sent.id]), frameReceived).text).toBe(
+      onlyTaken
+    );
+    expect(sessionAnswersAfterTakes(read, both, undefined, frameReceived)).toBe(read);
+  });
+
   test("a command whose outcome is `ran`, `refused` or `not_sent` is taken with no record; `not_known` needs the session's take", () => {
     const command = (id: string, outcome: NonNullable<SessionAnswer["command_outcome"]>) => ({
       ...targeted(message(id, hoursAgo(1), `/model ${id}`)),

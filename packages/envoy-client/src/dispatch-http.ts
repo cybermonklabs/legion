@@ -207,6 +207,17 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
+/** The members a caller reads of Dispatch's answer to `acceptCommentDelivery`. */
+export interface AcceptedCommentDelivery {
+  readonly comment_id: string;
+  readonly attempt: number;
+  readonly body: string;
+  readonly delivery: string;
+  readonly session_id: string | null;
+  readonly accepted_as?: string;
+  readonly accepted_at?: string;
+}
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -486,7 +497,7 @@ export function isNoRoute(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.status === 404 &&
-    error.code === "NOT_FOUND" &&
+    (error.code === "NOT_FOUND" || error.code === "NO_ROUTE") &&
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
 }
@@ -1001,7 +1012,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   }
   if (
     status === 404 &&
-    answer.code === "NOT_FOUND" &&
+    (answer.code === "NOT_FOUND" || answer.code === "NO_ROUTE") &&
     answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
   ) {
     return "no-route";
@@ -1721,6 +1732,7 @@ export class DispatchClient {
       readonly since?: string;
       readonly maxChars?: number;
       readonly commandOutcomes?: boolean;
+      readonly targetedComments?: boolean;
       readonly signal?: AbortSignal;
     } = {},
     read: AsOfRead = {}
@@ -1736,6 +1748,9 @@ export class DispatchClient {
         ...(options.commandOutcomes === undefined
           ? {}
           : { command_outcomes: options.commandOutcomes }),
+        ...(options.targetedComments === undefined
+          ? {}
+          : { targeted_comments: options.targetedComments }),
       },
       read,
       options.signal
@@ -2157,16 +2172,17 @@ export class DispatchClient {
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
   ): Promise<void> {
-    const collection = resource === "message" ? "messages" : "comments";
-    await this.#write(
-      "POST",
-      ["api", "v1", collection, id, "reply"],
-      WRITE_ROWS.deliveryReply,
-      input,
-      { query: options.followUp === true ? { follow_up: "true" } : undefined }
-    );
+    const route =
+      resource === "message"
+        ? ["messages", id, "reply"]
+        : options.direct === true
+          ? ["comments", id, "direct-replies"]
+          : ["comments", id, "reply"];
+    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      query: options.followUp === true ? { follow_up: "true" } : undefined,
+    });
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {
@@ -2238,6 +2254,51 @@ export class DispatchClient {
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
       { beforeFirstSend, key: proof?.key ?? retainedKey }
+    );
+  }
+
+  /** `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
+   *  session records that it took that attempt of a post of its direct conversation as its user's
+   *  own turn, and gets back the attempt with the post's stored body, which is what it injects.
+   *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
+   *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
+   *  build without the route answers no route, and the take goes again after each of
+   *  `NO_ROUTE_RETRY_DELAYS_MS`. Optional timing is only for logs. `firstHandling`, the proof of
+   *  the listener's first-handling record, goes as `first_handling` with its key as the
+   *  request's Idempotency-Key, so Dispatch takes an attempt older than a minute that the
+   *  listener saw this session receive in time. The take goes to /api/v2 because Dispatch keys a
+   *  PUT only there: at /api/v1 the key is dropped and such a late take is refused. If
+   *  `beforeFirstSend` throws after the credential is ready, no PUT is sent. */
+  async acceptCommentDelivery(
+    id: string,
+    attempt: number,
+    input: {
+      readonly actor: Actor;
+      readonly firstHandling?: { readonly token: string; readonly key: string };
+    },
+    beforeFirstSend?: () => void,
+    timing?: {
+      readonly envoy_stored_at: string;
+      readonly plugin_receipt_to_accept_ms: number;
+    },
+    retainedKey?: string
+  ): Promise<AcceptedCommentDelivery> {
+    const proof = input.firstHandling;
+    const key = proof?.key ?? retainedKey;
+    return this.#json(
+      "PUT",
+      ["api", "v2", "comments", id, "deliveries", String(attempt), "state"],
+      {
+        state: "accepted",
+        actor: input.actor,
+        ...timing,
+        ...(proof === undefined ? {} : { first_handling: proof.token }),
+      },
+      undefined,
+      undefined,
+      {},
+      key === undefined ? undefined : { [IDEMPOTENCY_KEY_HEADER]: key },
+      beforeFirstSend
     );
   }
 
@@ -2500,17 +2561,22 @@ export class DispatchClient {
   async getComment(
     id: string,
     read: AsOfRead = {},
-    delivery?: { readonly session: string; readonly target: string; readonly attempt: number }
+    delivery?: { readonly session: string; readonly target: string; readonly attempt: number },
+    session?: string
   ): Promise<CommentRead> {
-    return this.#read(
-      ["api", "v1", "comments", id],
-      delivery === undefined
-        ? undefined
+    const query = {
+      ...(session === undefined ? {} : { session }),
+      ...(delivery === undefined
+        ? {}
         : {
             delivery_session: delivery.session,
             delivery_target: delivery.target,
             delivery_attempt: delivery.attempt,
-          },
+          }),
+    };
+    return this.#read(
+      ["api", "v1", "comments", id],
+      Object.keys(query).length === 0 ? undefined : query,
       read
     );
   }
@@ -2928,13 +2994,17 @@ export class DispatchClient {
     query?: object,
     signal?: AbortSignal,
     read: DocumentRead = {},
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    beforeFirstSend?: () => void
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
+    let beforeSend = beforeFirstSend;
     return this.#noRoute(async () => {
+      const first = beforeSend;
+      beforeSend = undefined;
       const { answer: response } = await this.#send(
         method,
         url,
@@ -2942,7 +3012,8 @@ export class DispatchClient {
         encoded,
         undefined,
         signal,
-        headers
+        headers,
+        first
       );
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
@@ -3195,13 +3266,23 @@ export class DispatchClient {
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    beforeFirstSend?: () => void
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
-      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+      let sent = await this.#sendOnce(
+        method,
+        url,
+        body,
+        accept,
+        signal,
+        headers,
+        writes,
+        attempt === 1 ? beforeFirstSend : undefined
+      );
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         toldStale = true;
         this.#credential.stale(undefined, sent.presented);
@@ -3276,7 +3357,8 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     headers: Readonly<Record<string, string>> | undefined,
-    writes: boolean
+    writes: boolean,
+    beforeSend?: () => void
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
     const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const presented = await this.#credential.headers(
@@ -3285,6 +3367,7 @@ export class DispatchClient {
       undefined,
       this.#credentialSignal(limit)
     );
+    beforeSend?.();
     this.#sent.note(presented);
     const requested = {
       Accept: accept,
