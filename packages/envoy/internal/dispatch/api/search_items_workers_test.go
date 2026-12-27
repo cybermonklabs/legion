@@ -398,6 +398,32 @@ func TestASearchWorkerPassDrainsPastAFullBatch(t *testing.T) {
 	}
 }
 
+// A pass whose first batch leaves the queue empty sends no batch more: it reads that the queue holds
+// no row and ends, so a pass over a few rows, the common one, costs one batch and not two.
+//
+// Negative control: a pass that makes its one batch more without reading the queue tries for the
+// worker's lease twice.
+func TestASearchWorkerPassSendsNoBatchOverAnEmptyQueue(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	drainSearchItems(t, ctx, database)
+	key := searchItemKey{"comment", uuid.NewString()}
+	searchItemsCommit(t, database, "queue one comment", []searchItemsStatement{insertSearchComment(key.id, "The only comment queued.")})
+	worker := newSearchWorkerProcess(t, database, "search-worker")
+
+	if drain := drainSearchItemsQueue(ctx, worker.database); drain != searchItemsDrained {
+		t.Fatalf("the pass over one queued comment ended %d, want it drained (%d)", drain, searchItemsDrained)
+	}
+	if tries := worker.statements.tries.Load(); tries != 1 {
+		t.Errorf("the pass over one queued comment tried for the worker's lease %d times; want once, for its one batch", tries)
+	}
+	if _, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held {
+		t.Error("the pass wrote no row for the queued comment")
+	}
+}
+
 type commitDuringEachBatch struct {
 	t        *testing.T
 	database *store.Store

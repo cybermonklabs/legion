@@ -26,19 +26,19 @@ const (
 // until ctx ends. A statement that queued a row
 // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
-// each pass first reads whether the queue holds a row (store.SearchItemsQueued), which takes no
-// lock, and drains only where it does. Between passes it sends no statement. The boot registers
+// before each batch a pass reads whether the queue holds a row (store.SearchItemsQueued), which takes
+// no lock, and ends where it holds none. Between passes it sends no statement. The boot registers
 // wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
 // hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
 // process while the hub had no connection are drained then. The boot starts it in every process
 // (cmd/dispatch/startup_store_loops.go).
 //
 // A pass drains again at once while a batch comes back full, and once more after its first batch
-// that took rows and was not full. Rows that a person commits while a batch runs wake every process,
-// but the pass they wake in another process is refused while this batch runs, so the one batch more
-// writes them without a wait for this process's next pass. It is one and no more: each batch costs
-// its statements whatever it takes, and a pass that drained on while any batch took a row would not
-// end under a steady stream of writes.
+// that took rows and was not full, where the queue holds a row by then. Rows that a person commits
+// while a batch runs wake every process, but the pass they wake in another process is refused while
+// this batch runs, so the one batch more writes them without a wait for this process's next pass. It
+// is one and no more: each batch costs its statements however few rows it takes, and a pass that
+// drained on while any batch took a row would not end under a steady stream of writes.
 //
 // It takes no lease of the lease pool. Each batch tries for a lease of its own transaction, and a
 // pass that finds another process's batch holding it ends without waiting. No notification says that
@@ -46,8 +46,9 @@ const (
 // again after searchItemsWorkerRetry, until it reads the queue empty or its own batch takes the
 // lease. With the lease, a batch takes the one advisory lock every writer of search_items takes
 // before it reads (store's lockSearchItemsQuery), so it still waits behind a transaction that takes
-// that lock without the lease: a batch of the search items fill or of the search word counts' walk, a
-// search's own drain where no worker runs, and the worker of a release before the lease during a roll.
+// that lock without the lease: a batch of the search items fill, of the BM25 counts fill or of the
+// search word counts' walk, a recount of those counts by hand, a search's own drain where no worker
+// runs, and the worker of a release before the lease during a roll.
 //
 // A read or a batch that fails is logged and the queue rows stay, since they go only with a
 // batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
@@ -80,18 +81,18 @@ func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Cloc
 }
 
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchItemsDrain {
-	queued, err := database.SearchItemsQueued(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Error("dispatch: the search items worker could not read its queue; it reads again at its retry", "error", err)
-		}
-		return searchItemsDrainFailed
-	}
-	if !queued {
-		return searchItemsDrained
-	}
 	followedUp := false
 	for ctx.Err() == nil {
+		queued, err := database.SearchItemsQueued(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("dispatch: the search items worker could not read its queue; it reads again at its retry", "error", err)
+			}
+			return searchItemsDrainFailed
+		}
+		if !queued {
+			return searchItemsDrained
+		}
 		taken, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			if ctx.Err() == nil {
