@@ -1,3 +1,4 @@
+import json
 import re
 
 from bazel_patterns import flag_value, path_of, values
@@ -40,7 +41,11 @@ def go_binaries(graph, chain):
 
 
 def go_request(graph, label, chain, architecture):
+    """The variant a public target runs. The model manifest selects the tests of a model target,
+    which repeats that selection as the `run` of its MODELS_GO_TEST_BINARY."""
     args = tuple(arg for rule in chain for arg in graph.values(rule, "args"))
+    model = next((json.loads(env["MODELS_GO_TEST_BINARY"]) for rule in chain
+                  if "MODELS_GO_TEST_BINARY" in (env := env_of(graph, rule))), {})
     data = {child for rule in chain for attr in ("srcs", "data") for child in graph.values(rule, attr)}
     if "//bazel/go:shard-partition-check.sh" in data or flag_value(args, "-test.fuzz"):
         return None
@@ -73,7 +78,7 @@ def go_request(graph, label, chain, architecture):
         "Files": list(dict.fromkeys(map(path_of, go_inputs(graph, executable)))),
         "Tags": list(graph.values(executable, "gotags")),
         "Arch": architecture,
-        "Run": (flag_value(args, "-test.run") or "").replace("$$", "$"),
+        "Run": (flag_value(args, "-test.run") or model.get("run") or "").replace("$$", "$"),
         "Skip": (flag_value(args, "-test.skip") or "").replace("$$", "$"),
         "ExactTag": tag,
         "Shard": shard,
