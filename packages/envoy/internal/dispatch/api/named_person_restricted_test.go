@@ -323,6 +323,7 @@ func TestAMarkdownMentionHidesWhetherAPersonExistsOnV2(t *testing.T) {
 
 func compareMarkdownMentions(t *testing.T, version string) {
 	t.Helper()
+	f := newNamedPersonFixture(t)
 	compared := 0
 	for _, route := range namedPersonRoutes(version, namedPersonTargets{}) {
 		if !route.markdownMention() {
@@ -330,7 +331,6 @@ func compareMarkdownMentions(t *testing.T, version string) {
 		}
 		compared++
 		t.Run(route.name, func(t *testing.T) {
-			f := newNamedPersonFixture(t)
 			unknown := f.markdownMentionResponse(t, version, route, namedPersonUnknown)
 			for _, named := range []string{namedPersonUnlisted, namedPersonInvited, namedPersonSilent} {
 				if known := f.markdownMentionResponse(t, version, route, named); known != unknown {
@@ -405,6 +405,8 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		accept(accessRestricted, accessOwner, true)
 		accept(accessOwner, namedPersonOwnerListed, true)
 		accept(accessOwner, namedPersonOwnerUnlisted, false)
+		// The person this one replaces is one the restricted member may not see.
+		accept(accessRestricted, namedPersonAuthor, true)
 
 		if route.markdownMention() {
 			for _, named := range outside {
