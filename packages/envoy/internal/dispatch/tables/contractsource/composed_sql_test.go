@@ -1393,6 +1393,70 @@ func read(ctx context.Context, conn *pgx.Conn, count int, at time.Time) {
 	}
 	conn.QueryRow(ctx, bind(fragment, "coalesce($1, 'id')", "name || 'x'"))
 }`, "entries", "label", true},
+		{"durationconstant", `var durationconstant = regexp.MustCompile("\\$([0-9]+)")
+
+const durationconstantLapse = 15 * time.Second
+
+func bind(fragment string, values ...string) string {
+	return durationconstant.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, lapse time.Duration) {
+	fragment := "select id from entries where at < now() - interval '" + fmt.Sprintf("%[2]d seconds' or name = %[1]s", "$1", durationconstantLapse/time.Second)
+	conn.QueryRow(ctx, bind(fragment, "name || 'x'", strconv.Itoa(count)))
+}`, "entries", "label", false},
+		{"durationvariable", `var durationvariable = regexp.MustCompile("\\$([0-9]+)")
+
+const durationvariableLapse = 15 * time.Second
+
+func bind(fragment string, values ...string) string {
+	return durationvariable.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, lapse time.Duration) {
+	fragment := "select id from entries where at < now() - interval '" + fmt.Sprintf("%[2]d seconds' or name = %[1]s", "$1", lapse/time.Second)
+	conn.QueryRow(ctx, bind(fragment, "name || 'x'", strconv.Itoa(count)))
+}`, "entries", "label", false},
+		{"durationused", `var durationused = regexp.MustCompile("\\$([0-9]+)")
+
+const durationusedLapse = 15 * time.Second
+
+func bind(fragment string, values ...string) string {
+	return durationused.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, lapse time.Duration) {
+	fragment := "select id from entries where at < now() - interval '" + fmt.Sprintf("%[2]d seconds' or name = %[1]s", "$1", lapse/time.Second)
+	conn.QueryRow(ctx, bind(fragment, "label || 'x'", strconv.Itoa(count)))
+}`, "entries", "label", true},
+		{"durationownformat", `var durationownformat = regexp.MustCompile("\\$([0-9]+)")
+
+const durationownformatLapse = 15 * time.Second
+
+type ownNumber int
+
+func (ownNumber) Format(state fmt.State, _ rune) { _, _ = state.Write([]byte("$1")) }
+
+func bind(fragment string, values ...string) string {
+	return durationownformat.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, lapse time.Duration) {
+	fragment := "select id from entries where at < now() - interval '" + fmt.Sprintf("%[2]d seconds' or name = %[1]s", "$1", ownNumber(count))
+	conn.QueryRow(ctx, bind(fragment, "name || 'x'", strconv.Itoa(count)))
+}`, "entries", "label", true},
 		{"placeholderopen", `var placeholderOpen = regexp.MustCompile("\\$([0-9]+)")
 
 func bind(fragment string, value string) string {

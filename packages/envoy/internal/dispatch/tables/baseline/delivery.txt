@@ -144,6 +144,7 @@ place func CIResultsRepair.projectDefaults sites=1 writes=
 place func CIWindow.RecordHead sites=1 writes=
 place func ChangesHead sites=1 writes=
 place func ChangesSince sites=1 writes=
+place func ClearCIWholeRead sites=1 writes=pull_request_heads
 place func CountUnfetchablePullRequests sites=1 writes=
 place func CountUnownedP0 sites=1 writes=
 place func CreateSessionGroup sites=2 writes=delivery_session_group_members,delivery_session_groups
@@ -201,6 +202,7 @@ place func RecordReconcileError sites=1 writes=delivery_settings
 place func RecordReconcileProgress sites=1 writes=delivery_reconcile_progress
 place func RecordReconcileSuccess sites=1 writes=delivery_settings
 place func RepeatedDeploy sites=1 writes=
+place func RequestCIWholeReads sites=1 writes=pull_request_heads
 place func ResolveSessionTitles sites=1 writes=
 place func RunTracked sites=1 writes=
 place func StartBackfillProgress sites=1 writes=delivery_reconcile_progress

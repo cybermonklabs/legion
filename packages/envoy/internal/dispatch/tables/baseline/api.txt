@@ -11,6 +11,7 @@ dynamic func attachTreeIssues sites=1 writes=
 dynamic func beginBounded sites=1 writes=
 dynamic func boundIssueReadAtCut sites=1 writes=
 dynamic func checkInboxDismissAgentRoots sites=1 writes=
+dynamic func ciSupersessionReads.load sites=1 writes=
 dynamic func closureBudget.Query sites=1 writes=
 dynamic func closureBudget.QueryRow sites=1 writes=
 dynamic func commentRelay.inspectAndClaim sites=3 writes=
@@ -281,7 +282,7 @@ owner func artifactRemovalClears sites=11 writes=artifact_version_forms,artifact
 owner func bindRequestKeyRecovery sites=1 writes=request_keys
 owner func checkStatesSettler.dropRefused sites=1 writes=check_states_owed
 owner func checkStatesSettler.publish sites=7 writes=check_state_serials,check_state_sets,check_states,check_states_owed
-owner func checkStatesSettler.recordLegacyCIExpiry sites=1 writes=pull_request_heads
+owner func checkStatesSettler.recordCIExpiry sites=1 writes=pull_request_heads
 owner func checkStatesSettler.settleRound sites=1 writes=check_states_owed
 owner func claimedCommentDelivery.take sites=1 writes=comment_deliveries
 owner func commentRelay.settleRow sites=1 writes=comment_deliveries
@@ -652,9 +653,10 @@ place func checkStatesSettler.nextDue sites=1 writes=
 place func checkStatesSettler.owedIssues sites=1 writes=
 place func checkStatesSettler.publish sites=7 writes=check_state_serials,check_state_sets,check_states,check_states_owed
 place func checkStatesSettler.readBacklog sites=2 writes=
-place func checkStatesSettler.recordLegacyCIExpiry sites=1 writes=pull_request_heads
+place func checkStatesSettler.recordCIExpiry sites=1 writes=pull_request_heads
 place func checkStatesSettler.settleRound sites=2 writes=check_states_owed
 place func ciPassesWithin sites=1 writes=
+place func ciSupersessionReads.load sites=1 writes=
 place func claimedCommentDelivery.take sites=1 writes=comment_deliveries
 place func claimingSession sites=1 writes=
 place func closureBudget.Query sites=1 writes=
@@ -1160,6 +1162,7 @@ place func server.readIssueMap sites=7 writes=
 place func server.readIssueParts sites=14 writes=
 place func server.readLegionIssue sites=2 writes=
 place func server.readLineWords sites=1 writes=
+place func server.readLineWordsAndCIServing sites=1 writes=
 place func server.readLiveGoingRun sites=1 writes=
 place func server.readMessageThreadPage sites=1 writes=
 place func server.readMyAgentRows sites=1 writes=

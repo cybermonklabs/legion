@@ -37,5 +37,6 @@ place func Reconciler.stampAnswered sites=1 writes=pull_request_heads
 place func Reconciler.stampGivenUp sites=1 writes=pull_request_heads
 place func Reconciler.stampRead sites=1 writes=pull_request_heads
 place func Reconciler.unreadHeads sites=3 writes=
+place func StampCarriedForTest sites=1 writes=
 place func authoritativeHead sites=1 writes=
 place func projectDefaults sites=1 writes=

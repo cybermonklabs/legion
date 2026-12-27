@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -58,6 +59,20 @@ go_library(
     ],
 )
 
+# keep
+tree_files(
+    name = "real_sources",
+    srcs = [
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/internal/dispatch/versions:all_files",
+    ],
+    paths = [
+        "packages/envoy/cmd/dispatch/load_card_corpus.go",
+        "packages/envoy/cmd/dispatch/subcommands.go",
+        "packages/envoy/internal/dispatch/versions/versions.go",
+    ],
+)
+
 go_test(
     name = "contractsource_test",
     size = "small",
@@ -86,9 +101,9 @@ go_test(
         "store_index_test.go",
         "summary_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [":real_sources"],  # keep
     embed = [":contractsource"],
-    shards = 8,  # keep
+    shards = 12,  # keep
     tools = [
         "go",
         "go_stdlib",

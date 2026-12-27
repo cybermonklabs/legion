@@ -563,6 +563,15 @@ func constantOperand(value ssa.Value) (any, bool) {
 	return nil, false
 }
 
+func printsNumber(value ssa.Value) bool {
+	box, ok := value.(*ssa.MakeInterface)
+	if !ok {
+		return false
+	}
+	basic, ok := box.X.Type().Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsInteger != 0 && types.NewMethodSet(box.X.Type()).Lookup(nil, "Format") == nil
+}
+
 func (r *textReader) printed(call *ssa.Call, frame *textFrame) ([]TextPart, bool) {
 	operands, ordered := r.t.flow.elements(call.Common().Args[0], call)
 	if !ordered {
@@ -637,6 +646,10 @@ func (r *textReader) formatted(text string, call *ssa.Call, first int, at ssa.Va
 		if !strings.Contains("svdqt", verb) || padded != "" && (verb != "d" || padded[0] != '0' || strings.Contains(padded, ".")) {
 			r.refuse(at, "a format uses "+text[match[0]:match[1]]+" in a way that this check does not read")
 			return nil
+		}
+		if verb == "d" && printsNumber(operand) {
+			parts = addText(parts, TextNumber)
+			continue
 		}
 		if verb == "q" {
 			parts = addText(parts, `"`)
