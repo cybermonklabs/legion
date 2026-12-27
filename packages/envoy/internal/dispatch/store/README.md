@@ -171,8 +171,9 @@ Where N has a down script, it tries it at N's place on both histories, requires 
 The upgrade half of `baseline prove` uses the same listed object removals and sequence allowances; it does not mask accidental losses.
 A broker migration that supersedes another brings its own test of these requirements.
 
-The pull request also gives evidence that N obeys the lock test on both histories and leaves the release before N able to read and write.
-List the newest release the database ran and, if it introduced N, its predecessor as safe rollback releases in the deployment's release record.
+The pull request also gives evidence that N obeys the lock test on both histories and leaves the release this database ran before N able to read and write.
+List the newest release the database ran and, if it introduced N, the release this database actually ran immediately before it as safe rollback releases in the deployment's release record.
+An adjacent published release that the database never ran is not that prior release: it may hold L and refuse L's skip.
 The expanding release keeps L's objects and supports both forms; a later contraction waits until no supported reader needs the old form.
 Review that expand/contract policy: the comparison tests its specified histories and assertions, not the completeness of the release policy.
 

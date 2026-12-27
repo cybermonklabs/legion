@@ -130,12 +130,13 @@ func TestRecordSupersedingWritesBothRowsAtomically(t *testing.T) {
 				}
 				q = tx
 			}
-			var recorded []int
+			var result RecordResult
 			if tc.repair {
-				recorded, err = RepairSuperseded(ctx, q, "versions", set, newer)
+				result, err = RepairSuperseded(ctx, q, "versions", set, newer)
 			} else {
-				recorded, err = RecordSuperseding(ctx, q, "versions", set, newer)
+				result, err = RecordSuperseding(ctx, q, "versions", set, newer)
 			}
+			recorded := result.Versions
 			if !slices.Equal(recorded, tc.wantRecorded) || (recorded == nil) != (tc.wantRecorded == nil) {
 				t.Errorf("recorded = %#v; want %#v", recorded, tc.wantRecorded)
 			}

@@ -166,13 +166,13 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	return eligible
 }
 
-// writeNextBoot writes what the runner's next boot applies and records over versions, a table it
-// refuses no row of: pgmigrate.PlanRun's plan, the runner's own.
 func writeNextBoot(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {
 	plan := pgmigrate.PlanRun(set, versions, pgmigrate.Through(math.MaxInt), pgmigrate.NormalRun)
 	var applied []string
 	for _, step := range plan.Steps {
-		if step.Baseline == nil {
+		if versions[step.Version] && step.Supersedes != nil {
+			line("the next boot repairs the missing skip record of %s from %s without executing either file", step.Supersedes.Name, step.Name)
+		} else if step.Baseline == nil {
 			applied = append(applied, step.Name)
 		}
 	}

@@ -779,7 +779,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
 	}
 	var fixes []pgmigrate.Fix
-	var versions []int
+	var result pgmigrate.RecordResult
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
@@ -790,7 +790,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		fixes = reconciled
 		if applied {
-			versions, err = pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration)
+			result, err = pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration)
 			return err
 		}
 		if migration.Baseline != nil {
@@ -804,7 +804,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
 				return err
 			}
-			versions = []int{migration.Version}
+			result.Versions = []int{migration.Version}
 			return nil
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
@@ -818,15 +818,15 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
-		versions, err = pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration)
+		result, err = pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
-	pgmigrate.LogSuperseded(ctx, s.Pool, versionTable, migrations, migration)
-	return versions, nil
+	pgmigrate.LogSuperseded(ctx, versionTable, result.Skip)
+	return result.Versions, nil
 }
 
 type executeError struct{ err error }
@@ -865,13 +865,14 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return nil, fmt.Errorf("check migration: %w", err)
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
+	var result pgmigrate.RecordResult
 	if applied {
-		recorded, err = pgmigrate.RepairSuperseded(ctx, conn, versionTable, migrations, migration)
+		result, err = pgmigrate.RepairSuperseded(ctx, conn, versionTable, migrations, migration)
 		if err != nil {
 			return nil, err
 		}
-		pgmigrate.LogSuperseded(ctx, conn, versionTable, migrations, migration)
-		return recorded, nil
+		pgmigrate.LogSuperseded(ctx, versionTable, result.Skip)
+		return result.Versions, nil
 	}
 	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return nil, err
@@ -881,10 +882,10 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 			return nil, err
 		}
 	}
-	recorded, err = pgmigrate.RecordSuperseding(ctx, conn, versionTable, migrations, migration)
+	result, err = pgmigrate.RecordSuperseding(ctx, conn, versionTable, migrations, migration)
 	if err != nil {
 		return nil, err
 	}
-	pgmigrate.LogSuperseded(ctx, conn, versionTable, migrations, migration)
-	return recorded, nil
+	pgmigrate.LogSuperseded(ctx, versionTable, result.Skip)
+	return result.Versions, nil
 }

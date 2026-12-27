@@ -145,10 +145,6 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
-		if migration.Supersedes, err = readSupersedes(name, migration.SQL); err != nil {
-			problems = append(problems, err)
-			continue
-		}
 		header := 0
 		if IsBaselineText(migration.SQL) {
 			if migration.Baseline, header, err = readBaseline(name, migration.SQL); err != nil {
@@ -163,6 +159,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
 		var declaredLine int
 		if migration.StatementTimeout, declaredLine, err = statementTimeoutDeclaration(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		if migration.Supersedes, err = readSupersedes(name, migration.SQL); err != nil {
 			problems = append(problems, err)
 			continue
 		}

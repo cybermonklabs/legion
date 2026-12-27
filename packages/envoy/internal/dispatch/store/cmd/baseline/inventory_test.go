@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,4 +130,27 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			}
 		})
 	}
+	t.Run("record-only skip repair", func(t *testing.T) {
+		t.Parallel()
+		const oldName, newName = "0001_l.up.sql", "0002_n.up.sql"
+		const oldSQL = "create table inv_l (id integer);\n"
+		newSQL := "-- pgmigrate:supersedes " + oldName + " sha256:" + pgmigrate.Checksum([]byte(oldSQL)) + "\ncreate table inv_n (id integer);\n"
+		dir := t.TempDir()
+		for name, text := range map[string]string{oldName: oldSQL, newName: newSQL} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recorded := filepath.Join(t.TempDir(), "recorded.tsv")
+		text := fmt.Sprintf("2\t%s\t%s\t%s\n", newName, pgmigrate.Checksum([]byte(newSQL)), pgmigrate.Checksum([]byte(newSQL)))
+		if err := os.WriteFile(recorded, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runCommand(t, "inventory", "--recorded", recorded, "--migrations", dir)
+		if code != exitDone || !strings.Contains(stdout, "the next boot applies no file") ||
+			!strings.Contains(stdout, "repairs the missing skip record of "+oldName+" from "+newName) ||
+			strings.Contains(stdout, "applies 1 file") {
+			t.Fatalf("record-only repair inventory: exit=%d stdout=%s stderr=%s", code, stdout, stderr)
+		}
+	})
 }

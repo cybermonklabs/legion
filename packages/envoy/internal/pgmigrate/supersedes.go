@@ -33,12 +33,35 @@ func readSupersedes(name, sql string) (*Identity, error) {
 			return
 		}
 		directive := words[0]
-		switch strings.ToLower(directive) {
-		case "pgmigrate:non-transactional", statementTimeoutMarker, "pgmigrate:baseline", "pgmigrate:from", "pgmigrate:release", "pgmigrate:covers":
-			return
+		switch directive {
+		case "pgmigrate:non-transactional":
+			if text == nonTransactionalMarker {
+				return
+			}
+		case "pgmigrate:baseline":
+			if text == baselineMarker {
+				return
+			}
+		case "pgmigrate:from":
+			if baselineFromForm.MatchString(text) {
+				return
+			}
+		case "pgmigrate:release":
+			if baselineReleaseForm.MatchString(text) {
+				return
+			}
+		case "pgmigrate:covers":
+			if coversForm.MatchString(text) {
+				return
+			}
+		case statementTimeoutMarker:
+			if statementTimeoutForm.MatchString(text) {
+				return
+			}
 		case supersedesMarker:
-		default:
-			problems = append(problems, fmt.Errorf("migration %s line %d: unknown directive %q; the loader refuses an unknown -- pgmigrate: directive so a misspelling cannot run a migration meant to be skipped", name, lineOf(sql, at), directive))
+		}
+		if directive != supersedesMarker {
+			problems = append(problems, fmt.Errorf("migration %s line %d: unknown directive %q; each -- pgmigrate: directive must use the exact case, spacing and arguments its reader accepts", name, lineOf(sql, at), text))
 			return
 		}
 		match := supersedesForm.FindStringSubmatch(text)
@@ -127,6 +150,8 @@ func checkSupersedes(set []Migration) []error {
 			refuse("supersedes %s of version %d, which is not below its own version %d", old.Name, old.Version, m.Version)
 		case m.Baseline != nil || old.Baseline != nil:
 			refuse("a baseline can neither supersede a migration nor be superseded; add an ordinary migration")
+		case old.acceptsText(m.Checksum) || slices.ContainsFunc(m.Replaces, func(id Identity) bool { return old.acceptsText(id.Checksum) }):
+			refuse("supersedes %s, but both files accept the same applied text; their current checksums and replaces lines must be disjoint so a release holding only %s refuses its skip", old.Name, old.Name)
 		case old.Supersedes != nil:
 			refuse("supersedes %s, which itself supersedes another migration; supersedes chains are refused", old.Name)
 		case seen[old.Version] != "":

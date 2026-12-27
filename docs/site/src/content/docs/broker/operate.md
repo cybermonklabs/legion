@@ -5126,7 +5126,7 @@ A lock timeout, or a failed read or write of the table, reads `read or record wh
 What you do depends on how the database came to hold another file:
 
 - **A superseding migration skipped L**: deploy the newest release the database ran, or a later one.
-  If that newest release introduced N, its predecessor is safe too.
+  If that newest release introduced N, the release this database actually ran immediately before it is safe too, not an adjacent published release that the database never ran.
   Use the deployment's release record to choose, not an arbitrary release that holds L but not N: that release refuses the skip without running L's text.
   Do not reset a retained database, delete the skip row or add replaces lines to bypass the refusal, even if an older release's message offers a reset and a replaces line.
   A disposable development or preview database can still be reset.

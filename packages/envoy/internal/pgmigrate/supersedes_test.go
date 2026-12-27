@@ -21,6 +21,28 @@ func TestASupersedesLine(t *testing.T) {
 	coversOld := Covered{Version: 1, Identity: old, Applied: old.Checksum}
 	coversNew := Covered{Version: 3, Identity: Identity{Name: newName, Checksum: sha256Hex(newSQL)}, Applied: sha256Hex(newSQL)}
 	coversOld.Applied = coversNew.Applied
+	t.Run("overlapping accepted texts", func(t *testing.T) {
+		shared := sha256Hex("select 9;\n")
+		for _, tc := range []struct {
+			name, landed, newer string
+		}{
+			{"L current and N replaced", oldSQL, "-- replaces: " + Identity{Name: newName, Checksum: old.Checksum}.String() + "\n" + newSQL},
+			{"both replaced", "-- replaces: " + Identity{Name: oldName, Checksum: shared}.String() + "\n-- replaces: " + old.String() + "\n" + oldSQL,
+				"-- replaces: " + Identity{Name: newName, Checksum: shared}.String() + "\n" + newSQL},
+			{"L replaced and N current", "-- replaces: " + old.String() + "\n-- replaces: " + Identity{Name: oldName, Checksum: sha256Hex(newSQL)}.String() + "\n" + oldSQL, newSQL},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for loader, load := range map[string]func(fs.FS, string) ([]Migration, error){"Load": Load, "LoadBuilt": LoadBuilt} {
+					t.Run(loader, func(t *testing.T) {
+						set, err := load(mapFS(map[string]string{oldName: tc.landed, newName: tc.newer}), "migrations")
+						if err == nil || set != nil || !strings.Contains(err.Error(), oldName) || !strings.Contains(err.Error(), newName) {
+							t.Fatalf("overlapping accepted texts: migrations=%+v error=%v; want refusal naming L and N", set, err)
+						}
+					})
+				}
+			})
+		}
+	})
 	for _, tc := range []struct {
 		name    string
 		files   map[string]string
@@ -48,6 +70,16 @@ func TestASupersedesLine(t *testing.T) {
 		{name: "supersedes chain", files: withFile(pair(newSQL), "0004_another.up.sql", "-- pgmigrate:supersedes "+coversNew.Identity.String()+"\nselect 4;\n"), badFile: "0004_another.up.sql", badLine: 1},
 		{name: "baseline cuts the pair", files: withFile(pair(newSQL), "0002_baseline.up.sql", baselineText([]Covered{{Version: 1, Identity: old, Applied: old.Checksum}}, "select 2;\n")), badFile: "0002_baseline.up.sql", badLine: 4},
 		{name: "misspelt directive", files: pair(strings.Replace(newSQL, "supersedes", "supercedes", 1)), badFile: newName, badLine: 1},
+		{name: "tester mixed case directive", files: pair("-- pgmigrate:Non-Transactional\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive doubled space", files: pair("--  pgmigrate:non-transactional\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive missing space", files: pair("--pgmigrate:non-transactional\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive trailing word", files: pair("-- pgmigrate:non-transactional extra\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive baseline case", files: pair("-- pgmigrate:Baseline\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive baseline trailing word", files: pair("-- pgmigrate:baseline extra\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive from case", files: pair("-- pgmigrate:From " + craftedFrom + "\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive release spacing", files: pair("-- pgmigrate:release\t" + craftedRelease + "\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive covers case", files: pair("-- pgmigrate:Covers " + coversOld.Identity.String() + " applied sha256:" + coversOld.Applied + "\nselect 3;\n"), badFile: newName, badLine: 1},
+		{name: "directive timeout trailing word", files: pair("select 3;\n-- pgmigrate:statement-timeout 2s extra\n"), badFile: newName, badLine: 2},
 		{name: "unknown directive below statement", files: pair("select 3;\n-- pgmigrate:unknown\n"), badFile: newName, badLine: 2},
 		{name: "unknown directive inside literal", files: pair("select '\n-- pgmigrate:unknown\n';\n"), badFile: newName, badLine: 2},
 		{name: "bare supersedes comment", files: pair(strings.Replace(newSQL, "pgmigrate:supersedes ", "supersedes: ", 1)), badFile: newName, badLine: 1},

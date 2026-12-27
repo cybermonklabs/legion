@@ -1487,7 +1487,7 @@ A refusal keeps its readiness gate closed and `/readyz` answering `503` with the
 ### A release refuses a skipped migration
 
 Deploy the newest release this database ran, or a later release.
-If that newest release introduced the superseding migration N, the release immediately before it is safe too.
+If that newest release introduced the superseding migration N, the release this database actually ran immediately before it is safe too, not an adjacent published release that the database never ran.
 The deployment's release record identifies these releases; do not choose an arbitrary image that holds L but not N.
 Such an image refuses L's skipped row without running L, because the row records N's text rather than objects that L would have made.
 The current refusal names L and, while N's version row remains, N.
@@ -1690,10 +1690,11 @@ every five seconds, and the narrowed check refuses it: the cutover reads the che
 catalog once it holds its lock, and its whole transaction rolls back. A server of this release that
 restarts after the script applies nothing at its boot, since the version is recorded, so its
 cutover is refused too: the rollback holds across restarts of that build while the fleet's latest
-announced agreement is on it. The earlier release boots on the version's row, a version it does
-not hold, as on every database a later release migrated. Once the earlier release has served alone
-and announced its build, the fleet's next agreement on a build of this release widens the check
-again and makes the cutover again. Any other build's agreement ends the hold the same way, so
+announced agreement is on it. The earlier release accepts this version's row, a version it does
+not hold, but can still refuse another row, including a [skipped migration](#a-release-refuses-a-skipped-migration).
+Once the earlier release has served alone and announced its build, the fleet's next agreement on
+a build of this release widens the check again and makes the cutover again.
+Any other build's agreement ends the hold the same way, so
 deploying another build of this release after the script, rather than the earlier release, rolls
 forward.
 

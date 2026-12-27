@@ -265,7 +265,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 		}
 		var fixes []pgmigrate.Fix
 		var next *pgmigrate.Migration
-		var committed []pgmigrate.Migration
+		var skips []pgmigrate.SupersedeStatus
 		err = inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
 				return fmt.Errorf("create broker_schema_migrations: %w", err)
@@ -285,10 +285,13 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			plan := pgmigrate.PlanRun(migrations, applied, func(int) bool { return true }, pgmigrate.NormalRun)
 			for _, migration := range plan.Steps {
 				if applied[migration.Version] {
-					if _, err := pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration); err != nil {
+					result, err := pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration)
+					if err != nil {
 						return err
 					}
-					committed = append(committed, migration)
+					if result.Skip.Old != "" {
+						skips = append(skips, result.Skip)
+					}
 					continue
 				}
 				if migration.NonTransactional {
@@ -299,10 +302,13 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				if err := run.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 					return err
 				}
-				if _, err := pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration); err != nil {
+				result, err := pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration)
+				if err != nil {
 					return err
 				}
-				committed = append(committed, migration)
+				if result.Skip.Old != "" {
+					skips = append(skips, result.Skip)
+				}
 			}
 			return nil
 		})
@@ -311,8 +317,8 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			return err
 		}
 		pgmigrate.LogFixes(versionTable, fixes)
-		for _, migration := range committed {
-			pgmigrate.LogSuperseded(ctx, conn, versionTable, migrations, migration)
+		for _, skip := range skips {
+			pgmigrate.LogSuperseded(ctx, versionTable, skip)
 		}
 		if next == nil {
 			break
@@ -323,6 +329,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				return err
 			}
 			var fixes []pgmigrate.Fix
+			var result pgmigrate.RecordResult
 			err := inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 				applied, reconciled, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 				if err != nil {
@@ -330,15 +337,15 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				}
 				fixes = reconciled
 				if applied {
-					_, err = pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration)
+					result, err = pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration)
 					return err
 				}
-				_, err = pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration)
+				result, err = pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration)
 				return err
 			})
 			if err == nil {
 				pgmigrate.LogFixes(versionTable, fixes)
-				pgmigrate.LogSuperseded(ctx, conn, versionTable, migrations, migration)
+				pgmigrate.LogSuperseded(ctx, versionTable, result.Skip)
 			}
 			return err
 		}); err != nil {

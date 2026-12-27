@@ -2,9 +2,12 @@ kind: Added
 body: |-
   Dispatch and the secrets broker can apply a new migration in place of a landed migration
   on databases that have not run it, without editing the landed file. The runner records the
-  skip with the new migration, and a release that holds only the skipped file refuses to start.
-  Migration edit checks protect supersedes lines, and the author and operations guides describe
-  the required comparison evidence, rollback scripts and safe releases.
+  skip with the new migration, logs it after commit without another database read, and a release
+  that holds only the skipped file refuses to start. The loader rejects overlapping accepted
+  texts and directive spellings their readers do not accept. Baseline inventory distinguishes
+  record-only repairs from files to execute. Migration edit checks protect supersedes lines,
+  and the author and operations guides describe the required comparison evidence, rollback
+  scripts and the releases this database actually ran that are safe for rollback.
 time: 2026-12-25T18:41:43Z
 custom:
   Issue: superseding-migrations

@@ -45,9 +45,12 @@
 //	-- pgmigrate:supersedes <L's file name> sha256:<L's checksum>
 //
 // The identity must name a lower version of the same set and match L's own identity or one of
-// its replaces identities. The loader refuses a second line, a misplaced line (inside a literal
-// included), two files that supersede L, a superseded migration that itself supersedes another,
-// and the apparent directive -- supersedes:. A baseline may cover both L and N, never L alone.
+// its replaces identities. L and N must accept disjoint texts, their replaces lines included,
+// so an L-only release cannot accept a skip as an application of L.
+// The loader refuses a second line, a misplaced line (inside a literal included), two files
+// that supersede L, a superseded migration that itself supersedes another, and the apparent
+// directive -- supersedes:. Each -- pgmigrate: directive uses its reader's exact case, spacing
+// and arguments. A baseline may cover both L and N, never L alone.
 // Dispatch refuses either side of a pair whose index build store.DeferredIndexVersion defers.
 // A runner without skip support, including the event store's ClickHouse runner, refuses the line.
 //
@@ -55,7 +58,8 @@
 // or selected to run. Applying N records N and the skip in one write: L's recorded identity with
 // N's applied checksum. An existing row of L stays unchanged. A failed N records no new row.
 // A trigger or rule that suppresses either required record fails that write, including outside a
-// caller's transaction. The returned versions name only rows the write inserted, N before L.
+// caller's transaction. The result names only rows the write inserted, N before L, and any skip
+// to log after commit, including a reapplication of N over an existing skip.
 // A run that finds N recorded and L missing records the skip again; one that finds L's skip and
 // N missing applies N again. A run that leaves N out applies L. An exact list of versions applies
 // each listed file, without superseding or a baseline that covers a superseded migration.
@@ -84,9 +88,11 @@
 //
 // A release holding L but not N refuses a skipped L before running L's text. A release holding
 // neither file leaves their rows alone. Deploy the newest release the database ran, or a later
-// one; where that newest release introduced N, the release before it is safe too. The deployment
-// records those safe releases. Do not reset a retained database or add replaces lines to bypass
-// this refusal. The Dispatch operations guide describes the separate-migrate-step rollback gap.
+// one. Where that newest release introduced N, the release this database actually ran immediately
+// before it is safe too, not an adjacent published release that the database never ran.
+// The deployment records those safe releases. Do not reset a retained database or add replaces
+// lines to bypass this refusal. The Dispatch operations guide describes the separate-migrate-step
+// rollback gap.
 //
 // # Baselines
 //
@@ -267,9 +273,10 @@
 //
 // A release cannot accept later text that it has never seen. It can refuse a database a later
 // release migrated from empty or a database that skipped the release which shipped the first
-// text and is rolled back to that release. A database migrated forward in release order keeps
-// the applied checksums that the earlier releases accepted. A later fill records the first
-// identity and no applied checksum, so an older release in that chain can boot against it.
+// text and is rolled back to that release. Except for a skipped migration, a database migrated
+// forward in release order keeps the applied checksums that the earlier releases accepted.
+// A later fill records the first identity and no applied checksum, so an older release in that
+// chain can accept that row. Other rows, including skipped migrations, can still refuse its boot.
 // This also means the first identity-aware boot cannot detect an edit applied before identities
 // were recorded. If a branch's edited file does not declare main's first identity, its first boot
 // fills a NULL name with the branch's own identity, which main can refuse. If the edit declares
