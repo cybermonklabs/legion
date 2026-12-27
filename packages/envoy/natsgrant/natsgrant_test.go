@@ -66,6 +66,59 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
+// Dispatch and the four listener grants read the session-marks bucket with exactly SessionMarkReads:
+// each read is allowed, a read of one mark is allowed, a put of a mark and a delete of the stream's
+// message are refused, and no other entry of theirs names the bucket. No other grant names it.
+func TestDispatchAndTheListenersReadTheMarksBucketAlone(t *testing.T) {
+	const stream, keys = "KV_envoy_session_marks", "$KV.envoy_session_marks."
+	want := []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
+		"$JS.API.STREAM.INFO.KV_envoy_session_marks",
+		"$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>",
+	}
+	require.Equal(t, want, natsgrant.SessionMarkReads())
+	namesBucket := func(grant natsgrant.Permissions) []string {
+		var named []string
+		for _, entry := range grant.Publish {
+			if strings.Contains(entry, stream) || strings.Contains(entry, keys) {
+				named = append(named, entry)
+			}
+		}
+		return named
+	}
+	readers := map[string]natsgrant.Permissions{
+		"Dispatch":            natsgrant.Dispatch("example-dispatch"),
+		"Listener":            natsgrant.Listener("m"),
+		"ListenerHost":        natsgrant.ListenerHost("m"),
+		"WebhookListener":     natsgrant.WebhookListener("m"),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
+	}
+	for name, grant := range readers {
+		require.Equal(t, want, namesBucket(grant), "%s's entries that name the marks bucket", name)
+		for _, read := range append(slices.Clone(want), "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.ses_a") {
+			require.True(t, allowsSomeOf(grant, read), "%s does not allow %s", name, read)
+		}
+		for _, write := range []string{keys + "mark.ses_a", "$JS.API.STREAM.MSG.DELETE." + stream} {
+			require.False(t, allowsSomeOf(grant, write), "%s allows the write %s", name, write)
+		}
+	}
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Host": natsgrant.Host("m"),
+		"Edge": edge(t, "m", "PRIV"),
+	} {
+		require.Empty(t, namesBucket(grant), "%s names the marks bucket", name)
+	}
+	readerLists := 0
+	for name, grant := range grantTable(t) {
+		named := namesBucket(grant)
+		if len(named) > 0 {
+			require.Equal(t, want, named, "%s names the marks bucket outside SessionMarkReads", name)
+			readerLists++
+		}
+	}
+	require.NotZero(t, readerLists, "no grant in Grants names the marks bucket, so the check above saw nothing")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{

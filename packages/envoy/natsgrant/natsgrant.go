@@ -119,6 +119,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
+	grant.Publish = append(grant.Publish, SessionMarkReads()...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	return built(grant)
@@ -486,6 +487,19 @@ func DispatchControlReads() []string {
 	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
 }
 
+// SessionMarkReads are the three reads of the session-marks bucket (native.MarksBucket) that
+// Dispatch and the four listener grants hold, and no other grant: the stored-message get, which the
+// stream's leader answers; the stream's info, which proves that no message really means none; and
+// the direct get of a mark.<sid> record, for display. None of them writes, deletes or purges.
+func SessionMarkReads() []string {
+	stream := kvStream + native.MarksBucket
+	return []string{
+		jsAPI + "STREAM.MSG.GET." + stream,
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "DIRECT.GET." + stream + "." + kvSubjects + native.MarksBucket + "." + native.MarkRecordKeyPrefix + ">",
+	}
+}
+
 func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
@@ -611,6 +625,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	publish = append(publish, DispatchControlReads()...)
+	publish = append(publish, SessionMarkReads()...)
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

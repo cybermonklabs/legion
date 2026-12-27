@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  `natsgrant.Dispatch` and the four listener grants (`Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`) gain three read-only subjects of the session-marks bucket, `natsgrant.SessionMarkReads`: the leader's stored-message get `$JS.API.STREAM.MSG.GET.KV_envoy_session_marks`, the stream's info `$JS.API.STREAM.INFO.KV_envoy_session_marks`, and the direct get of a mark record `$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>`. No other grant names the bucket, and none of the five can put a mark or delete the stream's message. Dispatch needs all three for its claim leader read (`ENVOY_MARK_LEADER_READ`): for a session with no mark it asks the stream's info next, and a refused read answers 503. The listeners need them to say whether their suspended listing is complete; without the leader read a listing answers `partial`. Turn `ENVOY_MARK_LEADER_READ` on only on a stack where the bucket exists and the login service runs a release with these rows.
+custom:
+    Issue: INFRA-9380
