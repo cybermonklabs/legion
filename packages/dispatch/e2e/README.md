@@ -609,6 +609,15 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
 address changes do not interrupt page requests.
 
+The `e2e_cross_build_feedback_part_*` targets each run one selected-question case.
+Their preflight records both builds' identities and digests and writes the population.
+It refuses a wrong earlier commit, a doubled case or a partition that exceeds one case.
+It starts no stack.
+Playwright's global setup writes a separate project, issue and comment through the earlier server of its own pair.
+It reads that server's comments with `Dispatch-Trees: 1` and requires `question_document` to be absent before any browser step.
+The raw response and read receipt remain in the target's undeclared outputs beside the build identities and population.
+The row's normal database reset removes those writes before the case starts, so they cannot change its fixtures or request counts.
+
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
 served by this tree's server. To supply B's web app outside Bazel:
 

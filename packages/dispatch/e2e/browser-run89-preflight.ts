@@ -14,7 +14,11 @@ assert.ok(
   outputs && previous && currentServer && currentWeb,
   "the cross-build target must supply both builds and its output directory"
 );
-assert.equal(process.env.DATABASE_URL, undefined, "the preflight starts its own isolated Postgres");
+assert.equal(
+  process.env.DATABASE_URL,
+  undefined,
+  "the browser run starts its own isolated Postgres"
+);
 assert.equal(process.env.PLAYWRIGHT_BASE_URL, undefined);
 assert.equal(process.env.DISPATCH_E2E_REUSE_SERVERS, undefined);
 const template = JSON.parse(
@@ -75,93 +79,32 @@ writeFileSync(
   JSON.stringify(identity, null, 2)
 );
 console.log(`FEEDBACK_ONLY_BUILD_IDENTITIES ${JSON.stringify(identity)}`);
-
-process.env.DISPATCH_E2E_PROCESSES = "1";
-process.env.DISPATCH_E2E_SERVER_BIN = earlierServer;
-process.env.DISPATCH_E2E_WEB_DIST = earlierWeb;
-process.env.DISPATCH_E2E_REAL_BROKER = "0";
-delete process.env.DISPATCH_E2E_BINARY_B;
-delete process.env.DISPATCH_E2E_WEB_DIST_B;
-const { startStacks, stopStacks } = await import("./harness-pool");
-try {
-  const [stack] = await startStacks(1, {
-    databaseTemplate: process.env.DISPATCH_E2E_PG_TEMPLATE,
-  });
-  assert.ok(stack, "the earlier preflight server started");
-  const origin = `http://127.0.0.1:${stack.env.DISPATCH_E2E_PORT}`;
-  const signIn = await fetch(new URL("/auth/_dev/signin?login=alice", origin), {
-    redirect: "manual",
-  });
-  assert.equal(signIn.status, 302);
-  const cookie = signIn.headers
-    .getSetCookie()
-    .find((value) => value.startsWith("dsession="))
-    ?.split(";")[0];
-  assert.ok(cookie, "the earlier server minted its own test session");
-  const headers = { Cookie: cookie, Origin: origin, "Content-Type": "application/json" };
-  const write = async (path: string, body: object): Promise<Record<string, unknown>> => {
-    const response = await fetch(new URL(path, origin), {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
+const part = process.env.DISPATCH_E2E_SELECTED_QUESTION_PART;
+const parts = process.env.DISPATCH_E2E_SELECTED_QUESTION_PARTS;
+const split = part !== undefined || parts !== undefined;
+if (!split) {
+  process.env.DISPATCH_E2E_PROCESSES = "1";
+  process.env.DISPATCH_E2E_SERVER_BIN = earlierServer;
+  process.env.DISPATCH_E2E_WEB_DIST = earlierWeb;
+  process.env.DISPATCH_E2E_REAL_BROKER = "0";
+  delete process.env.DISPATCH_E2E_BINARY_B;
+  delete process.env.DISPATCH_E2E_WEB_DIST_B;
+  // These modules bind the process count and build paths when they load.
+  const { startStacks, stopStacks } = await import("./harness-pool");
+  const { checkEarlierComment } = await import("./harness-start");
+  try {
+    const [stack] = await startStacks(1, {
+      databaseTemplate: process.env.DISPATCH_E2E_PG_TEMPLATE,
     });
-    const text = await response.text();
-    assert.ok(response.ok, `${path} answered ${response.status}: ${text}`);
-    return JSON.parse(text);
-  };
-  await write("/api/v1/projects", { key: "PF89", name: "Feedback-only preflight" });
-  const issue = await write("/api/v1/issues", {
-    project: "PF89",
-    title: "Feedback-only comment omission",
-    spec: "A feedback-only comment belongs to this document.",
-  });
-  assert.equal(typeof issue.key, "string");
-  const comment = await write(`/api/v1/issues/${issue.key}/comments`, {
-    body: "Feedback-only source keeps #q2 today.",
-  });
-  assert.equal(typeof comment.id, "string");
-  const request = {
-    method: "GET",
-    url: new URL(`/api/v1/issues/${issue.key}/comments`, origin).href,
-    headers: { Cookie: "<ephemeral earlier-server test session>", "Dispatch-Trees": "1" },
-  };
-  const response = await fetch(request.url, { headers: { Cookie: cookie, "Dispatch-Trees": "1" } });
-  const responseBody = await response.text();
-  writeFileSync(join(outputs, "feedback-only-earlier-comments-response.json"), responseBody);
-  const rows: unknown = JSON.parse(responseBody);
-  const row = Array.isArray(rows) ? rows.find((value) => value?.id === comment.id) : undefined;
-  const verdict =
-    response.status !== 200 || row === undefined
-      ? "invalid-read"
-      : Object.hasOwn(row, "question_document")
-        ? "present"
-        : "absent";
-  const receipt = {
-    purpose,
-    earlierTag: template.earlierTag,
-    earlierCommit: previousCommit,
-    earlierServerSha256: serverBDigest,
-    earlierWebSha256: identity.earlierWeb.sha256,
-    request,
-    command:
-      "fetch(request.url, { headers: { Cookie: earlierServerSession, 'Dispatch-Trees': '1' } })",
-    response: { status: response.status, body: responseBody, sha256: digest(responseBody) },
-    comment: comment.id,
-    verdict,
-  };
-  writeFileSync(
-    join(outputs, "feedback-only-earlier-comment-read.json"),
-    JSON.stringify(receipt, null, 2)
-  );
-  console.log(`FEEDBACK_ONLY_EARLIER_COMMENT_READ ${JSON.stringify(receipt)}`);
-  assert.equal(
-    verdict,
-    "absent",
-    "wrong earlier build or invalid read: question_document must be absent before any browser run"
-  );
-} finally {
-  await stopStacks(true);
+    assert.ok(stack, "the earlier preflight server started");
+    const origin = `http://127.0.0.1:${stack.env.DISPATCH_E2E_PORT}`;
+    await checkEarlierComment(origin, outputs);
+  } finally {
+    await stopStacks(true);
+  }
 }
+
+// The unsplit preflight must bind its one-server environment before this module loads.
 const { readDist } = await import("./two-builds-pair");
 const dist = readDist(currentWeb);
 const entryDigest = dist.files.get(dist.entry);
@@ -190,6 +133,50 @@ const population = {
 };
 const populationPath = join(outputs, "feedback-only-selected-question-runs.json");
 writeFileSync(populationPath, JSON.stringify(population, null, 2));
+if (split) {
+  assert.ok(
+    part !== undefined &&
+      parts !== undefined &&
+      /^[1-9]\d*$/u.test(part) &&
+      /^[1-9]\d*$/u.test(parts) &&
+      Number.isSafeInteger(Number(part)) &&
+      Number.isSafeInteger(Number(parts)) &&
+      Number(part) <= Number(parts),
+    "DISPATCH_E2E_SELECTED_QUESTION_PART and DISPATCH_E2E_SELECTED_QUESTION_PARTS must be one-based integer strings with PART <= PARTS"
+  );
+  const keys = population.required.map((run) =>
+    JSON.stringify([
+      run.browserBuild,
+      run.startingServerDigest,
+      run.destinationServerDigest,
+      run.direction,
+      run.tab,
+      run.form,
+      run.case,
+      run.reader,
+      run.metadata,
+      run.exception ?? null,
+    ])
+  );
+  keys.sort();
+  const counts = new Map<string, number>();
+  const problems: string[] = [];
+  for (const key of keys) {
+    const count = counts.get(key) ?? 0;
+    if (count > 0) problems.push(`duplicate required run ${key}`);
+    counts.set(key, count + 1);
+  }
+  for (let index = 0; index < Number(parts); index++) {
+    const count = Math.max(0, Math.ceil((keys.length - index) / Number(parts)));
+    if (count > 1)
+      problems.push(`required part ${index + 1} of ${parts} holds ${count} keys; cap is 1`);
+  }
+  for (const [key, count] of counts) {
+    if (count > 1) problems.push(`doubled required run ${key}: assigned ${count} times`);
+  }
+  if (Number(part) > keys.length) problems.push(`required part ${part} of ${parts} holds no run`);
+  assert.equal(problems.length, 0, problems.join("\n"));
+}
 console.log(`FEEDBACK_ONLY_POPULATION ${JSON.stringify(population)}`);
 const command = [
   "bun",
@@ -207,6 +194,7 @@ console.log(`FEEDBACK_ONLY_BROWSER_COMMAND ${JSON.stringify(command)}`);
 const child = Bun.spawn(command, {
   env: {
     ...originalEnv,
+    ...(split ? { DISPATCH_E2E_EARLIER_COMMENT_READ: outputs } : {}),
     DISPATCH_E2E_SELECTED_QUESTION_RUNS: populationPath,
     DISPATCH_E2E_SELECTED_QUESTION_CANDIDATE_PROCESS: "a",
   },

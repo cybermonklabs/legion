@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,7 +11,12 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import { harnessPorts, harnessVariables } from "./harness-ports";
-import { type DispatchProcess, dispatchProcesses } from "./harness-processes";
+import {
+  type DispatchProcess,
+  dispatchProcesses,
+  pinnedTo,
+  responseAttributionHeader,
+} from "./harness-processes";
 import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
 import {
   announceWait,
@@ -335,6 +342,125 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     processes,
     stop,
   };
+}
+
+export async function checkEarlierComment(
+  origin: string,
+  outputs: string,
+  target?: DispatchProcess
+): Promise<void> {
+  const identity = JSON.parse(
+    readFileSync(join(outputs, "feedback-only-build-identities.json"), "utf8")
+  ) as {
+    purpose: string;
+    earlierTag: string;
+    earlierCommit: string;
+    earlierServer: { sha256: string };
+    earlierWeb: { sha256: string };
+  };
+  const pin: Record<string, string> = target === undefined ? {} : pinnedTo(target);
+  const signIn = await fetch(new URL("/auth/_dev/signin?login=alice", origin), {
+    headers: pin,
+    redirect: "manual",
+  });
+  assert.equal(signIn.status, 302);
+  const cookie = signIn.headers
+    .getSetCookie()
+    .find((value) => value.startsWith("dsession="))
+    ?.split(";")[0];
+  assert.ok(cookie, "the earlier server minted its own test session");
+  const headers = {
+    ...pin,
+    Cookie: cookie,
+    Origin: origin,
+    "Content-Type": "application/json",
+  };
+  const write = async (path: string, body: object): Promise<Record<string, unknown>> => {
+    const response = await fetch(new URL(path, origin), {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    assert.ok(response.ok, `${path} answered ${response.status}: ${text}`);
+    return JSON.parse(text);
+  };
+  await write("/api/v1/projects", { key: "PF89", name: "Feedback-only preflight" });
+  const issue = await write("/api/v1/issues", {
+    project: "PF89",
+    title: "Feedback-only comment omission",
+    spec: "A feedback-only comment belongs to this document.",
+  });
+  assert.equal(typeof issue.key, "string");
+  const comment = await write(`/api/v1/issues/${issue.key}/comments`, {
+    body: "Feedback-only source keeps #q2 today.",
+  });
+  assert.equal(typeof comment.id, "string");
+  const request = {
+    method: "GET",
+    url: new URL(`/api/v1/issues/${issue.key}/comments`, origin).href,
+    headers: {
+      ...pin,
+      Cookie: "<ephemeral earlier-server test session>",
+      "Dispatch-Trees": "1",
+    },
+  };
+  const response = await fetch(request.url, {
+    headers: { ...pin, Cookie: cookie, "Dispatch-Trees": "1" },
+  });
+  const attribution: unknown =
+    target === undefined
+      ? undefined
+      : JSON.parse(response.headers.get(responseAttributionHeader) ?? "null");
+  const responseBody = await response.text();
+  writeFileSync(join(outputs, "feedback-only-earlier-comments-response.json"), responseBody);
+  const rows: unknown = JSON.parse(responseBody);
+  const row = Array.isArray(rows) ? rows.find((value) => value?.id === comment.id) : undefined;
+  const verdict =
+    response.status !== 200 || row === undefined
+      ? "invalid-read"
+      : Object.hasOwn(row, "question_document")
+        ? "present"
+        : "absent";
+  const receipt = {
+    purpose: identity.purpose,
+    earlierTag: identity.earlierTag,
+    earlierCommit: identity.earlierCommit,
+    earlierServerSha256: identity.earlierServer.sha256,
+    earlierWebSha256: identity.earlierWeb.sha256,
+    request,
+    command:
+      target === undefined
+        ? "fetch(request.url, { headers: { Cookie: earlierServerSession, 'Dispatch-Trees': '1' } })"
+        : "fetch(request.url, { headers: { ...pinnedToEarlierServer, Cookie: earlierServerSession, 'Dispatch-Trees': '1' } })",
+    response: {
+      status: response.status,
+      body: responseBody,
+      sha256: createHash("sha256").update(responseBody).digest("hex"),
+      ...(target === undefined ? {} : { attribution }),
+    },
+    comment: comment.id,
+    verdict,
+  };
+  writeFileSync(
+    join(outputs, "feedback-only-earlier-comment-read.json"),
+    JSON.stringify(receipt, null, 2)
+  );
+  console.log(`FEEDBACK_ONLY_EARLIER_COMMENT_READ ${JSON.stringify(receipt)}`);
+  assert.equal(
+    verdict,
+    "absent",
+    "wrong earlier build or invalid read: question_document must be absent before any browser run"
+  );
+  if (target !== undefined) {
+    assert.ok(
+      attribution !== null &&
+        typeof attribution === "object" &&
+        "process" in attribution &&
+        attribution.process === target,
+      "the earlier comment read must answer from its pinned server"
+    );
+  }
 }
 
 function createProcessControl(
