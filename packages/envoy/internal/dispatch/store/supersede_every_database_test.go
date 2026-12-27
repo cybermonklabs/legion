@@ -30,6 +30,10 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("impossible error classification", func(t *testing.T) {
+		t.Parallel()
+		checkSupersedeImpossibleErrorCases(t)
+	})
 	t.Run("crafted cases", func(t *testing.T) {
 		t.Parallel()
 		if embeddedSelected {
@@ -264,5 +268,8 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 	cases = append(cases, supersedeCraftedCase{name: "column order is part of the schema", files: colOrderFiles, entries: colOrderEntries, tests: map[string]supersedeTest{"0004_new.up.sql": proof}, want: []string{"schema", "old", "middle"}})
 	cases = append(cases, supersedeAssertionCases()...)
 	cases = append(cases, supersedeNeedCases()...)
+	cases = append(cases, supersedeOwnershipCases()...)
+	cases = append(cases, supersedeRollbackModeCases()...)
+	cases = append(cases, supersedeSequenceDefinitionCases()...)
 	return append(cases, supersedeSchemaCases()...)
 }

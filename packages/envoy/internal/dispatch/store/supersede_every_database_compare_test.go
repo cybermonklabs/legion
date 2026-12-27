@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -12,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
@@ -133,6 +137,11 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		if proof.oldReader == nil && strings.TrimSpace(proof.noOldReader) == "" {
 			return fmt.Errorf("L %s N %s: test needs the older release's statements or a reason why it uses nothing L made or changed", set[at].Name, n.Name)
 		}
+		for _, name := range slices.Sorted(maps.Keys(proof.changes)) {
+			if !slices.ContainsFunc(entry.Changes, func(change supersedecases.Change) bool { return change.Name == name }) {
+				return fmt.Errorf("retention for L %s N %s: older-release statement assertion for %s is absent from Changes", set[at].Name, n.Name, name)
+			}
+		}
 		pairs = append(pairs, supersedePairCase{set[at], n, entry, proof})
 	}
 	if len(pairs) == 0 {
@@ -219,15 +228,13 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		return fmt.Errorf("a supersede history failed before publishing its comparison database")
 	}
 	reachable := databases[:0]
-	var beforeL, afterL map[int]supersedeCatalog
+	var reachableResults []supersedeHistoryResult
 	for i, result := range runResults {
 		if result.impossible {
 			continue
 		}
 		reachable = append(reachable, databases[i])
-		if len(result.afterL) == len(pairs) {
-			beforeL, afterL = result.beforeL, result.afterL
-		}
+		reachableResults = append(reachableResults, result)
 	}
 	databases = reachable
 	for _, database := range databases {
@@ -244,7 +251,7 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 			}
 		}
 	}
-	return compareSupersedeSchemas(t, ctx, copies, databases, pairs, beforeL, afterL)
+	return compareSupersedeSchemas(t, ctx, copies, databases, pairs, reachableResults)
 }
 
 type supersedeSeedTemplate struct {
@@ -489,8 +496,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 			apply = applyForTemplate
 		}
 		if err := apply(store, ctx, set, m); err != nil {
-			var execution executeError
-			if requiredSkipped != "" && errors.As(err, &execution) {
+			if requiredSkipped != "" && supersedeImpossibleError(m.Name, err) {
 				result.impossible = true
 				t.Logf("supersede: impossible mix %s: L %s itself fails without L %s: %v", history, m.Name, requiredSkipped, err)
 				return history, nil
@@ -740,7 +746,7 @@ func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgm
 	if err != nil {
 		return err
 	}
-	err = applyStatements(ctx, pooled.Conn(), pgmigrate.Statements(pair.next.Down))
+	err = applySupersedeRollback(ctx, pooled.Conn(), pair.next.Down)
 	pooled.Release()
 	if err != nil {
 		return fmt.Errorf("rollback %s of %s after %s: %w", pair.next.DownName, pair.next.Name, pair.old.Name, err)
@@ -789,4 +795,95 @@ func supersedeVersionRows(ctx context.Context, store *Store, except int) (map[in
 		return nil
 	})
 	return versions, err
+}
+
+func supersedeImpossibleError(migration string, err error) bool {
+	if supersedeHasJoinedError(err) {
+		return false
+	}
+	var execution executeError
+	if !errors.As(err, &execution) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var lockErr *pgmigrate.LockTimeoutError
+	if errors.As(err, &lockErr) {
+		return false
+	}
+	state := ReadSQLState(execution)
+	pgErr := state.PgError()
+	if pgErr == nil {
+		return false
+	}
+	if state.OperatorIntervention() || state.ConnectionException() ||
+		state.InsufficientResources() || state.SystemError() ||
+		state.TransactionRollback() || state.Is(pgerrcode.LockNotAvailable) {
+		return false
+	}
+	return supersedeIsStatementRefusal(migration, execution.err, pgErr)
+}
+
+func supersedeIsStatementRefusal(migration string, err error, pgErr *pgconn.PgError) bool {
+	want := "migration " + migration + ": " + pgErr.Error()
+	if errors.Unwrap(err) == pgErr && err.Error() == want {
+		return true
+	}
+	inner := errors.Unwrap(err)
+	return inner != nil && pgErr.Code == pgerrcode.UniqueViolation && errors.Unwrap(inner) == pgErr && inner.Error() == want
+}
+
+func supersedeHasJoinedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := joined.Unwrap()
+		if len(parts) > 1 {
+			return true
+		}
+		for _, part := range parts {
+			if supersedeHasJoinedError(part) {
+				return true
+			}
+		}
+		return false
+	}
+	return supersedeHasJoinedError(errors.Unwrap(err))
+}
+
+func checkSupersedeImpossibleErrorCases(t *testing.T) {
+	t.Helper()
+	const name = "0003_old_idx.up.sql"
+	statementErr := func(code string) error {
+		pgErr := &pgconn.PgError{Code: code, Message: "refused"}
+		return executeError{fmt.Errorf("migration %s: %w", name, pgErr)}
+	}
+	uniqueWrapped := executeError{fmt.Errorf("%w: The build left the index \"idx\" INVALID", fmt.Errorf("migration %s: %w", name, &pgconn.PgError{Code: pgerrcode.UniqueViolation, Message: "duplicate"}))}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"undefined column refusal", statementErr(pgerrcode.UndefinedColumn), true},
+		{"undefined table refusal", statementErr(pgerrcode.UndefinedTable), true},
+		{"unique concurrent index refusal", uniqueWrapped, true},
+		{"lock timeout", executeError{&pgmigrate.LockTimeoutError{Migration: name, Err: &pgconn.PgError{Code: pgerrcode.LockNotAvailable}}}, false},
+		{"lock not available sqlstate", statementErr(pgerrcode.LockNotAvailable), false},
+		{"cancelled statement", statementErr(pgerrcode.QueryCanceled), false},
+		{"context canceled", executeError{context.Canceled}, false},
+		{"context deadline exceeded", executeError{context.DeadlineExceeded}, false},
+		{"lost connection EOF", executeError{fmt.Errorf("migration %s: %w", name, io.EOF)}, false},
+		{"connection exception sqlstate", statementErr(pgerrcode.ConnectionFailure), false},
+		{"joined cleanup error", errors.Join(statementErr(pgerrcode.UndefinedColumn), errors.New("unlock advisory key")), false},
+		{"setup wrapper error", executeError{fmt.Errorf("migration %s: read session settings: %w", name, &pgconn.PgError{Code: pgerrcode.UndefinedColumn, Message: "refused"})}, false},
+		{"restore wrapper error", executeError{fmt.Errorf("migration %s: restore session settings: %w", name, &pgconn.PgError{Code: pgerrcode.UndefinedColumn, Message: "refused"})}, false},
+		{"non-execution error", fmt.Errorf("migration %s: %w", name, &pgconn.PgError{Code: pgerrcode.UndefinedColumn, Message: "refused"}), false},
+	}
+	for _, tc := range cases {
+		if got := supersedeImpossibleError(name, tc.err); got != tc.want {
+			t.Errorf("%s: supersedeImpossibleError(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
 }

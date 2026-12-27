@@ -163,7 +163,11 @@ func sequenceNumbersDiffer(a, b map[string]*tableRows, columns []supersedecases.
 }
 
 func applyUpgradeRows(applied, skipped map[string]*tableRows, varying map[column][]key, entries []supersedecases.Entry) error {
-	seen := map[string]bool{}
+	type cell struct {
+		column column
+		key    key
+	}
+	absent, stated := map[string]bool{}, map[cell]bool{}
 	for _, entry := range entries {
 		for _, listed := range entry.Baseline.Rows {
 			c := column{Schema: listed.Schema, Table: listed.Table}
@@ -172,10 +176,20 @@ func applyUpgradeRows(applied, skipped map[string]*tableRows, varying map[column
 				return fmt.Errorf("listed row %s %s needs its schema, table and reason", name, k)
 			}
 			identity := name + " " + string(k)
-			if seen[identity] {
-				return fmt.Errorf("duplicate listed row %s", identity)
+			oneSided := listed.Applied.Present != listed.Skipped.Present
+			if wasOneSided, repeated := absent[identity]; repeated && (oneSided || wasOneSided) {
+				return fmt.Errorf("duplicate listed row %s: a row stated absent in one database has no other declaration", identity)
 			}
-			seen[identity] = true
+			absent[identity] = oneSided
+			names := slices.Sorted(maps.Keys(listed.Applied.Values))
+			for _, name := range names {
+				c.Column = name
+				id := cell{c, k}
+				if stated[id] {
+					return fmt.Errorf("duplicate listed row %s column %s", identity, name)
+				}
+				stated[id] = true
+			}
 			a, b := applied[name], skipped[name]
 			if a == nil || b == nil || len(b.info.key) == 0 || len(listed.Key) != len(b.info.key) || !slices.Equal(a.info.columns, b.info.columns) || !slices.Equal(a.info.key, b.info.key) {
 				return fmt.Errorf("listed row %s needs matching tables and a complete primary key", identity)
@@ -200,7 +214,7 @@ func applyUpgradeRows(applied, skipped map[string]*tableRows, varying map[column
 					}
 				}
 			}
-			if listed.Applied.Present != listed.Skipped.Present {
+			if oneSided {
 				table, want := a, listed.Applied
 				if listed.Skipped.Present {
 					table, want = b, listed.Skipped
@@ -220,7 +234,7 @@ func applyUpgradeRows(applied, skipped map[string]*tableRows, varying map[column
 			if !listed.Applied.Present || len(listed.Applied.Values) == 0 || len(listed.Applied.Values) != len(listed.Skipped.Values) {
 				return fmt.Errorf("listed row %s states no exact value difference", identity)
 			}
-			for _, name := range slices.Sorted(maps.Keys(listed.Applied.Values)) {
+			for _, name := range names {
 				other, ok := listed.Skipped.Values[name]
 				if !ok || cellText(listed.Applied.Values[name]) == cellText(other) {
 					return fmt.Errorf("listed row %s column %s states no value difference", identity, name)

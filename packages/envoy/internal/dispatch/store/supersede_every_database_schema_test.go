@@ -16,7 +16,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
 )
 
-func compareSupersedeSchemas(t *testing.T, ctx context.Context, copies *supersedeCopies, databases []supersedeDatabase, pairs []supersedePairCase, beforeL, afterL map[int]supersedeCatalog) error {
+type supersedeLeftoverOrigin struct {
+	made, dropped bool
+}
+
+type supersedeListedObject struct {
+	pair   supersedePairCase
+	object supersedecases.Object
+}
+
+func supersedeBelongsToL(histories []supersedeHistoryResult, version int, object string) supersedeLeftoverOrigin {
+	var origin supersedeLeftoverOrigin
+	for _, history := range histories {
+		before, beforeOK := history.beforeL[version]
+		after, afterOK := history.afterL[version]
+		if !beforeOK || !afterOK {
+			continue
+		}
+		_, existed := before[object]
+		_, remains := after[object]
+		if !existed && remains {
+			origin.made = true
+		}
+		if existed && !remains {
+			origin.dropped = true
+		}
+	}
+	return origin
+}
+
+func compareSupersedeSchemas(t *testing.T, ctx context.Context, copies *supersedeCopies, databases []supersedeDatabase, pairs []supersedePairCase, histories []supersedeHistoryResult) error {
 	t.Helper()
 	catalogs := make([]supersedeCatalog, len(databases))
 	for i, database := range databases {
@@ -45,17 +74,11 @@ func compareSupersedeSchemas(t *testing.T, ctx context.Context, copies *supersed
 			if present == 0 || present == len(catalogs) {
 				return fmt.Errorf("%s: listed leftover %s is present on every history or absent on every history", pair.next.Name, object.Name)
 			}
-			before, beforeOK := beforeL[pair.old.Version]
-			after, afterOK := afterL[pair.old.Version]
-			if !beforeOK || !afterOK {
-				return fmt.Errorf("%s: leftover %s needs catalogs around L %s", pair.next.Name, object.Name, pair.old.Name)
-			}
-			_, existed := before[object.Name]
-			_, remains := after[object.Name]
-			if existed == remains {
+			origin := supersedeBelongsToL(histories, pair.old.Version, object.Name)
+			if !origin.made && !origin.dropped {
 				return fmt.Errorf("%s: leftover %s was not created or dropped by L %s", pair.next.Name, object.Name, pair.old.Name)
 			}
-			if existed && object.PurposefulDrop == object.DroppedByMistake {
+			if origin.dropped && object.PurposefulDrop == object.DroppedByMistake {
 				return fmt.Errorf("%s: leftover %s dropped by L %s must declare exactly one of a purposeful drop with a lock reason or dropped by mistake", pair.next.Name, object.Name, pair.old.Name)
 			}
 			if err := validateSupersedeRemoval(object); err != nil {
@@ -65,7 +88,7 @@ func compareSupersedeSchemas(t *testing.T, ctx context.Context, copies *supersed
 	}
 	var firstSchema, firstHistory string
 	for i, database := range databases {
-		schema, err := supersedeSchemaAfterRemovals(t, ctx, copies, database, pairs)
+		schema, err := supersedeSchemaAfterRemovals(t, ctx, copies, database, pairs, histories)
 		if err != nil {
 			return fmt.Errorf("schema for %s: %w", database.history, err)
 		}
@@ -119,7 +142,7 @@ func validateSupersedeRemoval(object supersedecases.Object) error {
 	return nil
 }
 
-func supersedeSchemaAfterRemovals(t *testing.T, ctx context.Context, copies *supersedeCopies, database supersedeDatabase, pairs []supersedePairCase) (string, error) {
+func supersedeSchemaAfterRemovals(t *testing.T, ctx context.Context, copies *supersedeCopies, database supersedeDatabase, pairs []supersedePairCase, histories []supersedeHistoryResult) (string, error) {
 	t.Helper()
 	result := &supersedeHistoryResult{history: database.history}
 	copy, err := supersedeCopy(t, ctx, copies, database.store, result)
@@ -127,43 +150,142 @@ func supersedeSchemaAfterRemovals(t *testing.T, ctx context.Context, copies *sup
 		return "", err
 	}
 	defer supersedeDiscard(t, copy)
+	var items []supersedeListedObject
 	for _, pair := range pairs {
 		for _, object := range pair.entry.Objects {
-			before, err := readSupersedeCatalog(ctx, copy.Pool)
-			if err != nil {
-				return "", err
-			}
-			if _, err := copy.Pool.Exec(ctx, object.RemoveSQL); err != nil {
-				return "", fmt.Errorf("%s: removal of %s must also work where the object is absent: %w", pair.next.Name, object.Name, err)
+			items = append(items, supersedeListedObject{pair: pair, object: object})
+		}
+	}
+	if len(items) == 0 {
+		return dbcompare.SchemaDump(ctx, copy.Pool.Config().ConnString())
+	}
+	before, err := readSupersedeCatalog(ctx, copy.Pool)
+	if err != nil {
+		return "", err
+	}
+	ownership, err := readSupersedeOwnership(ctx, copy.Pool)
+	if err != nil {
+		return "", err
+	}
+	var remaining []supersedeListedObject
+	for _, item := range items {
+		if owners := ownership.inseparable[item.object.Name]; len(owners) > 0 {
+			return "", fmt.Errorf("%s: listed leftover %s is owned by %s and cannot be removed on its own; list its owner instead", item.pair.next.Name, item.object.Name, strings.Join(owners, ", "))
+		}
+		if _, present := before[item.object.Name]; present {
+			remaining = append(remaining, item)
+			continue
+		}
+		if _, err := copy.Pool.Exec(ctx, item.object.RemoveSQL); err != nil {
+			return "", fmt.Errorf("%s: removal of %s must also work where the object is absent: %w", item.pair.next.Name, item.object.Name, err)
+		}
+		after, err := readSupersedeCatalog(ctx, copy.Pool)
+		if err != nil {
+			return "", err
+		}
+		if err := checkSupersedeRemoval(item, before, after, ownership, histories); err != nil {
+			return "", fmt.Errorf("%s: %w", item.pair.next.Name, err)
+		}
+		before = after
+	}
+	for len(remaining) > 0 {
+		if len(remaining) == 1 {
+			item := remaining[0]
+			if _, err := copy.Pool.Exec(ctx, item.object.RemoveSQL); err != nil {
+				return "", supersedeBlockedRemovalError(item, ownership, err)
 			}
 			after, err := readSupersedeCatalog(ctx, copy.Pool)
 			if err != nil {
 				return "", err
 			}
-			if err := checkSupersedeRemoval(object.Name, before, after); err != nil {
-				return "", fmt.Errorf("%s: %w", pair.next.Name, err)
+			if err := checkSupersedeRemoval(item, before, after, ownership, histories); err != nil {
+				return "", fmt.Errorf("%s: %w", item.pair.next.Name, err)
 			}
+			break
 		}
+		var next []supersedeListedObject
+		var blocked []string
+		progressed := false
+		for i, item := range remaining {
+			tx, err := copy.Pool.Begin(ctx)
+			if err != nil {
+				return "", err
+			}
+			if _, err := tx.Exec(ctx, item.object.RemoveSQL); err != nil {
+				_ = tx.Rollback(ctx)
+				blocked = append(blocked, supersedeBlockedRemovalError(item, ownership, err).Error())
+				next = append(next, item)
+				continue
+			}
+			after, err := readSupersedeCatalog(ctx, tx)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				return "", err
+			}
+			dropsOtherListed := false
+			for j, other := range remaining {
+				if j == i {
+					continue
+				}
+				if _, existed := before[other.object.Name]; existed {
+					if _, remains := after[other.object.Name]; !remains {
+						dropsOtherListed = true
+						break
+					}
+				}
+			}
+			if dropsOtherListed {
+				_ = tx.Rollback(ctx)
+				next = append(next, item)
+				continue
+			}
+			if err := checkSupersedeRemoval(item, before, after, ownership, histories); err != nil {
+				_ = tx.Rollback(ctx)
+				return "", fmt.Errorf("%s: %w", item.pair.next.Name, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return "", err
+			}
+			before = after
+			progressed = true
+		}
+		if !progressed {
+			if len(blocked) > 0 {
+				return "", fmt.Errorf("leftover removal order blocked: %s", strings.Join(blocked, "; "))
+			}
+			var names []string
+			for _, item := range next {
+				names = append(names, item.object.Name)
+			}
+			return "", fmt.Errorf("listed leftovers mutually drop one another: %s", strings.Join(names, ", "))
+		}
+		remaining = next
 	}
 	return dbcompare.SchemaDump(ctx, copy.Pool.Config().ConnString())
 }
 
-func checkSupersedeRemoval(name string, before, after supersedeCatalog) error {
-	relation, isRelation := strings.CutPrefix(name, "relation ")
+func supersedeBlockedRemovalError(item supersedeListedObject, ownership supersedeOwnership, err error) error {
+	if owners := ownership.owners[item.object.Name]; len(owners) > 0 {
+		return fmt.Errorf("%s: removal of %s failed (owned by %s): %w", item.pair.next.Name, item.object.Name, strings.Join(owners, ", "), err)
+	}
+	return fmt.Errorf("%s: removal of %s failed: %w", item.pair.next.Name, item.object.Name, err)
+}
+
+func checkSupersedeRemoval(item supersedeListedObject, before, after supersedeCatalog, ownership supersedeOwnership, histories []supersedeHistoryResult) error {
+	name := item.object.Name
 	removedColumns := map[string][]int{}
 	for object, fact := range before {
 		if _, present := after[object]; present {
 			continue
 		}
-		child := false
-		if isRelation && len(fact.tables) > 0 && fact.tables[0] == relation {
-			switch fact.kind {
-			case "column", "constraint", "index", "view", "trigger":
-				child = true
+		if object != name {
+			if !ownership.isPartOf(name, object) {
+				return fmt.Errorf("removal of %s also removed %s, which is not part of %s", name, object, name)
 			}
-		}
-		if object != name && !child {
-			return fmt.Errorf("removal of %s also removed %s", name, object)
+			origin := supersedeBelongsToL(histories, item.pair.old.Version, object)
+			if !origin.made && !origin.dropped {
+				return fmt.Errorf("removal of %s also removed %s, which was not created or dropped by L %s", name, object, item.pair.old.Name)
+			}
 		}
 		if fact.kind == "column" {
 			var definition []json.RawMessage

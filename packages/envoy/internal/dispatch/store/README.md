@@ -144,14 +144,15 @@ The entry names each object as the comparison reads it from the catalog, such as
   For a constraint or an index, it says why the object refuses no write that the other databases accept.
   A trigger must be harmless, not merely unused.
   `RemoveSQL` removes the object without `CASCADE` and succeeds where the object is absent.
-  It changes nothing else, except that a relation takes its own columns, constraints, indexes and triggers with it.
+  It changes nothing else: whatever PostgreSQL removes with the object must be part of it and made or dropped by L; a part that PostgreSQL does not let go on its own needs no entry, and separately listed dependents run first under their own L.
   For an object that L dropped, set exactly one of `DroppedByMistake` and `PurposefulDrop`.
   A purposeful drop also needs `LockReason`: why the lock test's rule prevents N from dropping the object.
   Keep the object until a later migration can remove it within that lock rule.
   That migration's pull request takes the object off the list, because a listed object that stands on every database or on none fails.
 
 - `Changes` lists, with its reason, each object of the schema right before N that N removes or redefines where L ran.
-  N keeps every other object as it stood: relations, column order, types and typmods, nullability, defaults, identity and generated definitions, keys, constraints, indexes, views, triggers and functions.
+  N keeps every other object as it stood: relations, sequence parameters, column order, types and typmods, nullability, defaults, identity and generated definitions, keys, constraints, indexes, views, triggers and functions.
+  Where N drops a column, a later column of that table whose position alone moves up is no change of its own.
   A constraint, an index or a trigger that N adds is a change too where it is on a table that L made or changed, or is a foreign key on another table that references one.
   The reason alone is not enough: N's test gives the older release's statements for each listed change.
   An `Objects` entry does not take the place of a `Changes` entry.
@@ -180,6 +181,7 @@ N's test is a `supersedeTest`: ordinary Go functions that run SQL through pgx an
 
 - `changes` holds one function for each object on the `Changes` list, with the older release's statements for it.
   `noOldReader` does not take the place of one.
+  The comparison refuses a function for an object that `Changes` does not list, because nothing would run it.
 
 `rows` expects the same rows and refusals in each mix, and states each of these four exceptions.
 A row that `oldRows` wrote stands only where its L ran.
@@ -196,7 +198,7 @@ After N's tests, the comparison runs the listed removals on a copy of each datab
 It compares no rows between databases, so a wrong row that N's test does not state passes.
 The reviewer judges whether the test and the older release's statements state enough.
 
-Where N has a down script, the comparison runs it right after N on a disposable copy, both where L ran and where L was skipped.
+Where N has a down script, the comparison runs it right after N on a disposable copy, in the operator's transaction form (one transaction, unless it drops a single concurrent index or holds its own `BEGIN`/`COMMIT`), both where L ran and where L was skipped.
 The schema from before N must be back, and every version row but N's must be unchanged, its `applied_at` included.
 The comparison then deletes N's version row if the script left it, and applies N again with Dispatch's runner.
 

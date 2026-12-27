@@ -875,7 +875,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return result.Versions, nil
 	}
 	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
-		return nil, err
+		return nil, executeError{err}
 	}
 	if s.afterNonTransactionalStatement != nil {
 		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {

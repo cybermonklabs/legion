@@ -418,3 +418,99 @@ func TestTheBaselineUpgradeAcceptsOnlyExactPostCutDifferences(t *testing.T) {
 		}
 	})
 }
+
+func TestTheBaselineUpgradeCombinesOnlyDisjointLostCells(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	server := testServer(t)
+	const firstOld, secondOld = "0002_first_loss.up.sql", "0003_second_loss.up.sql"
+	const firstNew, secondNew = "20261211000000_first_repair.up.sql", "20261212000000_second_repair.up.sql"
+	const firstSQL = "update lost_cells set first_value = null where id = 1;\n"
+	const secondSQL = "update lost_cells set second_value = null where id = 1;\n"
+	setup := crafted{"0001_rows.up.sql": "create table lost_cells(id integer primary key, first_value text, second_value text, payload text not null);\n" +
+		"insert into lost_cells values (1, 'first', 'second', 'control');\n"}
+	source := setup.with(crafted{firstOld: firstSQL, secondOld: secondSQL})
+	set := source.with(crafted{
+		firstNew:  "-- pgmigrate:supersedes " + firstOld + " sha256:" + pgmigrate.Checksum([]byte(firstSQL)) + "\nselect 1;\n",
+		secondNew: "-- pgmigrate:supersedes " + secondOld + " sha256:" + pgmigrate.Checksum([]byte(secondSQL)) + "\nselect 1;\n",
+	})
+	repo := newScratchRepo(t)
+	from := repo.commit(source)
+	repo.setMain(from)
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: from, release: from, cut: 1, version: cutVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := set.with(crafted{baselineName(cutVersion): text})
+	head := files.load(t)
+	baseline := migration(t, head, baselineName(cutVersion))
+	released := migrated(t, server, source)
+	c0, err := readVersionRows(ctx, released.url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateWithTexts(t, released.url, files); err != nil {
+		t.Fatal(err)
+	}
+	fresh1, fresh2 := migrated(t, server, files), migrated(t, server, files)
+	entry := func(name, value string) supersedecases.Entry {
+		return supersedecases.Entry{Baseline: supersedecases.Baseline{Rows: []supersedecases.RowDifference{
+			{Schema: "public", Table: "lost_cells", Key: []string{"1"}, Reason: "L erased this value by mistake and no source can restore it.",
+				Applied: supersedecases.RowState{Present: true, Values: map[string]*string{name: nil}},
+				Skipped: supersedecases.RowState{Present: true, Values: map[string]*string{name: new(value)}}},
+		}}}
+	}
+	upgrade := func(t *testing.T, allowed map[string]supersedecases.Entry, change func(scratchDatabase)) []finding {
+		t.Helper()
+		c, first, second := copyDatabase(t, server, released), copyDatabase(t, server, fresh1), copyDatabase(t, server, fresh2)
+		if change != nil {
+			change(c)
+		}
+		return compareUpgrade(ctx, &testLog{t: t}, c.url, c0, nil, first.url, second.url, source.load(t), baseline, head, allowed)
+	}
+	t.Run("disjoint cells from two superseders", func(t *testing.T) {
+		allowed := map[string]supersedecases.Entry{firstNew: entry("first_value", "first"), secondNew: entry("second_value", "second")}
+		if findings := upgrade(t, allowed, nil); len(findings) != 0 {
+			t.Fatalf("disjoint exact values in one row were refused:%s", findingsOf(findings))
+		}
+	})
+	t.Run("repeated cell across superseders", func(t *testing.T) {
+		allowed := map[string]supersedecases.Entry{firstNew: entry("first_value", "first"), secondNew: entry("first_value", "first")}
+		if findings := upgrade(t, allowed, nil); !hasFinding(findings, "normalization", "duplicate", "lost_cells", "first_value") {
+			t.Fatalf("a repeated cell was accepted or failed for another reason:%s", findingsOf(findings))
+		}
+	})
+	t.Run("repeated cell within one superseder", func(t *testing.T) {
+		first := entry("first_value", "first")
+		first.Baseline.Rows = append(first.Baseline.Rows, first.Baseline.Rows[0])
+		allowed := map[string]supersedecases.Entry{firstNew: first, secondNew: entry("second_value", "second")}
+		if findings := upgrade(t, allowed, nil); !hasFinding(findings, "normalization", "duplicate", "lost_cells", "first_value") {
+			t.Fatalf("a repeated cell was accepted or failed for another reason:%s", findingsOf(findings))
+		}
+	})
+	for _, tc := range []struct {
+		name, superseder string
+	}{{"absent row before cell", firstNew}, {"absent row after cell", secondNew}} {
+		t.Run(tc.name, func(t *testing.T) {
+			allowed := map[string]supersedecases.Entry{firstNew: entry("first_value", "first"), secondNew: entry("second_value", "second")}
+			allowed[tc.superseder] = supersedecases.Entry{Baseline: supersedecases.Baseline{Rows: []supersedecases.RowDifference{
+				{Schema: "public", Table: "lost_cells", Key: []string{"1"}, Reason: "L deleted this row by mistake and no source can restore it.",
+					Applied: supersedecases.RowState{},
+					Skipped: supersedecases.RowState{Present: true, Values: map[string]*string{
+						"first_value": new("first"), "second_value": new("second"), "payload": new("control"),
+					}}},
+			}}}
+			findings := upgrade(t, allowed, func(c scratchDatabase) { execOn(t, c.url, "delete from lost_cells where id = 1") })
+			if !hasFinding(findings, "normalization", "lost_cells") {
+				t.Fatalf("an absent row and a value in that row were accepted:%s", findingsOf(findings))
+			}
+		})
+	}
+	t.Run("unlisted cell still differs", func(t *testing.T) {
+		allowed := map[string]supersedecases.Entry{firstNew: entry("first_value", "first"), secondNew: entry("second_value", "second")}
+		findings := upgrade(t, allowed, func(c scratchDatabase) { execOn(t, c.url, "update lost_cells set payload = 'wrong' where id = 1") })
+		if !hasFinding(findings, "rows", "lost_cells", "payload") {
+			t.Fatalf("disjoint declarations hid an unlisted value:%s", findingsOf(findings))
+		}
+	})
+}
