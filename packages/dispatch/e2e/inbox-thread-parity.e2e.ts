@@ -91,6 +91,7 @@ import {
   type StageHooks,
   showReplyBox,
   threadSelector,
+  UNSETTLED_WAIT_MS,
   updateDelay,
   watchBodyShown,
   watchOpenMarks,
@@ -491,7 +492,7 @@ for (const kind of ["spec-comment", "document-comment"] as const) {
   });
 }
 
-// SLOW(>=2s): the thread fixtures are seeded, and the open waits out the 30 s placement bound with its document's sync never answered.
+// SLOW(>=2s): the thread fixtures are seeded, and the open waits out the open's own bound with its document's sync never answered.
 test("spec-comment: an anchor naming a block its drawn document lacks, with the document's first sync never answered, never settles its placement", async ({
   page,
   context,
@@ -504,10 +505,13 @@ test("spec-comment: an anchor naming a block its drawn document lacks, with the 
   await enableOpenMarks(page);
   await page.goto("/?assignee=everyone");
   if (PARITY_BUILD === "base")
-    await expect(openFailureStage(page, seed, thread)).rejects.toThrow(
+    await expect(openFailureStage(page, seed, thread, UNSETTLED_WAIT_MS)).rejects.toThrow(
       "the base's result never settled its placement"
     );
-  else expect((await openFailureStage(page, seed, thread)).failure?.kind).toBe("no-placement");
+  else
+    expect((await openFailureStage(page, seed, thread, UNSETTLED_WAIT_MS)).failure?.kind).toBe(
+      "no-placement"
+    );
 });
 
 // SLOW(>=2s): the thread fixtures are seeded, and the placement waits for the held sync after the candidate's mark.
@@ -555,6 +559,32 @@ async function rewriteReadiness(
     const response = await route.fetch({ url: url.toString() });
     await route.fulfill({ json: change(await response.json()), response });
   });
+}
+
+// The drawn document's settlement retracts an open ask whose block the document lacks
+// (reconcileAskBlocks, packages/envoy/internal/dispatch/docs/ask_blocks.go), so a list read during
+// the open would take the pressed ask's row away mid-open. The list keeps the answer it loaded.
+async function keepInboxListAsLoaded(page: Page): Promise<void> {
+  const loaded = new Map<string, { body: Buffer; headers: Record<string, string> }>();
+  await page.route(
+    (url) => url.pathname === "/api/v1/inbox",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const kept = loaded.get(route.request().url());
+      if (kept !== undefined) return route.fulfill({ ...kept, status: 200 });
+      const response = await route.fetch();
+      if (response.status() === 200) {
+        const headers = Object.entries(response.headers()).filter(
+          ([name]) => name !== "content-encoding" && name !== "content-length"
+        );
+        loaded.set(route.request().url(), {
+          body: await response.body(),
+          headers: Object.fromEntries(headers),
+        });
+      }
+      return route.fulfill({ response });
+    }
+  );
 }
 
 const FAILURES = {
@@ -620,6 +650,7 @@ for (const { kind, failure } of FAILURE_CASES) {
           }));
         } else {
           await moveDecisionBlock(seeded);
+          await keepInboxListAsLoaded(page);
           await rewriteReadiness(page, block, (answer) =>
             JSON.parse(
               JSON.stringify(answer).replaceAll(
@@ -639,6 +670,9 @@ for (const { kind, failure } of FAILURE_CASES) {
       );
       expectNoCandidateFailures(records);
     } finally {
+      // A read still inside one of this row's routes when the test ends throws as the context
+      // closes, and Playwright fails the finished row with it.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       await writeParity(info, records);
     }
   });

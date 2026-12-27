@@ -130,7 +130,7 @@ async function seedSpecThread(replies: readonly string[], read = 0) {
   return { answers, artifactId, blockId, issueKey: issue.key, root };
 }
 
-async function holdGets(page: Page, pattern: string): Promise<() => void> {
+async function holdGets(page: Page, pattern: string | RegExp): Promise<() => void> {
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   await page.route(pattern, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
@@ -142,6 +142,10 @@ async function holdGets(page: Page, pattern: string): Promise<() => void> {
 
 function holdDocument(page: Page, artifactId: string): Promise<() => void> {
   return holdGets(page, `**/api/v1/artifacts/${artifactId}`);
+}
+
+function issueRead(key: string): RegExp {
+  return new RegExp(`/api/v1/issues/${key}(?:\\?|$)`);
 }
 
 interface ComputedResponse {
@@ -936,7 +940,7 @@ test("a decision's early form waits for its readiness and its issue's closed sta
   browser,
 }) => {
   const seeded = await seedDecision("order-order");
-  const owner = `**/api/v1/issues/${seeded.issueKey}`;
+  const owner = issueRead(seeded.issueKey);
   for (const [rowId, first] of [
     [seeded.row, READINESS],
     [seeded.row, owner],
@@ -1307,6 +1311,7 @@ for (const state of ["open", "answered", "closed", "schema-read-only"] as const)
       if (state === "open") {
         expect(actual.menu.map((item) => item.id)).toEqual([
           "rewrite",
+          "rewrite-with-instructions",
           "hand-on",
           "decline",
           "define",
@@ -2351,7 +2356,7 @@ for (const answered of [false, true]) {
   }) => {
     const seeded = await seedDecision(answered ? "watched-reply" : "watched-order", answered);
     const landing = await seedLanding();
-    const owner = `**/api/v1/issues/${seeded.issueKey}`;
+    const owner = issueRead(seeded.issueKey);
     const askRead = `**/api/v1/asks/${seeded.askId}`;
     const facts = answered ? [READINESS, owner, askRead] : [READINESS, owner];
     for (const last of facts) {
@@ -2359,7 +2364,7 @@ for (const answered of [false, true]) {
       try {
         const page = await alice.newPage();
         const sawEarly = await watchEarlyDecision(page);
-        const releases = new Map<string, () => void>();
+        const releases = new Map<string | RegExp, () => void>();
         for (const fact of facts) releases.set(fact, await holdGets(page, fact));
         await holdDocument(page, seeded.artifactId);
         const marks = await pressWithMarks(page, landing, seeded.row);
@@ -2539,11 +2544,11 @@ test("a decision in a retired document offers nothing to act on and sends no mar
       { last: "readiness", past: true, seeded: reply },
     ] as const) {
       const page = await alice.newPage();
-      const owner = `**/api/v1/issues/${seeded.issueKey}`;
+      const owner = issueRead(seeded.issueKey);
       const askRead = `**/api/v1/asks/${seeded.askId}`;
       const facts = seeded === reply ? [READINESS, owner, askRead] : [READINESS, owner];
       const held = { ask: askRead, owner, readiness: READINESS }[last];
-      const releases = new Map<string, () => void>();
+      const releases = new Map<string | RegExp, () => void>();
       for (const fact of facts) releases.set(fact, await holdGets(page, fact));
       await holdDocument(page, seeded.artifactId);
       const marks = await pressWithMarks(page, landing, seeded.row);
