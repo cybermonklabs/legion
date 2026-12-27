@@ -179,6 +179,12 @@ EDITS = {
         "a theorem that no longer holds",
         [replace("Garden/Num.lean", "def triple (n : Nat) : Nat := n + double n", "def triple (n : Nat) : Nat := n + double n + 1")],
     ),
+    "typo": ("an import that is not there", [replace("Garden/Fast.lean", "import Garden.Num\n", "import Garden.Nun\n")]),
+    "gone": ("a module that others import is gone", [remove("Garden/Hint.lean")]),
+    "other-library": (
+        "a second library, which `lake build` is not asked for, and which does not compile",
+        [replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\n\n[[lean_lib]]\nname = "Shelf"\n'), write("Shelf.lean", "theorem wrong : 1 = 2 := rfl\n")],
+    ),
 }
 
 
@@ -191,6 +197,16 @@ THERE_AND_BACK = {
         "another directory with another body and a comment in every file, built, and then the old directory again",
         [other_directory, *EDITS["body"][1], comment_everywhere],
         [*EDITS["body"][1], comment_everywhere],
+    ),
+    "back-c-dir": (
+        "the C files into a directory inside the one of the .olean files, with another body, built, and then the old directory",
+        [replace("lakefile.toml", TARGETS, TARGETS + 'irDir = "lib/lean/c"\n'), *EDITS["body"][1]],
+        EDITS["body"][1],
+    ),
+    "back-to-plain": (
+        "a plain file becomes one of the module system, built, and then the plain one again",
+        [replace("Garden/Each.lean", "namespace Garden\n", "module\n\npublic section\n\nnamespace Garden\n")],
+        [],
     ),
 }
 

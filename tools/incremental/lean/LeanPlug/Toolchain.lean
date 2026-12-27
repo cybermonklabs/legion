@@ -80,7 +80,8 @@ def Tool.arts (t : Tool) (roots : Array Name) : IO (NameMap ImportArtifacts) := 
 /-- Puts the toolchain modules that `roots` reach into the index of `r`, so that it knows which names of the project the
 toolchain declares too, and checks each of them with `check` (`Lake.Usage.checkClosure`). -/
 def Tool.addTo (t : Tool) (r : Records) (roots : Array Name) (check : Closure → IO (Option Reason)) : IO Unit := do
-  let new := roots.filter fun n => !n.isAnonymous
+  -- a name that nobody has fails the module that imports it (`Tool.arts`), and no other
+  let new ← roots.filterM fun n => return !n.isAnonymous && (← t.memo.toolchainModule? t.libDir t.exact? n).isSome
   if ← new.allM fun n => return (← t.indexed.get).contains n then return
   let arts ← t.arts new
   let setup : ModuleSetup := {name := `toolchain, importArts := arts, importArtsComplete := true}

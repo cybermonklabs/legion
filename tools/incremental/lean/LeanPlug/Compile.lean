@@ -22,8 +22,9 @@ inductive Used where
 structure Compiled where
   /-- Why it failed. -/
   failed? : Option String := none
-  /-- The inputs that it had, as `compile M` answers them. It is what went to Lean, so an input that was another one for a
-  while shows. -/
+  /-- The inputs that it had, as `compile M` answers them. An option or a variable in it is what Lean got. Its source is what
+  the plug-in read, and Lean reads the file again: one that was another for a while shows only in the engine's own question
+  about the file. -/
   identity : String := ""
   /-- Its files, each as the engine names it (`outputOf`), and its outputs that are texts. -/
   outputs : Array (String × Json) := #[]
@@ -43,11 +44,12 @@ structure Compiled where
   ms : Nat := 0
 
 /-- Whether a flag of a trace says only that Lean lost track of which data of the imports the compile read. Its result is
-good while every byte below it is the same: then `lake build` leaves such a module alone too. The other flags are of reads
-that reach further. -/
+good while every byte below it is the same: then `lake build` leaves such a module alone too. The other flags are of what
+no import holds: `recorderHeap` of the machine's memory, for example, and `incrLoaded` of files that an earlier process
+read. -/
 def lostImports : TraceFlag → Bool
-  | .heartbeats | .recorderHeap | .incrLoaded | .serverImports | .treeIncomplete | .io => true
-  | .sealed | .runtime => false
+  | .heartbeats | .serverImports | .treeIncomplete | .io => true
+  | .sealed | .runtime | .recorderHeap | .incrLoaded => false
 
 /-- What the read record at `file` says that the compile used, besides the imports of `setup`, the scratch directory
 `stage` and the setup file: files and directories, and what no question can stand for. -/
@@ -66,7 +68,7 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
   let mut parts : Std.HashSet String := {}
   let mut missing := #[]
   for r in rows do
-    let #[path, op, phases, state, _, _, _, _] := r | return bad "its list of read files is damaged"
+    let #[path, op, phases, state, _, _, _, read] := r | return bad "its list of read files is damaged"
     if op == "getenv" then
       -- the compile's environment is fixed (`compileLeanModule`), and its identity holds each variable but these three,
       -- which name the places of the toolchain and the project
@@ -76,8 +78,12 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
     if handed.contains path && phases == "h" then
       parts := parts.insert (p.name path)
       continue
-    if state == "varied" then
-      missing := missing.push s!"{path} changed while it compiled"
+    if state == "varied" || read == "varied" then
+      missing := missing.push s!"{path} changed while it compiled, or it asked who holds a lock on it"
+      continue
+    -- a device, or a file that holds something else for each process
+    if state.startsWith "other" || path.startsWith "/proc/" then
+      missing := missing.push s!"no question stands for what it read from {path}"
       continue
     match op with
     | "open" | "digest" | "exists" | "mmap" =>
@@ -103,17 +109,15 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let identity := (compileIdentity spec).hex
   let args := mod.weakLeanArgs ++ mod.leanArgs ++ #[s!"--reads={reads}", s!"--qtrace={staged mod.qtraceFile}",
     s!"--qcontrib={staged mod.qcontribFile}", s!"--qtimes={staged mod.qtimesFile}", s!"--qtrace-identity={identity}"]
-  let ofModules : Array (String × FilePath) := #[("olean.server", mod.oleanServerFile), ("olean.private", mod.oleanPrivateFile),
-    ("ir.sig", mod.irSigFile), ("ir", mod.irFile)]
   let parts : Array (String × FilePath) := #[("olean", mod.oleanFile), ("ilean", mod.ileanFile), ("c", mod.cFile)] ++
-    if s.isModule then ofModules else #[]
+    if s.isModule then s.moduleParts else #[]
   let out (part : String) : Option FilePath := (parts.find? (·.1 == part)).map (staged ·.2)
   let arts : ModuleArtifacts := {
     lean? := mod.leanFile, olean? := out "olean", oleanServer? := out "olean.server", oleanPrivate? := out "olean.private"
     ilean? := out "ilean", irSig? := out "ir.sig", ir? := out "ir", c? := out "c" }
   let relFile : FilePath := spec.sourceName
   let act : LogIO Unit := compileLeanModule relFile relFile spec.setup mod.setupFile arts args p.ws.leanPath p.lean.lean
-    (takeSlot := false) (cwd? := some mod.pkg.dir) (leanEnv := p.env.filter (·.1 != "PATH"))
+    (takeSlot := false) (cwd? := some mod.pkg.dir) (leanEnv := p.env)
   let (ok?, log) ← act.run?
   if ok?.isNone then
     IO.FS.removeDirAll stage
@@ -141,20 +145,18 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   -- the messages, as Lake keeps them, since who keeps a module shows them again
   let logFile := mod.leanLibPath "log.json"
   IO.FS.writeFile (staged logFile) (toJson (log.filter (·.level ≥ .info))).compress
-  let outputs ← (parts ++ #[("qcontrib", mod.qcontribFile), ("qtrace", mod.qtraceFile), ("log", logFile)]).filterM
-    fun (_, file) => (staged file).pathExists
+  -- not the trace: the engine has its questions, nobody reads the file again, and it is not the same after each compile
+  let outputs ← (parts ++ #[("qcontrib", mod.qcontribFile), ("log", logFile)]).filterM fun (_, file) => (staged file).pathExists
   let settle : IO Unit := do
     for (_, file) in outputs do
       if let some dir := file.parent then IO.FS.createDirAll dir
       IO.FS.rename (staged file) file
-    -- the parts that it left when it was still a file of the module system
-    unless s.isModule do
-      for (_, file) in ofModules do if ← file.pathExists then IO.FS.removeFile file
+    s.removeStale
     IO.FS.removeDirAll stage
     p.readRecord m
   return {
     settle
-    identity, outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg f), questions := trace.questions, used, inParts, below?
+    identity, outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg n f), questions := trace.questions, used, inParts, below?
     missing := missing ++ unread
     ms := (← IO.monoMsNow) - start }
 

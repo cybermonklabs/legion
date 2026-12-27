@@ -24,9 +24,9 @@ def own(kind, key):
 
 class PlugIn:
     def __init__(self, options, project):
-        env = {"HOME": options.work, "PATH": f"{options.toolchain}/bin:/usr/bin:/bin", "LEAN_SYSROOT": options.toolchain}
-        command = [*options.wrap.split(), *options.plugin.split(), options.cache]
-        self.process = subprocess.Popen(command, cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.env = {"HOME": options.work, "PATH": f"{options.toolchain}/bin:/usr/bin:/bin", "LEAN_SYSROOT": options.toolchain}
+        self.command = [*options.wrap.split(), *options.plugin.split(), options.cache]
+        self.process = subprocess.Popen(self.command, cwd=project, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.names, self.facts, self.runs, self.asked = [], [], 0, {}
         assert "plugin" in self.read()
 
@@ -234,6 +234,21 @@ def main():
     ran = lean.ran("Garden.Path")
     check("a module that reads PATH is not called complete", ran["ended"] == "done" and "PATH" in str(ran["complete"]), ran["complete"])
 
+    # What no question stands for: who holds a lock, what a process finds under its own name, and what a device gives
+    opened = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}'.format
+    unasked = {
+        "Gate": (opened("notes.txt", "tryLock"), "lock"),
+        "Self": ('discard <| IO.FS.readFile "/proc/self/cwd/notes.txt"', "/proc/self"),
+        "Dice": (opened("/dev/urandom", "read 4"), "/dev/urandom"),
+    }
+    for name, (act, _) in unasked.items():
+        (project / f"Garden/{name}.lean").write_text(f"import Lean.Elab.Command\n\nrun_cmd do\n  {act}\n")
+        root.write_text(root.read_text() + f"import Garden.{name}\n")
+    lean.answer({"units": None})
+    for name, (_, word) in unasked.items():
+        ran = lean.ran(f"Garden.{name}")
+        check(f"nor is one that reads this: {word}", ran["ended"] == "done" and word in str(ran["complete"]), ran.get("complete", ran.get("word")))
+
     # Where Lean ran out of heartbeats it does not say what counted
     low = own("below", "Garden.Tired")
     lean.run("Garden.Num")
@@ -271,28 +286,55 @@ def main():
     check("one index of the toolchain stays in the cache", len(left) == 2 and not any(name.startswith("0" * 64) for name in left), left)
 
     # Projects that this plug-in would not build as Lake does, and one beside them that it does
-    library = 'name = "Garden"\n'
+    needs = '[[input_file]]\nname = "paper"\npath = "{}"\n'.format
+    # each with the end of its lakefile, what stands at the start of some files, and why one of its modules is refused, if it is
     projects = [
-        ("needs-library", library + 'needs = ["Other"]\n\n[[lean_lib]]\nname = "Other"\nglobs = []\n', "Garden.Basic", "needs targets"),
-        ("package-beside", library + '\n[[require]]\nname = "tools"\npath = "../tools"\n', "Tools", "its package is at"),
-        ("needs-file", library + 'needs = ["notes"]\n\n[[input_file]]\nname = "notes"\npath = "notes.txt"\ntext = true\n', "Garden.Basic", None),
+        ("needs-library", 'needs = ["Other"]\n\n[[lean_lib]]\nname = "Other"\nglobs = []\n', {}, "Garden.Basic", "needs targets"),
+        ("package-beside", '\n[[require]]\nname = "tools"\npath = "../tools"\n', {"Garden/Basic.lean": "import Tools\n"}, "Tools", "its package is at"),
+        (
+            "c-files-beside",
+            '\n[[require]]\nname = "tools"\npath = "tools"\n',
+            {
+                "Garden/Basic.lean": "import Tools\n",
+                "tools/lakefile.toml": f'name = "tools"\nirDir = "{pathlib.Path(options.work).resolve()}/beside"\n\n[[lean_lib]]\nname = "Tools"\n',
+                "tools/Tools.lean": "def hammer : Nat := 1\n",
+            },
+            "Tools",
+            "/beside/Tools.c, and the engine keeps only files below the project",
+        ),
+        (
+            "native-library",
+            '\n[[lean_lib]]\nname = "Native"\nprecompileLibrary = true\n',
+            {"Garden/Basic.lean": "import Native\n", "Native.lean": "def native : Nat := 1\n"},
+            "Native",
+            "native code",
+        ),
+        (
+            "two-packages",
+            '\n[[require]]\nname = "shed"\npath = "shed"\n',
+            {"shed/lakefile.toml": 'name = "shed"\n\n[[lean_lib]]\nname = "Shed"\nroots = ["Garden.Size"]\n', "shed/Garden/Size.lean": "def other : Nat := 1\n"},
+            "Garden.SizeList",
+            "several packages have Garden.Size",
+        ),
+        ("needs-nothing", 'needs = ["paper"]\n\n' + needs("nowhere.txt"), {}, "Garden.Basic", "nowhere.txt, which is not there"),
+        ("needs-file", 'needs = ["paper"]\n\n' + needs("notes.txt"), {}, "Garden.Basic", None),
     ]
     beside = pathlib.Path(options.work) / "tools"
     beside.mkdir(exist_ok=True)
     (beside / "lakefile.toml").write_text('name = "tools"\n\n[[lean_lib]]\nname = "Tools"\n')
     (beside / "Tools.lean").write_text("def hammer : Nat := 1\n")
-    for name, config, unit, refused in projects:
+    for name, config, starts, unit, refused in projects:
         project = pathlib.Path(options.work) / name
         if project.exists():
             shutil.rmtree(project)
         shutil.copytree(HERE / "garden", project)
-        if unit == "Tools":
-            basic = project / "Garden/Basic.lean"
-            basic.write_text("import Tools\n" + basic.read_text())
+        for path, start in starts.items():
+            file = project / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(start + (file.read_text() if file.exists() else ""))
         lakefile = project / "lakefile.toml"
         # the library's own name comes last in the file
-        head, _, _ = lakefile.read_text().rpartition(library)
-        lakefile.write_text(head + config)
+        lakefile.write_text(lakefile.read_text() + config)
         lean = PlugIn(options, project)
         lean.answer({"units": None})
         ran = lean.ran(unit)
@@ -300,8 +342,15 @@ def main():
             check(f"{name}: is refused, with why", ran["ended"] == "failed" and refused in ran["word"], ran.get("word"))
         else:
             check(f"{name}: is compiled", ran["ended"] == "done" and ran["complete"] is True, ran.get("word") or "")
+            before = lean.one({"may_keep": unit})
+            (project / "notes.txt").unlink()
+            check(f"{name}: may be kept only while the file is there", (before, lean.one({"may_keep": unit})) == ("yes", None))
         lean.process.stdin.close()
         lean.process.wait()
+
+    lakefile.write_text(lakefile.read_text().replace('["Garden"]', '["Garden", "main"]') + '\n[[lean_exe]]\nname = "main"\nroot = "Garden.Basic"\n')
+    said = subprocess.run(lean.command, cwd=project, env=lean.env, input="", capture_output=True, text=True, check=False).stderr
+    check("it says which default target it does not make", "main" in said and "Garden" not in said, said.strip())
     print(f"{len(failures)} failed")
     return 1 if failures else 0
 

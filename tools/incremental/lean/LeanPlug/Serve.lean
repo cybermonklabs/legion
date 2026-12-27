@@ -356,7 +356,10 @@ def Project.backend (p : Project) : Backend := {
     for (m, _) in ← p.records.held.get do
       unless sources.contains m do p.records.put m none
     p.graph.forget
-    for (m, _) in sources do p.readRecord m
+    for (m, s) in sources do
+      -- the engine puts an older result back, and removes nothing beside it
+      s.removeStale
+      p.readRecord m
     let names := (sources.toArray.map (·.1)).qsort Name.quickLt
     return names.map fun m => (m, ((sources[m]?).elim #[] (·.imports)).map (·.module) |>.filter sources.contains)
   asks := fun m => do
@@ -376,7 +379,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     backend, view, forAll, digest, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Numbers.new
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new () }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"8, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("version", .str s!"9, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
   -- the questions in `a`, for the asker in it or for all
   let asksOf (a : Json) : IO (Option Name × Array Ask) := do

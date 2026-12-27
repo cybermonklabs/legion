@@ -29,6 +29,8 @@ PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig"
 # a line of the engine about a unit: what became of it, its name, and why
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.]+)(.*)")
 ERROR = re.compile(r"(?:\./)?(Garden\S*\.lean:\d+:\d+: .*)")
+# a module that is not there, as the engine and Lake each say it
+NO_MODULE = re.compile(r"toolchain is named (Garden[\w.]*\w)|no such file or directory \(error code: 2\)\s+file: \S*?(Garden\S*)\.lean")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 
 
@@ -130,25 +132,33 @@ def compare(ours, theirs):
 
 
 def verdict(ours, our_errors, theirs, their_errors):
-    """What a build came to, beside the one from nothing. What failed has no outputs, and the trees keep older ones, so
-    there the error is what must be the same."""
-    if their_errors or our_errors:
-        return "fails the same" if our_errors == their_errors else {"errors": our_errors, "from nothing": their_errors}
-    differ = compare(ours, theirs)
-    return "equal" if differ == [] else differ
+    """What a build came to, beside the one from nothing. `errors` gives the errors. Where both fail in the same way, a module
+    that failed has no outputs, and our tree keeps older ones, so there all that could be built from nothing must be the same."""
+    if our_errors != their_errors:
+        return {"errors": our_errors, "from nothing": their_errors}
+    if their_errors == []:
+        return "unknown: neither build says what failed"
+    if their_errors is not None:
+        ours = {name: one for name, one in ours.items() if name in theirs}
+    return compare(ours, theirs) or ("equal" if their_errors is None else "fails the same")
 
 
 INDEX = pathlib.Path("usage/v1/tci")
 
 
 def errors(done):
-    """The first line of each error of a build that failed, as Lake and the engine each say it. The engine has all errors of a
-    module in one line, and also says why the module ran."""
+    """None for a build that ended well, else the first line of each error, as Lake and the engine each say it, and each module
+    that is not there. The engine has all errors of a module in one line, and also says why the module ran. It ends with 2
+    where it stops, which no build is the same as."""
     if not done.returncode:
-        return []
-    lines = [line for line in (done.stdout + done.stderr).splitlines() if line.startswith(("error: ", "failed "))]
-    each = [part for line in lines for part in re.split(r"; (?=(?:\./)?Garden\S*\.lean:\d)", line.partition("; it ran, because ")[0])]
-    return sorted({found[1].strip() for part in each if (found := ERROR.search(part))})
+        return None
+    if done.returncode == 2:
+        return ["it stopped: " + done.stderr[-300:]]
+    said = done.stdout + done.stderr
+    lines = [line.partition("; it ran, because ")[0] for line in said.splitlines() if line.startswith(("error: ", "failed "))]
+    each = [part for line in lines for part in re.split(r"; (?=(?:\./)?Garden\S*\.lean:\d)", line)]
+    absent = {f"there is no {(found[1] or found[2]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
+    return sorted({found[1].strip() for part in each if (found := ERROR.search(part))} | absent)
 
 
 def replace_tree(source, target):
@@ -252,7 +262,8 @@ def main():
         if engine_done.returncode == 2:
             print(engine_done.stderr[-1000:], flush=True)
     wrong = [row["edit"] for row in rows if row["engine_is"] not in ("equal", "fails the same")]
-    more = {row["edit"]: sorted(row["engine"].keys() - row["lake"].keys()) for row in rows}
+    ran = {row["edit"]: {module for module, why in row["engine"].items() if why.startswith("ran")} for row in rows}
+    more = {row["edit"]: sorted(ran[row["edit"]] - row["lake"].keys()) for row in rows}
     more = {edit: modules for edit, modules in more.items() if modules}
     print(f"{len(rows)} edits, the engine's result is another one for: {wrong}")
     print(f"compiled by the engine and kept by Lake: {more}")

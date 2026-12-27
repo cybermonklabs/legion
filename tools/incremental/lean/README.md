@@ -69,22 +69,28 @@ So a record begins with the lists of modules, which a changed import nearly alwa
 
 ## What it does not do
 
+It builds what `lake build` builds when you name no target, as far as that is libraries and modules.
+It says on standard error which other default targets, such as a program, it does not make.
+
 A module fails here, with the reason, where this plug-in would not build it as `lake build` does:
 
 - its library is compiled to native code for Lean to load, loads plug-ins of Lean itself, or sets `compiler.postponeCompile`;
-- its library or package needs targets that are built first (`needs`, `extraDepTargets`); `needs` may name an `input_file` or an `input_dir`, since the engine asks for what a compile reads there;
+- its library or package needs targets that are built first (`needs`, `extraDepTargets`); `needs` may name an `input_file` or an `input_dir` that is there, since the engine asks for what a compile reads there;
+- it imports a module that several packages have;
 - its package lies outside the project's directory.
 
 It has no reuse of single commands in a module that has to compile.
 
-**What a kept module can miss:** Lean does not write down that a compile read random bytes, and the clock only under `usage.strict`.
+**What is never kept:** a module that asks for something that no question of the engine stands for.
+That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device, a file below `/proc`, or a lock on a file.
+
+**What a kept module can miss:** Lean does not write down that a compile asked it for random bytes (`IO.getRandomBytes`), and the clock only under `usage.strict`.
 Such a module is kept with the result of its last compile, by this plug-in and by Lake.
-A module that reads one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH` is never kept.
 
 ## Tests
 
 - `test/run_edits.py` builds the made-up project `test/garden` after each edit of `test/edits.py` in three ways: with the engine, with `lake build`, and from nothing.
-  It compares every file and every message, and fails where the engine compiled a module that Lake kept.
+  It compares every file, every message and how the build ended, and fails where the engine compiled a module that Lake kept.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
