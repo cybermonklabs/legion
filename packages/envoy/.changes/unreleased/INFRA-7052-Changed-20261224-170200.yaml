@@ -6,7 +6,8 @@ body: |-
   with the `Nats-Request-Info` header that a service import adds
   (`topology.RequestInfoHeaderMaxBytes`). A three-copy stream counts that header before it removes
   it, so without it the largest write was refused. `ENVOY_MAILBOXES`' owed `max_msg_size` counts it
-  too.
+  too, and `ENVOY_NOTIFICATIONS`' counts the longer form that a fast batch's message carries, with
+  its reply subject (`topology.FastBatchRequestInfoHeaderMaxBytes`).
 time: 2026-12-24T17:02:00Z
 custom:
     Issue: INFRA-7052
