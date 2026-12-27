@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library")
+
+exports_files(glob(["*.patch"]))
+
+go_library(
+    name = "plant_lib",
+    srcs = [
+        "own_off.go",
+        "own_on.go",
+        "plant.go",
+    ],
+    importpath = "github.com/sjawhar/legion/probes/plant",
+    deps = ["@com_github_google_shlex//:shlex"],
+)
+
+[
+    go_binary(
+        name = "plant_" + (tag or "plain"),
+        embed = [":plant_lib"],
+        gotags = [tag] if tag else [],
+    )
+    for tag in ["", "memory", "e2e", "planted"]
+]

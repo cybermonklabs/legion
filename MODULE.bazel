@@ -161,6 +161,15 @@ go_deps.module_override(
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+go_deps.module_override(
+    patch_cmds = [
+        "printf '%s\\n' '//go:build planted' '' 'package shlex' '' 'const Planted = true' > planted_on.go",
+        "printf '%s\\n' '//go:build !planted' '' 'package shlex' '' 'const Planted = false' > planted_off.go",
+        "printf '%s\\n' '//go:build !memory' '' 'package shlex' '' 'const Ours = true' > names_ours.go",
+        'sed -i \'s/"shlex.go"/"shlex.go", "planted_on.go", "planted_off.go", "names_ours.go"/\' BUILD.bazel && grep -q planted_on.go BUILD.bazel',
+    ],
+    path = "github.com/google/shlex",
+)
 use_repo(
     go_deps,
     "cc_mvdan_sh_v3",

@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+
+go_library(
+    name = "plant",
+    srcs = ["plant.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/plant",
+)
+
+go_test(
+    name = "plant_test",
+    size = "small",
+    srcs = [
+        "plant_test.go",
+        "tagged_test.go",
+    ],
+    embed = [":plant"],
+)
+
+go_test_part(
+    name = "plant_part_test",
+    size = "small",
+    args = ["-test.run", "^TestBoth$$"],
+    of = "plant_test",
+)
+
+go_test_part(
+    name = "plant_noinline_test",
+    size = "small",
+    args = ["-test.run", "^TestBoth$$"],
+    gc_goopts = ["-l"],
+    of = "plant_test",
+)
+
+go_tagged_inner(
+    name = "plant_rig",
+    data = [],
+    of = "plant_test",
+    standalone = True,
+    tag = "e2e",
+)
