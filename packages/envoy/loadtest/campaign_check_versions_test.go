@@ -21,7 +21,7 @@ func TestCampaignRunsAFixThatIsALaterVersionOfTheCheck(t *testing.T) {
 	const commit = "7302730273027302730273027302730273027303"
 	key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
 	fix := []string{"-state", tc.state, "-resume", "-recall-fix", key + "=" + ref, "-recall-version-command", command,
-		"-recall-version-input", inputs[0], "-recall-version-input", inputs[1], "-recall-version-commit", commit}
+		"-recall-version-input", inputs[0], "-recall-version-input", inputs[1], "-recall-version-input", inputs[2], "-recall-version-commit", commit}
 	if err := tc.run(append(slices.Clone(fix), "-recall-version-time", "16h")...); err == nil || !strings.Contains(err.Error(), "does not fit") {
 		t.Errorf("a fix version of 16 hours was taken with %v, want it refused as not fitting an instance's life", err)
 	}
@@ -30,7 +30,7 @@ func TestCampaignRunsAFixThatIsALaterVersionOfTheCheck(t *testing.T) {
 	}
 	err := tc.run(append(fix, "-recall-version-time", "1h")...)
 	st := tc.stateNow()
-	files, ferr := psqlRecallFiles(command, inputs)
+	files, ferr := recallFileHashes(command, inputs)
 	if ferr != nil {
 		t.Fatal(ferr)
 	}
@@ -45,22 +45,21 @@ func TestCampaignRunsAFixThatIsALaterVersionOfTheCheck(t *testing.T) {
 	}
 	args := tc.cluster.jobs[again.Job].args
 	kept := filepath.Join(tc.state, "inputs", "recall", hash)
-	if argAfter(args, "--command-file") != filepath.Join(kept, "meaning-recall-check.sh") || argAfter(args, "--check-commit") != commit ||
-		!slices.Equal(checkArgs(args, "--check-input"), []string{filepath.Join(kept, "meaning-recall-check.sql"), filepath.Join(kept, "meaning-recall-worker.sql")}) {
-		t.Errorf("the fix's check ran %q beside %q from %q, want the fix's version kept under %s, from %s", argAfter(args, "--command-file"),
-			checkArgs(args, "--check-input"), argAfter(args, "--check-commit"), kept, commit)
+	if argAfter(args, "--command-file") != filepath.Join(kept, "meaning-recall-check.sh") || argAfter(args, "--check-commit") != testFullServerCommit ||
+		!slices.Equal(checkArgs(args, "--check-input"), []string{filepath.Join(kept, "meaning-recall-check.md"),
+			filepath.Join(kept, "api__meaning_recall_check_test.go"), filepath.Join(kept, "meaning_recall_contract_test.go.txt")}) {
+		t.Errorf("the fix's check ran %q beside %q at server %q, want the fix's version kept under %s at %s", argAfter(args, "--command-file"),
+			checkArgs(args, "--check-input"), argAfter(args, "--check-commit"), kept, testFullServerCommit)
 	}
-	if argAfter(args, "--deadline") != "5400s" || again.Deadline != campaignDuration(90*time.Minute) {
-		t.Errorf("the fix's check is bounded at %s (--deadline %q), want its version's hour and 30 minutes", time.Duration(again.Deadline), argAfter(args, "--deadline"))
+	if argAfter(args, "--deadline") != "5700s" || again.Deadline != campaignDuration(95*time.Minute) {
+		t.Errorf("the fix's check is bounded at %s (--deadline %q), want its version's hour, 30 minutes and 5-minute session bound", time.Duration(again.Deadline), argAfter(args, "--deadline"))
 	}
 	rec := testRecallRecord(t, rc.File)
-	var ran struct {
-		SHA256 string `json:"sha256"`
-	}
-	_ = json.Unmarshal(rec["check"], &ran)
-	if string(rec["check_version"]) != `"`+hash+`"` || string(rec["fix"]) != `"`+ref+`"` || string(rec["check_commit"]) != `"`+commit+`"` || ran.SHA256 == "" {
-		t.Errorf("the fix's check record names check_version %s, fix %s, check_commit %s and ran %q, want %s, %s, %s and the hash of what ran",
-			rec["check_version"], rec["fix"], rec["check_commit"], ran.SHA256, hash, ref, commit)
+	var binary string
+	_ = json.Unmarshal(rec["binary_sha256"], &binary)
+	if string(rec["check_version"]) != `"`+hash+`"` || string(rec["fix"]) != `"`+ref+`"` || string(rec["check_commit"]) != `"`+commit+`"` || binary == "" {
+		t.Errorf("the fix's check record names check_version %s, fix %s, check_commit %s and binary %q, want %s, %s, %s and the hash of what ran",
+			rec["check_version"], rec["fix"], rec["check_commit"], binary, hash, ref, commit)
 	}
 	if rc.Passed == nil || !*rc.Passed {
 		t.Errorf("the prepared copy's check after the fix is %+v, want it passed", rc)
@@ -73,7 +72,7 @@ func TestCampaignSendsAFailedRecallPartDryRunToTheChecksOwnerAsInvalid(t *testin
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
 	command, inputs := testRecallVersion(t, "v4")
 	_ = tc.run("-state", tc.state, "-resume", "-recall-fix", cp.Instance+"@"+stampUTC(testCampaignSnapshot)+"=dispatch://example/comment/fix-v4",
-		"-recall-version-command", command, "-recall-version-input", inputs[0], "-recall-version-input", inputs[1],
+		"-recall-version-command", command, "-recall-version-input", inputs[0], "-recall-version-input", inputs[1], "-recall-version-input", inputs[2],
 		"-recall-version-commit", "7302730273027302730273027302730273027305", "-recall-value", "window_rows=500")
 	v := tc.stateNow().RecallVersions[1]
 	_ = tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", testRecallOnlyProof(t, v, "has no result: the check exited 3", "it refused the input window_rows"))

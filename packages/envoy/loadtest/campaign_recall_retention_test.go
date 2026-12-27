@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,26 +17,6 @@ import (
 	"testing"
 	"time"
 )
-
-const recallRetentionRow = "PRIVATE_CANARY_RETAINED_ROW"
-const recallRetentionVector = "PRIVATE_CANARY_RETAINED_VECTOR"
-const recallRetentionStdout = "PRIVATE_CANARY_RETAINED_STDOUT"
-const recallRetentionStderr = "PRIVATE_CANARY_RETAINED_STDERR"
-const recallRetentionApplication = "a56-run:9c03baa0baa164dc"
-
-func recallRetentionSessions(application, state string, unknown int) []byte {
-	terminal, backends := 0, ""
-	if state != "" {
-		backends = `{"backend":{"attempt":"c-retain-rc1","role":"","instance":"example-scratch-host","database":"dispatch","address":"192.0.2.10","pid":42,` +
-			`"backend_start":"2026-12-20T07:00:00Z","application":"` + application + `","user":"scratch"},"state":"` + state + `","cancel":true,"terminate":false}`
-		if state == "terminal" {
-			terminal = 1
-		}
-	}
-	return []byte(fmt.Sprintf(`{"schema":"recall-run-monitor-v1","attempt":"c-retain-rc1","claim_uid":"","application":%q,"backends":[%s],`+
-		`"summary":{"schema":"recall-run-monitor-v1","attempt":"c-retain-rc1","terminal":%d,"unknown":%d,"confirmed_at":"2026-12-20T07:00:13Z"},`+
-		`"started_at":"2026-12-20T07:00:01Z","ended_at":"2026-12-20T07:00:13Z","limit_seconds":300}`+"\n", application, backends, terminal, unknown))
-}
 
 type recallRetentionCluster struct {
 	*hookedCampaignCluster
@@ -71,49 +49,11 @@ type recallRetentionFixture struct {
 	record   map[string]any
 }
 
-func writeRecallRetention(t *testing.T, path string, data []byte, mode os.FileMode) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func recallRetentionHash(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-func recallRetentionEvidence(t *testing.T, identity recallEvidenceIdentity, omit string) []byte {
-	t.Helper()
-	var out bytes.Buffer
-	for _, kind := range []string{"identity", "snapshot", "queries", "counted", "exact", "control", "form"} {
-		if kind == omit {
-			continue
-		}
-		var value any = map[string]any{"row": recallRetentionRow, "vector": recallRetentionVector}
-		if kind == "identity" {
-			value = identity
-		}
-		line, err := json.Marshal(struct {
-			Kind  string `json:"kind"`
-			Value any    `json:"value"`
-		}{Kind: kind, Value: value})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out.Write(line)
-		out.WriteByte('\n')
-	}
-	return out.Bytes()
-}
-
 func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	t.Helper()
 	root := t.TempDir()
 	c := testStoreCampaign(t, testShapeTable())
+	c.prepareRecall = c.preparedRecallStage
 	c.dir = filepath.Join(root, "state")
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -131,12 +71,11 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	c.st.Config.Image = "example.invalid/loadtest@sha256:" + strings.Repeat("0", 64)
 	c.st.Config.ServerCommit, c.st.Config.BaseCommit = testFullServerCommit, testBaseCommit
 	c.st.Config.InstancePrefix, c.st.Config.ProdAddress = "example-scratch-", "192.0.2.9"
-	f := &recallRetentionFixture{campaign: c, clock: clock, log: log, root: root, claim: "c-retain-rc1-evidence", files: map[string][]byte{}}
+	f := &recallRetentionFixture{campaign: c, clock: clock, log: log, root: root, claim: "c-retain-rc1-evidence", files: testPreparedRecallFiles("")}
 	version := &campaignRecallVersion{Files: map[string]string{}, Commit: testRecallCommit, Time: campaignDuration(time.Minute)}
 	var content bytes.Buffer
-	for _, name := range []string{"meaning-recall-check.md", "meaning-recall-check.sh", "api__meaning_recall_check_test.go", "meaning_recall_contract_test.go.txt"} {
-		data := []byte("synthetic original " + name + "\n")
-		f.files["source/"+name] = data
+	for _, name := range campaignPreparedFiles {
+		data := f.files["source/"+name]
 		version.Files[name] = recallRetentionHash(data)
 		content.Write(data)
 	}
@@ -144,21 +83,16 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	version.Command = filepath.Join(root, "claims", f.claim, "source", "meaning-recall-check.sh")
 	c.st.Config.RecallCommand = version.Command
 	c.st.RecallVersions = []*campaignRecallVersion{version}
-	binary := []byte("synthetic retained executable\n")
-	f.identity = recallEvidenceIdentity{Head: testFullServerCommit, Main: testBaseCommit, Version: version.ContentVersion,
-		BinarySHA256: recallRetentionHash(binary), Hashes: version.Files}
+	executable, identity := testPreparedRecallExecutable(version, testFullServerCommit, testBaseCommit, "/synthetic/stage")
+	f.identity = identity
+	maps.Copy(f.files, executable)
 	for name, data := range map[string]string{
-		"executable/meaning-recall.test":  string(binary),
-		"executable/recall-head.txt":      testFullServerCommit + "\n",
-		"executable/recall-main.txt":      testBaseCommit + "\n",
-		"executable/recall-version.txt":   version.ContentVersion + "  -\n",
-		"executable/recall-binary.sha256": f.identity.BinarySHA256 + "  /synthetic/stage/meaning-recall.test\n",
-		"outcome/stdout":                  recallRetentionStdout + "\nV|pass\nE|wall_seconds|1|exit|0|version|" + version.ContentVersion + "\n",
-		"outcome/stderr":                  recallRetentionStderr + "\n",
-		"outcome/exit":                    "0\n",
-		"outcome/started":                 "2026-12-20T07:00:00Z\n",
-		"outcome/ended":                   "2026-12-20T07:00:01Z\n",
-		"outcome/monitor.json":            string(recallRetentionSessions(recallRetentionApplication, "terminal", 0)),
+		"outcome/stdout":       recallRetentionStdout + "\nV|pass\nE|wall_seconds|1|exit|0|version|" + version.ContentVersion + "\n",
+		"outcome/stderr":       recallRetentionStderr + "\n",
+		"outcome/exit":         "0\n",
+		"outcome/started":      "2026-12-20T07:00:00Z\n",
+		"outcome/ended":        "2026-12-20T07:00:01Z\n",
+		"outcome/monitor.json": string(recallRetentionSessions(recallRetentionApplication, "terminal", 0)),
 	} {
 		f.files[name] = []byte(data)
 	}

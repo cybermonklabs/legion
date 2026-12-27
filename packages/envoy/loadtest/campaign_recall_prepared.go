@@ -24,7 +24,7 @@ var campaignPreparedFiles = []string{"meaning-recall-check.md", "meaning-recall-
 var errRecallCustody = errors.New("prepared recall execution is held: the retained claim's existing readers and evidence lifetime are not authorized; no claim or Job was created")
 
 func preparedRecallFiles(command string, inputs []string) (string, map[string]string, error) {
-	files, err := psqlRecallFiles(command, inputs)
+	files, err := recallFileHashes(command, inputs)
 	if err != nil {
 		return "", nil, err
 	}
@@ -284,7 +284,7 @@ func sha256File(path string) (string, error) {
 }
 
 func (c *campaign) preparedRecallArgs(ctx context.Context, args []string, d *campaignDump, cp *campaignCopy, host *campaignJob, v *campaignRecallVersion, vars map[string]string, address string) ([]string, error) {
-	stage, binary, err := c.preparedRecallStage(ctx, d.ServerCommit, v)
+	stage, binary, err := c.prepareRecall(ctx, d.ServerCommit, v)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +320,7 @@ func (c *campaign) preparedRecallArgs(ctx context.Context, args []string, d *cam
 }
 
 func (c *campaign) recallClaimBytes() int64 {
-	if !c.st.Config.RecallLauncher {
+	if c.st.Config.RecallCommand == "" {
 		return 0
 	}
 	return (((c.st.Config.RecallEvidenceGiB+1)*10 + 6) / 7) << 30
@@ -342,7 +342,7 @@ func (c *campaign) reserveRecallClaim(ctx context.Context, j *campaignJob) error
 }
 
 func (c *campaign) prospectiveRecallBytes(j *campaignJob) int64 {
-	if !c.st.Config.RecallLauncher || j.Kind == shapeKindControl {
+	if c.st.Config.RecallCommand == "" || j.Kind == shapeKindControl {
 		return 0
 	}
 	d := c.st.Dumps[j.Dump-1]
@@ -366,7 +366,7 @@ func (c *campaign) untransferredRecallReservation(j *campaignJob) int64 {
 }
 
 func (c *campaign) recallStorageText() string {
-	if !c.st.Config.RecallLauncher {
+	if c.st.Config.RecallCommand == "" {
 		return ""
 	}
 	var out strings.Builder
@@ -391,9 +391,6 @@ func (k *kubeCampaignCluster) bindRecallJobs(jobs []*campaignJob) {
 }
 
 func (k kubeCampaignCluster) recoverRecall(ctx context.Context, name string) error {
-	if !k.cfg.RecallLauncher {
-		return nil
-	}
 	record := filepath.Join(k.recallDir(name), "root", "recall", name)
 	_, recordErr := os.Stat(filepath.Join(record, campaignRecallFile))
 	_, logErr := os.Stat(filepath.Join(record, "recall.log"))
@@ -442,7 +439,7 @@ func (k kubeCampaignCluster) reconstructRecall(ctx context.Context, j *campaignJ
 }
 
 func (c *campaign) provePreparedRecall(ctx context.Context) error {
-	if !c.st.Config.RecallLauncher {
+	if c.st.Config.RecallCommand == "" {
 		return nil
 	}
 	if _, real := c.kube.(kubeCampaignCluster); real {
@@ -454,7 +451,7 @@ func (c *campaign) provePreparedRecall(ctx context.Context) error {
 	if !ok {
 		return errors.New("prepared recall requires its non-database contract operation on the target image and GOARCH before copy preparation")
 	}
-	stage, _, err := c.preparedRecallStage(ctx, c.st.Config.ServerCommit, c.version())
+	stage, _, err := c.prepareRecall(ctx, c.st.Config.ServerCommit, c.version())
 	if err != nil {
 		return err
 	}

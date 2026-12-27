@@ -313,6 +313,9 @@ only the restore Job reads the dump bucket.
 `cluster.sh run-job` submits each manifest as the account that runs it;
 the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
+Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
+The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
+Hand-run `cluster.sh recall` commands keep their existing forms.
 
 1. Fetch the day's mix with read-only telemetry access, not the workload API.
    Use a worker with metadata-server Google credentials; the stack wrapper clears credential environment variables.

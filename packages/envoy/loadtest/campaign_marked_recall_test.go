@@ -59,7 +59,7 @@ func TestCampaignDryRunsTheRecallPartOnlyOnAMarkedFrozenCopy(t *testing.T) {
 		err = json.Unmarshal(b, &rec)
 	}
 	if jobs := recallJobs(tc); err != nil || len(jobs) != 1 || rec.Mark == nil || rec.Mark.Instance != cp.Instance || rec.GuardBefore != "refused" || rec.GuardAfter != "passed" ||
-		cp.FrozenAt == nil || rec.FrozenAt == nil || !cp.FrozenAt.Equal(*rec.FrozenAt) || !slices.Contains(checkArgs(jobs[0].args, "--check-arg"), "frozen_at="+cp.FrozenAt.UTC().Format(time.RFC3339Nano)) {
+		cp.FrozenAt == nil || rec.FrozenAt == nil || !cp.FrozenAt.Equal(*rec.FrozenAt) || !slices.Contains(checkArgs(jobs[0].args, "--check-env"), "CB_RECALL_FROZEN_AT="+cp.FrozenAt.UTC().Format(time.RFC3339Nano)) {
 		t.Errorf("the recall part's copy %+v, of the record %s (%v), ran its check %d times, want once, on a copy marked on its instance, guarded before and after, and frozen, its frozen_at passed",
 			cp, b, err, len(recallJobs(tc)))
 	}

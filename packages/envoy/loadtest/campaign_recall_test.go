@@ -72,7 +72,7 @@ func TestCampaignCountsANoProofCheckDecidedAMissAsAMiss(t *testing.T) {
 	if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, cp.Instance+"="+rc.File) {
 		t.Errorf("the last shapes-report took %v, want the decided record %s as the copy's -recall", last, rc.File)
 	}
-	const head = "fedcba9876543210"
+	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	tc.tools.depths[head] = 4000
 	err = tc.run(testNextDump(tc, head)...)
 	if st := tc.stateNow(); !testStoppedOnTwoDumps(err, st) {
@@ -120,8 +120,8 @@ func TestCampaignRunsChecksOnTheControlHostOfADumpWithOnlySecondRuns(t *testing.
 			switch {
 			case len(rc.Attempts) != 2 || again.Fix != ref || again.Host != host.Name:
 				t.Fatalf("dump 2's check after the decision is %+v, want the fixed rerun on the delay control's kept instance; the campaign ended with %v and printed:\n%s", rc, err, &tc.out)
-			case again.Deadline != campaignDuration(50*time.Minute) || tc.cluster.jobs[again.Job].createdAt.Before(tc.cluster.jobs[host.Name].endedAt):
-				t.Errorf("the fixed rerun is bounded at %s, made at %s, want a full bound of 50 minutes after its host's end at %s",
+			case again.Deadline != campaignDuration(55*time.Minute) || tc.cluster.jobs[again.Job].createdAt.Before(tc.cluster.jobs[host.Name].endedAt):
+				t.Errorf("the fixed rerun is bounded at %s, made at %s, want a full bound of 55 minutes after its host's end at %s",
 					time.Duration(again.Deadline), tc.cluster.jobs[again.Job].createdAt, tc.cluster.jobs[host.Name].endedAt)
 			case rc.Passed == nil || !*rc.Passed || err != nil:
 				t.Errorf("dump 2's check after the fixed rerun is %+v and the campaign ended with %v, want it passed and the campaign on; it printed:\n%s", rc, err, &tc.out)
@@ -234,7 +234,7 @@ func TestCampaignRunsAFixVersionOnTheCheckItFixesAndEveryLaterAttempt(t *testing
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
 	command, inputs := testRecallVersion(t, "v2")
 	err := tc.run("-state", tc.state, "-resume", "-recall-fix", cp.Instance+"@"+stampUTC(testCampaignSnapshot)+"=dispatch://example/comment/fix-v2",
-		"-recall-version-command", command, "-recall-version-input", inputs[0], "-recall-version-input", inputs[1],
+		"-recall-version-command", command, "-recall-version-input", inputs[0], "-recall-version-input", inputs[1], "-recall-version-input", inputs[2],
 		"-recall-version-commit", "7302730273027302730273027302730273027303", "-recall-version-time", "1h")
 	st := tc.stateNow()
 	if len(st.RecallVersions) != 2 {
@@ -246,8 +246,8 @@ func TestCampaignRunsAFixVersionOnTheCheckItFixesAndEveryLaterAttempt(t *testing
 		t.Fatalf("the attempts after the fix are %+v, want the fixed copy's rerun and the A' copy's check", later)
 	}
 	for _, a := range later {
-		if a.Version != v.Hash || argAfter(tc.cluster.jobs[a.Job].args, "--deadline") != "5400s" {
-			t.Errorf("the attempt %s after the fix ran version %s bounded at %q, want the fix's %s at its hour and 30 minutes", a.Job, a.Version, argAfter(tc.cluster.jobs[a.Job].args, "--deadline"), v.Hash)
+		if a.Version != v.Hash || argAfter(tc.cluster.jobs[a.Job].args, "--deadline") != "5700s" {
+			t.Errorf("the attempt %s after the fix ran version %s bounded at %q, want the fix's %s at its hour, 30 minutes and 5-minute session bound", a.Job, a.Version, argAfter(tc.cluster.jobs[a.Job].args, "--deadline"), v.Hash)
 		}
 	}
 }
@@ -297,7 +297,7 @@ func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *t
 	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
 		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
 	}
-	const head = "fedcba9876543210"
+	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	tc.tools.depths[head] = 4000
 	_ = tc.run(testNextDump(tc, head)...)
 	cp := copyOfState(tc.stateNow(), 2, tableCopyPrepared)
@@ -306,7 +306,7 @@ func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *t
 	}
 	command, inputs := testRecallVersion(t, "v5")
 	_ = tc.run("-state", tc.state, "-resume", "-recall-fix", cp.Instance+"@"+stampUTC(tc.stateNow().Dumps[1].Snapshot)+"=dispatch://example/comment/fix-v5",
-		"-recall-version-command", command, "-recall-version-input", inputs[0], "-recall-version-input", inputs[1],
+		"-recall-version-command", command, "-recall-version-input", inputs[0], "-recall-version-input", inputs[1], "-recall-version-input", inputs[2],
 		"-recall-version-commit", "7302730273027302730273027302730273027306", "-recall-value", "window_rows=500")
 	if st := tc.stateNow(); st.Outcome != nil {
 		t.Fatalf("the fix waiting for its dry run ended the campaign %+v, want it waiting, counted toward no stop", st.Outcome)
@@ -315,7 +315,7 @@ func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *t
 		t.Helper()
 		dry := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
 		dry.start = append(dropFlags(testDryRunStart(dry.start), "-recall-command", "-recall-input", "-recall-commit"),
-			"-recall-only", "-recall-command", command, "-recall-input", inputs[0], "-recall-input", inputs[1],
+			"-recall-only", "-recall-command", command, "-recall-input", inputs[0], "-recall-input", inputs[1], "-recall-input", inputs[2],
 			"-recall-commit", "7302730273027302730273027302730273027306", "-recall-value", "window_rows=500")
 		if err := dry.run(dry.start...); err == nil {
 			t.Fatalf("the recall-only producer for %s passed, want its failed proof recorded", outcome)
@@ -375,11 +375,11 @@ func TestCampaignHoldsTheWaitForTheCopyInEachAttemptsBound(t *testing.T) {
 	for _, at := range []struct {
 		left  time.Duration
 		holds bool
-	}{{80 * time.Minute, true}, {79 * time.Minute, false}} {
+	}{{85 * time.Minute, true}, {84 * time.Minute, false}} {
 		now := deleteAfter.Add(-campaignLifeMargin - at.left)
 		c.now = func() time.Time { return now }
 		if got := c.holdsBound(host); got != at.holds {
-			t.Errorf("with %s of the host's life left beyond its margin, its instance holds a fix %t, want %t: 50 minutes' bound and the 30-minute wait", at.left, got, at.holds)
+			t.Errorf("with %s of the host's life left beyond its margin, its instance holds a fix %t, want %t: 55 minutes' bound including session confirmation and the 30-minute wait", at.left, got, at.holds)
 		}
 	}
 }

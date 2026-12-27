@@ -22,13 +22,13 @@ func TestCampaignEndsTheDumpOnAMissedRecallCheckAndTakesUpOnlyAHigherHead(t *tes
 	}
 	st := tc.stateNow()
 	d := st.Dumps[0]
-	if !d.RecallMissed || !strings.Contains(d.Done, "recall check missed on server commit 0123456789abcdef (copy prepared)") || st.Outcome != nil {
+	if !d.RecallMissed || !strings.Contains(d.Done, "recall check missed on server commit "+testFullServerCommit+" (copy prepared)") || st.Outcome != nil {
 		t.Fatalf("dump 1 ended %q (recall missed %t), outcome %+v, want it ended by the prepared copy's missed check", d.Done, d.RecallMissed, st.Outcome)
 	}
 	snapshot := tc.clock.now().Truncate(time.Second)
 	next := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + snapshot.Format(time.RFC3339) + "/",
 		"-dump-snapshot", snapshot.Format(time.RFC3339)}
-	const head = "fedcba9876543210"
+	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	newHead := append(slices.Clone(next), "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
 	for _, refused := range []struct {
 		name  string
@@ -45,7 +45,7 @@ func TestCampaignEndsTheDumpOnAMissedRecallCheckAndTakesUpOnlyAHigherHead(t *tes
 		if err := tc.run(refused.args...); err == nil || !strings.Contains(err.Error(), refused.names) {
 			t.Errorf("%s: -resume ended with %v, want a refusal naming %s", refused.name, err, refused.names)
 		}
-		if after := tc.stateNow(); len(after.Dumps) != 1 || after.Config.ServerCommit != "0123456789abcdef" {
+		if after := tc.stateNow(); len(after.Dumps) != 1 || after.Config.ServerCommit != testFullServerCommit {
 			t.Errorf("%s: the refused -resume left %d dumps at server commit %s", refused.name, len(after.Dumps), after.Config.ServerCommit)
 		}
 	}
@@ -204,9 +204,9 @@ func TestCampaignBoundsEachRecallAttemptAtTheGivenTimeAndHalfAnHour(t *testing.T
 	for _, cp := range st.Dumps[0].Copies {
 		a := cp.Recall.Attempts[0]
 		args := tc.cluster.jobs[a.Job].args
-		if argAfter(args, "--deadline") != "14400s" || a.Deadline != campaignDuration(4*time.Hour) || argAfter(args, "--check-commit") != testRecallCommit {
-			t.Errorf("the copy %s's check took --deadline %q (%s) and --check-commit %q, want 14400s, the given 3h30m and 30 minutes, and %s",
-				cp.Key, argAfter(args, "--deadline"), time.Duration(a.Deadline), argAfter(args, "--check-commit"), testRecallCommit)
+		if argAfter(args, "--deadline") != "14700s" || a.Deadline != campaignDuration(4*time.Hour+5*time.Minute) || argAfter(args, "--check-commit") != testFullServerCommit {
+			t.Errorf("the copy %s's check took --deadline %q (%s) and --check-commit %q, want 14700s, the given 3h30m, 30 minutes and 5-minute session bound, and %s",
+				cp.Key, argAfter(args, "--deadline"), time.Duration(a.Deadline), argAfter(args, "--check-commit"), testFullServerCommit)
 		}
 		if argAfter(args, "--ready-max") != "1800s" || slices.Contains(args, "--dry-run") {
 			t.Errorf("the copy %s's check took --ready-max %q (--dry-run %t), want the campaign's 30 minutes and no dry run", cp.Key, argAfter(args, "--ready-max"), slices.Contains(args, "--dry-run"))
@@ -275,13 +275,13 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	for _, cp := range tc.stateNow().Dumps[0].Copies {
 		args := tc.cluster.jobs[cp.Recall.Attempts[0].Job].args
 		b, _ := os.ReadFile(cp.Recall.File)
-		passed := checkArgs(args, "--check-arg")
-		for _, kv := range []string{"document_t=9617", "document_cap=6488", "document_r=9617", "comment_t=9617", "comment_cap=6488", "comment_r=9617"} {
+		passed := checkArgs(args, "--check-env")
+		for _, kv := range []string{"CB_RECALL_DOCUMENT_T=9617", "CB_RECALL_DOCUMENT_CAP=6488", "CB_RECALL_DOCUMENT_R=9617", "CB_RECALL_COMMENT_T=9617", "CB_RECALL_COMMENT_CAP=6488", "CB_RECALL_COMMENT_R=9617"} {
 			if !slices.Contains(passed, kv) {
 				t.Errorf("the dry run's copy %s's check with stand-ins took %q, want %s passed", cp.Key, passed, kv)
 			}
 		}
-		if len(passed) != 58 || !strings.Contains(string(b), `"document_t": "stand-in"`) || !strings.Contains(string(b), `"comment_cap": "stand-in"`) {
+		if len(passed) != 37 || !strings.Contains(string(b), `"document_t": "stand-in"`) || !strings.Contains(string(b), `"comment_cap": "stand-in"`) {
 			t.Errorf("the dry run's copy %s's check with stand-ins took %q and recorded %s, want each stand-in passed and named its source", cp.Key, passed, b)
 		}
 	}
@@ -350,8 +350,8 @@ func TestCampaignRunsAFixedCheckOnItsHostsKeptInstanceAfterItsLastStep(t *testin
 				t.Fatalf("the copy %s's check is %+v, want it run once more for the fix on its host's instance %s; the campaign ended with %v and printed:\n%s", c.copy, rc, first.Instance, err, &tc.out)
 			}
 			ran := tc.cluster.jobs[again.Job]
-			if ran.createdAt.Before(host.endedAt) || again.Deadline != campaignDuration(50*time.Minute) || argAfter(ran.args, "--deadline") != "3000s" {
-				t.Errorf("the fix's check was made at %s bounded at %s, its host in its later steps until %s, want it after them with the full bound of 50 minutes",
+			if ran.createdAt.Before(host.endedAt) || again.Deadline != campaignDuration(55*time.Minute) || argAfter(ran.args, "--deadline") != "3300s" {
+				t.Errorf("the fix's check was made at %s bounded at %s, its host in its later steps until %s, want it after them with the full bound of 55 minutes",
 					ran.createdAt, time.Duration(again.Deadline), host.endedAt)
 			}
 			if rc.Passed == nil || !*rc.Passed || rc.Held != "" {
@@ -422,7 +422,7 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 		t.Errorf("the recall part's dry run made %v of the copies %+v, want the prepared copy and its check alone", roles, st.Dumps[0].Copies)
 	case cp.Recall.Attempts[0].Host != cp.Job || cp.Recall.Attempts[0].Instance != cp.Instance:
 		t.Errorf("the copy's check ran on %+v, want the copy's own instance %s", cp.Recall.Attempts[0], cp.Instance)
-	case perr != nil || proof.Failure != "" || !slices.Contains(proof.Inputs, "window_rows") || !maps.Equal(proof.Version, st.RecallVersions[0].Files):
+	case perr != nil || proof.Failure != "" || !slices.Contains(proof.Inputs, "CB_RECALL_WINDOW_ROWS") || !maps.Equal(proof.Version, st.RecallVersions[0].Files):
 		t.Errorf("the recall part's record is %+v (%v), want the check version it ran with every input, window_rows among them", proof, perr)
 	case tc.tools.catalogs != 0 || st.Estimate != nil:
 		t.Errorf("the recall part's dry run fetched %d catalogs and posted the estimate %+v, want neither", tc.tools.catalogs, st.Estimate)
@@ -436,13 +436,13 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	}
 	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-input-fault"}})
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
-	if err == nil || perr != nil || proof.Failure == "" || !strings.Contains(proof.InputFault, "document_cap") {
+	if err == nil || perr != nil || proof.Failure == "" || !strings.Contains(proof.InputFault, "CB_RECALL_DOCUMENT_CAP") {
 		t.Errorf("the recall part's dry run whose check refused the documents' cap it was passed ended with %v and left the record %+v (%v), want it failed and the refused input recorded", err, proof, perr)
 	}
 	st = tc.stateNow()
 	routed := false
 	for _, line := range strings.Split(tc.out.String(), "\n") {
-		if strings.Contains(line, "document_cap") && strings.Contains(line, "architect") {
+		if strings.Contains(line, "CB_RECALL_DOCUMENT_CAP") && strings.Contains(line, "architect") {
 			routed = true
 		}
 		if strings.Contains(line, "for the check's owner") && !strings.Contains(line, "not the check's owner") {
@@ -473,7 +473,7 @@ func TestCampaignHoldsARaisesHostsWhileItsNewInputWaitsForItsDryRun(t *testing.T
 	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
 		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
 	}
-	const head = "fedcba9876543210"
+	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	tc.tools.depths[head] = 4000
 	snapshot := tc.clock.now().Truncate(time.Second)
 	err := tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
@@ -498,7 +498,7 @@ func TestCampaignHoldsARaisesHostsWhileItsNewInputWaitsForItsDryRun(t *testing.T
 	for _, cp := range st.Dumps[1].Copies {
 		rc := cp.Recall
 		if len(rc.Attempts) != 1 || rc.Attempts[0].Host != hosts[cp.Key] || rc.Attempts[0].Version != v.Hash ||
-			!slices.Contains(checkArgs(tc.cluster.jobs[rc.Attempts[0].Job].args, "--check-arg"), "window_rows=500") || rc.Passed == nil || !*rc.Passed {
+			!slices.Contains(checkArgs(tc.cluster.jobs[rc.Attempts[0].Job].args, "--check-env"), "CB_RECALL_WINDOW_ROWS=500") || rc.Passed == nil || !*rc.Passed {
 			t.Errorf("dump 2's copy %s's check after the dry run is %+v, want one attempt at %s on its kept host %s, given window_rows=500, passed", cp.Key, rc, v.Hash, hosts[cp.Key])
 		}
 	}

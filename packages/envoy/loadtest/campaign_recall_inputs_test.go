@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 				t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
 			}
 			snapshot := tc.clock.now().Truncate(time.Second)
-			const head = "fedcba9876543210"
+			const head = "fedcba9876543210fedcba9876543210fedcba98"
 			tc.tools.depths[head] = 4000
 			err := tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
 				"-dump-snapshot", snapshot.Format(time.RFC3339), "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
@@ -34,7 +35,7 @@ func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 	}
 }
 
-func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
+func TestCampaignGivesTheLauncherItsFilesEnvAndVariables(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	if err := tc.run(tc.start...); err != nil {
@@ -42,6 +43,10 @@ func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
 	}
 	st := tc.stateNow()
 	inputs := filepath.Join(tc.state, "inputs", "recall", st.RecallVersions[0].Hash)
+	source, err := filepath.EvalSymlinks(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
 	prepared := st.Dumps[0].Copies[slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == tableCopyPrepared })]
 	derived := 0
 	for _, cp := range st.Dumps[0].Copies {
@@ -61,32 +66,29 @@ func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
 		}
 		args := tc.cluster.jobs[cp.Recall.Attempts[0].Job].args
 		if argAfter(args, "--command-file") != filepath.Join(inputs, "meaning-recall-check.sh") ||
-			!slices.Equal(checkArgs(args, "--check-input"), []string{filepath.Join(inputs, "meaning-recall-check.sql"), filepath.Join(inputs, "meaning-recall-worker.sql")}) {
+			!slices.Equal(checkArgs(args, "--check-input"), []string{filepath.Join(inputs, "meaning-recall-check.md"),
+				filepath.Join(inputs, "api__meaning_recall_check_test.go"), filepath.Join(inputs, "meaning_recall_contract_test.go.txt")}) {
 			t.Errorf("the copy %s's check runs %q beside %q, want the kept files under their own names", cp.Key, argAfter(args, "--command-file"), checkArgs(args, "--check-input"))
 		}
-		env := checkArgs(args, "--check-env")
-		want := []string{"COPY_HOST=10.1.0.7", "PROD_ADDRESS=10.0.0.9", "HEAD_SHA=0123456789abcdef", "MAIN_SHA=" + testBaseCommit, "COPY_MULTIPLE=10"}
-		if argAfter(args, "--check-dsn-env") != "COPY_DSN" || !slices.Equal(env, want) {
-			t.Errorf("the copy %s's check takes --check-dsn-env %q and --check-env %q, want COPY_DSN and %q", cp.Key, argAfter(args, "--check-dsn-env"), env, want)
+		env := map[string]string{}
+		for _, kv := range checkArgs(args, "--check-env") {
+			name, value, _ := strings.Cut(kv, "=")
+			env[name] = value
 		}
-		vars := map[string]string{}
-		given := checkArgs(args, "--check-arg")
-		for k := 0; k+1 < len(given); k += 2 {
-			name, v, _ := strings.Cut(given[k+1], "=")
-			if given[k] != "-v" {
-				t.Errorf("the copy %s's check takes %q, not psql -v NAME=VALUE pairs", cp.Key, given)
-				break
-			}
-			vars[name] = v
+		want := map[string]string{"CB_RECALL_COPY_HOST": "10.1.0.7", "CB_RECALL_PROD_ADDRESS": "10.0.0.9",
+			"CB_RECALL_HEAD_SHA": testFullServerCommit, "CB_RECALL_MAIN_SHA": testBaseCommit, "CB_RECALL_COPY_MULTIPLE": "10",
+			"CB_RECALL_OUT": "/work/recall-private/output", "CB_RECALL_FILES": source,
+			"CB_RECALL_BINARY_SHA256": recallRetentionHash([]byte("synthetic retained executable\n"))}
+		if argAfter(args, "--check-dsn-env") != "CB_RECALL_COPY_DSN" || len(checkArgs(args, "--check-arg")) != 0 {
+			t.Errorf("the copy %s's check takes DSN env %q and arguments %q, want CB_RECALL_COPY_DSN and environment-only inputs", cp.Key, argAfter(args, "--check-dsn-env"), checkArgs(args, "--check-arg"))
 		}
 		for _, name := range testCheckNames {
-			if vars[name] != "3000" {
-				t.Errorf("the copy %s's check takes -v %s=%q, want the server build's 3000", cp.Key, name, vars[name])
-			}
+			want[campaignRecallEnv+strings.ToUpper(name)] = "3000"
 		}
-		if vars["neighbour_prefix"] != "example_neighbour_" || vars["instance_prefix"] != "example-scratch-" || cp.FrozenAt == nil ||
-			vars["frozen_at"] != cp.FrozenAt.UTC().Format(time.RFC3339Nano) || len(vars) != 29 {
-			t.Errorf("the copy %s's check takes the variables %v, want the 20 depths, T, cap and R of documents and of comments, the two prefixes and its frozen_at %v", cp.Key, vars, cp.FrozenAt)
+		want["CB_RECALL_NEIGHBOUR_PREFIX"], want["CB_RECALL_INSTANCE_PREFIX"] = "example_neighbour_", "example-scratch-"
+		want["CB_RECALL_FROZEN_AT"] = cp.FrozenAt.UTC().Format(time.RFC3339Nano)
+		if !maps.Equal(env, want) {
+			t.Errorf("the copy %s's check takes environment %v, want its identities, depths, bounds, prefixes and freeze time %v", cp.Key, env, want)
 		}
 	}
 	if derived == 0 {
@@ -120,7 +122,7 @@ func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
 func TestCampaignTakesAServerCodeFixAsANewServerCommit(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
-	const head = "fedcba9876543210"
+	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
 	key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
