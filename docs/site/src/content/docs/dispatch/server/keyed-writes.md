@@ -33,6 +33,7 @@ An early `401` takes precedence over the drain's size refusal because an unresol
 A client that sends `Expect: 100-continue` waits for permission before sending its body, so an early answer must leave that body unread.
 
 `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored because it writes nothing and the missing issue-create grant can change while the key is retained.
+Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from another of the person's credentials, and its answer must name the expiry of the personal token that sent it.
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's [retention window](/legion/dispatch/reference/limits/), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
