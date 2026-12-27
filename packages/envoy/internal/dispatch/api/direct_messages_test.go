@@ -645,7 +645,7 @@ func TestAnOldConversationAnsweredNowIsInsideTheWindow(t *testing.T) {
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
 	seedConversations(t, database, 50, nil, "bob", "quiet")
 	if _, err := database.Pool.Exec(context.Background(), `
-		delete from messages where body like 'quiet answer%'
+		delete from comments where body like 'quiet answer%'
 	`); err != nil {
 		t.Fatalf("drop the quiet answers: %v", err)
 	}

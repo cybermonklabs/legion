@@ -93,14 +93,9 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	commentReceipt(eventOwner{}, direct, toReader, answersReader, "sent", at)
 	f.sendReceipt(model.IntentPostComment, direct, toReader, at)
 
-	broadcastCopy := f.message(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(time.Second)})
+	broadcastCopy := f.message(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(time.Second),
+		broadcast: f.broadcast(alice, "Stand down.", "steer")})
 	f.messageCreated(broadcastCopy)
-	f.exec(`
-		with sent as (
-			insert into broadcasts (author, body, delivery) values ($1, 'Stand down.', 'steer') returning id
-		)
-		update messages set broadcast_id = (select id from sent), broadcast_position = 0 where id = $2
-	`, f.encode(alice), broadcastCopy.ID)
 	f.messageDelivery(broadcastCopy, answersReader, "steer", "queued", broadcastCopy.CreatedAt)
 	commentReceipt(eventOwner{}, broadcastCopy.ID, toReader, answersReader, "queued", broadcastCopy.CreatedAt)
 	f.sendReceipt(model.IntentPostBroadcast, broadcastCopy.ID, toReader, broadcastCopy.CreatedAt)
