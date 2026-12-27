@@ -815,6 +815,7 @@ type manager struct {
 	stderr             io.Writer
 	log                *roleLog
 	writer             *shimwire.Writer
+	stateSend          sync.Mutex
 	mu                 sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
@@ -892,6 +893,10 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 }
 
 func (m *manager) state() error {
+	// Order snapshots as well as writes. Otherwise an older waiter's empty
+	// snapshot can follow a newer running one. Never hold mu across I/O.
+	m.stateSend.Lock()
+	defer m.stateSend.Unlock()
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit, LastStart: m.lastStart}
 	if m.child != nil {
@@ -1105,7 +1110,8 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 			return abandon(err)
 		}
 		recovery = m.holdServingHarness(current, command, resume)
-		if (current.harness != nil || resume.file != "" || resume.id != "") && recovery == nil {
+		freshController := m.role == "controller" && command.AwaitCredential && resume.file == "" && resume.id == ""
+		if !freshController && (current.harness != nil || resume.file != "" || resume.id != "") && recovery == nil {
 			return abandon(errors.New("the earlier generation's actual executable could not be established for recovery"))
 		}
 		replacementCommitted = true
@@ -1212,7 +1218,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	m.mu.Unlock()
 	go keeper.run()
 	go m.wait(process.cmd, active)
-	if confirmClaude || recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
+	if confirmClaude || command.AwaitCredential || recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
 		if err := m.awaitHarness(ctx, active, mark, command.AgentExecutable != "" || resume.claude != ""); err != nil {
 			select {
 			case <-active.done:

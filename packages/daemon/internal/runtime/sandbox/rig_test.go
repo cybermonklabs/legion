@@ -1844,8 +1844,23 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if start, ok := frame.(shimwire.LauncherStart); ok && start.Replace != nil && refuseReplacement != nil {
 					running = 0
-					_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: start.Replace.Generation}})
-					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "relocate session socket", Recovery: refuseReplacement})
+					result := shimwire.LauncherStartResult{ID: start.ID, Error: "relocate session socket", Recovery: refuseReplacement}
+					if start.AwaitCredential {
+						challenge := shimwire.LauncherStartResult{ID: start.ID, Challenge: "retirement", StoppedGeneration: start.Replace.Generation}
+						if err := writer.WriteFrame(challenge); err != nil {
+							return
+						}
+						raw, err := reader.ReadBytes('\n')
+						if err != nil {
+							return
+						}
+						ready, err := shimwire.Decode(raw)
+						if err != nil || ready != (shimwire.LauncherCredentialReady{ID: start.ID, Challenge: challenge.Challenge, Ready: true}) {
+							return
+						}
+					}
+					_ = writer.WriteFrame(shimwire.LauncherState{LastStart: &result, LastExit: &shimwire.LauncherExit{Generation: start.Replace.Generation}})
+					_ = writer.WriteFrame(result)
 					continue
 				}
 				answers, _ := answerGeneration(frame, &running)

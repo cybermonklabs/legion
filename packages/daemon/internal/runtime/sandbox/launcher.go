@@ -594,6 +594,7 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	published := false
+	var retired bool
 	if publish != nil && err == nil {
 		if receipt, ok := answer.(shimwire.LauncherStartResult); ok && receipt.Challenge != "" {
 			if receipt.OK || receipt.Error != "" || receipt.Session != "" || receipt.ID != command.ID || receipt.StoppedGeneration != command.Replace.Generation ||
@@ -601,6 +602,7 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 				session.close()
 				return runtime.ErrHarnessUnconfirmed
 			}
+			retired = true
 			denied := publish(ctx)
 			published = denied == nil
 			reply := shimwire.LauncherCredentialReady{ID: command.ID, Challenge: receipt.Challenge, Ready: published}
@@ -616,6 +618,12 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	if result, ok := answer.(shimwire.LauncherStartResult); ok && err == nil && command.PreparedHarness != "" && (result.OK || result.Recovery != nil) {
 		session.mu.Lock()
 		fresh := session.stateSequence != before
+		if retired {
+			// The old exit and the new child's startup are both intermediate
+			// states. Only a snapshot with the final receipt covers this start.
+			saved := session.state.LastStart
+			fresh = saved != nil && samePreparedResult(result, *saved)
+		}
 		session.mu.Unlock()
 		if !fresh {
 			observed, readErr := d.reconcilePrepared(ctx, token, session, command)

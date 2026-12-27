@@ -1900,8 +1900,10 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	}
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
 	m.refusedEarlierRelease = 0
-	if serving == nil && !m.replaceEndedSession(ctx) {
-		m.replaceAgedSession(ctx, exempt)
+	if serving == nil {
+		if old := m.replacementSession(ctx, exempt); old.Session != "" {
+			m.forget(old)
+		}
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
 		stopFirst: stopsFirst(cause) && releaseHarness == nil, credentialWaits: credentialWaits,
@@ -2006,6 +2008,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				// recorded while the previous generation still held the slot.
 				*l.serving = copyClaim(m.claim)
 				m.previous = cloneLocator(l.serving.Locator)
+				if old := m.replacementSession(starting, l.exempt); old.Session != "" {
+					forgetStored(&m.claim, old)
+				}
 				if l.intent != nil {
 					m.claim.PluginRelaunchFor = l.intent.contract
 				}
@@ -2332,6 +2337,9 @@ func (m *Machine) retireHarnessServing(ctx context.Context, l *launchTry) {
 	m.claim = copyClaim(*l.serving)
 	m.claim.WorkRevision, m.claim.WorkRevisionOp, m.claim.CompletedPhase = candidate.WorkRevision, candidate.WorkRevisionOp, candidate.CompletedPhase
 	after := m.letGo(ctx, l.endCause)
+	if candidate.Session == "" && candidate.Abandoned.Session != "" && candidate.Abandoned.Session == m.claim.Session {
+		m.forget(candidate.Abandoned)
+	}
 	ended := m.claim.EndedWork
 	retiredPending := m.claim.Pending
 	candidate.WorkRevision, candidate.WorkRevisionOp, candidate.CompletedPhase = m.claim.WorkRevision, m.claim.WorkRevisionOp, m.claim.CompletedPhase

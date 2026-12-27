@@ -101,28 +101,29 @@ func diedEnding(beforeReady bool, cause string) string {
 	return "its process died after the controller was ready: " + cause
 }
 
-func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
+// Decide which session to launch without discarding the incumbent's
+// in-memory registration while a prepared start can still be refused.
+func (m *Machine) replacementSession(ctx context.Context, exempt bool) AbandonedSession {
 	run := m.claim.SessionRun
 	if m.claim.Role != claim.RoleController || m.claim.Session == "" || !run.TurnFinished || run.Ends < controllerSessionEnds {
-		return false
+		return m.agedSession(ctx, exempt)
 	}
 	old := m.claim.Session
 	if err := m.mayForget(ctx, "the replacement of the controller's session"); err != nil {
 		m.log.Warn("supervise: the controller's session ended two launches in a row before it finished a turn, but it cannot be cleared yet, so this launch resumes it",
 			"session", old, "endings", run.Endings, "error", err)
-		return true
+		return AbandonedSession{}
 	}
 	why := fmt.Sprintf("%d of its launches in a row ended before it finished a turn; the last %d: %s",
 		run.Ends, len(run.Endings), strings.Join(run.Endings, "; then "))
 	m.log.Warn(sessionReplacedLine, "session", old, "requirement", "R1", "reason", why, "endings", run.Endings)
-	m.forgetSession(why)
-	return true
+	return m.abandonedSession(why)
 }
 
-func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
+func (m *Machine) agedSession(ctx context.Context, exempt bool) AbandonedSession {
 	maxAge, old := m.deps.ControllerSessionMaxAge, m.claim.Session
 	if maxAge <= 0 || exempt || m.claim.Role != claim.RoleController || old == "" {
-		return
+		return AbandonedSession{}
 	}
 	started, ok := sessionStarted(old)
 	if !ok {
@@ -130,21 +131,21 @@ func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
 			m.unagedSession = old
 			m.log.Warn(sessionUnagedLine, "session", old)
 		}
-		return
+		return AbandonedSession{}
 	}
 	now := m.deps.Clock.Now()
 	if !started.Add(maxAge).Before(now) {
-		return
+		return AbandonedSession{}
 	}
 	if err := m.mayForget(ctx, "the replacement of the controller's old session"); err != nil {
 		m.log.Warn("supervise: the controller's session is older than controller_session_max_age_hours, but it cannot be cleared yet, so this launch resumes it",
 			"session", old, "sessionStartedAt", started, "error", err)
-		return
+		return AbandonedSession{}
 	}
 	why := fmt.Sprintf("the session is older than controller_session_max_age_hours (%s): it started at %s, %s before this relaunch",
 		maxAge, started.UTC().Format(time.RFC3339), now.Sub(started).Round(time.Minute))
 	m.log.Warn(sessionAgedOutLine, "session", old, "requirement", "R3", "reason", why, "sessionStartedAt", started)
-	m.forgetSession(why)
+	return m.abandonedSession(why)
 }
 
 func sessionStarted(id string) (time.Time, bool) {

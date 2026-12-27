@@ -36,10 +36,11 @@ func capturedReplacement(t *testing.T) (shimwire.LauncherStart, shimwire.Launche
 	}
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "fixture-next-generation", resumeSession
 	before := len(g.sent(spec.Claim))
-	_, err = r.Resume(apply(g.ctx), &old, spec)
+	published := 0
+	_, err = r.Resume(runtime.WithHarnessCredential(apply(g.ctx), func(context.Context) error { published++; return nil }), &old, spec)
 	release()
 	var rec *runtime.HarnessStartRecovery
-	if !errors.As(err, &rec) || rec.Receipt != held || rec.FailedGeneration != 2 || rec.PodUID != old.Sandbox.PodUID {
+	if published != 1 || !errors.As(err, &rec) || rec.Receipt != held || rec.FailedGeneration != 2 || rec.PodUID != old.Sandbox.PodUID {
 		t.Fatalf("rig state-first control: %v", err)
 	}
 	var issued []shimwire.LauncherStart
@@ -55,7 +56,7 @@ func capturedReplacement(t *testing.T) (shimwire.LauncherStart, shimwire.Launche
 		t.Fatalf("got %d generated starts", len(issued))
 	}
 	cmd := issued[0]
-	if cmd.Validate() != nil || cmd.Generation != 2 || cmd.Replace == nil || cmd.Replace.Generation != 1 || cmd.AwaitCredential || cmd.PreparedHarness == "" || cmd.ID != "start-2-"+cmd.PreparedHarness || cmd.Files[bootTokenKey] != spec.BootToken || cmd.ResumeFile != resumeSession || shimwire.EnvValue(cmd.Env, "LEGION_HARNESS_OMP_VERSION") != "1.2.4" {
+	if cmd.Validate() != nil || cmd.Generation != 2 || cmd.Replace == nil || cmd.Replace.Generation != 1 || !cmd.AwaitCredential || cmd.PreparedHarness == "" || cmd.ID != "start-2-"+cmd.PreparedHarness || cmd.Files[bootTokenKey] != spec.BootToken || cmd.ResumeFile != resumeSession || shimwire.EnvValue(cmd.Env, "LEGION_HARNESS_OMP_VERSION") != "1.2.4" {
 		t.Fatal("not the original unmodified replacement")
 	}
 	t.Logf("runPreparedRecovery control: 1 actual wire command, %d argv, %d env, %d files; confirmed stopped g1, rejected g2", len(cmd.Argv), len(cmd.Env), len(cmd.Files))
@@ -102,14 +103,23 @@ func TestGeneratedPreparedReceiptOrder(t *testing.T) {
 				session, writer, peer := connect("owner", launcherFirstState(1))
 				defer peer.Close()
 				done := make(chan error, 1)
-				go func() { done <- d.start(t.Context(), workerToken, session, cmd) }()
-				line, e := shimwire.NewReader(peer).ReadLine()
+				publications := 0
+				ctx := runtime.WithHarnessCredential(t.Context(), func(context.Context) error { publications++; return nil })
+				go func() { done <- d.start(ctx, workerToken, session, cmd) }()
+				reader := shimwire.NewReader(peer)
+				line, e := reader.ReadLine()
 				if e != nil {
 					t.Fatal(e)
 				}
 				frame, e := shimwire.Decode(line)
 				if e != nil || !reflect.DeepEqual(frame, cmd) {
 					t.Fatalf("outgoing start differs from generated command: %v", e)
+				}
+				if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: cmd.ID, Challenge: "one-use", StoppedGeneration: 1}); err != nil {
+					t.Fatal(err)
+				}
+				if grant, err := readFrameForGrant(reader); err != nil || grant != (shimwire.LauncherCredentialReady{ID: cmd.ID, Challenge: "one-use", Ready: true}) || publications != 1 {
+					t.Fatalf("missing retirement grant: %+v %v", grant, err)
 				}
 				state := launcherFirstState(tc.child)
 				if tc.child == 0 {
@@ -120,8 +130,19 @@ func TestGeneratedPreparedReceiptOrder(t *testing.T) {
 					reply = shimwire.LauncherStartResult{ID: cmd.ID, OK: true, RunningGeneration: 2}
 				}
 				if !tc.delayed {
+					state.LastStart = &reply
 					if err := writer.WriteFrame(state); err != nil {
 						t.Fatal(err)
+					}
+				} else {
+					if err := writer.WriteFrame(launcherFirstState(2)); err != nil {
+						t.Fatal(err)
+					}
+					if tc.ok {
+						// A delayed exit for the old writer can follow the new Child.
+						if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 143}}); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 				if err := writer.WriteFrame(reply); err != nil {
@@ -167,4 +188,12 @@ func TestGeneratedPreparedReceiptOrder(t *testing.T) {
 			})
 		})
 	}
+}
+
+func readFrameForGrant(reader *shimwire.Reader) (shimwire.Frame, error) {
+	line, err := reader.ReadLine()
+	if err != nil {
+		return nil, err
+	}
+	return shimwire.Decode(line)
 }
