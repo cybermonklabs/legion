@@ -458,7 +458,7 @@ func (l *marksLoop) anyMark(ctx context.Context) (bool, error) {
 	case len(records.Subjects) > 0:
 		return true, nil
 	}
-	return l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
+	return l.listsCopy(ctx)
 }
 
 // createWakeKey creates wake-key at expectation 0 with fresh random bytes and first_wake_owed set,
@@ -685,7 +685,7 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
 		if j.planted, err = l.plantedFanoutKeys(ctx, r); err != nil {
 			return j, err
 		}
-		p, err := l.plantedRecords(ctx, r.wake)
+		p, err := l.plantedRecords(ctx, r.wake, true)
 		if err != nil {
 			return j, err
 		}
@@ -709,7 +709,7 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
 		return j, nil
 	}
 	if r.marks == "" {
-		copies, err := l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
+		copies, err := l.listsCopy(ctx)
 		j.undecided = !copies
 		return j, err
 	}
@@ -727,7 +727,7 @@ func (l *marksLoop) plantedFanoutKeys(ctx context.Context, r zeroRead) (map[stri
 		planted[native.WakeKeyKey] = r.wake.revision
 	}
 	for _, prefix := range []string{native.MarkCopyKeyPrefix, native.MarkHeldKeyPrefix, native.AnsweredKeyPrefix} {
-		listing, err := l.p.client.ListSubjects(ctx, fanoutStateStream, fanoutSubject(prefix+">"))
+		listing, err := l.listFanout(ctx, prefix)
 		if err != nil {
 			return nil, err
 		}
@@ -746,11 +746,11 @@ func (l *marksLoop) plantedFanoutKeys(ctx context.Context, r zeroRead) (map[stri
 }
 
 // recordDecodes reports whether key of envoy_session_marks reads and decodes as a mark record, with
-// its revision; a read that fails counts as one that decodes, so it never makes a real record
-// planted.
+// its revision; a read that fails, or a record that its leader lists and cannot read, counts as one
+// that decodes, so neither ever makes a real record planted.
 func (l *marksLoop) recordDecodes(ctx context.Context, key string) (bool, uint64) {
 	k, err := l.readMarksKey(ctx, key)
-	if err != nil {
+	if err != nil || k.unreadable {
 		return true, 0
 	}
 	if !k.found {
@@ -772,7 +772,7 @@ func (l *marksLoop) notePlanted(planted map[string]uint64) {
 		}
 		if logged, ok := z.plantedLogged[key]; !ok || logged != rev {
 			z.plantedLogged[key] = rev
-			if key != objectHoldKey {
+			if key != objectHoldKey && key != recordsHoldKey {
 				l.p.log.Warn("partition 0 takes a mark key as planted and acts on none of it", "key", key, "revision", rev)
 			}
 		}
@@ -1252,7 +1252,7 @@ func identityOf(k keyRead) (string, bool) {
 // purgeEarlierAnswered purges every answered key of envoy_fanout, of every partition, whose
 // ends_stream_id is an identity of envoy_session_ends other than ends.
 func (l *marksLoop) purgeEarlierAnswered(ctx context.Context, ends string) error {
-	listing, err := l.p.client.ListSubjects(ctx, fanoutStateStream, fanoutSubject(native.AnsweredKeyPrefix+">"))
+	listing, err := l.listFanout(ctx, native.AnsweredKeyPrefix)
 	if err != nil {
 		return err
 	}

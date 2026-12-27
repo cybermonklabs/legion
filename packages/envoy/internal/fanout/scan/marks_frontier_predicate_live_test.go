@@ -4,6 +4,7 @@ package scan_test
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -200,7 +202,10 @@ func TestTheFrontierFollowsTheHoldPredicate(t *testing.T) {
 	t.Run("a mark store that wake-key's stack cannot read", func(t *testing.T) {
 		t.Parallel()
 		w := startMarksWorld(t, fanouttest.Options{})
-		p := w.stepped(t, w.marksConfig("fanout-a", marksOn()))
+		logs := &logtest.Buffer{}
+		config := w.marksConfig("fanout-a", marksOn())
+		config.Logger = slog.New(slog.NewTextHandler(logs, nil))
+		p := w.stepped(t, config)
 		s := frontierSteps{t: t, w: w, p: p, ctx: testnats.Context(t)}
 		p.PostRestore("", scan.RestoreChange{Listed: true})
 		s.step("both mark stores, the end durable and both ends-identity records read", false)
@@ -209,22 +214,33 @@ func TestTheFrontierFollowsTheHoldPredicate(t *testing.T) {
 			t.Fatal("envoy_session_marks holds no ends-identity")
 		}
 		for _, lost := range []struct {
-			what          string
+			what, waitsOn string
 			lose, restore func()
 		}{
-			{"envoy_session_marks' ends-identity that does not decode",
+			{"envoy_session_marks' ends-identity that does not decode", "an ends-identity record",
 				func() { w.put(t, native.MarksBucket, native.EndsIdentityKey, []byte("not an identity record")) },
 				func() { w.put(t, native.MarksBucket, native.EndsIdentityKey, record) }},
-			{"the end durable missing",
+			{"the end durable missing", "the partition's end durable",
 				func() { w.deleteEndDurable(t, 0) },
 				func() { w.provisionEndDurable(t, 0) }},
 		} {
 			lost.lose()
 			held := s.step(lost.what, true)
+			logtest.AwaitLogged(t, logs, lost.what+" named in the log", "the partition's state holds every end", lost.waitsOn)
 			s.same(lost.what+", read again", s.step(lost.what+", read again", true), held)
 			lost.restore()
 			s.step(lost.what+", repaired", false)
 		}
+	})
+
+	t.Run("both mark buckets missing at a start while wake-key stands", func(t *testing.T) {
+		t.Parallel()
+		w := startZeroWorld(t, zeroOptions{wake: true, object: http.StatusOK})
+		p := w.stepped(t, w.marksConfig("fanout-a", w.marks(t, true)))
+		s := frontierSteps{t: t, w: w.marksWorld, p: p, ctx: testnats.Context(t)}
+		p.PostRestore("", scan.RestoreChange{Listed: true})
+		p.ShutGate(false)
+		s.step("the state alone, the reconcile listed and its gate open", true)
 	})
 
 	t.Run("a stack on which no mark can stand holds nothing, whatever else holds", func(t *testing.T) {

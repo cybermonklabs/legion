@@ -1,0 +1,17 @@
+Control mm-vcopy-unreadable-record-planted of the copy rules' table "What each state allows an end":
+a mark.* record that its leader lists and cannot read counts as one that does not decode, so while
+the marks-on object reads absent a mark that may stand holds nothing.
+It must fail TestAListedRecordThatCannotBeReadHoldsTheGate:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAListedRecordThatCannotBeReadHoldsTheGate$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -750,7 +750,7 @@ func (l *marksLoop) plantedFanoutKeys(ctx context.Context, r zeroRead) (map[stri
+ // that decodes, so neither ever makes a real record planted.
+ func (l *marksLoop) recordDecodes(ctx context.Context, key string) (bool, uint64) {
+ 	k, err := l.readMarksKey(ctx, key)
+-	if err != nil || k.unreadable {
++	if err != nil {
+ 		return true, 0
+ 	}
+ 	if !k.found {

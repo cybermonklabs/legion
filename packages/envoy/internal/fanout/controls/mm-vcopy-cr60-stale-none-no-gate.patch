@@ -4,7 +4,7 @@ It must fail TestAPlantedKeyIsNeverTakenAsAMark:
 
 --- a/packages/envoy/internal/fanout/scan/marks_endstate.go
 +++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
-@@ -170,7 +170,7 @@ func (l *marksLoop) plantedRecords(ctx context.Context, w wakeKeyRead) (plantedR
+@@ -191,7 +191,7 @@ func (l *marksLoop) plantedRecords(ctx context.Context, w wakeKeyRead, every boo
  			return plantedRecords{}, nil
  		}
  		k, err := l.readFanoutKey(ctx, native.MarksIdentityKey)
@@ -13,12 +13,12 @@ It must fail TestAPlantedKeyIsNeverTakenAsAMark:
  	case err != nil:
  		return plantedRecords{unlisted: true, holdGate: w.state != wakeAbsent || l.recordsListed.Load()}, nil
  	}
-@@ -179,7 +179,7 @@ func (l *marksLoop) plantedRecords(ctx context.Context, w wakeKeyRead) (plantedR
+@@ -200,7 +200,7 @@ func (l *marksLoop) plantedRecords(ctx context.Context, w wakeKeyRead, every boo
  		key := strings.TrimPrefix(subject, marksKeySubject(""))
  		decodes, revision := l.recordDecodes(ctx, key)
  		p.records[key] = revision
 -		p.holdGate = p.holdGate || decodes
 +		p.holdGate = p.holdGate || (false && decodes)
- 	}
- 	return p, nil
- }
+ 		if p.holdGate && !every {
+ 			break
+ 		}

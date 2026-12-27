@@ -6,10 +6,10 @@ It must fail TestBeforeTheBucketsMarksAreRefusedOff, then TestMarksVCopy15CR64:
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -776,7 +776,7 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
+@@ -710,7 +710,7 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
  	}
  	if r.marks == "" {
- 		copies, err := l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
+ 		copies, err := l.listsCopy(ctx)
 -		j.undecided = !copies
 +		j.neverOn = !copies
  		return j, err

@@ -147,7 +147,8 @@ func (e *endsState) put(k string, w *endWork) {
 
 // takeEnd is the end reader's take: an end key of one of the partition's sessions goes on the
 // retry list, due at once, in place of an earlier delivery of the same key; one the reader delivers
-// while the gate is shut is not taken, and the reader reads it again once the gate opens.
+// while the partition's state or its gate holds its ends is not taken, and the reader reads it again
+// once neither does.
 func (l *marksLoop) takeEnd(d store.EndDelivery) {
 	k, err := native.ParseEndKey(d.Key)
 	if err != nil || native.FanoutPartition(k.Session, l.p.cfg.Partitions) != l.p.partition {

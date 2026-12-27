@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -202,5 +203,35 @@ func TestAnUnansweredRecordListingHoldsOnlyAfterOneAnswered(t *testing.T) {
 		again.Release()
 		w.requireNeverOnSettle(t, 0)
 		awaitPlanted(t, r.Partition, "planted_key cleared once the listing answered")
+	})
+}
+
+// While the marks-on object reads absent, a mark.* record that its leader lists and cannot read may be
+// a standing mark: no end applies, retire is not done, the wait counts as lag, and partition 0 holds
+// the partitions' gate with the planted_key series naming the record.
+func TestAListedRecordThatCannotBeReadHoldsTheGate(t *testing.T) {
+	t.Parallel()
+	const other = "ses_other_0"
+	unreadable := func(t *testing.T, p *testnats.Proxy) {
+		p.NoMessageAnswers(t, fanouttest.MessageGet("KV_"+native.MarksBucket), native.MarkRecordKeyPrefix+other, testnats.UntilReleased)
+	}
+	t.Run("what the partition allows an end", func(t *testing.T) {
+		t.Parallel()
+		w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, object: marksobjectNone})
+		w.put(t, native.MarksBucket, native.MarkRecordKeyPrefix+other, recordValue(t, other, 1))
+		p, proxy := w.steppedIn(t, 1, w.marksConfig("replica-1", w.marks(t, false)))
+		unreadable(t, proxy)
+		requireEndsRow(t, p, w.sessionIn(t, "ses_unmarked", 1), 5)
+	})
+	t.Run("the gate partition 0 shuts", func(t *testing.T) {
+		t.Parallel()
+		w := startZeroWorld(t, zeroOptions{marks: true, object: http.StatusNotFound})
+		w.put(t, native.MarksBucket, native.MarkRecordKeyPrefix+other, recordValue(t, other, 1))
+		r := w.start(t, 0, w.marksConfig("replica-0", w.marks(t, false)), 0, func(p *testnats.Proxy) { unreadable(t, p) })
+		awaitPlanted(t, r.Partition, "planted_key naming the record its leader cannot read", native.MarkRecordKeyPrefix+other)
+		requireNever(t, 3*time.Second, "marks-reconciled naming the marks identity beside a record that cannot be read", func() (string, bool) {
+			m, _ := w.reconciled(t)
+			return m.MarksStreamID, m.MarksStreamID != ""
+		})
 	})
 }

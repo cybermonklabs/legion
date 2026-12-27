@@ -47,21 +47,24 @@ func (r endsRow) noMark() bool { return r == endsObjectAbsent || r == endsNeverO
 // holds reports whether the state itself holds every end of the partition.
 func (r endsRow) holds() bool { return r != endsApply && !r.noMark() }
 
-// endsReading is the partition's last reading of its state: the row, how wake-key read, and when.
+// endsReading is the partition's last reading of its state: the row, what a row that holds waits on,
+// how wake-key read, and when.
 type endsReading struct {
-	row  endsRow
-	wake wakeKeyState
-	own  bool
-	at   time.Time
+	row     endsRow
+	waitsOn string
+	wake    wakeKeyState
+	own     bool
+	at      time.Time
 }
 
 // endsState reads the state of the partition's ends now and keeps it for the hold predicate.
 func (l *marksLoop) endsState(ctx context.Context) endsRow {
 	w, err := l.readWakeKey(ctx)
 	if err != nil {
-		return l.keepEndsReading(endsReading{row: endsStateUnknown})
+		return l.keepEndsReading(endsReading{row: endsStateUnknown, waitsOn: "wake-key"})
 	}
-	return l.keepEndsReading(endsReading{row: l.endsRowOf(ctx, w), wake: w.state, own: l.ownWake(w)})
+	row, waitsOn := l.endsRowOf(ctx, w)
+	return l.keepEndsReading(endsReading{row: row, waitsOn: waitsOn, wake: w.state, own: l.ownWake(w)})
 }
 
 // endsStateDue is endsState for the ends step, which runs at least once a second and at each end's
@@ -85,28 +88,38 @@ func (l *marksLoop) lastEndsRow() endsRow {
 	return endsUnread
 }
 
+// keepEndsReading keeps r as the partition's last reading, and logs a state that begins to hold every
+// end, with what it waits on, and one that no longer does.
 func (l *marksLoop) keepEndsReading(r endsReading) endsRow {
 	r.at = time.Now()
-	l.frontier.state.Store(&r)
+	last := l.frontier.state.Swap(&r)
+	held := last != nil && last.row.holds()
+	switch {
+	case r.row.holds() && (!held || last.waitsOn != r.waitsOn):
+		l.p.log.Warn("the partition's state holds every end", "waits_on", r.waitsOn)
+	case held && !r.row.holds():
+		l.p.log.Info("the partition's state no longer holds its ends")
+	}
 	return r.row
 }
 
-// endsRowOf is the first row of the table that the state fits, w being wake-key's read.
-func (l *marksLoop) endsRowOf(ctx context.Context, w wakeKeyRead) endsRow {
+// endsRowOf is the first row of the table that the state fits, w being wake-key's read, and, where
+// that row holds every end, what it waits on.
+func (l *marksLoop) endsRowOf(ctx context.Context, w wakeKeyRead) (endsRow, string) {
 	if l.ownWake(w) {
-		if l.endStoresRead(ctx) {
-			return endsApply
+		if waitsOn := l.endStoresUnread(ctx); waitsOn != "" {
+			return endsStoreUnread, waitsOn
 		}
-		return endsStoreUnread
+		return endsApply, ""
 	}
 	state, err := l.objectState(ctx)
 	switch {
 	case err != nil:
-		return endsStateUnknown
+		return endsStateUnknown, "the marks-on object"
 	case state != marksobject.Present:
-		planted, err := l.plantedRecords(ctx, w)
+		planted, err := l.plantedRecords(ctx, w, false)
 		if err != nil {
-			return endsStateUnknown
+			return endsStateUnknown, "marks-identity"
 		}
 		if planted.holdGate && w.state == wakeAbsent {
 			// The branch before the buckets exist comes before the planted keys' gate.
@@ -114,28 +127,35 @@ func (l *marksLoop) endsRowOf(ctx context.Context, w wakeKeyRead) endsRow {
 			planted.holdGate = err != nil || !missing
 		}
 		if planted.holdGate {
-			return endsStateUnknown
+			return endsStateUnknown, "mark records that stand, or that do not read, while the marks-on object reads absent"
 		}
-		return endsObjectAbsent
+		return endsObjectAbsent, ""
 	case w.state != wakeAbsent:
-		return endsStateUnknown
+		return endsStateUnknown, "wake-key"
 	}
-	found, err := l.markKeys(ctx)
-	if err != nil || found {
-		return endsStateUnknown
+	switch found, err := l.markKeys(ctx); {
+	case err != nil:
+		return endsStateUnknown, "the mark stores"
+	case found:
+		return endsStateUnknown, "wake-key, which is missing beside mark keys"
 	}
-	return endsNeverOn
+	return endsNeverOn, ""
 }
 
-// endStoresRead reports whether both mark stores open, the partition's end durable exists and both
-// ends-identity records name envoy_session_ends' identity.
-func (l *marksLoop) endStoresRead(ctx context.Context) bool {
+// endStoresUnread is what of row 1's stores does not read, "" where all do: a mark store, the
+// partition's end durable, or an ends-identity record that names envoy_session_ends' identity.
+func (l *marksLoop) endStoresUnread(ctx context.Context) string {
 	s, err := l.markStore(ctx)
 	if err != nil {
-		return false
+		return "a mark store"
 	}
-	durable, err := l.endDurable(ctx)
-	return err == nil && durable && l.readEndsIdentities(ctx, s)
+	if durable, err := l.endDurable(ctx); err != nil || !durable {
+		return "the partition's end durable"
+	}
+	if !l.readEndsIdentities(ctx, s) {
+		return "an ends-identity record"
+	}
+	return ""
 }
 
 // listMarkRecords lists every partition's mark.* of envoy_session_marks at its leader, and keeps
@@ -149,20 +169,21 @@ func (l *marksLoop) listMarkRecords(ctx context.Context) (bus.SubjectListing, er
 }
 
 // plantedRecords is what mark.* shows while wake-key is not fan-out's own and the marks-on object
-// reads absent: every record with its revision, none where the listing did not answer, whether it
-// did (unlisted), and whether a rule of the planted keys holds the gate.
+// reads absent: the records with their revisions, whether the listing did not answer (unlisted), and
+// whether a rule of the planted keys holds the gate.
 type plantedRecords struct {
 	records            map[string]uint64
 	unlisted, holdGate bool
 }
 
 // plantedRecords judges mark.* while wake-key, read as w, is not fan-out's own and the marks-on
-// object reads absent. A record that decodes holds the gate, since a mark then stands on a stack
-// whose setting or object says none can. So does a listing that does not answer, but for a stack
-// with no wake-key listed on which none has answered since the activation, as before the grants
-// carry the mark rows. A missing envoy_session_marks holds it where a wake-key is listed while
-// marks-identity shows that the bucket once stood.
-func (l *marksLoop) plantedRecords(ctx context.Context, w wakeKeyRead) (plantedRecords, error) {
+// object reads absent. A record that decodes, or that does not read, holds the gate, since a mark
+// then stands, or may, on a stack whose setting or object says none can; without every it reads no
+// record past the first such one. So does a listing that does not answer, but for a stack with no
+// wake-key listed on which none has answered since the activation, as before the grants carry the
+// mark rows. A missing envoy_session_marks holds it where a wake-key is listed while marks-identity
+// shows that the bucket once stood.
+func (l *marksLoop) plantedRecords(ctx context.Context, w wakeKeyRead, every bool) (plantedRecords, error) {
 	listing, err := l.listMarkRecords(ctx)
 	switch {
 	case errors.Is(err, bus.ErrNoStream):
@@ -180,6 +201,9 @@ func (l *marksLoop) plantedRecords(ctx context.Context, w wakeKeyRead) (plantedR
 		decodes, revision := l.recordDecodes(ctx, key)
 		p.records[key] = revision
 		p.holdGate = p.holdGate || decodes
+		if p.holdGate && !every {
+			break
+		}
 	}
 	return p, nil
 }
@@ -195,7 +219,20 @@ func (l *marksLoop) markKeys(ctx context.Context) (bool, error) {
 	if held, err := l.lists(ctx, marksKVStream, marksKeySubject(native.HeldKeyPrefix+">")); err != nil || held {
 		return true, err
 	}
-	return l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
+	return l.listsCopy(ctx)
+}
+
+// listFanout lists envoy_fanout's keys under prefix at its leader. Every partition commits to that
+// stream about once a second, so the listing takes no fence on the stream's last sequence, which
+// would refuse it on a busy stack.
+func (l *marksLoop) listFanout(ctx context.Context, prefix string) (bus.SubjectListing, error) {
+	return l.p.client.ListOwnKeys(ctx, fanoutStateStream, fanoutSubject(prefix+">"), l.p.owner.Revision())
+}
+
+// listsCopy reports whether any partition has a markcopy.* key in envoy_fanout.
+func (l *marksLoop) listsCopy(ctx context.Context) (bool, error) {
+	listing, err := l.listFanout(ctx, native.MarkCopyKeyPrefix)
+	return len(listing.Subjects) > 0, err
 }
 
 // lists reports whether stream's leader lists a key under filter.
