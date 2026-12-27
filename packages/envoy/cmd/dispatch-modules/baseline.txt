@@ -59,7 +59,8 @@ internal/dispatch/outbox internal/dispatch/outbox/copyrule dispatch-module-order
 internal/dispatch/outbox internal/dispatch/refs dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox/copyrule internal/dispatch/model dispatch-module-order-posts INFRA-7507
 internal/dispatch/prclose internal/dispatch/legion dispatch-module-order-deploys INFRA-7505
-internal/dispatch/prclose internal/dispatch/model dispatch-module-order-deploys INFRA-7505
+internal/dispatch/prclose/prclosestore internal/dispatch/legion dispatch-module-order-deploys INFRA-7505
+internal/dispatch/prclose/prclosestore internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/prioritystore internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/redeliver internal/dispatch/githubapp dispatch-module-order-platform INFRA-7487
 internal/dispatch/redeliver internal/dispatch/githubapp/ratelimit dispatch-module-order-platform INFRA-7487

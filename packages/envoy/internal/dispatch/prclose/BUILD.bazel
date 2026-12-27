@@ -5,22 +5,19 @@ go_library(
     srcs = [
         "candidates.go",
         "close.go",
-        "records.go",
+        "comments.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/prclose",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/prclose/prclosestore",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
-        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
