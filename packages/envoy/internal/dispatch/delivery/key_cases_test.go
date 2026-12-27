@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/prtext"
+	"github.com/sjawhar/envoy/attributiontext"
 )
 
 func TestAttributionReadsTheKeyCases(t *testing.T) {
@@ -23,12 +23,12 @@ func TestAttributionReadsTheKeyCases(t *testing.T) {
 		t.Fatalf("read %d key cases: %v", len(cases), err)
 	}
 	for _, c := range cases {
-		if got := prtext.Keys(c.Input); !slices.Equal(got, c.AsWord) {
-			t.Errorf("prtext.Keys(%q) = %q, want as_word %q", c.Input, got, c.AsWord)
+		if got := attributiontext.Keys(c.Input); !slices.Equal(got, c.AsWord) {
+			t.Errorf("attributiontext.Keys(%q) = %q, want as_word %q", c.Input, got, c.AsWord)
 		}
 		trailer := "Fix the widget.\n\nDispatch: " + c.Input
-		if got := prtext.TrailerKeys(trailer); !slices.Equal(got, c.AsWord) {
-			t.Errorf("prtext.TrailerKeys(%q) = %q, want as_word %q", trailer, got, c.AsWord)
+		if got := attributiontext.TrailerKeys(trailer); !slices.Equal(got, c.AsWord) {
+			t.Errorf("attributiontext.TrailerKeys(%q) = %q, want as_word %q", trailer, got, c.AsWord)
 		}
 		if got := mentionsIssue(c.Input, c.Input); got != slices.Contains(c.AsWord, c.Input) {
 			t.Errorf("mentionsIssue(%q, %q) = %t, want it exactly where as_word %q holds the input", c.Input, c.Input, got, c.AsWord)
