@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sync/errgroup"
 )
@@ -251,7 +253,7 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) func() {
 	t := p.t
 	archivedDatabase(r)
-	home := shortTempDir(t)
+	home := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Geteuid()), "legion-"+strings.ToLower(r.cfg.Project)))
 	wrapper, standinLog := standinOMP(t, home, build.contract, build.standin)
 
 	gitRoot := filepath.Join(home, "git")
