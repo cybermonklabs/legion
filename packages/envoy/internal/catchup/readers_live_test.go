@@ -536,9 +536,7 @@ func everyReaderAnswers(t *testing.T, name string) {
 		a := r.start("reader", 2, config)
 		r.cover(a)
 		revision, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-		observed := *r
-		observed.operator = r.cluster.Connect(t, a.member, r.cluster.Operator)
-		fences, fenced := publishesOn(t, &observed, fenceSubject(t, c.sid)), 0
+		fences, fenced := publishesOn(t, r, fenceSubject(t, c.sid)), 0
 		what := "the tail check of " + row.name
 		answer := readerTail(t, r, a, row.name, c)
 		switch state.want.Outcome {

@@ -1228,9 +1228,51 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		secondSession      = "ses_collect_second"
 		contextsPerSession = 4
 	)
+	var timingMu sync.Mutex
+	changes := make(map[context.Context]time.Time)
+	passes := make(map[context.Context]time.Time)
+	var changesStarted, changesEnded int
+	var changeTime, longestChange time.Duration
+	phase, began := "startup", time.Now()
+	phaseEnded := func() {
+		timingMu.Lock()
+		defer timingMu.Unlock()
+		t.Logf("collection workload phase=%s elapsed=%s changes_started=%d changes_ended=%d changes_active=%d change_total=%s change_max=%s passes_active=%d",
+			phase, time.Since(began), changesStarted, changesEnded, len(changes), changeTime, longestChange, len(passes))
+	}
+	defer func() { phaseEnded() }()
 	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+		ChangeStarted: func(ctx context.Context, _, _ string) {
+			timingMu.Lock()
+			defer timingMu.Unlock()
+			changes[ctx] = time.Now()
+			changesStarted++
+		},
+		ChangeEnded: func(ctx context.Context, _, _ string) {
+			timingMu.Lock()
+			defer timingMu.Unlock()
+			elapsed := time.Since(changes[ctx])
+			delete(changes, ctx)
+			changesEnded++
+			changeTime += elapsed
+			longestChange = max(longestChange, elapsed)
+		},
+		PassEntered: func(ctx context.Context) {
+			timingMu.Lock()
+			passes[ctx] = time.Now()
+			timingMu.Unlock()
+			t.Logf("collection workload pass_entered explicit=%t", catchup.CollectionPassOf(ctx) != nil)
+		},
+		PassExited: func(ctx context.Context) {
+			timingMu.Lock()
+			elapsed := time.Since(passes[ctx])
+			delete(passes, ctx)
+			timingMu.Unlock()
+			t.Logf("collection workload pass_exited explicit=%t elapsed=%s", catchup.CollectionPassOf(ctx) != nil, elapsed)
+		},
+	}})
 	clients := make([]*contextClient, 0, 8)
 	for _, sid := range []string{rigSession, secondSession} {
 		for index := range contextsPerSession {
@@ -1239,6 +1281,8 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 			clients = append(clients, c)
 		}
 	}
+	phaseEnded()
+	phase, began = "workers", time.Now()
 	var workers sync.WaitGroup
 	for sessionClients := range slices.Chunk(clients, contextsPerSession) {
 		var registrations sync.Mutex
@@ -1246,6 +1290,13 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
+				started := time.Now()
+				var lockWait, longestLockWait time.Duration
+				var registrationsSent, cycles int
+				defer func() {
+					t.Logf("collection workload worker session=%s context=%s elapsed=%s cycles=%d registrations=%d registration_lock_wait_total=%s registration_lock_wait_max=%s",
+						c.sid, c.ctx, time.Since(started), cycles, registrationsSent, lockWait, longestLockWait)
+				}()
 				parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 				if err != nil {
 					t.Error(err)
@@ -1264,7 +1315,12 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 					}})
 					manifest := native.ContextManifest{Change: change, Kind: native.ContextChangeRegistration, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}, Parts: 1}
 					raw := func() []byte {
+						waiting := time.Now()
 						registrations.Lock()
+						waited := time.Since(waiting)
+						lockWait += waited
+						longestLockWait = max(longestLockWait, waited)
+						registrationsSent++
 						defer registrations.Unlock()
 						raw := collectionManifest(c, listenerwire.CatchupVerbRegister, manifest)
 						for range unavailableRetries {
@@ -1279,16 +1335,22 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 						t.Errorf("staged registration %s = %q, %v", change, raw, err)
 						return
 					}
+					cycles++
 				}
 			}()
 		}
 	}
 	workers.Wait()
+	phaseEnded()
+	phase, began = "worker_outcome", time.Now()
 	if t.Failed() {
 		return
 	}
 	clock.advance(73 * time.Hour)
+	phase, began = "collection", time.Now()
 	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"}))
+	phaseEnded()
+	phase, began = "expected_set", time.Now()
 	wanted := map[string]bool{}
 	for _, c := range clients {
 		h := r.writer.Head(c.sid, c.ctx)
@@ -1310,6 +1372,8 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		wanted[fenceSubject(t, c.sid)] = true
 		wanted[slotSubject(t, c.sid)] = true
 	}
+	phaseEnded()
+	phase, began = "marker_expiry_and_bucket_assertion", time.Now()
 	bucketHoldsOnly(t, r, time.Second, wanted)
 }
 
@@ -2229,6 +2293,7 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 		err    error
 	}
 	done := make(chan partResult, 1)
+	published, pinned := len(a.subjects(t)), len(a.pinnedSubjects(t))
 	go func() {
 		answer, err := catchup.ContextPartForTest(testnats.Context(t), a.service, c.sid, c.ctx, listenerwire.CatchupVerbFollow, native.ContextPartRequest{
 			Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}},
@@ -2254,22 +2319,31 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	if text, f := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)), collectionPresent(t, r, follower); text.Sequence != stored-1 || f.Sequence != stored {
 		t.Fatalf("the text is at %d and its follower index key at %d, want the unacknowledged batch at %d and %d", text.Sequence, f.Sequence, stored-1, stored)
 	}
-	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	budget := "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c)
-	for seq := charged; seq <= after.LastSequence; seq++ {
-		if seq == stored-1 || seq == stored {
+	testwait.Until(t, "the part request's pending refunds to end", func() (int, bool) {
+		n := catchup.PendingContextRefundsForTest(a.service)
+		return n, n == 0
+	})
+	prefix := "$KV." + native.ContextRecordsBucket + "."
+	text := prefix + collectionTopic(t, c.ctx, topic)
+	index := prefix + follower
+	budget := prefix + budgetKey(t, c)
+	textWrites, indexWrites := 0, 0
+	for _, subject := range slices.Concat(a.subjects(t)[published:], a.pinnedSubjects(t)[pinned:]) {
+		if !strings.HasPrefix(subject, prefix) {
 			continue
 		}
-		msg, err := client.MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, seq)
-		if err != nil {
-			t.Fatal(err)
+		switch subject {
+		case text:
+			textWrites++
+		case index:
+			indexWrites++
+		case budget:
+		default:
+			t.Errorf("the part request published on %s beside its unacknowledged batch, want only %s, %s and %s", subject, text, index, budget)
 		}
-		if msg.Subject != budget {
-			t.Fatalf("the part request stored %s at %d beside its unacknowledged batch at %d and %d, want only its byte budget's charge and refund", msg.Subject, seq, stored-1, stored)
-		}
+	}
+	if textWrites != 1 || indexWrites != 1 {
+		t.Errorf("the part request published the text %d times and its follower index key %d times, want exactly one of each", textWrites, indexWrites)
 	}
 }
 
