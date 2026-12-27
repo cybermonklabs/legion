@@ -139,39 +139,49 @@ func TestTheHelperListensAgainAtAPathSweptOutFromUnderIt(t *testing.T) {
 func TestTheHelperLeavesALiveHelperAtItsPathAloneAndTakesNoSocketOfItsOnStopping(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	r := startKeeper(t, ctx, 10*time.Millisecond)
+	r := startKeeper(t, ctx, time.Hour)
 
 	other := relistenAt(t, r.sock)
 	defer other.Close()
-	logtest.AwaitLogged(t, r.logs, "the keeper to say it cannot listen at a path another helper answers at", r.sock, "already answers")
 
-	if conn, err := net.DialTimeout("unix", r.sock, time.Second); err != nil {
-		t.Fatalf("the other helper stopped answering while the keeper looked at its path: %v", err)
-	} else {
-		conn.Close()
+	ln, _, err := r.keeper.retake()
+	if err == nil {
+		ln.Close()
+		t.Fatal("the keeper took a path another live helper answers at; want it to leave that helper alone")
+	}
+	if !strings.Contains(err.Error(), r.sock) {
+		t.Fatalf("the keeper's refusal is %v; want it to name %s", err, r.sock)
 	}
 
 	stop()
 	if err := testwait.Receive(t, "the kept serve to return once its context ended", r.served); err != nil {
 		t.Fatalf("serve returned %v; want nil once its context ended", err)
 	}
-	if conn, err := net.DialTimeout("unix", r.sock, time.Second); err != nil {
+	conn, err := net.DialTimeout("unix", r.sock, time.Second)
+	if err != nil {
 		t.Fatalf("the other helper's socket after this helper stopped: %v; want it untouched", err)
-	} else {
-		conn.Close()
 	}
+	conn.Close()
 }
 
 func TestTheHelperTakesBackAPathHoldingASocketNobodyAnswersAt(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	r := startKeeper(t, ctx, 10*time.Millisecond)
+	r := startKeeper(t, ctx, time.Hour)
 
 	dead := relistenAt(t, r.sock)
 	dead.SetUnlinkOnClose(false)
 	dead.Close()
 
-	testwait.Eventually(t, "the helper to take back a path holding a socket nobody answers at", r.answers)
+	ln, _, err := r.keeper.retake()
+	if err != nil {
+		t.Fatalf("the keeper left a socket nobody answers at in place: %v", err)
+	}
+	ln.SetUnlinkOnClose(false)
+	defer ln.Close()
+	if addr := ln.Addr().String(); addr != r.sock {
+		t.Fatalf("the keeper listens at %s; want %s, the path it kept", addr, r.sock)
+	}
 }
 
 func relistenAt(t *testing.T, sock string) *net.UnixListener {

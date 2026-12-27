@@ -123,7 +123,6 @@ func (k *socketKeeper) keep(ctx context.Context, start func(*net.UnixListener)) 
 			k.refused(redact.File(err))
 			continue
 		}
-		k.retire()
 		next, made, err := k.retake()
 		if err != nil {
 			k.refused(err)
@@ -131,6 +130,7 @@ func (k *socketKeeper) keep(ctx context.Context, start func(*net.UnixListener)) 
 		}
 		k.refused(nil)
 		next.SetUnlinkOnClose(false)
+		k.retire()
 		k.setOurs(made)
 		start(next)
 		k.log.Warn(socketKeptAgain, "socket", k.sock)
