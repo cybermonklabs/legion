@@ -941,14 +941,21 @@ class SeedGuardAndCoverageLoopTest(JobFixture):
     )
 
     def test_serve_refuses_a_seeded_database_lacking_a_retired_fill_creator_before_boot(self):
-        run = self.job()
-        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
-        run.binaries[self.commit, "dispatch"] = self.server
-        old_ledger = "\n".join(str(v) for v in (*self.ALL_CREATORS[:4], 20261201075933))
-        with patch.object(run, "psql", side_effect=lambda sql: old_ledger if "schema_migrations" in sql else ""):
-            with self.assertRaisesRegex(job.JobError, "20261201082431.*seed_commit"):
-                run.serve(1, self.build("head"), None)
-        self.assertFalse(self.events.exists())
+        for label, db_versions, refusal in (
+            ("an older seed", (*self.ALL_CREATORS[:4], 20261201075933), "20261201082431.*seed_commit"),
+            ("a gap below the newest creator", tuple(v for v in self.ALL_CREATORS if v != 20261204124952),
+             r"migration\(s\) 20261204124952 held by .*seed_commit"),
+        ):
+            with self.subTest(label=label):
+                self.events.unlink(missing_ok=True)
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+                run.binaries[self.commit, "dispatch"] = self.server
+                ledger = "\n".join(str(v) for v in db_versions)
+                with patch.object(run, "psql", side_effect=lambda sql: ledger if "schema_migrations" in sql else ""):
+                    with self.assertRaisesRegex(job.JobError, refusal):
+                        run.serve(1, self.build("head"), None)
+                self.assertFalse(self.events.exists())
 
     def test_run_refuses_an_incomplete_seed_before_starting_services_or_earlier_builds(self):
         old_tree = self.scratch / "old-build"

@@ -2064,6 +2064,8 @@ part_units() {
   clock=0
   now() { echo "$clock"; }
   sleep() { clock=$((clock + 3)); }
+  psql_at() { echo 1; }
+  psql_write() { printf 'write %s\n' "$2" >>"$local_trace"; }
   kube() {
     case $1 in
       scale) printf 'scale\n' >>"$local_trace" ;;

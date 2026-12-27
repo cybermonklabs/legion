@@ -167,7 +167,7 @@ An answer that read around missing indexes carries `degraded: indexes_building` 
 Reading a missing index's items some other way costs too much at production's size: on a copy of production's shape (701,617 items), the comments' newest items read through the btree index against a word none of them holds took 60.4 s, and the GIN index answered the first 2,000 matches of `dispatch` among 430,395 in 1.3 s.
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
 Missing indexes do not disable the meaning half, and a search at a past time reads none of these indexes.
-Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops an index at run time.
+Each process reads the catalog on each search of the present until it reads every index its ranking needs built, and then no more, since nothing drops an index at run time.
 
 **Keyword search of the present, with BM25.**
 A question of plain words matches an item that holds any of them, and BM25 scores an item higher for each word of the question it holds, most for a rare one, with nothing refused for missing a word.
