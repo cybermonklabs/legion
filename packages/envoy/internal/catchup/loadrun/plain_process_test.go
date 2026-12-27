@@ -131,9 +131,9 @@ func processUsage(pid int) (seconds float64, resident uint64) {
 // plainCluster is three nats-servers, each a process of its own with a store under its own entry of
 // roots, production's Go memory limit and processor count, and the sync setting sync.
 type plainCluster struct {
-	roots           []string
-	logs, sync      string
-	client, monitor []int
+	roots                    []string
+	logs, sync               string
+	client, monitor, profile []int
 
 	mu      sync.Mutex
 	members []*plainProcess
@@ -151,15 +151,13 @@ func startPlainCluster(t *testing.T, roots []string, logs, sync string) *plainCl
 		held = append(held, listener)
 		return listener.Addr().(*net.TCPAddr).Port
 	}
-	routes := make([]string, 3)
+	routes, hosts := make([]string, 3), make([]string, 3)
 	cluster := make([]int, 3)
 	for i := range 3 {
-		c.client, c.monitor, cluster[i] = append(c.client, port()), append(c.monitor, port()), port()
-		routes[i] = fmt.Sprintf("nats-route://%s", held[len(held)-1].Addr())
-	}
-	hosts := make([]string, 3)
-	for i := range 3 {
-		hosts[i], _, _ = net.SplitHostPort(held[i*3+2].Addr().String())
+		c.client, c.monitor, c.profile, cluster[i] = append(c.client, port()), append(c.monitor, port()), append(c.profile, port()), port()
+		address := held[len(held)-1].Addr()
+		routes[i] = fmt.Sprintf("nats-route://%s", address)
+		hosts[i], _, _ = net.SplitHostPort(address.String())
 	}
 	for _, listener := range held {
 		_ = listener.Close()
@@ -185,6 +183,9 @@ func (c *plainCluster) writeConfig(t *testing.T, i int, cluster string) {
 		config := fmt.Sprintf("server_name: %s\nlisten: \"127.0.0.1:%d\"\nhttp: \"127.0.0.1:%d\"\nmax_connections: 200000\n"+
 			"jetstream { store_dir: %q, max_file_store: 400GB, max_memory_store: 1GB, sync_interval: %q }\n%s",
 			plainMember(i), c.client[i], c.monitor[i], c.dir(i), setting, cluster)
+		if *plainCatchStops != 0 {
+			config += fmt.Sprintf("\nprof_port: %d\n", c.profile[i])
+		}
 		if err := os.WriteFile(c.config(i, setting), []byte(config), 0o644); err != nil {
 			t.Fatal(err)
 		}

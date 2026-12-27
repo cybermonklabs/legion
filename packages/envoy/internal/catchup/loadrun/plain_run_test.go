@@ -30,7 +30,6 @@ const (
 	plainServerGoLimit = "20666MiB"
 	plainServerProcs   = 5
 	plainServerMemory  = 32 << 30
-	plainCopyBytes     = 1670
 	plainStateBytes    = 400
 	plainOldSessions   = 20
 
@@ -40,32 +39,38 @@ const (
 )
 
 var (
-	plainAged      = flag.Int("plain.aged", 10_000_000, "copies written and deleted before the first question")
-	plainUnread    = flag.Int("plain.unread", 500_000, "unread copies of the sessions that are away, one after every aged/unread deleted ones")
-	plainPresent   = flag.Int("plain.present", 21_700, "sessions that are present")
-	plainAway      = flag.Int("plain.away", 4_300, "sessions that are away")
-	plainReplicas  = flag.Int("plain.replicas", 12, "replicas of the stand-in, each a process")
-	plainCopies    = flag.Float64("plain.copies", 240, "copies a second outside the busiest minutes: ten times the 143 stored messages a second of the peak hour, at 1.67 copies each")
-	plainOutage    = flag.Int("plain.outage", 40, "unread copies of each session that comes back in question 4: an hour of plain.copies")
-	plainSteady    = flag.Duration("plain.steady", 30*time.Minute, "time at plain.copies")
-	plainBusy      = flag.Duration("plain.busy", 2*time.Minute, "time at 500 copies a second")
-	plainAfter     = flag.Duration("plain.after", 3*time.Minute, "time at plain.copies right after plain.busy, long enough for the server's next pass over its files")
-	plainPasses    = flag.Duration("plain.passes", 4*time.Minute+30*time.Second, "time between the restart and the measured load, long enough for two of the server's passes over its files, one every 2 minutes")
-	plainReference = flag.Duration("plain.reference", 5*time.Minute, "time at plain.copies with a position write in place of each delete; as long as plain.busy follows at 500")
-	plainSync      = flag.String("plain.sync", "always", "sync_interval of the three servers, always or 2m; of two separated by a comma the second runs question 1 again on the same store where it failed with the first")
-	plainReceiptBy = flag.String("plain.receipt", plainByPurge, "how a receipt ends its copy, also in the ageing: purge, one purge of the copy's own subject, or delete, a read, a comparison and a delete of its sequence")
-	plainRoot      = flag.String("plain.disk", "", "directories on disks that take the stores, one for all three servers or one for each, separated by commas; empty takes the temporary directory")
-	plainQuestions = flag.String("plain.questions", "1,3,4,away", "the questions to run, in order; 1 holds question 2 as well, and away is the return of sessions that were away for days, which is reported and not judged; D2 runs alone, on a store of its own: receipts that write a place, and a slow purge over the branch of one session after another")
-	plainHour      = flag.Int("plain.hour", 0, "confirmed copies that D2's store holds before it starts; 0 is an hour of plain.copies")
-	plainClears    = flag.Float64("plain.clears", 6, "purges a second over a whole branch in D2")
-	plainRampTime  = flag.Duration("plain.ramp", 2*time.Minute, "time at each of the rates above 500 copies a second; 0 runs none")
+	plainAged         = flag.Int("plain.aged", 10_000_000, "copies written and deleted before the first question")
+	plainUnread       = flag.Int("plain.unread", 500_000, "unread copies of the sessions that are away, one after every aged/unread deleted ones")
+	plainPresent      = flag.Int("plain.present", 21_700, "sessions that are present")
+	plainAway         = flag.Int("plain.away", 4_300, "sessions that are away")
+	plainReplicas     = flag.Int("plain.replicas", 12, "replicas of the stand-in, each a process")
+	plainCopies       = flag.Float64("plain.copies", 240, "copies a second outside the busiest minutes")
+	plainStored       = flag.Float64("plain.messages", 270, "stored messages a second beside the copies, outside the busiest minutes")
+	plainBusyStored   = flag.Float64("plain.busy-messages", 700, "stored messages a second beside the copies in the busiest minutes and at each of the rates above them")
+	plainMessageBytes = flag.Int("plain.message-bytes", 3250, "bytes of a stored message")
+	plainCopyBytes    = flag.Int("plain.copy-bytes", 3300, "bytes of a copy")
+	plainOldReceipts  = flag.Float64("plain.old-receipts", 1, "receipts a second, in every part of question 1, for copies that lie in the store since the ageing; 0 sends none")
+	plainOldFor       = flag.Duration("plain.old-receipts-for", 0, "how long the receipts for old copies are sent from the start of each part; 0 is all of it")
+	plainOutage       = flag.Int("plain.outage", 40, "unread copies of each session that comes back in question 4: an hour of plain.copies")
+	plainSteady       = flag.Duration("plain.steady", 30*time.Minute, "time at plain.copies")
+	plainBusy         = flag.Duration("plain.busy", 2*time.Minute, "time at 500 copies a second")
+	plainAfter        = flag.Duration("plain.after", 3*time.Minute, "time at plain.copies right after plain.busy, long enough for the server's next pass over its files")
+	plainPasses       = flag.Duration("plain.passes", 4*time.Minute+30*time.Second, "time between the restart and the measured load, long enough for two of the server's passes over its files, one every 2 minutes")
+	plainReference    = flag.Duration("plain.reference", 5*time.Minute, "time at plain.copies with a position write in place of each delete; as long as plain.busy follows at 500")
+	plainSync         = flag.String("plain.sync", "always", "sync_interval of the three servers, always or 2m; of two separated by a comma the second runs question 1 again on the same store where it failed with the first")
+	plainReceiptBy    = flag.String("plain.receipt", plainByPurge, "how a receipt ends its copy, also in the ageing: purge, one purge of the copy's own subject, or delete, a read, a comparison and a delete of its sequence")
+	plainRoot         = flag.String("plain.disk", "", "directories on disks that take the stores, one for all three servers or one for each, separated by commas; empty takes the temporary directory")
+	plainQuestions    = flag.String("plain.questions", "1,3,4,away,rates", "the questions to run, in order; 1 holds question 2 as well, away is the return of sessions that were away for days, and rates raises the load past 500 copies a second once all is judged; these two are reported and not judged; D2 runs alone, on a store of its own: receipts that write a place, and a slow purge over the branch of one session after another")
+	plainHour         = flag.Int("plain.hour", 0, "confirmed copies that D2's store holds before it starts; 0 is an hour of plain.copies")
+	plainClears       = flag.Float64("plain.clears", 6, "purges a second over a whole branch in D2")
+	plainRampTime     = flag.Duration("plain.ramp", 2*time.Minute, "time at each of the rates above 500 copies a second; 0 runs none")
 )
 
 type plainConfig struct {
 	aged, unread, present, away, replicas  int
-	outage                                 int
+	outage, copyBytes, messageBytes        int
 	steady, busy, after, reference, passes time.Duration
-	copies, messages, state                float64
+	copies, messages, state, oldReceipts   float64
 	hour                                   int
 	clears                                 float64
 	ramp                                   []float64
@@ -96,6 +101,7 @@ type plainLate struct {
 	sent, answered time.Time
 	tries          int
 	ended          uint64
+	position       bool
 }
 
 // plainReturn is a session that was away for days, from its connect until it had every copy.
@@ -147,15 +153,18 @@ type plainRun struct {
 
 	timeouts, askErrors, busy, refused, connectRetries, unfound atomic.Uint64
 
+	// interval is the servers' sync_interval now.
+	interval string
 	// comparing says that what is recorded now is reported beside its bound and not judged.
 	comparing bool
 
-	rowsMu sync.Mutex
-	writes []plainWrite
-	waits  []plainWait
-	quiet  []plainTime
-	late   []plainLate
-	back   []plainReturn
+	rowsMu      sync.Mutex
+	writes      []plainWrite
+	waits       []plainWait
+	quiet       []plainTime
+	late        []plainLate
+	outstanding plainOutstanding
+	back        []plainReturn
 	// unread is the sequence of each unread copy of the ageing, ended those that a receipt has ended.
 	unread []uint64
 	ended  map[int]bool
@@ -327,17 +336,18 @@ func (r *plainRun) info(stream string) (*jetstream.StreamInfo, error) {
 	return handle.CachedInfo(), nil
 }
 
-// plainMessage is the copy id of sid, which the stream stores only while its subject is empty.
-func plainMessage(sid, id string) *natsgo.Msg {
+// message is the copy id of sid, which the stream stores only while its subject is empty.
+func (r *plainRun) message(sid, id string) *natsgo.Msg {
 	msg := natsgo.NewMsg(plainSubject(sid, id))
 	msg.Header.Set(plainIDHeader, id)
 	msg.Header.Set(natsgo.ExpectedLastSubjSeqHdr, "0")
-	msg.Data = plainBody
+	msg.Data = plainLetters[:r.config.copyBytes]
 	return msg
 }
 
-var plainBody = func() []byte {
-	body := make([]byte, plainCopyBytes)
+// plainLetters is what every message is cut from, as long as nats-server's largest payload.
+var plainLetters = func() []byte {
+	body := make([]byte, 1<<20)
 	for i := range body {
 		body[i] = byte('a' + rand.IntN(26))
 	}
@@ -380,7 +390,7 @@ func (r *plainRun) age() {
 	defer leader.Close()
 	js := must(jetstream.New(leader, jetstream.WithPublishAsyncMaxPending(4000)))
 	for i := range plainOldSessions {
-		must(js.PublishMsg(r.ctx, plainMessage(oldSession(i), plainID(uint64(i), 'o'))))
+		must(js.PublishMsg(r.ctx, r.message(oldSession(i), plainID(uint64(i), 'o'))))
 	}
 	type sent struct {
 		future jetstream.PubAckFuture
@@ -440,9 +450,9 @@ func (r *plainRun) age() {
 		index := -1
 		dies, place := i%every != every-1, uint64(plainOldSessions+i)
 		if dies {
-			msg = plainMessage(presentSession(rand.IntN(r.config.present)), plainID(place, 'd'))
+			msg = r.message(presentSession(rand.IntN(r.config.present)), plainID(place, 'd'))
 		} else {
-			msg = plainMessage(r.config.awaySession(unread), plainID(place, 'u'))
+			msg = r.message(r.config.awaySession(unread), plainID(place, 'u'))
 			index = unread
 			unread++
 		}
@@ -572,8 +582,8 @@ func (r *plainRun) offer(ctx context.Context, phase string, duration time.Durati
 			})
 		})
 	}
-	other("message", messages, func() string { return fmt.Sprintf("plain.msg.%d", rand.IntN(1000)) }, plainBody)
-	other("state", state, func() string { return fmt.Sprintf("$KV.plain_state.k%d", rand.IntN(21_700)) }, plainBody[:plainStateBytes])
+	other("message", messages, func() string { return fmt.Sprintf("plain.msg.%d", rand.IntN(1000)) }, plainLetters[:r.config.messageBytes])
+	other("state", state, func() string { return fmt.Sprintf("$KV.plain_state.k%d", rand.IntN(21_700)) }, plainLetters[:plainStateBytes])
 	offers.Wait()
 	until = time.Now()
 	answers.Wait()
@@ -593,11 +603,13 @@ func (r *plainRun) writeCopy(phase, sid string, due time.Time, signal bool) {
 	}
 	entry := &plainEntry{id: plainID(r.ids.Add(1), 'c'), sid: sid, phase: phase, due: due, left: !signal}
 	r.ledger.add(entry)
-	msg := plainMessage(sid, entry.id)
+	msg := r.message(sid, entry.id)
 	for try := 1; r.ctx.Err() == nil && time.Since(due) < 5*time.Minute; try++ {
 		n := rand.IntN(len(r.streams))
 		wait, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+		r.outstanding.begin(entry.id)
 		ack, err := r.streams[n].PublishMsg(wait, msg)
+		r.outstanding.end(entry.id)
 		var refused *jetstream.APIError
 		if errors.As(err, &refused) && (refused.ErrorCode == 10071 || refused.ErrorCode == 10164) {
 			var stored plainCopy
@@ -700,11 +712,19 @@ func (r *plainRun) requireNoConsumer() {
 	}
 }
 
-// lateReceipts sends one receipt a second, until ctx ends, for an unread copy of the ageing. Two that
-// follow each other within a minute lie far apart in the store, so that the block of each has not been
-// used for that long.
+// lateReceipts sends receipts, until ctx ends, for unread copies of the ageing, which end the copy or
+// write a position as the receipts beside them do. Two that follow each other within a minute lie far
+// apart in the store, so that the block of each has not been used for that long.
 func (r *plainRun) lateReceipts(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
+	if r.config.oldReceipts == 0 {
+		return
+	}
+	if *plainOldFor != 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, *plainOldFor)
+		defer stop()
+	}
+	ticker := time.NewTicker(time.Duration(float64(time.Second) / r.config.oldReceipts))
 	defer ticker.Stop()
 	for {
 		select {
@@ -720,15 +740,17 @@ func (r *plainRun) lateReceipts(ctx context.Context) {
 		}
 		r.rowsMu.Unlock()
 		id := plainID(r.config.unreadPlace(n), 'u')
-		row := plainLate{seq: r.unread[n], sent: time.Now()}
-		request := encodePlain(plainReceiptRequest{SID: r.config.awaySession(n), plainCopy: plainCopy{Seq: row.seq, ID: id}})
+		row := plainLate{seq: r.unread[n], sent: time.Now(), position: r.position.Load()}
+		request := encodePlain(plainReceiptRequest{SID: r.config.awaySession(n), plainCopy: plainCopy{Seq: row.seq, ID: id}, Position: row.position})
 		for try := 0; try < 60 && row.answered.IsZero() && r.ctx.Err() == nil; try++ {
 			row.tries++
 			var answer plainReceiptAnswer
 			msg, err := plainAsk(r.ctx, r.conns[rand.IntN(len(r.conns))], plainReceipt, request, plainAskWait)
 			if err == nil && json.Unmarshal(msg.Data, &answer) == nil && !answer.Busy && answer.Error == "" {
 				row.answered, row.ended = time.Now(), answer.Ended
-				r.endUnread(id)
+				if !row.position {
+					r.endUnread(id)
+				}
 			} else if err == nil {
 				r.notReady(&answer)
 				time.Sleep(250 * time.Millisecond)
@@ -786,7 +808,7 @@ func (r *plainRun) storeHour() {
 		}
 	})
 	for n := range r.config.hour {
-		future, err := js.PublishMsgAsync(plainMessage(presentSession(n%r.config.present), r.hourID(n)), jetstream.WithStallWait(time.Minute))
+		future, err := js.PublishMsgAsync(r.message(presentSession(n%r.config.present), r.hourID(n)), jetstream.WithStallWait(time.Minute))
 		if err != nil {
 			r.t.Fatalf("store the hour: %v", err)
 		}

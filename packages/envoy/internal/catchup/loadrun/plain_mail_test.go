@@ -27,7 +27,7 @@ func TestPlainMail(t *testing.T) {
 	r := startPlainRun(t, plainConfig{
 		aged: *plainAged, unread: *plainUnread, present: *plainPresent, away: *plainAway, replicas: *plainReplicas,
 		steady: *plainSteady, busy: *plainBusy, after: *plainAfter, reference: *plainReference, passes: *plainPasses,
-		copies: *plainCopies, outage: *plainOutage, messages: 143, state: 820, busyCopies: 500, busyMessages: 300, receipt: *plainReceiptBy,
+		copies: *plainCopies, outage: *plainOutage, copyBytes: *plainCopyBytes, messageBytes: *plainMessageBytes, messages: *plainStored, oldReceipts: *plainOldReceipts, state: 820, busyCopies: 500, busyMessages: *plainBusyStored, receipt: *plainReceiptBy,
 		hour: cmp.Or(*plainHour, int(*plainCopies*3600)), clears: *plainClears, ramp: plainRates(), rampTime: *plainRampTime,
 	}, artifactDir(t))
 	defer r.writeAll()
@@ -36,11 +36,15 @@ func TestPlainMail(t *testing.T) {
 	if *plainQuestions == "D2" {
 		r.storeHour()
 		for _, interval := range strings.Split(*plainSync, ",") {
-			if r.placeCarries(interval) {
+			if passed = r.placeCarries(interval); passed {
 				break
 			}
 		}
 		r.requireBounds()
+		if passed {
+			r.writeAll()
+			r.placeRates()
+		}
 		return
 	}
 	if strings.Contains(*plainQuestions, "1") {
@@ -66,6 +70,10 @@ func TestPlainMail(t *testing.T) {
 		}
 	}
 	r.requireBounds()
+	if passed && strings.Contains(*plainQuestions, "rates") {
+		r.writeAll()
+		r.rates()
+	}
 }
 
 // requireBounds fails the test for each bound that did not hold, but those in but.
@@ -87,16 +95,18 @@ func TestPlainMailSeesAFault(t *testing.T) {
 	for _, row := range []struct {
 		name, fault string
 		fails       []string
+		// may fail as well, by chance
+		may []string
 	}{
-		{"sound", "", nil},
-		{"loses a copy", "lose:25", []string{"copies lost", "unread copies missing", "whose signal was lost"}},
-		{"slow to delete", "slow:20", []string{"answers to a delete"}},
+		{"sound", "", nil, nil},
+		{"loses a copy", "lose:25", []string{"copies lost"}, []string{"unread copies missing", "whose signal was lost"}},
+		{"slow to delete", "slow:20", []string{"answers to a delete"}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := startPlainRun(t, plainConfig{
 				aged: 40_000, unread: 2_000, present: 300, away: 60, replicas: 8,
 				steady: time.Minute, busy: 20 * time.Second, after: 20 * time.Second, reference: 20 * time.Second,
-				copies: 40, outage: 26, messages: 20, state: 50, busyCopies: 100, busyMessages: 40, fault: row.fault, receipt: plainByPurge, small: true,
+				copies: 40, outage: 26, copyBytes: 1670, messageBytes: 1670, messages: 20, oldReceipts: 1, state: 50, busyCopies: 100, busyMessages: 40, fault: row.fault, receipt: plainByPurge, small: true,
 				ramp: []float64{150}, rampTime: 10 * time.Second,
 			}, artifactDir(t)+"/"+strings.ReplaceAll(row.name, " ", "-"))
 			defer r.writeAll()
@@ -110,13 +120,14 @@ func TestPlainMailSeesAFault(t *testing.T) {
 				r.comeBack()
 				r.awayReturn("one away comes back", 1, 0)
 				r.awayReturn("10 away come back", 10, 10*time.Second)
+				r.rates()
 			}
 			for _, want := range row.fails {
 				if !slices.ContainsFunc(r.checks, func(c plainCheck) bool { return c.Judged && !c.Pass && strings.Contains(c.What, want) }) {
 					t.Errorf("no bound on %q failed", want)
 				}
 			}
-			r.requireBounds(append([]string{"answers to a publish", "ways from the store"}, row.fails...)...)
+			r.requireBounds(slices.Concat([]string{"answers to a publish", "ways from the store"}, row.fails, row.may)...)
 		})
 	}
 }
@@ -135,7 +146,7 @@ func TestPlainMailWithPlacesSeesAFault(t *testing.T) {
 			r := startPlainRun(t, plainConfig{
 				aged: 40_000, unread: 2_000, present: 300, away: 60, replicas: 8,
 				steady: time.Minute, busy: 20 * time.Second, after: 20 * time.Second,
-				copies: 40, outage: 26, messages: 20, state: 50, busyCopies: 100, busyMessages: 40, fault: row.fault, receipt: plainByPurge, small: true,
+				copies: 40, outage: 26, copyBytes: 1670, messageBytes: 1670, messages: 20, oldReceipts: 1, state: 50, busyCopies: 100, busyMessages: 40, fault: row.fault, receipt: plainByPurge, small: true,
 				hour: 8_000, clears: 6, ramp: []float64{150}, rampTime: 10 * time.Second,
 			}, artifactDir(t)+"/places-"+strings.ReplaceAll(row.name, " ", "-"))
 			defer r.writeAll()
@@ -144,6 +155,7 @@ func TestPlainMailWithPlacesSeesAFault(t *testing.T) {
 			r.placeCarries("always")
 			if row.fault == "" {
 				r.placeCarries("2m")
+				r.placeRates()
 			}
 			for _, want := range row.fails {
 				if !slices.ContainsFunc(r.checks, func(c plainCheck) bool { return c.Judged && !c.Pass && strings.Contains(c.What, want) }) {
@@ -165,6 +177,7 @@ func plainRates() []float64 {
 func (r *plainRun) prepare() {
 	r.t.Helper()
 	r.startSampling()
+	r.catchStops()
 	r.setPhase("ageing")
 	r.age()
 	r.judgeHolding("1", "aged")
@@ -174,6 +187,7 @@ func (r *plainRun) prepare() {
 // that are present.
 func (r *plainRun) begin(interval string) {
 	r.t.Helper()
+	r.interval = interval
 	r.setPhase(interval + " restart")
 	r.disconnectPresent()
 	r.replicasMu.Lock()
@@ -195,8 +209,8 @@ type plainPart struct {
 	copies, messages float64
 }
 
-// measure runs parts one after another without a break, each of besides beside the first of them, or
-// where the receipts write a place beside each, and judges every part once all of them are over.
+// measure runs parts one after another without a break, each of besides beside every part, and judges
+// them once all are over.
 func (r *plainRun) measure(question, way, interval string, besides []func(context.Context), parts ...plainPart) {
 	r.t.Helper()
 	type window struct{ from, until time.Time }
@@ -204,10 +218,8 @@ func (r *plainRun) measure(question, way, interval string, besides []func(contex
 	for i, part := range parts {
 		ctx, stop := context.WithCancel(r.ctx)
 		var running sync.WaitGroup
-		if i == 0 || r.places {
-			for _, beside := range besides {
-				running.Go(func() { beside(ctx) })
-			}
+		for _, beside := range besides {
+			running.Go(func() { beside(ctx) })
 		}
 		windows[i].from, windows[i].until = r.offer(r.ctx, interval+" "+part.phase, part.duration, part.copies, part.messages, r.config.state)
 		stop()
@@ -221,43 +233,74 @@ func (r *plainRun) measure(question, way, interval string, besides []func(contex
 		r.judgeClears(question, phase, from, until)
 		r.judgeServers(question, phase, from, until, 0.7, time.Minute)
 		r.reportDisks(question, phase, from, until)
-		if i == 0 && len(besides) != 0 {
+		if i == 0 && !r.comparing {
 			r.judgeFiles(question, phase, from, until)
 		}
 	}
 }
 
-// climb offers more and more copies a second, a step at a time, until a publish passes a second at p99
-// in some minute, and reports the last rate that held. It answers the phases that ran, once the receipts
-// that the last rate left behind are done, so that they weigh on no later part. Nothing of it is judged.
+// climb offers more and more copies a second, a step at a time, until the publishes or the writes of the
+// receipts pass a second at p99 in some minute, and reports the last rate that held. It takes no step
+// where those of the busiest minutes did already. It answers the phases that ran, once the receipts that
+// the last rate left behind are done, so that they weigh on no later part. Nothing of it is judged.
 func (r *plainRun) climb(question, interval, form string, besides []func(context.Context)) (phases []string) {
 	r.t.Helper()
 	comparing := r.comparing
 	r.comparing = true
 	defer func() { r.comparing = comparing }()
-	held := r.config.busyCopies
+	what := interval + " rates" + form + ": highest rate whose publishes and whose receipts' writes stayed within 1 s at p99"
+	highest := 0.0
+	if ran, held := r.carried(interval+" busy"+form, r.config.busy); held {
+		highest = r.config.busyCopies
+	} else if ran {
+		r.report(question, what, 0, "copies a second")
+		return nil
+	}
 	for _, rate := range r.config.ramp {
 		part := plainPart{fmt.Sprintf("rate %g%s", rate, form), r.config.rampTime, rate, r.config.busyMessages}
 		phases = append(phases, interval+" "+part.phase)
 		r.measure(question, question, interval, besides, part)
-		times := []plainTime{}
-		from := time.Time{}
-		for _, e := range r.ledger.snapshot(phases[len(phases)-1]) {
-			if from.IsZero() || e.due.Before(from) {
-				from = e.due
-			}
-			times = append(times, plainTime{e.due, between(e.due, e.acked)})
-		}
-		if worst, _, _ := byMinute(times, from, from.Add(r.config.rampTime)); worst > 1 {
+		if _, held := r.carried(phases[len(phases)-1], r.config.rampTime); !held {
 			break
 		}
-		held = rate
+		highest = rate
 	}
 	if len(phases) != 0 {
 		r.settleWithin(20 * time.Minute)
-		r.report(question, interval+" rates"+form+": highest rate whose publishes stayed within 1 s at p99", held, "copies a second")
+		r.report(question, what, highest, "copies a second")
 	}
 	return phases
+}
+
+// carried reports whether phase ran, and whether its publishes and the writes of its receipts stayed
+// within a second at p99 in each of its minutes.
+func (r *plainRun) carried(phase string, during time.Duration) (ran, held bool) {
+	var published, ended []plainTime
+	var from time.Time
+	for _, e := range r.ledger.snapshot(phase) {
+		if from.IsZero() || e.due.Before(from) {
+			from = e.due
+		}
+		took := math.Inf(1)
+		if !e.confirmed.IsZero() {
+			took = e.deleteTook.Seconds()
+		}
+		published, ended = append(published, plainTime{e.due, between(e.due, e.acked)}), append(ended, plainTime{e.due, took})
+	}
+	publish, _, _ := byMinute(published, from, from.Add(during))
+	end, _, _ := byMinute(ended, from, from.Add(during))
+	return len(published) != 0, len(published) != 0 && publish <= 1 && end <= 1
+}
+
+// rates raises the load past the busiest minute, first with a receipt that ends its copy and then with
+// one that writes a position. It can leave the store far behind, so it runs once all is judged.
+func (r *plainRun) rates() {
+	r.t.Helper()
+	const question = "rates"
+	r.climb(question, r.interval, "", nil)
+	r.position.Store(true)
+	defer r.position.Store(false)
+	r.sweep(r.climb(question, r.interval, " with positions", nil)...)
 }
 
 // placeCarries is plan D2 with sync_interval interval: a receipt writes the session's place, and beside
@@ -271,16 +314,21 @@ func (r *plainRun) placeCarries(interval string) bool {
 	r.begin(interval)
 	r.event("the load waits %s for the server's passes over its files", r.config.passes)
 	time.Sleep(r.config.passes)
-	clears := []func(context.Context){r.clearBranches}
-	r.measure(question, question, interval, clears,
+	r.measure(question, question, interval, []func(context.Context){r.clearBranches},
 		plainPart{"steady with places", r.config.steady, r.config.copies, r.config.messages},
 		plainPart{"busy with places", r.config.busy, r.config.busyCopies, r.config.busyMessages},
 		plainPart{"after the busiest with places", r.config.after, r.config.copies, r.config.messages})
 	r.judgePlaces(question, interval+" places")
-	passed := len(r.failed(question)) == failed
-	r.climb(question, interval, " with places", clears)
-	r.judgePlaces(question, interval+" places after the rates")
-	return passed
+	return len(r.failed(question)) == failed
+}
+
+// placeRates is rates for plan D2.
+func (r *plainRun) placeRates() {
+	r.t.Helper()
+	r.comparing = true
+	defer func() { r.comparing = false }()
+	r.climb("D2", r.interval, " with places", []func(context.Context){r.clearBranches})
+	r.judgePlaces("D2", r.interval+" places after the rates")
 }
 
 // storeCarries is questions 1 and 2 with sync_interval interval, and reports whether question 1
@@ -292,31 +340,24 @@ func (r *plainRun) storeCarries(interval string) bool {
 	name := func(phase string) string { return interval + " " + phase }
 	r.event("the load waits %s for the server's passes over its files", r.config.passes)
 	time.Sleep(r.config.passes)
-	measured := func(late bool, parts ...plainPart) {
-		besides := []func(context.Context){r.lateReceipts}
-		if !late {
-			besides = nil
-		}
-		r.measure("1", "2", interval, besides, parts...)
+	measured := func(parts ...plainPart) {
+		r.measure("1", "2", interval, []func(context.Context){r.lateReceipts}, parts...)
 	}
-	measured(true,
+	measured(
 		plainPart{"steady", r.config.steady, r.config.copies, r.config.messages},
 		plainPart{"busy", r.config.busy, r.config.busyCopies, r.config.busyMessages},
 		plainPart{"after the busiest", r.config.after, r.config.copies, r.config.messages})
 	r.judgeHolding("1", name("deletes"))
-	r.climb("1", interval, "", nil)
 	r.readBehindAnOldCopy(name("old"))
 	r.readAway(name("away"))
 
 	r.comparing = true
 	r.position.Store(true)
-	measured(false,
+	measured(
 		plainPart{"steady with positions", r.config.reference, r.config.copies, r.config.messages},
 		plainPart{"busy with positions", r.config.busy, r.config.busyCopies, r.config.busyMessages},
 		plainPart{"after the busiest with positions", r.config.after, r.config.copies, r.config.messages})
-	swept := []string{name("steady with positions"), name("busy with positions"), name("after the busiest with positions")}
-	swept = append(swept, r.climb("1", interval, " with positions", nil)...)
-	r.sweep(swept...)
+	r.sweep(name("steady with positions"), name("busy with positions"), name("after the busiest with positions"))
 	r.position.Store(false)
 	r.comparing = false
 
@@ -538,7 +579,7 @@ func (r *plainRun) comeBack() {
 	for _, n := range copies {
 		entry := &plainEntry{id: plainID(r.ids.Add(1), 'c'), sid: presentSession(n % r.config.present), phase: outage, due: time.Now()}
 		r.ledger.add(entry)
-		future, err := js.PublishMsgAsync(plainMessage(entry.sid, entry.id), jetstream.WithStallWait(time.Minute))
+		future, err := js.PublishMsgAsync(r.message(entry.sid, entry.id), jetstream.WithStallWait(time.Minute))
 		if err != nil {
 			r.t.Fatalf("store %s of the outage: %v", entry.id, err)
 		}

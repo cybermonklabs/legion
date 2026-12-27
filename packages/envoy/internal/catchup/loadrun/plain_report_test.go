@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"runtime"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -281,7 +283,7 @@ func (r *plainRun) judgeServers(question, phase string, from, until time.Time, s
 	for i := range 3 {
 		mean, worst := processors(samples, i, span)
 		what := fmt.Sprintf("%s: processors of %s, worst %s", phase, plainMember(i), span)
-		if i == 0 && question == "1" {
+		if i == 0 && (question == "1" || question == "D2") {
 			r.atMost(question, what+", the leader", worst, 0.7*plainServerProcs, "CPUs")
 		} else {
 			r.report(question, what, worst, "CPUs")
@@ -436,6 +438,7 @@ func (r *plainRun) judgePlaces(question, label string) {
 	r.atMost(question, label+": copies that no session read and confirmed", float64(unread), 0, "copies")
 	r.atMost(question, label+": unread copies missing of the sessions that are away", math.Abs(float64(r.config.unread+plainOldSessions-away)), 0, "copies")
 	r.atMost(question, label+": deleted copies of the ageing that are there", float64(len(ids)), 0, "copies")
+	r.judgeEachServer(question, label)
 }
 
 // blockCopies is about how many copies one of the store's blocks of 8 MB holds.
@@ -501,12 +504,12 @@ func (r *plainRun) judgeHolding(question, label string) {
 			ids[id] = seq
 		}
 	}
-	lost, kept, repeated, unanswered, waiting, nothing := 0, undone, 0, 0, 0, 0
+	lost, kept, repeated, late, unanswered, waiting, nothing := 0, undone, 0, 0, 0, 0, 0
 	r.rowsMu.Lock()
-	late := slices.Clone(r.late)
+	olds := slices.Clone(r.late)
 	r.rowsMu.Unlock()
-	for _, l := range late {
-		if l.tries == 1 && l.ended == 0 && !l.answered.IsZero() {
+	for _, l := range olds {
+		if l.tries == 1 && l.ended == 0 && !l.answered.IsZero() && !l.position {
 			nothing++
 			r.event("%s: the only receipt for the old copy at %d removed none", label, l.seq)
 		}
@@ -533,9 +536,10 @@ func (r *plainRun) judgeHolding(question, label string) {
 			_, _, err := plainGetAt(ctx, r.conns[0], seq)
 			cancel()
 			if errors.Is(err, errPlainNoCopy) {
+				late++
 				break
 			}
-			if seq > e.readSeq {
+			if seq > e.readSeq && e.publishTries > 1 {
 				repeated++
 				break
 			}
@@ -553,12 +557,57 @@ func (r *plainRun) judgeHolding(question, label string) {
 	}
 	r.atMost(question, label+": copies lost, gone with no receipt of their own", float64(lost), 0, "copies")
 	r.atMost(question, label+": copies still there after the answer on their receipt", float64(kept), 0, "copies")
+	r.report(question, label+": copies that the server listed still had, and the leader no longer when it was asked again", float64(late), "copies")
 	r.report(question, label+": copies stored a second time after their receipt, since the publish had no answer in time and was sent again", float64(repeated), "copies")
 	r.atMost(question, label+": unread copies missing of the sessions that are away", math.Abs(float64(r.config.unread-len(ended)+plainOldSessions-unread-old)), 0, "copies")
 	r.atMost(question, label+": deleted copies of the ageing that are there", float64(len(ids)), 0, "copies")
 	r.atMost(question, label+": copies lost between a read and their receipt, which removed none", float64(nothing), 0, "copies")
 	r.atMost(question, label+": copies that no session read, still there after the time for it", float64(waiting), 0, "copies")
 	r.report(question, label+": publishes that never had an answer and stored nothing", float64(unanswered), "copies")
+	r.judgeEachServer(question, label)
+}
+
+// judgeEachServer compares what each server itself says that it holds of the mailbox stream. The listing
+// reads one of the three, which the servers choose, so a copy that another one lost shows only here.
+func (r *plainRun) judgeEachServer(question, label string) {
+	r.t.Helper()
+	type holding struct{ Messages, First, Last uint64 }
+	read := func(i int) (holding, error) {
+		response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/jsz?accounts=true&streams=true", r.cluster.monitor[i]))
+		if err != nil {
+			return holding{}, err
+		}
+		defer func() { _ = response.Body.Close() }()
+		var info natsserver.JSInfo
+		if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
+			return holding{}, err
+		}
+		for _, account := range info.AccountDetails {
+			for _, stream := range account.Streams {
+				if stream.Name == plainMail {
+					return holding{stream.State.Msgs, stream.State.FirstSeq, stream.State.LastSeq}, nil
+				}
+			}
+		}
+		return holding{}, fmt.Errorf("%s names no stream %s", plainMember(i), plainMail)
+	}
+	var held [3]holding
+	var errs [3]error
+	differ := 0
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+		differ = 0
+		for i := range held {
+			held[i], errs[i] = read(i)
+			if errs[i] != nil || held[i] != held[0] {
+				differ++
+			}
+		}
+		if differ == 0 || time.Now().After(deadline) {
+			break
+		}
+	}
+	r.event("%s: n1, n2 and n3 say that they hold %+v (%v)", label, held, errors.Join(errs[:]...))
+	r.atMost(question, label+": servers whose own count of the mailbox stream is not that of n1 a minute after the load", float64(differ), 0, "servers")
 }
 
 func (r *plainRun) writeMachine() {
@@ -662,9 +711,9 @@ func (r *plainRun) writeAll() {
 			row("%s\t%.6f", at(q.due), q.took)
 		}
 	}))
-	keep(r.writeRows("late-receipts.tsv", "seq\tsent\tanswered\ttries\tpurged", func(row func(string, ...any)) {
+	keep(r.writeRows("late-receipts.tsv", "seq\tsent\tanswered\ttries\tpurged\tposition", func(row func(string, ...any)) {
 		for _, l := range r.late {
-			row("%d\t%s\t%s\t%d\t%d", l.seq, at(l.sent), at(l.answered), l.tries, l.ended)
+			row("%d\t%s\t%s\t%d\t%d\t%t", l.seq, at(l.sent), at(l.answered), l.tries, l.ended, l.position)
 		}
 	}))
 	keep(r.writeRows("clears.tsv", "session\tdue\tanswered\ttries\tbefore\tunfinished\tlisted\tpurged\tlist_ns\tpurge_ns", func(row func(string, ...any)) {
