@@ -3,10 +3,8 @@ package events
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -21,19 +19,36 @@ import (
 // A draw cannot pass the new value unless 60,000 ids are drawn within that one statement.
 const raiseIDsMargin = 60_000
 
-// store.ExecLockWait lifts the role's statement timeout from a lock wait, and a start sets no
-// deadline of its own. So the raise bounds its wait for another raise, and all of itself: the
-// connection, each answer of the server and the commit.
+// A raise that hangs keeps its lock, and a start sets no deadline of its own. So a raise bounds its
+// wait for another raise, and all of itself: the connection, each answer of the server and the
+// commit.
 const (
 	raiseIDsLockWait = 30 * time.Second
 	raiseIDsBound    = 45 * time.Second
 )
 
-func lockEventIDs(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-event-ids'))`); err != nil {
-		return fmt.Errorf("lock the event id raise: %w", err)
+const tryRaiseLock = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
+
+func pollRaiseLock(ctx context.Context, tx pgx.Tx, lockWait time.Duration) error {
+	end := clock.Real().Now().Add(lockWait)
+	pause := store.KeyPollFirstPause
+	for {
+		var granted bool
+		if err := tx.QueryRow(ctx, tryRaiseLock).Scan(&granted); err != nil {
+			return fmt.Errorf("try the lock of the event id raise: %w", err)
+		}
+		if granted {
+			return nil
+		}
+		left := end.Sub(clock.Real().Now())
+		if left <= 0 {
+			return fmt.Errorf("waited %s for the lock of another event id raise", lockWait)
+		}
+		if err := clock.Real().Sleep(ctx, min(pause, left)); err != nil {
+			return fmt.Errorf("wait for the lock of another event id raise: %w", err)
+		}
+		pause = store.NextKeyPollPause(pause)
 	}
-	return nil
 }
 
 // RaiseIDs raises the event sequence to the database's clock in milliseconds when it stands more
@@ -52,13 +67,7 @@ func raiseIDs(ctx context.Context, pool *store.Pool, lockWait, bound time.Durati
 		return fmt.Errorf("begin the event sequence raise: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, strconv.FormatInt(lockWait.Milliseconds(), 10)+"ms"); err != nil {
-		return fmt.Errorf("bound the wait for the event id raise: %w", err)
-	}
-	if err := lockEventIDs(ctx, tx); err != nil {
-		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-			return fmt.Errorf("waited %s for the lock of another event id raise: %w", lockWait, err)
-		}
+	if err := pollRaiseLock(ctx, tx, lockWait); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `select setval('public.events_id_seq', c.millis, true)

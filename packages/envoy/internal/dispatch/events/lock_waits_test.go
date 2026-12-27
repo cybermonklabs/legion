@@ -57,10 +57,3 @@ func TestAnOwnedEventsAppendWaitsForItsOwnersLockPastTheRolesDefault(t *testing.
 		},
 	})
 }
-
-//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
-func TestTheEventIDRaiseWaitsForAnotherRaisePastTheRolesDefault(t *testing.T) {
-	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
-		{Name: "a raise behind another raise", Hold: lockEventIDs, Wait: lockEventIDs},
-	})
-}

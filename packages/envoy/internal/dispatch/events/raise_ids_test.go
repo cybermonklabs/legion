@@ -163,48 +163,66 @@ func TestRaiseIDsReturnsAnErrorWhenTheSequenceIsMissing(t *testing.T) {
 	}
 }
 
-// The control is the same wait with no bound: it is still queued when the bounded raise has ended.
+// The control is a raise with a longer wait: it still tries for the lock when the bounded one has
+// ended, and gets it once the hung raise rolls back.
 func TestARaiseBehindAHungRaiseEndsInTimeAndNamesItsCause(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sequenceSQL(t, database, `select setval('public.events_id_seq', 1, false)`)
-	openConnections(t, database.Pool, 3)
+	openConnections(t, database.Pool, 2)
 	hung, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = hung.Rollback(context.Background()) }()
-	if err := lockEventIDs(t.Context(), hung); err != nil {
-		t.Fatal(err)
+	var held bool
+	if err := hung.QueryRow(t.Context(), tryRaiseLock).Scan(&held); err != nil || !held {
+		t.Fatalf("take the lock of the hung raise: held %t, error %v", held, err)
 	}
-	unbounded := make(chan error, 1)
-	go func() {
-		tx, err := database.Pool.Begin(t.Context())
-		if err == nil {
-			err = lockEventIDs(t.Context(), tx)
-			_ = tx.Rollback(context.Background())
-		}
-		unbounded <- err
-	}()
-	storetest.WaitForLockWaiters(t, hung, 1)
+	patient, refused := signalsItsRefusal(t, database)
+	longer := make(chan error, 1)
+	go func() { longer <- raiseIDs(t.Context(), patient, time.Minute, time.Minute) }()
+	testwait.Receive(t, "the raise with a longer wait to be refused the lock", refused)
 
 	const lockWait = 200 * time.Millisecond
+	start := time.Now()
 	err = raiseEndsBy(t, database.Pool, "the raise behind a hung one", lockWait, time.Minute, lockWait)
-	if err == nil || !strings.Contains(err.Error(), "waited 200ms for the lock of another event id raise") || !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("a raise behind a hung one answered %v, want the lock timeout and its cause", err)
+	if err == nil || !strings.Contains(err.Error(), "waited 200ms for the lock of another event id raise") {
+		t.Fatalf("a raise behind a hung one answered %v, want the wait it gave up after and its cause", err)
+	}
+	if took := time.Since(start); took < lockWait {
+		t.Fatalf("a raise behind a hung one gave up after %s, want it to try for %s", took, lockWait)
 	}
 	if value, called := readSequence(t, database); value != 1 || called {
 		t.Fatalf("the raise that gave up left the sequence at %d (called %t), want it untouched", value, called)
 	}
-	stillWaits(t, unbounded, "the wait with no bound")
+	stillWaits(t, longer, "the raise with a longer wait")
 
+	before := readClockMillis(t, database)
 	if err := hung.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the wait with no bound", unbounded); err != nil {
+	if err := testwait.Receive(t, "the raise with a longer wait", longer); err != nil {
 		t.Fatal(err)
 	}
-	raiseReachesTheClock(t, database)
+	if value, called := readSequence(t, database); value < before || !called {
+		t.Fatalf("the raise with a longer wait left the sequence at %d (called %t), want at least %d and called", value, called, before)
+	}
+}
+
+// A raise tries for the lock again only after a refusal, so the second try of the one raise that
+// runs on pool closes refused.
+func signalsItsRefusal(t *testing.T, database *store.Store) (pool *store.Pool, refused <-chan struct{}) {
+	t.Helper()
+	gate := storetest.NewStatementGate()
+	secondTry, tries := make(chan struct{}), 0
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		if data.SQL == tryRaiseLock {
+			tries++
+		}
+		return tries == 2
+	}, func(context.Context, *pgx.Conn) { close(secondTry) })
+	return storetest.TracedStore(t, database, gate).Pool, secondTry
 }
 
 // The control is a raise with a longer bound: it still waits for a connection when the bounded one
@@ -368,18 +386,14 @@ func TestTwoRaiseIDsSerializeWithoutMovingTheSequenceBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	gate := storetest.NewStatementGate()
-	type raisedAt struct {
-		pid   uint32
-		floor int64
-	}
-	atCommit, release := make(chan raisedAt, 1), make(chan struct{})
+	atCommit, release := make(chan int64, 1), make(chan struct{})
 	defer close(release)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }, func(ctx context.Context, conn *pgx.Conn) {
 		var floor int64
 		if err := conn.QueryRow(ctx, `select last_value from public.events_id_seq`).Scan(&floor); err != nil {
 			t.Error(err)
 		}
-		atCommit <- raisedAt{pid: conn.PgConn().PID(), floor: floor}
+		atCommit <- floor
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -388,27 +402,19 @@ func TestTwoRaiseIDsSerializeWithoutMovingTheSequenceBack(t *testing.T) {
 	first := storetest.TracedStore(t, database, gate)
 	raised := make(chan error, 1)
 	go func() { raised <- RaiseIDs(t.Context(), first.Pool) }()
-	firstRaise := testwait.Receive(t, "the first raise before its commit", atCommit)
+	floor := testwait.Receive(t, "the first raise before its commit", atCommit)
 
+	behind, refused := signalsItsRefusal(t, database)
 	second := make(chan error, 1)
-	go func() { second <- RaiseIDs(t.Context(), database.Pool) }()
-	testwait.Until(t, "the second raise queued behind the first's advisory lock", func() (int, bool) {
-		var waiting int
-		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*) from pg_locks
-			where not granted and locktype = 'advisory' and $1::integer = any(pg_blocking_pids(pid))
-		`, firstRaise.pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting > 0
-	})
+	go func() { second <- RaiseIDs(t.Context(), behind) }()
+	testwait.Receive(t, "the second raise to be refused the lock the first holds", refused)
 
 	var drawn int64
 	if err := database.Pool.QueryRow(t.Context(), `select nextval('public.events_id_seq')`).Scan(&drawn); err != nil {
 		t.Fatalf("draw while the first raise holds its advisory lock: %v", err)
 	}
-	if drawn <= firstRaise.floor {
-		t.Fatalf("drawn id %d is not above first raise %d", drawn, firstRaise.floor)
+	if drawn <= floor {
+		t.Fatalf("drawn id %d is not above first raise %d", drawn, floor)
 	}
 
 	release <- struct{}{}
@@ -420,7 +426,7 @@ func TestTwoRaiseIDsSerializeWithoutMovingTheSequenceBack(t *testing.T) {
 	}
 	value, _ := readSequence(t, database)
 	if value < drawn {
-		t.Fatalf("sequence moved backward to %d below drawn id %d (first raise %d)", value, drawn, firstRaise.floor)
+		t.Fatalf("sequence moved backward to %d below drawn id %d (first raise %d)", value, drawn, floor)
 	}
 }
 
