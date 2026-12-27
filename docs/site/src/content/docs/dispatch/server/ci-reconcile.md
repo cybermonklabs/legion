@@ -297,7 +297,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A second handling of it writes no second stop or answer and deletes no newer request, since those writes are guarded, but it can read the head from GitHub again or, for a former head, mark the pull request's issues again.
 
 - Under the lease, the pass answers the verify requests first, and reads each head from GitHub whole:
-  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
+  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, sending the ETag of the last answer for a repeated GET.
   Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do:
   the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
   The listings under the lease each wait at most `cistore.RecordWait` (4 s), before the pass's 30 seconds start.

@@ -181,8 +181,8 @@ var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
 // holder waits one VerifyInterval after release so another process can take the lease.
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
-// and its check suites, and of its commit statuses where the token holds Commit statuses,
-// unconditionally (readWhole) -- writes what it read by the record's own rules (record), and then
+// and its check suites, and of its commit statuses where the token holds Commit statuses
+// (readWhole) -- writes what it read by the record's own rules (record), and then
 // writes V0 as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is read before the GitHub
 // read and is never read again after it, whatever the request's key holds by then, so an answer
 // reaches only requests written before the read began. A read that fails, a listing that does not
