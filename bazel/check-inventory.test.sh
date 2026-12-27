@@ -143,18 +143,18 @@ check "a finding that names Bazel is the same finding in both trees" "$(is "$sta
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-echo "case: the historical checker uses the trusted compiler and queries its own comparison graph"
+echo "case: an older base's checker uses the trusted compiler and queries its own comparison graph"
 : > "$STUB_LOG"
 status=0
 output=$(GITHUB_WORKSPACE="$work/trusted" LEGION_TARGET_BAZEL="$work/bazel" \
   LEGION_INVENTORY_BAZEL="$work/bazel" BAZEL="$work/inventory-bazel" LEGION_BASE_SHA="$old_base" \
-  bash "$root/bazel/check-inventory.sh" --legacy 2>&1) || status=$?
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 check "both replays build and find the compiler in the trusted checkout" "$(is "$(commands trusted)" "build build info info")"
 check "the comparison capture and replay both run a graph query" "$(is "$(commands base-tree)" "query query")"
 check "the comparison queries use a contents cache in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the comparison queries do not also use the shared cache" "$(is "$(caches base-tree | wc -l)" 1)"
-check "legacy mode does not run the current candidate checker" "$(is "$(commands candidate)" "")"
-check "the historical check completes without new findings" "$(is "$status" 0)"
+check "the current checker runs in the candidate checkout" "$(is "$(commands candidate)" build)"
+check "the check completes without new findings" "$(is "$status" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"
