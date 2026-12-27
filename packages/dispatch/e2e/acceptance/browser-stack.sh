@@ -47,7 +47,7 @@ if [[ -z $browsers ]]; then
   done
 fi
 pg=${DISPATCH_E2E_PG_BIN:-}
-if [[ -z $pg && -d /usr/lib/postgresql/18/bin ]]; then
+if [[ -z $pg && -x /usr/lib/postgresql/18/bin/initdb ]]; then
   pg=/usr/lib/postgresql/18/bin
 fi
 
