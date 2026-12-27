@@ -1394,6 +1394,8 @@ function receiptLog(standIn: RoleStandIn) {
         await standIn.sendFrame(further.sequence);
         await until("the further role mail", () => again.log.length === 1);
         const events = again.record.events();
+        // The start's one report of a source place: a role copy, which names none, is no loss of it.
+        expect(events.filter((event) => event.item === "source")).toHaveLength(1);
         const told = events.findIndex((event) => event.item === "source");
         expect(events[told]?.source).toBe(withSessionMail ? `${SOURCE_STREAM} 7` : undefined);
         expect(told).toBeGreaterThanOrEqual(0);
