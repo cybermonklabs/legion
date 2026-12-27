@@ -169,3 +169,32 @@ func TestEvictIssuePodFailsClosedOnARefusalItCannotRead(t *testing.T) {
 		t.Fatalf("the Sandbox is %s after the refusal, want it running: a refusal never falls back to a suspension", mode)
 	}
 }
+
+func TestALaunchWhoseEvictionAnAdmissionPolicyRefusesFailsClosed(t *testing.T) {
+	t.Parallel()
+	g, r2, loc := roundOverDriftedPod(t)
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	refused := apierrors.NewForbidden(corev1.Resource("pods"), name, errors.New("the eviction names a pod this policy does not admit"))
+	g.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		return true, nil, refused
+	})
+	g.clearActions()
+	if _, err := r2.Resume(g.ctx, &loc, testerResume(t)); !errors.Is(err, refused) {
+		t.Fatalf("the launch whose eviction an admission policy refused = %v, want the refusal reported", err)
+	}
+	if pod := g.pod(name); pod == nil || string(pod.UID) != recorded || pod.DeletionTimestamp != nil {
+		t.Fatalf("the refused launch left the pod %+v, want %s untouched", pod, recorded)
+	}
+	if mode := g.sandbox(name).mode(); mode != modeRunning {
+		t.Fatalf("the Sandbox is %s after the refusal, want it running: a refusal never falls back to a suspension", mode)
+	}
+	if startedGeneration(g, 2) {
+		t.Fatal("the launch started its role in the pod whose eviction was refused")
+	}
+	if named := g.sandbox(name).Annotations[roundDisplacedAnnotation]; named != recorded {
+		t.Fatalf("the Sandbox names %q as the pod the round decided to replace, want %s kept for the next launch", named, recorded)
+	}
+}
