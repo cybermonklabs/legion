@@ -41,10 +41,6 @@ const STORE_RETRY_MS = 250;
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
-/**
- * How long a card can go on after its relay closed, so that a store that never answers does not hold
- * its frame for ever. One try of Oh My Pi to store a row ends within this time.
- */
 const CARD_WAIT_MS = 30_000;
 
 type ConfirmedSend = NonNullable<PiApi["sendMessageConfirmed"]>;
@@ -123,9 +119,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const { signal } = lifetime;
   let outage: { readonly reason: string; readonly at: number } | undefined;
 
-  /** Outlasts `lifetime` for the cards that Oh My Pi took before the records closed. */
-  const cards = new AbortController();
-  /** The messages whose cards Oh My Pi took and has not answered for. */
+  const cardLifetime = new AbortController();
   const cardsOut = new Set<HandledIdentity>();
 
   const untilClosed = <T>(work: Promise<T>, closed: AbortSignal = signal): Promise<T> => {
@@ -157,7 +151,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS, closed);
   };
-  /** Asks until the journal answers. Only the session's own end stops it. */
   const settled = async <Answer extends { readonly kind: string }>(
     ask: () => Promise<Answer | Unavailable>,
     closed?: AbortSignal
@@ -197,6 +190,12 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       const row = await settled(() => store.findRow(binding, identity), closed);
       if (row.kind !== "found") return undefined;
       if (store.capability !== "confirmed") {
+        await settled(
+          async () =>
+            (await hostRecordsProof("after-confirmRow", { binding, identity, row: row.value })) ??
+            row,
+          closed
+        );
         return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
       }
       const confirmed = await settled(() => store.confirmRow(binding, row.value), closed);
@@ -224,12 +223,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     );
   };
 
-  /** What became of a card that Oh My Pi took, which a close of the relay does not decide. */
   const cardOutcome = async (
     identity: HandledIdentity,
     receipt: MessageReceipt
   ): Promise<HandledOutcome> => {
-    const closed = cards.signal;
+    const closed = cardLifetime.signal;
     await untilClosed(receipt.admitted, closed);
     let stored: Awaited<typeof receipt.durable> | undefined;
     let durableError: unknown;
@@ -240,8 +238,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       durableError = error;
     }
     if (durableError !== undefined) {
-      // A queued card withdrawn on abort or journal switch never enters the journal; rethrow so
-      // the relay releases the frame instead of waiting for a row that will never appear.
       const existing = await shown(identity, closed);
       if (existing !== undefined) return existing;
       throw durableError;
@@ -282,8 +278,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     if (journal === undefined || send === undefined) {
       throw new Error("this host confirms no message");
     }
-    // Oh My Pi's first confirmation of a journal can wait for other sessions' writes. A card holds the
-    // model's requests while it waits, and an entry holds none.
     await begin();
     await reach("before-hand", identity);
     cardsOut.add(identity);
@@ -318,7 +312,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         request.signal === undefined ? signal : AbortSignal.any([signal, request.signal]);
       const delivery = new AbortController();
       const end = (): void => {
-        const last = cardsOut.has(request.identity) ? cards.signal : closing;
+        const last = cardsOut.has(request.identity) ? cardLifetime.signal : closing;
         if (last.aborted) delivery.abort(last.reason);
         else last.addEventListener("abort", () => delivery.abort(last.reason), { once: true });
       };
@@ -334,7 +328,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     shown,
     async written(identity) {
       if (store.capability === "confirmed") return awaitRow(identity);
-      // This host reports a message a moment before it lists the message's entry.
       const listed = Promise.withResolvers<void>();
       setImmediate(listed.resolve);
       await listed.promise;
@@ -404,7 +397,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         const { resume, ...times } = newest;
         const serialized = JSON.stringify(times);
         const { consumer, sequence, ...rest } = relayPosition(newest);
-        // The times rarely change, and each finished message saves a position.
         const unchanged = resume !== undefined && serialized === savedTimes;
         await save("relay-position", { consumer, sequence, ...(unchanged ? {} : rest) });
         savedTimes = serialized;
@@ -428,11 +420,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     cardOut: (identity) => cardsOut.has(identity),
     leave() {
       lifetime.abort(new RecordsClosedError());
-      setTimeout(() => cards.abort(new RecordsClosedError()), CARD_WAIT_MS).unref();
+      setTimeout(() => cardLifetime.abort(new RecordsClosedError()), CARD_WAIT_MS).unref();
     },
     close() {
       lifetime.abort(new RecordsClosedError());
-      cards.abort(new RecordsClosedError());
+      cardLifetime.abort(new RecordsClosedError());
     },
   };
 }

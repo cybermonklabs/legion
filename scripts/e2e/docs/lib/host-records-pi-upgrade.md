@@ -1,7 +1,7 @@
 # lib/host-records-pi-upgrade.ts
 
 Oh My Pi takeover and rollback schedules for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
-Both exported runners take `PiScenarios` and an evidence directory.
+Each exported runner takes `PiScenarios` and an evidence directory.
 
 `legacyTakeover` requires the exact packed base plugin.
 The base really handles cards, person messages and commands, follows topics and writes its journal entries before the candidate resumes it.

@@ -1,11 +1,12 @@
 # lib/host-records-pi-host.ts
 
 `PiHost extends Host` supplies the real Oh My Pi process and journal operations for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
-`PiRig` adds the pinned omp executable, native-library directory and version to the shared rig.
+`PiRig` adds the pinned omp executable, its native-library directory, its version and whether it has the confirmed calls to the shared rig.
 `PiStart` optionally selects file or SQL storage, credential environment and listener URL; pods always use SQL.
 
 The host overrides the agent source, removes Claude npm setup and supplies no Claude-specific launcher environment.
 `launch` describes real omp RPC and omits the candidate version check when a rollback runs an earlier image with its own pin.
+A release without the confirmed calls reports its version without the build's suffix, so only that short form is checked.
 `journal` reads a local session file or the isolated SQL base row and parts; `stored` projects its conversation or host-record entries into the shared assertion format.
 Those projections do not create durable evidence.
 `saveJournal` and `saveStored` stream the journal and the same projections to files, and `capture` uses them when `receiptEvidence` is set.

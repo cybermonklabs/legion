@@ -28,7 +28,8 @@ claude-envoy is the same design for Claude Code.
 - The session receives only from its durable consumer's relay subject, and answers `done` only after its durable effect and append-only host record (`envoy-host-record`) are committed in the original journal.
   The parent session receives a card only through its own relay; a task subagent receives only the topics it follows through that relay.
   If the relay closes while a parent card is prepared, the frame goes back and a later relay of that session shows it.
-  Once a confirming host has taken the card, the frame is not answered before the card's receipt settles, for at most 30 seconds after the close: a message that went back earlier could show again while its first card is still on its way into the transcript.
+  Once a confirming host has taken the card, the frame is not answered before the card's receipt settles, for at most 30 seconds after the close, within which one try of Oh My Pi to store a row ends: a message that went back earlier could show again while its first card is still on its way into the transcript.
+  A card that Oh My Pi takes back unwritten, at an abort or a switch of the journal, never gets a row, so its failed receipt gives the frame back at once.
   A card that a confirming host took is never handed to it a second time, since that host passes it on to the agent by itself.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
   The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
@@ -55,6 +56,17 @@ claude-envoy is the same design for Claude Code.
   A command that was sent before an upgraded session began its records never runs, since it may have run already, and its person is told that its result is not known.
 
 - An answer that Dispatch did not take and did not refuse for good stays owed: a Stop's notice is sent again at a later heartbeat, and the frame of a refusal or of a side question goes back to the stream and comes again.
+
+- A role's topics stay registered after the role ends until the posts stored before that end have come.
+  The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
+
+- The records are entries of the session's own Oh My Pi journal (`src/host-records.ts`), whose behaviour sets how they are read and saved.
+  Oh My Pi gives an extension the confirmed calls only from `session_start` on, so nothing asks for them at load.
+  A copied journal, such as a fork's, also holds the records of the session it was copied from, and the projection passes over those.
+  A save that failed may have left its entry in the journal, so the next try confirms that entry and adds no second one.
+  A typed turn's tag names the message and not the attempt, so the row of an attempt is the one between its own acceptance and the next.
+  A host without the confirmed calls reports a message a moment before it lists the message's entry, so the records look for that row one turn of the event loop later.
+  Oh My Pi copies the whole list of entries for each call, so the records ask for it only once the journal's leaf has moved, and they find a card by the keys in its `details`, which loads no old card's text.
 
 - Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
   The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.

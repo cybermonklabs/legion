@@ -84,7 +84,6 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   assert.deepEqual(await count(), before, `The candidate still writes entries of the earlier build: ${earlierEntries.join(", ")}`);
 }
 
-/** The earlier build's journal, cut after the receipt it wrote before it launched the shell. */
 async function queuedBefore(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, door } = scenarios;
   const host = scenarios.pi(dir);
@@ -103,7 +102,6 @@ async function queuedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   assert.equal(door.ran(mark), 1, "The upgrade ran a command that the earlier build had queued");
 }
 
-/** A card is its own proof without the earlier build's list, and a listed key with no line proves nothing. */
 async function cardAlone(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);
@@ -121,7 +119,6 @@ async function cardAlone(scenarios: PiScenarios, dir: string): Promise<void> {
   await scenarios.shown(host, listed);
 }
 
-/** The earlier build handled a session's messages that carry the ids of Dispatch events still to come. */
 async function forgedBefore(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);

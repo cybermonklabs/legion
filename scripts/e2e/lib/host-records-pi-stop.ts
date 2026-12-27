@@ -21,7 +21,6 @@ export async function stopTellsTheTruth(scenarios: PiScenarios, dir: string): Pr
   await late(scenarios, dir);
 }
 
-/** Before the harness has the message (`handed` false), and while it waits in the harness's own queue. */
 async function early(scenarios: PiScenarios, host: PiHost, issue: string, handed: boolean): Promise<void> {
   const { model, relay } = scenarios;
   const label = handed ? "queued" : "unhanded";
@@ -62,7 +61,6 @@ async function early(scenarios: PiScenarios, host: PiHost, issue: string, handed
   await relay.done(retried);
 }
 
-/** The host holds the message and cannot read its records, so a Stop's answer cannot name it and Dispatch says that its outcome is not known. */
 async function recordsUnreadable(scenarios: PiScenarios, host: PiHost): Promise<void> {
   const { model, relay } = scenarios;
   const { busy, turnId } = await scenarios.busyTurn(host);
@@ -88,10 +86,6 @@ async function recordsUnreadable(scenarios: PiScenarios, host: PiHost): Promise<
   await relay.done(retried);
 }
 
-/**
- * The harness has taken the message, and PostgreSQL has not saved its line. Whichever way the harness then ends it,
- * the Stop's answer, the record, Dispatch and the conversation must agree. `late-stop.json` names the way it ended.
- */
 async function late(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, relay } = scenarios;
   const host = scenarios.pi(join(dir, "late"), { storage: "sql" });
@@ -110,7 +104,7 @@ async function late(scenarios: PiScenarios, dir: string): Promise<void> {
       assert.equal((await scenarios.rows(host, words)).length, 0, "The message was saved while PostgreSQL held the session's row");
       answer = relay.interrupt(host.id, turnId).catch((error: unknown) => ({ unanswered: String(error) }));
       await Bun.sleep(3_000);
-      relay.assertHeld(delivery);
+      if (scenarios.rig.confirms) relay.assertHeld(delivery);
     } finally { await release(); }
     const stopped = await answer;
     await relay.done(delivery);

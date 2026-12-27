@@ -262,7 +262,7 @@ import type {
   SideTurn,
   ToolResult,
 } from "@legion/pi-shared/pi-types";
-import { storedTag } from "@legion/pi-shared/read-once";
+import { storedTag, stringField } from "@legion/pi-shared/read-once";
 import {
   type LegionNoticeSubscription,
   type LegionRoleClaim,
@@ -5818,6 +5818,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       roleTopicFollows.open(former, sessionID);
     }
+    const unended = Object.keys(saved?.follows ?? {}).filter(
+      (topic) =>
+        roleTopics.names(topic) && !followed.has(topic) && saved?.ended?.[topic] === undefined
+    );
+    const claimedAt = Date.parse(stringField(branch.findLast(isRoleClaimEntry), "timestamp") ?? "");
+    relay?.delivery.endFollowsAt(unended, Number.isNaN(claimedAt) ? Date.now() : claimedAt);
+    for (const topic of unended) drainingFollows.add(topic);
     relay?.delivery.adoptFollows(
       expandSubscriptionTopics([...fates.keys()]).filter((topic) => followed.has(topic))
     );

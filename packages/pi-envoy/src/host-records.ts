@@ -37,7 +37,7 @@ import {
 import type { JournalBinding, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
-import { hostRecordsProof } from "./host-records-proof";
+import { hostRecordsProof, type ProofUnavailable } from "./host-records-proof";
 import {
   CONSUMER_STATE_ENTRY,
   ENVOY_MESSAGE,
@@ -62,7 +62,6 @@ interface ConfirmingManager extends SessionManager {
   readonly confirmEntry: NonNullable<SessionManager["confirmEntry"]>;
 }
 
-/** Oh My Pi gives an extension the two calls only from `session_start` on, so ask no earlier. */
 function confirms(host: RecordHost, manager: SessionManager): manager is ConfirmingManager {
   return (
     host.appendEntryConfirmed !== undefined &&
@@ -78,7 +77,6 @@ export interface StoredRow {
   readonly row: RowReference;
 }
 
-/** Only an older plugin writes these, so a new one of them means that such a plugin ran here. */
 const OLDER_PLUGIN_ENTRIES: Readonly<Record<string, true>> = {
   [CONSUMER_STATE_ENTRY]: true,
   [HANDLED_ATTEMPT_ENTRY]: true,
@@ -88,8 +86,7 @@ const OLDER_PLUGIN_ENTRIES: Readonly<Record<string, true>> = {
   [STOP_WITHDRAWN_ENTRY]: true,
 };
 
-/** Oh My Pi writes these before anyone uses a session, so they are no sign of an earlier run. */
-const SETTING_ENTRIES: Readonly<Record<string, true>> = {
+const ENTRIES_BEFORE_FIRST_USE: Readonly<Record<string, true>> = {
   credential_pin: true,
   mode_change: true,
   model_change: true,
@@ -119,7 +116,6 @@ function entryRow(binding: Binding, entry: object, ordinal: number): RowReferenc
   return {
     binding,
     journal: { journalId: binding.journalId, incarnation: binding.journalId },
-    // A transcript of the first format gives its entries no id.
     location: { kind: "entry", entryId: stringField(entry, "id") ?? `entry-${ordinal}`, ordinal },
   };
 }
@@ -167,7 +163,6 @@ const keysOf = ({ event, dedupe, person }: CardKeys): readonly string[] => [
   ...(person === undefined ? [] : [`person:${person}`]),
 ];
 
-/** The keys to look a card up by, read from its `details` so that no old card's text is loaded. */
 function storedCardKeys(card: object): readonly string[] {
   const { details, cardEvent } = storedFacts(card);
   const kept: unknown = details?.envoyIdentity;
@@ -195,7 +190,6 @@ export function hostRecord<Kind extends HostRecordKind>(
   } as HostRecord<Kind>;
 }
 
-/** A copied journal also holds the records of the session it was copied from. */
 function isForeign(binding: Binding, record: unknown): boolean {
   const sessionId = stringField(record, "sessionId");
   const journalId = stringField(record, "journalId");
@@ -245,8 +239,7 @@ interface Fold {
   readonly cardsByKey: Map<string, StoredRow[]>;
   readonly tagged: Map<string, StoredRow[]>;
   readonly accepted: Map<string, { readonly attempt: string; readonly ordinal: number }[]>;
-  /** The entries of records that the journal lists and has not confirmed, by record id. */
-  readonly unsaved: Map<string, RowReference>;
+  readonly unconfirmed: Map<string, RowReference>;
   lastRecord: RowReference | undefined;
   olderEntries: number;
   used: boolean;
@@ -310,7 +303,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     cardsByKey: new Map(),
     tagged: new Map(),
     accepted: new Map(),
-    unsaved: new Map(),
+    unconfirmed: new Map(),
     lastRecord: undefined,
     olderEntries: 0,
     used: false,
@@ -349,7 +342,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const id = stringField(record, "id");
       if (id === undefined) return true;
       if (!saving.has(id)) return !into.applied.has(id);
-      into.unsaved.set(id, row);
+      into.unconfirmed.set(id, row);
       return false;
     });
     if (settled.length > 0) apply(into, settled, ordinal);
@@ -363,7 +356,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       stepRecords(into, entry, ordinal);
       return;
     }
-    if (!Object.hasOwn(SETTING_ENTRIES, type)) into.used = true;
+    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type)) into.used = true;
     if (type === "custom") {
       const receipt = customData(entry, COMMAND_RECEIPT_ENTRY);
       if (
@@ -397,7 +390,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       }
       if (manager.isHistoryLoaded?.() === false) await manager.loadHistory?.();
       const leaf = manager.getLeafId?.();
-      // Oh My Pi copies its whole list for each call, so ask only once the journal has moved.
       if (fold !== undefined && typeof leaf === "string" && leaf === fold.leaf) {
         return fold.failure ?? { kind: "found", value: fold };
       }
@@ -431,8 +423,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     const index = accepted.findLastIndex((entry) => entry.attempt === attempt);
     const from = accepted[index]?.ordinal;
     if (from === undefined) return undefined;
-    // The tag names the message and not the attempt, so an attempt's row is the one between its
-    // own acceptance and the next.
     const until = accepted[index + 1]?.ordinal ?? Number.POSITIVE_INFINITY;
     return into.tagged.get(person.id)?.find(({ row }) => {
       const { ordinal } = entryLocation(row);
@@ -474,7 +464,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     },
   };
 
-  /** Checks a batch against the projection, so that no invalid record reaches the journal. */
   const prepare = async (
     address: Binding,
     records: readonly HostRecord[]
@@ -483,7 +472,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     if (walked.kind !== "found") return unavailable(reasonOf(walked));
     const view = walked.value.projection.read();
     if (view.kind !== "found") return unavailable(reasonOf(view));
-    // The takeover sets this record for a journal that was used before, so here none was.
     const batch =
       view.value.initialization !== undefined ||
       records.some(({ kind }) => kind === "initialization")
@@ -502,9 +490,23 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   };
 
   let appending: Promise<unknown> = Promise.resolve();
-  /** In turn, since each batch is checked against the projection that the one before it leaves. */
-  const inTurn = <T>(append: () => Promise<T>): Promise<T> => {
-    const run = appending.then(append);
+  const inTurn = <Answer extends { readonly kind: string }>(
+    records: readonly HostRecord[],
+    append: () => Promise<Answer>
+  ): Promise<Answer | ProofUnavailable> => {
+    const run = appending.then(async () => {
+      const identity = identityIn(records);
+      const point = {
+        binding,
+        recordIds: records.map(({ id }) => id),
+        ...(identity === undefined ? {} : { identity }),
+      };
+      const refused = await hostRecordsProof("append", point);
+      if (refused !== undefined) return refused;
+      const written = await append();
+      if (written.kind === "unavailable") return written;
+      return (await hostRecordsProof("after-append", point)) ?? written;
+    });
     appending = run.catch(() => undefined);
     return run;
   };
@@ -513,7 +515,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     ...reader,
     capability: "unconfirmed-host",
     append: (address, records) =>
-      inTurn(async () => {
+      inTurn(records, async () => {
         const prepared = await prepare(address, records);
         if (prepared.kind !== "found") return prepared;
         try {
@@ -569,9 +571,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       }
       const [first] = batch;
       if (first === undefined) return unavailable("a batch of host records holds none");
-      const listed = walked.value.unsaved.get(first.id);
+      const listed = walked.value.unconfirmed.get(first.id);
       if (listed !== undefined) {
-        // The last try left its entry in the journal, so confirm that one and add no second.
         const confirmed = await confirm(listed);
         if (confirmed.kind !== "found") return unavailable(reasonOf(confirmed));
       } else {
@@ -586,12 +587,12 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       }
       const seen = await walk(address);
       if (seen.kind !== "found") return unavailable(reasonOf(seen));
-      const row = seen.value.unsaved.get(first.id);
+      const row = seen.value.unconfirmed.get(first.id);
       if (row === undefined) return unavailable("the journal does not list an entry it saved");
       batches.delete(key);
       for (const { id } of batch) {
         saving.delete(id);
-        seen.value.unsaved.delete(id);
+        seen.value.unconfirmed.delete(id);
       }
       apply(seen.value, batch, entryLocation(row).ordinal);
       return { kind: "committed" as const, receipt: entryReceipt(row) };
@@ -611,20 +612,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
         if (confirmed.kind !== "found") return confirmed;
         return (await hostRecordsProof("after-confirmRow", point)) ?? confirmed;
       },
-      append: (address, records) =>
-        inTurn(async () => {
-          const identity = identityIn(records);
-          const point = {
-            binding,
-            recordIds: records.map(({ id }) => id),
-            ...(identity === undefined ? {} : { identity }),
-          };
-          const refused = await hostRecordsProof("append", point);
-          if (refused !== undefined) return refused;
-          const written = await append(address, records);
-          if (written.kind !== "committed") return written;
-          return (await hostRecordsProof("after-append", point)) ?? written;
-        }),
+      append: (address, records) => inTurn(records, () => append(address, records)),
     };
   };
 

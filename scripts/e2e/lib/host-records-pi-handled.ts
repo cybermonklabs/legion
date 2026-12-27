@@ -4,7 +4,7 @@ import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { until, type Json } from "./host-records-runtime";
+import { jsonl, until, type Json } from "./host-records-runtime";
 
 const boundaries = [
   { name: "before-effect", rows: 0, completed: false },
@@ -21,7 +21,7 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
   await scenarios.follow(host, topic);
   for (const boundary of boundaries) for (const kind of ["topic", "steer", "aside"]) {
     const words = piTag(`${boundary.name}-${kind}`);
-    const from = await scenarios.eventCount(host);
+    let from = await scenarios.eventCount(host);
     const floor = relay.deliveries.length;
     let eventId: string | undefined;
     if (kind === "topic") {
@@ -29,10 +29,10 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
       await host.control(boundary.name === "before-effect" ? "findRow" : boundary.name, "hold", eventId);
       await relay.publish(host.id, words, { event_id: eventId }, topic);
     } else {
-      // A person's attempt is recorded before the message is handed over, so the first append is not its completion.
       await host.control("before-hand");
       await relay.person(host.id, words, kind);
       eventId = (await scenarios.boundary(host, "before-hand", from)).identity.eventId;
+      from = await scenarios.eventCount(host);
       if (boundary.name !== "before-effect") await host.control(boundary.name, "hold", eventId);
     }
     const delivery = await relay.delivery(host.id, words, floor);
@@ -107,9 +107,19 @@ export async function burstNextStep(scenarios: PiScenarios, dir: string): Promis
   const deliveries: Json[] = [];
   for (const words of messages) deliveries.push(await scenarios.send(host, words));
   for (const delivery of deliveries) relay.assertHeld(delivery);
+  await until("the plugin to look for each message of the burst", async () => {
+    const looked = new Set(jsonl(await host.file("events")).flatMap((event) => event.operation === "findRow" ? [event.identity.eventId] : []));
+    return deliveries.every((delivery) => looked.has(JSON.parse(delivery.data).event_id)) ? true : undefined;
+  });
+  await Bun.sleep(1_000);
   const before = model.requests.length;
+  const releasedAt = Date.now();
   model.release(busy);
-  for (const [index, words] of messages.entries()) { await scenarios.shown(host, words); await relay.done(deliveries[index]!); }
+  for (const [index, words] of messages.entries()) {
+    const [row] = await scenarios.shown(host, words);
+    assert(Date.parse(row!.entry.timestamp) < releasedAt, "The harness got a message of the burst only after the reply had ended, so this is no burst behind a busy reply");
+    await relay.done(deliveries[index]!);
+  }
   const next = model.requests.slice(before).map((request) => JSON.stringify(request.input.messages)).find((sent) => messages.some((words) => sent.includes(words)));
   assert(next, "No request carried the burst");
   const places = messages.map((words) => next.indexOf(words));
@@ -212,7 +222,6 @@ export async function modelWaitsForLine(scenarios: PiScenarios, dir: string): Pr
 }
 
 const hour = 3_600_000;
-/** Moves the clock for one message: the times in the host's own stored records of it go back. */
 function age(host: PiHost, messageId: string, ms: number): void {
   const times = ["confirmedAt", "writtenAt", "recordedAt", "acceptedAt"];
   let changed = 0;

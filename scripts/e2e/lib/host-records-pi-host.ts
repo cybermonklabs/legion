@@ -9,7 +9,8 @@ import { Refusal, type Placement } from "./host-records-options";
 import { asJsonl, piEntries, piEntryRecords, piRecords, piRow, piRows } from "./host-records-pi-rows";
 import { cleanEnvironment, jsonlFile, present, Process, until, writeJsonlFile, type Json } from "./host-records-runtime";
 
-export type PiRig = Rig & { omp: string; natives: string; ompPin: string };
+/** `confirms` is false for a release from before the confirmed calls. Such a release also reports its version without the build's suffix. */
+export type PiRig = Rig & { omp: string; natives: string; ompPin: string; confirms: boolean };
 export type PiStart = { storage?: "file" | "sql"; environment?: Readonly<Record<string, string>>; listener?: string };
 
 /**
@@ -33,8 +34,9 @@ export class PiHost extends Host {
   podEnvironment(): string[] { return []; }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     const pod = this.placement === "pod";
-    // An image of an earlier build carries that build's own Oh My Pi pin.
-    return { session: this.id, run: this.run, root: this.root, plugin, omp: this.rig.omp, natives: this.rig.natives, pin: this.image === undefined ? this.rig.ompPin : undefined,
+    const { omp, natives, ompPin, confirms } = this.rig;
+    const pin = this.image !== undefined ? undefined : confirms ? ompPin : ompPin.split("-")[0];
+    return { session: this.id, run: this.run, root: this.root, plugin, omp, natives, pin,
       model: this.modelUrl, listener: this.listener, nats: this.rig.nats, dispatch: this.rig.dispatch, agentToken: this.rig.agentToken,
       resume, storage: this.storage, dsnFile: pod ? "/driver/dsn" : this.rig.databaseFile, environment: this.environment, bind: "127.0.0.1", controlPort: pod ? 8787 : 0 };
   }

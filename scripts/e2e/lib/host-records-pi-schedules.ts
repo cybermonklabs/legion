@@ -11,7 +11,6 @@ import { legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
 export type PiSchedule = Schedule & { readonly host: "pi" };
 type Run = (scenarios: PiScenarios, dir: string) => Promise<void>;
 
-/** A row with no `run` is the shared schedule of that name, driven on the Oh My Pi host. */
 const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "startup", name: "waiting-mail", placement: ["local"], run: waitingMail },
   { case: "conformance", name: "store-unavailable", placement: ["local", "pod"] },

@@ -23,13 +23,14 @@ export type Told = { attempts: Json[]; replies: string[] };
 /** Packs pi-envoy and installs the pinned Oh My Pi, or names what the worker image carries. */
 export async function openPiScenarios(context: PiContext): Promise<PiScenarios> {
   const { rig, selection } = context;
+  const confirms = process.env.HOST_RECORDS_PI_UNCONFIRMED !== "1";
   if (selection.placement === "pod") {
     const ompPin = readFileSync(join(rig.root, ".omp-pin"), "utf8").trim().split("@").at(-1)!;
-    return new PiScenarios({ ...rig, plugin: "/opt/legion/pi-envoy/dist/envoy.js", basePlugin: undefined, omp: "/opt/omp/bin/omp", natives: "/home/legion/.omp/natives", ompPin }, context);
+    return new PiScenarios({ ...rig, plugin: "/opt/legion/pi-envoy/dist/envoy.js", basePlugin: undefined, omp: "/opt/omp/bin/omp", natives: "/home/legion/.omp/natives", ompPin, confirms }, context);
   }
   const work = join(rig.work, "pi");
   await command(["bash", join(rig.root, "scripts/e2e/lib/host-records-pi-install.sh"), work, ...(selection.base ? [join(rig.work, "base-source")] : [])]);
-  return new PiScenarios({ ...rig, ...JSON.parse(readFileSync(join(work, "pi-rig.json"), "utf8")) as Pick<PiRig, "plugin" | "basePlugin" | "omp" | "natives" | "ompPin"> }, context);
+  return new PiScenarios({ ...rig, ...JSON.parse(readFileSync(join(work, "pi-rig.json"), "utf8")) as Pick<PiRig, "plugin" | "basePlugin" | "omp" | "natives" | "ompPin">, confirms }, context);
 }
 
 export class PiScenarios extends Scenarios {
@@ -43,7 +44,7 @@ export class PiScenarios extends Scenarios {
     this.door = new PiModelDoor(context.model, join(rig.work, "pi-model-door.jsonl"), pod ? "0.0.0.0" : "127.0.0.1", pod ? process.env.HOST_RECORDS_ADVERTISE_HOST! : "127.0.0.1", async (marker) => {
       for (const host of this.hosts as PiHost[]) if (host.active && (await host.journal()).includes(marker)) return true;
       return false;
-    });
+    }, () => rig.confirms);
   }
   host(dir: string, _terminal = false, id?: string, run?: string): PiHost { return this.pi(dir, {}, id, run); }
   pi(dir: string, start: PiStart = {}, id?: string, run?: string): PiHost {
@@ -68,7 +69,9 @@ export class PiScenarios extends Scenarios {
   }
   async committed(host: Host, delivery: Json): Promise<Json> {
     const completion = await super.committed(host, delivery);
-    if (completion.payload.confirmation !== "confirmed") throw new Refusal(`The pinned Oh My Pi ${this.rig.ompPin} has no confirmed entry calls, so pi-envoy kept a "${completion.payload.confirmation}" record; take the released fork pin first`);
+    const { confirmation } = completion.payload;
+    if (!this.rig.confirms) assert.equal(confirmation, "unconfirmed-host", "A release without the confirmed calls kept a record that says it was confirmed");
+    else if (confirmation !== "confirmed") throw new Refusal(`The pinned Oh My Pi ${this.rig.ompPin} has no confirmed entry calls, so pi-envoy kept a "${confirmation}" record; take the released fork pin first`);
     return completion;
   }
   async records(host: PiHost, kind: string): Promise<Json[]> {
@@ -162,11 +165,10 @@ export class PiScenarios extends Scenarios {
   /** Starts a reply that stays open, and names the turn a Stop can end. */
   async busyTurn(host: PiHost): Promise<{ busy: string; turnId: string }> {
     const busy = piTag("stop-busy");
-    const floor = this.relay.turns.length;
     this.model.hold(busy);
     await host.prompt(busy);
-    const turn = await until("the session's running turn", () => this.relay.turns.slice(floor).find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true), 120_000);
-    await until("the reply that holds the agent busy", () => this.door.requests(busy).length > 0 ? true : undefined);
+    await until("the reply that holds the agent busy", () => this.door.requests(busy).length > 0 ? true : undefined, 120_000);
+    const turn = await this.relay.heldTurn(host);
     return { busy, turnId: turn.frame.turnId };
   }
   note(host: PiHost, name: string, value: Json): void { writeFileSync(join(host.dir, `${name}.json`), JSON.stringify(value, null, 2), { mode: 0o600 }); }

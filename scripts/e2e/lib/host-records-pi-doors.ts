@@ -7,13 +7,14 @@ const words = /HOST-RECORDS-(?:[A-Za-z0-9]+-)+?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0
 /**
  * Stands before the scripted model for Oh My Pi. It notes each message the provider is sent before the
  * session's store holds it, makes the Envoy tool calls a prompt names, and counts the runs of shell commands.
+ * Such a message is a fault only under a release that `savesFirst`: an earlier one saves a line beside the request.
  */
 export class PiModelDoor {
   readonly url: string;
   readonly unsaved: Json[] = [];
   private readonly runs: string[] = [];
   private readonly saved = new Set<string>();
-  constructor(readonly model: Model, readonly evidence: string, hostname: string, advertise: string, readonly isSaved: (marker: string) => Promise<boolean>) {
+  constructor(readonly model: Model, readonly evidence: string, hostname: string, advertise: string, readonly isSaved: (marker: string) => Promise<boolean>, readonly savesFirst: () => boolean) {
     const server = Bun.serve({ hostname, port: 0, idleTimeout: 0, fetch: (request) => this.answer(request) });
     server.unref();
     this.url = `http://${advertise}:${server.port}`;
@@ -35,12 +36,13 @@ export class PiModelDoor {
     const body = await request.text();
     if (pathname.endsWith("/messages")) {
       const input = JSON.parse(body) as Json;
-      // A side question is answered outside the conversation, so it has no row to wait for.
       const sent = new Set(JSON.stringify(input.messages).replace(/<btw>.*?<\/btw>/gs, "").match(words) ?? []);
       await Promise.all([...sent].filter((marker) => !this.saved.has(marker)).map(async (marker) => {
         const at = Date.now();
         if (await this.isSaved(marker)) { this.saved.add(marker); return; }
-        this.unsaved.push({ at, marker }); record(this.evidence, { kind: "sent-before-saved", at, marker });
+        const promised = this.savesFirst();
+        if (promised) this.unsaved.push({ at, marker });
+        record(this.evidence, { kind: "sent-before-saved", at, marker, promised });
       }));
       const called = await this.toolCall(input);
       if (called) return called;
@@ -86,7 +88,6 @@ export class PiListenerGate {
     this.calls.push(call);
     const body = request.method === "GET" ? undefined : await request.text();
     if (this.held && pathname.startsWith(this.held.path)) { call.held = true; await this.held.released.promise; }
-    // A caller that gave up asks again, and its old claim must not land after another session's.
     if (request.signal.aborted) { call.abandoned = true; record(this.evidence, call); return new Response(null, { status: 499 }); }
     const headers = new Headers(request.headers);
     for (const name of ["host", "content-length"]) headers.delete(name);

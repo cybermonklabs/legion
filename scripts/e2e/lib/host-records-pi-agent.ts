@@ -16,7 +16,6 @@ const bundle = readFileSync(plugin, "utf8");
 const operations = ["read", "findRow", "confirmRow", "append", "after-confirmRow", "after-append", "before-hand", "before-spawn"];
 const proofControls = bundle.includes("LEGION_HOST_RECORDS_PROOF_DIR") ? operations.filter((name) => new RegExp(`["'\`]${name}["'\`]`).test(bundle)) : [];
 
-// The session dials this gate, so a schedule can cut its connection and nothing else's.
 const upstream = new URL(launch.nats);
 const sockets = new Set<Socket>();
 let online = true;
@@ -39,17 +38,15 @@ assert(address && typeof address !== "string");
 writeFileSync(`${root}/agent/envoy.json`, JSON.stringify({ envoy: { enabled: true, url: launch.listener, natsUrls: [`nats://127.0.0.1:${address.port}`] }, dispatch: { enabled: true, serverUrl: launch.dispatch, token: launch.agentToken } }), { mode: 0o600 });
 
 const argv = [omp, "--mode", "rpc", "--no-ui", "--model", "anthropic/claude-haiku-4-5", "--thinking", "off", "--cwd", `${root}/cwd`, "--session-dir", `${root}/sessions`,
-  "--no-extensions", "--no-rules", "--no-lsp", "--no-title", "--no-skills", "--no-tools", "--extension", plugin,
+  "--no-extensions", "--no-rules", "--no-lsp", "--no-title", "--no-skills", "--tools", "envoy_subscribe,envoy_role_set", "--extension", plugin,
   ...(launch.resume ? ["--resume", session, "--resume-in-cwd"] : ["--session-id", session]),
   "--append-system-prompt", "This is an isolated functional proof. Reply with HOST-RECORDS-MODEL-ACK. Use a named Envoy tool only when requested."];
-const env: NodeJS.ProcessEnv = { ...home, LANG: "C.UTF-8", OMP_PROFILE: "host-records", PI_CODING_AGENT_DIR: `${root}/agent`,
-  // A second process must refuse the session rather than go on in a sibling journal.
+const env: NodeJS.ProcessEnv = { ...home, LANG: "C.UTF-8", PI_CODING_AGENT_DIR: `${root}/agent`, ENVOY_CONFIG_FILE: `${root}/agent/envoy.json`,
   OMP_SESSION_EXCLUSIVE: "1", OMP_SESSION_STORAGE: launch.storage,
   ...(launch.storage === "sql" ? { OMP_SESSION_SQL_DSN_FILE: launch.dsnFile, OMP_SESSION_SQL_CREATE_TABLE: "1" } : {}),
   ANTHROPIC_BASE_URL: launch.model, ANTHROPIC_API_KEY: "host-records-scripted-model-no-credential",
   ENVOY_HEARTBEAT_MS: "1000", LEGION_HOST_RECORDS_PROOF_DIR: `${root}/proof`, HOST_RECORDS_RUN: run, ...launch.environment };
 const raw = `${root}/host-output.log`;
-// Bun opens a `Bun.file` target without truncating it, so a restart would overwrite the start of the earlier process's log.
 const child = Bun.spawn(argv, { cwd: `${root}/cwd`, env, stdin: "pipe", stdout: "pipe", stderr: openSync(`${root}/host-stderr.log`, "a", 0o600) });
 
 const pending = new Map<string, ReturnType<typeof Promise.withResolvers<Json>>>();

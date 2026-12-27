@@ -54,7 +54,6 @@ restoreEnvironment(["ENVOY_ROLE_TOPICS", "LEGION_HOST_RECORDS_PROOF_DIR"]);
 const HOUR = 60 * 60_000;
 const workDirectory = temporaryDirectories("host-records-");
 
-/** The entry with which a session's records begin, which goes ahead of its first card. */
 const beginsRecords = (row: JournalRow): boolean =>
   (hostRecordsFromEntry(row) ?? []).some((record) =>
     Bun.deepMatch({ kind: "initialization" }, record)
@@ -74,8 +73,9 @@ const typedRows = (journal: ConfirmedJournal): JournalRow[] =>
 
 const names = (row: JournalRow, id: string): boolean => JSON.stringify(row).includes(id);
 
-/** Makes one step of a delivery unavailable, as a proof does, until it is cleared. */
-function refuseStep(operation: "before-hand" | "before-spawn" | "read") {
+function refuseStep(
+  operation: "before-hand" | "before-spawn" | "read" | "after-confirmRow" | "append"
+) {
   const directory = workDirectory();
   const events = join(directory, "events.jsonl");
   const control = { operation, action: "unavailable" };
@@ -92,7 +92,6 @@ function refuseStep(operation: "before-hand" | "before-spawn" | "read") {
   };
 }
 
-/** The rows an Oh My Pi without these records left for one card it showed at `at`. */
 function shownByEarlierBuild(raw: string, at: number): JournalRow[] {
   const { event_id, dedupe_key } = JSON.parse(raw) as Record<string, string>;
   return [
@@ -164,6 +163,30 @@ describe("a delivery is answered after what it did is saved", () => {
       expect(host.typed).toEqual([{ text: "Where is the dashboard?", tag: RECORDED_MESSAGE }]);
       expect(host.settled(inbox)).toEqual(["done"]);
     })
+  );
+
+  test.each(["after-confirmRow", "append"] as const)(
+    "on a host that confirms nothing, an unavailable %s keeps the frame open, and the card shows once",
+    (operation) =>
+      inRow(async () => {
+        const host = await bootRecordedHost(`older-${operation}`, new ConfirmedJournal(), {
+          confirms: false,
+        });
+        const step = refuseStep(operation);
+
+        const inbox = host.relay(1, sessionMail("older host"));
+        await until(
+          "the step to be asked for again, or an answer",
+          rowProbe(() => step.asked() > 1 || host.settled(inbox).length > 0)
+        );
+        expect(host.settled(inbox)).toEqual([]);
+        expect(host.shown("words older host")).toHaveLength(1);
+
+        step.clear();
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expect(host.shown("words older host")).toHaveLength(1);
+      })()
   );
 
   test(
@@ -730,7 +753,6 @@ describe("a person's shell command runs at most once", () => {
   );
 });
 
-/** What the Stop tests ask of a booted host. */
 interface StoppedHost {
   readonly dispatch: RecordedDispatch;
   journal(): ConfirmedJournal;
@@ -743,7 +765,6 @@ interface StoppedHost {
 
 const WORDS = "Where is the dashboard?";
 
-/** What a later process reads of a person's attempt. */
 function recorded(journal: ConfirmedJournal, attempt = 1, id = RECORDED_MESSAGE) {
   const { sessionId, journalId } = journal;
   const saved = journal.reopened().rows.flatMap((row) => hostRecordsFromEntry(row) ?? []);
@@ -754,10 +775,8 @@ function recorded(journal: ConfirmedJournal, attempt = 1, id = RECORDED_MESSAGE)
   )?.outcome.kind;
 }
 
-/** Where a Stop finds a person's message that Dispatch has accepted. */
 type Place = "queued by Oh My Pi" | "not yet handed to Oh My Pi";
 
-/** Relays a person's message as far as `place`. `letGo` ends what keeps it there. */
 async function bringTo(place: Place, host: StoppedHost, sequence: number, raw: string, id: string) {
   const step = place === "not yet handed to Oh My Pi" ? refuseStep("before-hand") : undefined;
   const inbox = host.relay(sequence, raw);
@@ -773,7 +792,6 @@ const toldNotKnown = (id = RECORDED_MESSAGE) => ({
   body: expect.objectContaining({ attempt: 1, error: expect.stringContaining("not known") }),
 });
 
-/** Waits for a Stop that names nothing, and for the person to be told of the one message it left out. */
 async function leftOut(host: StoppedHost): Promise<void> {
   await until(
     "the person to be told while the records are down",
@@ -787,7 +805,6 @@ async function leftOut(host: StoppedHost): Promise<void> {
   expect(host.stopAnswers()).toEqual([expect.objectContaining({ withdrawn: [] })]);
 }
 
-/** The first attempt ended as not known and never shows, and a Retry shows the message once. */
 async function onlyRetryShows(host: StoppedHost, inbox: string, raw: string): Promise<void> {
   const journal = host.journal();
   await settlement(host, inbox);
@@ -1095,7 +1112,6 @@ describe("a Stop says only what it knows", () => {
     })
   );
 
-  // Once a command is accepted, a withdrawal needs no read of the records, so it is saved in time.
   test.each([
     ["before", "stop-not-known"],
     ["after", "withdrawn"],
@@ -1269,7 +1285,6 @@ describe("a Stop says only what it knows", () => {
   );
 });
 
-/** What the tests of a message that comes back ask of a booted host besides. */
 interface ReturningHost extends StoppedHost {
   readonly typed: readonly unknown[];
   abortTurn(): Promise<void>;
@@ -1280,11 +1295,9 @@ interface ReturningHost extends StoppedHost {
   switchTo(next: ConfirmedJournal, reason: "new" | "resume"): Promise<void>;
 }
 
-/** The ways in which a session loses what its journal's store never held. */
 type Return = "the process is killed" | "the session is left and opened again";
 const RETURNS: Return[] = ["the process is killed", "the session is left and opened again"];
 
-/** Ends the visit and gives the host of the next one. `between` ends the outage that the Stop met. */
 async function comeBack(
   way: Return,
   host: ReturningHost,
@@ -1305,18 +1318,15 @@ async function comeBack(
   return host;
 }
 
-/** Dispatch as the service is, which takes one attempt of a message in all. */
 function service(): RecordedDispatch {
   const dispatch = new RecordedDispatch();
   dispatch.oncePerMessage = true;
   return dispatch;
 }
 
-/** How often the person's words reached the agent, as a turn of their own or as a card. */
 const reached = (host: ReturningHost): number =>
   typedRows(host.journal()).length + host.shown(WORDS).length;
 
-/** Relays the first attempt again, which ends with `outcome` and reaches nobody. */
 async function staysAway(
   host: ReturningHost,
   raw: string,
@@ -1336,7 +1346,6 @@ async function retryReachesOnce(host: ReturningHost): Promise<void> {
   expect(reached(host)).toBe(1);
 }
 
-/** A host whose running turn a Stop ended while a person's message waited in Oh My Pi's queue. */
 async function stoppedInQueue(label: string, raw: string, store: "down" | "up") {
   const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch: service() });
   await host.startTurn();
@@ -1681,7 +1690,6 @@ describe("a withdrawal that was saved and never told is told at the next start",
 describe("a relay that closes while Oh My Pi still holds a card", () => {
   const CARD = "words held card";
 
-  /** Hands the host one card and keeps its receipt open. */
   async function heldCard(label: string, options?: RecordedHostOptions) {
     const journal = new ConfirmedJournal();
     const host = await bootRecordedHost(label, journal, options);
@@ -1901,6 +1909,57 @@ describe("a start keeps what the session follows", () => {
     })
   );
 
+  test(
+    "a role left just before the process died still shows the posts stored before that, and none stored after it",
+    inRow(async () => {
+      const topic = "notifications.team.alerts";
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "ops-owner": [topic] });
+      const now = Date.now();
+      const claim = (role: string, at: number) =>
+        earlierRow(
+          "custom",
+          {
+            customType: "envoy-role-claim",
+            data: { role, session_id: RECORDED_SESSION, client_instance_id: "earlier-process" },
+          },
+          at
+        );
+      const held = [
+        ...history(),
+        claim("ops-owner", now - 3 * HOUR),
+        earlierRow("custom", {
+          customType: "envoy-consumer-state",
+          data: { session_id: RECORDED_SESSION, follows: { [topic]: now - 3 * HOUR } },
+        }),
+        claim("ops-second", now - HOUR),
+      ];
+      const host = await bootRecordedHost("left-role", new ConfirmedJournal(held), {
+        followedAtListener: [RECORDED_AGENT, topic],
+      });
+
+      expect(host.registrations[0]?.topics).toContain(topic);
+      const owed = host.relay(1, sessionMail("owed post", { topic }), {
+        subject: topic,
+        storedAt: now - 2 * HOUR,
+      });
+      await settlement(host, owed);
+      expect(host.settled(owed)).toEqual(["done"]);
+      expect(host.shown("words owed post")).toHaveLength(1);
+
+      const late = host.relay(2, sessionMail("late post", { topic }), {
+        subject: topic,
+        storedAt: now - HOUR / 2,
+      });
+      await settlement(host, late);
+      expect(host.settled(late)).toEqual(["done"]);
+      expect(host.shown("words late post")).toHaveLength(0);
+      await until("the role's topic to leave the listener's row", async () => {
+        await host.beat();
+        return !host.listed(topic);
+      });
+    })
+  );
+
   test.each([
     ["that confirms its entries", true],
     ["that confirms nothing", false],
@@ -1995,7 +2054,6 @@ describe("a start keeps what the session follows", () => {
 
 recordsConformance({
   name: "Oh My Pi entries on a stand-in journal",
-  // The adapter is the shipped one, but only Oh My Pi's own journal would make this a real host.
   implementation: "deterministic-test-store",
   family: "entries",
   async create() {
@@ -2079,7 +2137,6 @@ recordsConformance({
 });
 
 describe("the first card of a journal", () => {
-  /** Where the journal holds the entry with which this session's records begin. */
   const begun = (journal: ConfirmedJournal): number =>
     journal.rows.findIndex((row) =>
       (hostRecordsFromEntry(row) ?? []).some((record) =>
