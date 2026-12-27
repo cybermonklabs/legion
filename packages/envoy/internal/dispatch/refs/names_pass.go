@@ -25,14 +25,14 @@ func parentName(parent *model.NodeParent) nodeName {
 
 func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argument []byte, nodes map[[2]string]resolvedNode) error {
 	parents, ties, keys := map[nodeName]bool{}, map[nodeName]bool{}, map[string]bool{}
-	var riskParents, riskTies map[nodeName]bool
+	var placementParents, placementTies map[nodeName]bool
 	for _, node := range nodes {
 		parentNames, tieNames := parents, ties
-		if node.riskBlockPlacement {
-			if riskParents == nil {
-				riskParents, riskTies = map[nodeName]bool{}, map[nodeName]bool{}
+		if node.placement {
+			if placementParents == nil {
+				placementParents, placementTies = map[nodeName]bool{}, map[nodeName]bool{}
 			}
-			parentNames, tieNames = riskParents, riskTies
+			parentNames, tieNames = placementParents, placementTies
 		}
 		for _, parent := range [...]*model.NodeParent{node.Parent, node.fallbackParent} {
 			if parent != nil {
@@ -46,7 +46,7 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 			}
 		}
 	}
-	if len(parents) == 0 && len(ties) == 0 && len(riskParents) == 0 && len(riskTies) == 0 && len(keys) == 0 {
+	if len(parents) == 0 && len(ties) == 0 && len(placementParents) == 0 && len(placementTies) == 0 && len(keys) == 0 {
 		return nil
 	}
 	args := []any{VisibilityArg(who)}
@@ -57,12 +57,12 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 	}
 	var arms []string
 	for _, group := range [...]struct {
-		tag      string
-		names    map[nodeName]bool
-		byRefKey bool
-		risk     bool
+		tag       string
+		names     map[nodeName]bool
+		byRefKey  bool
+		placement bool
 	}{{"parent", parents, false, false}, {"tie", ties, true, false},
-		{"risk-parent", riskParents, false, true}, {"risk-tie", riskTies, true, true}} {
+		{"placement-parent", placementParents, false, true}, {"placement-tie", placementTies, true, true}} {
 		if len(group.names) == 0 {
 			continue
 		}
@@ -72,8 +72,8 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 		}
 		named := slices.Compact(slices.Sorted(slices.Values(kinds)))
 		var readable string
-		if group.risk {
-			readable = riskPlacementNameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
+		if group.placement {
+			readable = placementNameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
 		} else {
 			readable = nameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
 		}
@@ -102,10 +102,10 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 			parents[name] = true
 		case "tie":
 			ties[name] = true
-		case "risk-parent":
-			riskParents[name] = true
-		case "risk-tie":
-			riskTies[name] = true
+		case "placement-parent":
+			placementParents[name] = true
+		case "placement-tie":
+			placementTies[name] = true
 		default:
 			keys[name.id] = true
 		}
@@ -115,8 +115,8 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 	}
 	for at, node := range nodes {
 		parentNames, tieNames := parents, ties
-		if node.riskBlockPlacement {
-			parentNames, tieNames = riskParents, riskTies
+		if node.placement {
+			parentNames, tieNames = placementParents, placementTies
 		}
 		if node.Parent != nil && parentNames[parentName(node.Parent)] {
 			node.Parent, node.ParentVersion = nil, nil
@@ -167,7 +167,7 @@ func nameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, 
 			else false end)`
 }
 
-func riskPlacementNameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, viewer func() string) string {
+func placementNameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, viewer func() string) string {
 	return `(case when ` + documentBlockAddress(kindExpr, idExpr) + ` then ` +
 		unhiddenKind(BlockNodeKind, idExpr, seen) + ` and ` + placedBlockReadable(idExpr, seen, viewer) + `
 		else ` + nameReadable(kinds, kindExpr, idExpr, seen, byRefKey, viewer) + ` end)`
