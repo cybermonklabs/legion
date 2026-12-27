@@ -754,6 +754,100 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	}
 }
 
+func TestAnOversizedV1CommentEditKeepsItsOrderOfRefusals(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeReceiverRig(t)
+	comment := createThreadComment(t, rig.handler, rig.issue, map[string]any{"body": "before"}, "alice")
+	posted := rig.send("notice-daemon-no-status", "", rig.input("daemon before\n\n<!-- legion-outbox:7 -->"))
+	requireNoticeAnswer(t, posted, http.StatusCreated, "")
+	daemonComment := decodeBody[model.Comment](t, posted)
+	const ordinaryLimit = 1048576
+	const raisedLimit = 1419928
+	const valid = `{"body":"correction"}`
+
+	for _, row := range []struct {
+		name, contentType, wire string
+		status                  int
+		code, errText           string
+	}{
+		{
+			name:        "wrong content type past limit",
+			contentType: "text/plain",
+			wire:        `{"body":"` + strings.Repeat("x", ordinaryLimit+1-len(`{"body":""}`)) + `"}`,
+			status:      http.StatusRequestEntityTooLarge,
+			code:        "REQUEST_TOO_LARGE",
+			errText:     "request body exceeds 1048576 bytes",
+		},
+		{
+			name:        "early syntax error past limit",
+			contentType: "application/json",
+			wire:        `{"body":]` + strings.Repeat("x", ordinaryLimit+1-len(`{"body":]`)),
+			status:      http.StatusRequestEntityTooLarge,
+			code:        "REQUEST_TOO_LARGE",
+			errText:     "request body exceeds 1048576 bytes",
+		},
+		{
+			name:        "trailing whitespace past limit",
+			contentType: "application/json",
+			wire:        valid + strings.Repeat(" ", ordinaryLimit+1-len(valid)),
+			status:      http.StatusBadRequest,
+			code:        "INVALID_JSON",
+			errText:     "request body must contain one JSON value",
+		},
+		{
+			name:        "short wrong content type",
+			contentType: "text/plain",
+			wire:        valid,
+			status:      http.StatusUnsupportedMediaType,
+			code:        "JSON_CONTENT_TYPE",
+			errText:     "JSON mutations require Content-Type application/json",
+		},
+		{
+			name:        "short early syntax error",
+			contentType: "application/json",
+			wire:        `{"body":]`,
+			status:      http.StatusBadRequest,
+			code:        "INVALID_JSON",
+			errText:     "invalid JSON body: invalid character ']' looking for beginning of value",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/comments/"+comment.ID, strings.NewReader(row.wire))
+			req.Header.Set("Content-Type", row.contentType)
+			req.Header.Set("X-Dispatch-User", "alice")
+			rec := httptest.NewRecorder()
+			rig.handler.ServeHTTP(rec, req)
+			var got struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != row.status || got.Code != row.code || got.Error != row.errText {
+				t.Fatalf("status=%d body=%s, want %d %s %q", rec.Code, strings.TrimSpace(rec.Body.String()), row.status, row.code, row.errText)
+			}
+		})
+	}
+
+	t.Run("daemon trailing whitespace past raised limit", func(t *testing.T) {
+		wire := valid + strings.Repeat(" ", raisedLimit+1-len(valid))
+		req := rig.raw(http.MethodPatch, "/api/v1/comments/"+daemonComment.ID, "notice-daemon-no-status", "", []byte(wire))
+		rec := rig.serve(req)
+		var got struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || got.Error != "request body must contain one JSON value" {
+			t.Fatalf("status=%d body=%s, want 400 INVALID_JSON \"request body must contain one JSON value\"", rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+	})
+
+	if stored := readThreadComment(t, rig.handler, comment.ID); stored.Body != "before" {
+		t.Fatalf("stored body = %q, want before", stored.Body)
+	}
+	if stored := readThreadComment(t, rig.handler, daemonComment.ID); stored.Body != "daemon before\n\n<!-- legion-outbox:7 -->" {
+		t.Fatalf("daemon stored body = %q, want unchanged notice", stored.Body)
+	}
+}
+
 func TestACommentStoredUnderAnotherCaseIsEditableByItsAuthor(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

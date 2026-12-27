@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	s := &server{}
@@ -47,4 +46,26 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 		t.Fatal("walked no route the hidden-target layer holds by an ask's id")
 	}
 	t.Logf("sent %d requests of routes the hidden-target layer holds by an ask's id an {id} Postgres reads as no uuid", walked)
+}
+
+func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
+	t.Parallel()
+	s := &server{}
+	walked := 0
+	for _, route := range s.routes() {
+		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
+			continue
+		}
+		if _, comment := route.Shape.Response.(commentWriteResponse); !comment {
+			continue
+		}
+		walked++
+		if !s.heldByTheHiddenTargetCheck(route) {
+			t.Errorf("%s %s creates an issue comment without the hidden-target check", route.Method, route.Pattern)
+		}
+	}
+	if walked < 3 {
+		t.Fatalf("walked %d issue comment create routes, want at least the three existing routes", walked)
+	}
+	t.Logf("checked the hidden-target gate of %d issue comment create routes", walked)
 }

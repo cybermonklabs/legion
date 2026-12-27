@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 " +
 			"CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND. Otherwise this is the edit PATCH " +
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
-			"A process of a build that has no body route answers this method 404 NO_ROUTE.",
+			"A process of a build that has no body route answers this method 404 NO_ROUTE." + noticeEditDescription,
 		Handler:  s.putCommentBodyV2,
 		Resource: "body", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},

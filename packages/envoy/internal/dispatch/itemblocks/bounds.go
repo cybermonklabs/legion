@@ -65,6 +65,22 @@ func Check(field, body string) error {
 	if doc == nil && len(blocks) == 0 {
 		return nil
 	}
+	return checkDecisionBlocks(field, body, doc)
+}
+
+// CheckDecisionBlocks checks decision semantics without imposing source bounds.
+func CheckDecisionBlocks(field, body string) error {
+	if !strings.Contains(body, ":::") {
+		return nil
+	}
+	_, doc := split(body)
+	return checkDecisionBlocks(field, body, doc)
+}
+
+func checkDecisionBlocks(field, body string, doc *pmdoc.Node) error {
+	if !strings.Contains(body, ":::") {
+		return nil
+	}
 	if card, holds := decisionCard(body, doc); holds {
 		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
 	}

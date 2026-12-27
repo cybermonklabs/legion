@@ -11,14 +11,16 @@ import (
 )
 
 type slowWriteInput struct {
-	Method  string `json:"method" required:"true"`
-	Path    string `json:"path" required:"true"`
-	DelayMS int64  `json:"delay_ms"`
+	Method       string `json:"method" required:"true"`
+	Path         string `json:"path" required:"true"`
+	DelayMS      int64  `json:"delay_ms"`
+	RefuseNotice bool   `json:"refuse_notice"`
 }
 
 type slowWriteArm struct {
-	delay    time.Duration
-	released chan struct{}
+	delay        time.Duration
+	refuseNotice bool
+	released     chan struct{}
 }
 
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
@@ -36,10 +38,18 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 			"want {method: POST or PATCH, path: a request path, delay_ms: 0 to disarm, at most the keyed handler's limit}")
 		return
 	}
+	if input.RefuseNotice {
+		key, ownPrefix := strings.CutPrefix(input.Path, "/api/v2/issues/")
+		key, notice := strings.CutSuffix(key, "/notice-comments")
+		if input.Method != http.MethodPost || !ownPrefix || !notice || key == "" || strings.Contains(key, "/") {
+			writeError(w, r, apicode.InvalidBody, "refuse_notice takes only POST /api/v2/issues/<key>/notice-comments")
+			return
+		}
+	}
 	route := input.Method + " " + input.Path
 	s.slowWritesArming.Lock()
 	held, armed := s.slowWrites.Load(route)
-	if input.DelayMS == 0 {
+	if input.DelayMS == 0 && !input.RefuseNotice {
 		if armed {
 			s.slowWrites.Delete(route)
 			close(held.(*slowWriteArm).released)
@@ -49,7 +59,7 @@ func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		if armed {
 			released = held.(*slowWriteArm).released
 		}
-		s.slowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, released: released})
+		s.slowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, refuseNotice: input.RefuseNotice, released: released})
 	}
 	s.slowWritesArming.Unlock()
 	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
@@ -59,9 +69,15 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
 		if held, armed := s.slowWrites.Load(route); armed {
-			if !s.waitSlowWrite(r.Context(), held.(*slowWriteArm)) {
+			arm := held.(*slowWriteArm)
+			if !s.waitSlowWrite(r.Context(), arm) {
 				writeError(w, r, apicode.SlowWriteCutOff,
 					"the slow-write test hook's wait was cut off before the handler ran")
+				return
+			}
+			if arm.refuseNotice {
+				project, _ := s.callerProject(r)
+				s.writeHandlerError(w, r, outsideProjectScopeError(project))
 				return
 			}
 		}
