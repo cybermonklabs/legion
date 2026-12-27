@@ -127,14 +127,19 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			probes[probe.name] = done
 			ready = ready && done
 		}
+		// The debt of a message, by its rows of kind message and its own block state, is the older
+		// build's: this build drains the debt of the message's comment alone.
 		var cursors, queues, coverage, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(select from session_titles_backfill) and not exists(select from issue_sessions_fill)
 			and not exists(select from refs_one_source_seed_cursor where done_at is null),
-			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
-			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
-			and not exists(select from refs_result_forms_owed)
-			and not exists(select from refs_one_source_owed) and not exists(select from refs_one_source_seed_owed)
+			not exists(select from refs_forms_owed where kind <> 'message')
+			and not exists(select from refs_decisions_forms_owed where kind <> 'message')
+			and not exists(select from refs_decisions_forms_seed_owed where kind <> 'message')
+			and not exists(select from refs_store_forms_owed where kind <> 'message')
+			and not exists(select from refs_result_forms_owed where kind <> 'message')
+			and not exists(select from refs_one_source_owed where kind <> 'message')
+			and not exists(select from refs_one_source_seed_owed where kind <> 'message')
 			and not exists(select from search_items_queue) and not exists(select from search_coverage_deltas),
 			exists(select from search_coverage_filled),
 			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &coverage, &tree); err != nil {
@@ -146,10 +151,9 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		var documentsEmpty, blockGrammarEmpty, refsGrammarEmpty, itemBlocksEmpty, settlementsEmpty bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(`+refs.OwedBlockIndexDebts+`),
-			not exists(select from block_grammar_owed),
-			not exists(select from refs_grammar_owed),
+			not exists(select from block_grammar_owed where kind <> 'message'),
+			not exists(select from refs_grammar_owed where kind <> 'message'),
 			not exists(select from comment_block_state where owed_at is not null)
-			and not exists(select from message_block_state where owed_at is not null)
 			and not exists(select from ask_block_state where owed_at is not null),
 			not exists(select from doc_settlements_pending)`, refs.BlockIndexMarkingRule).Scan(
 			&documentsEmpty, &blockGrammarEmpty, &refsGrammarEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
