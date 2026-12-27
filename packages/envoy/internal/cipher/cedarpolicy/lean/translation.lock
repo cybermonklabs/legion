@@ -215,7 +215,7 @@ models = ["internal/gomodel", "internal/reflectcore"]
 "regexp" = ["bytes", "io", "iter", "regexp/syntax", "slices", "strconv", "strings", "sync", "unicode", "unicode/utf8"]
 "strconv" = ["internal/bytealg"]
 "sync" = ["internal/runtime/atomic", "runtime"]
-"time" = ["internal/bytealg", "internal/stringslite", "math/bits", "runtime", "sync", "syscall"]
+"time" = ["internal/bytealg", "internal/stringslite", "math/bits", "runtime", "syscall"]
 
 # A patch of Perennial changes the files of its `files` table, and the checker then generates its `packages`
 # with `patched_go`. `from` is Perennial's file at the revision above, which `generator_go` gives without the
