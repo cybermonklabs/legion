@@ -220,6 +220,7 @@ import {
   modelReference,
 } from "@legion/pi-shared/agent-stream";
 import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
+import { controllerInbound, controllerRequestStored } from "@legion/pi-shared/controller-request";
 import {
   liveContext,
   transcriptPictures,
@@ -296,7 +297,6 @@ import {
   startupTurnCap,
 } from "../src/card-wake";
 import { declareNoCarry } from "../src/carry-rules";
-import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
@@ -509,8 +509,6 @@ const LATE_BTW_NOTE =
   "This BTW was asked while this session was not taking messages. It is shown for your " +
   "information only: it runs no side turn and needs no answer. Dispatch shows whether it was " +
   "answered.";
-const CONTROLLER_UNMATCHED_REQUEST =
-  "The message was not sent: it does not match the request Dispatch stored for this controller.";
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
 function commandReply(
@@ -2204,61 +2202,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return undefined;
     };
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
-    const readStored = async () => {
-      const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
-      if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
-      if (delivery.resource === "message") {
-        const thread = await client.getMessageThread(delivery.id, session);
-        const stored =
-          thread.message.id === delivery.id
-            ? thread.message
-            : thread.replies?.find((message) => message.id === delivery.id);
-        return { stored, replacedSession: thread.replaced_session };
-      }
-      const thread = await client.getComment(
-        delivery.id,
-        {},
-        { session, target: delivery.replyFields.target, attempt: delivery.attempt }
-      );
-      const stored =
-        thread.comment.id === delivery.id
-          ? thread.comment
-          : thread.replies?.find((comment) => comment.id === delivery.id);
-      return { stored, replacedSession: thread.replaced_session };
-    };
-    const read = await readStored().then(
-      (found) => ({ found, error: undefined }),
-      (error: unknown) => ({ found: undefined, error })
+    const read = await controllerRequestStored(
+      (ms) => timedDispatchClient(ms, () => session),
+      session,
+      person,
+      delivery
     );
-    if (read.found === undefined) {
-      const { error } = read;
-      if (
-        error instanceof DispatchServiceError &&
-        error.fromDispatch &&
-        (error.status === 403 || error.status === 404)
-      ) {
-        return refuse("The controller could not read your request in Dispatch.");
-      }
-      return retry(error);
+    if ("askAgain" in read) {
+      return retry(read.askAgain);
     }
-    const { stored, replacedSession } = read.found;
-    if (
-      stored === undefined ||
-      stored.deleted_at != null ||
-      stored.author.kind !== "user" ||
-      stored.author.act != null ||
-      `user:${stored.author.id}` !== person ||
-      !stored.deliveries?.some(
-        (item) =>
-          (item.session_id === session ||
-            (replacedSession !== undefined && item.session_id === replacedSession)) &&
-          item.attempt === delivery.attempt &&
-          item.delivery === delivery.mode &&
-          (delivery.resource === "message" ||
-            ("target" in item && item.target === delivery.replyFields.target))
-      )
-    ) {
-      return refuse(CONTROLLER_UNMATCHED_REQUEST);
+    if ("refusal" in read) {
+      return refuse(read.refusal);
     }
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
     const startup = publishedInterface?.startupTurn;
@@ -2269,7 +2223,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       return sendAgain("startup_deferral");
     }
-    return { body: stored.body };
+    return { body: read.body };
   };
 
   const createRelayDeliveryClaim = (

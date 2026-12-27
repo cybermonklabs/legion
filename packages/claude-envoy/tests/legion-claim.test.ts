@@ -91,12 +91,14 @@ test("a Legion pane reads its boot token from the file the daemon named, and nee
       LEGION_BOOT_TOKEN: "ignored",
       LEGION_DAEMON_URL: "http://daemon.test",
       CLAUDE_CONFIG_DIR: dir,
+      LEGION_ROLE: "architect",
     }),
   ).toEqual({
     daemonUrl: "http://daemon.test",
     bootToken,
     configDir: dir,
     launcherSaves: false,
+    role: "architect",
   })
   await expect(legionPane({ LEGION_BOOT_TOKEN: "t", CLAUDE_CONFIG_DIR: dir })).rejects.toThrow(
     "LEGION_DAEMON_URL is required for Legion",
@@ -111,6 +113,13 @@ test("a Legion pane reads its boot token from the file the daemon named, and nee
       CLAUDE_CONFIG_DIR: dir,
     }),
   ).rejects.toThrow("LEGION_BOOT_TOKEN_FILE")
+  await expect(
+    legionPane({
+      LEGION_BOOT_TOKEN: "t",
+      LEGION_DAEMON_URL: "http://daemon.test",
+      CLAUDE_CONFIG_DIR: dir,
+    }),
+  ).rejects.toThrow("LEGION_ROLE is required for Legion")
 })
 
 test("the transcript wait answers the file Claude Code wrote under any project, and stops when aborted", async () => {
@@ -744,6 +753,7 @@ async function bootOn(
     LEGION_BOOT_TOKEN: "boot-1",
     LEGION_DAEMON_URL: "http://daemon.test",
     CLAUDE_CONFIG_DIR: configDir,
+    LEGION_ROLE: "implementer",
     ...env,
   })
   if (pane === undefined) throw new Error("no Legion pane")

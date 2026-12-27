@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import { controllerInbound } from "./controller-inbound";
+import { controllerInbound } from "./controller-request";
 
 const SESSION = "ses_controller";
 const ROLE = "legion-acme-controller";

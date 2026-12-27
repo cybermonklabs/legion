@@ -845,6 +845,8 @@ role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 
 - registers the session with the daemon once its transcript exists, claims the issue's Envoy role
   and reports ready (`src/legion-claim.ts`, over the claim boot `@sjawhar/pi-legion` shares);
+  a controller's pane claims its project instead, and claims it again under the id a `/clear` moves
+  the session to (`src/legion-controller.ts`);
 - serves the `legion` tool with the operations of the role that `LEGION_ROLE` names
   (`src/legion-tool.ts`), from the table, fields and executor of
   `@legion/pi-shared/legion-role-ops`, which `@sjawhar/pi-legion`'s tool and the Codex role server

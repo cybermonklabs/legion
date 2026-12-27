@@ -147,6 +147,7 @@ export const ARCHITECT_OPERATIONS =
   "- If a release or rerun reports that a write may have landed, read the child's status and decide again. It may already be `todo`.\n" +
   "\n#### Review assignment\n\n" +
   "- `assign_review (issue, repo, pull_request, head)`: Assign a pull request to the reviewer of an issue in your tree. " +
+  "Give `pull_request` as the pull request's number alone, such as 42, and `repo` as owner/name. " +
   `Give the current full head commit ID from GitHub (${COMMIT_ID_RULE_WORDS}). Assign it before asking for the review. ` +
   "The assigned target takes precedence even when the reviewer's task has an open pull request. " +
   "You can assign a pull request an issue already records or links. Recording or linking it later does not clear the assignment. " +
