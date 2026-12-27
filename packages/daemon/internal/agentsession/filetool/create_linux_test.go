@@ -36,8 +36,6 @@ var (
 
 const faultChildDeadline = 10 * time.Second
 
-// TestNewFileCreationCall logs the call that creates a new file here, so a run
-// in a sandbox shows whether it needs the link fallback.
 func TestNewFileCreationCall(t *testing.T) {
 	dir := t.TempDir()
 	d, err := os.Open(dir)

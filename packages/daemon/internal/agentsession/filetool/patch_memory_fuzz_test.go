@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// The matcher is pure, so its property runs in memory: thousands of patches a
-// second instead of tens. Each patch comes from edits at known places in a
-// file with repeated and whitespace-variant lines; the oracle splices those
-// edits at those places. Hunks may share context with the hunk before them, as
-// models write them; then only the intended bytes or a refusal is right.
 func FuzzHunksAgreeWithSplice(f *testing.F) {
 	f.Add([]byte("seed"), false)
 	f.Add([]byte{9, 1, 0, 1, 2, 3, 4, 5, 1, 1, 1, 0, 1, 2, 1, 0, 1, 1}, true)
