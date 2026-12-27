@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load(":test-inputs.bzl", "envoy_bun_test", "envoy_bun_test_parts")
@@ -37,7 +37,6 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
         "src/__tests__/dispatch-config-cli.test.ts",
-        "src/__tests__/dispatch-config-shapes.test.ts",
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
         "src/__tests__/dispatch-next-issue.test.ts",
@@ -175,13 +174,16 @@ _DISPATCH_SUBCOMMANDS = [
         name = name,
         size = "small",
         srcs = files,
-        api = True,
+        api = files != _DISPATCH_CONFIG_SHAPES,
         bun_args = [
             "--timeout",
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA,
+        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files == _DISPATCH_CONFIG_SHAPES else []),
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+        } if files == _DISPATCH_CONFIG_SHAPES else {},
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
@@ -564,6 +566,30 @@ filegroup(
         "scripts/build-dispatch-cli.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "dispatch_js",
+    actual = ":dispatch_cli_bundle",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+bun_build(
+    name = "dispatch_cli_bundle",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    command = [
+        "bash",
+        "scripts/build-dispatch-cli.sh",
+        "bundle",
+    ],
+    out_dir = "bundle",
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 exports_files(
