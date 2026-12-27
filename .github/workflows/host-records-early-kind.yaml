@@ -190,7 +190,7 @@ jobs:
           HOST_RECORDS_PREBUILT_DIR: ${{ runner.temp }}/startup-evidence/stack/bin
         run: |
           set +e
-          bash scripts/e2e/host-records-pod-kind.sh --host claude --case conformance --schedule store-unavailable --evidence-dir "$RUNNER_TEMP/evidence" \
+          bash scripts/e2e/host-records-pod-kind.sh --host claude --case conformance --evidence-dir "$RUNNER_TEMP/evidence" \
             2>&1 | tee "$RUNNER_TEMP/host-records-early/logs/conformance.log"
           statuses=("${PIPESTATUS[@]}")
           set -e
