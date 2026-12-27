@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -265,25 +264,37 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-func asOfMigrationIndex(t *testing.T, name string) string {
-	t.Helper()
+var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
-		t.Fatalf("list the migrations: %v", err)
+		return nil, fmt.Errorf("list the migrations: %w", err)
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
+	bodies := make([][]byte, 0, len(files))
 	for _, file := range files {
 		body, err := os.ReadFile(file)
 		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+			return nil, fmt.Errorf("read %s: %w", file, err)
 		}
-		if !bytes.Contains(body, []byte(name)) || pgmigrate.IsBaselineText(string(body)) {
+		if pgmigrate.IsBaselineText(string(body)) {
 			continue
 		}
-		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
+		bodies = append(bodies, comment.ReplaceAll(body, nil))
+	}
+	return bodies, nil
+})
+
+func asOfMigrationIndex(t *testing.T, name string) string {
+	t.Helper()
+	bodies, err := asOfMigrationBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	statement := ""
+	for _, body := range bodies {
+		if found := creates.Find(body); found != nil {
 			statement = string(found)
 		}
 	}

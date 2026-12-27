@@ -676,7 +676,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 		check = "receipt"
 		words = "The command exits successfully."
 	)
-	rig := newCheckStatesRigWith(t, "", checkStatesRigOptions{deferBlockIndexBlocks: bound})
+	rig := newCheckStatesRigOf(t, "", checkStatesRigOptions{deferBlockIndexBlocks: bound}, settlerServerOptions{}, nil)
 	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + rig.issue
 	padding := "\n" + strings.Repeat("- item\n", bound)

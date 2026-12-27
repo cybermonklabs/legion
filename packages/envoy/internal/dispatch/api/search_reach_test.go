@@ -96,9 +96,6 @@ select count(*) from ` + source
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
 					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "boolean", "bigint")
-				// The count query declares each parameter's type, so a parameter the statements gain
-				// must gain its type here: without it PostgreSQL reads the last argument as unused
-				// and every case of this test fails at once, naming no parameter.
 				if len(liveTypes) != len(arguments) {
 					t.Fatalf("the live count query declares %d parameter types and the live statement takes %d arguments; a parameter moved, so give the new one its type", len(liveTypes), len(arguments))
 				}
