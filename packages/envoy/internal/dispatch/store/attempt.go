@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -196,14 +197,15 @@ func (a *Attempt) RefusedWith(err error) bool {
 }
 
 func retryableConflict(err error) *pgconn.PgError {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && retryableSQLState(pg.Code) {
-		return pg
+	if state := ReadSQLState(err); state.retryable() {
+		return state.PgError()
 	}
 	return nil
 }
 
-func retryableSQLState(code string) bool { return code == "40001" || code == "40P01" }
+func (s SQLState) retryable() bool {
+	return s.Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected)
+}
 
 func (a *Attempt) hasRefusalLocked(pg *pgconn.PgError) bool {
 	return slices.ContainsFunc(a.refusals, func(r Refusal) bool { return r.cause == pg })
@@ -240,7 +242,7 @@ type ConflictFault struct {
 }
 
 func (f ConflictFault) Validate() error {
-	if !retryableSQLState(f.SQLState) {
+	if !SQLStateOf(f.SQLState).retryable() {
 		return errors.New("store: conflict fault needs SQLSTATE 40001 or 40P01")
 	}
 	if f.Transaction < 0 || (f.Place == BeforeStatement && f.Statement == "") {

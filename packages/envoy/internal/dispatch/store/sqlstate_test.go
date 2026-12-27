@@ -58,6 +58,36 @@ func TestSQLStateIsComparesTheNamedCode(t *testing.T) {
 	}
 }
 
+func TestAnAttemptRecordsTheConflictsThatReadSQLStateNames(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		pgerrcode.TransactionRollback, pgerrcode.SerializationFailure, pgerrcode.TransactionIntegrityConstraintViolation,
+		pgerrcode.StatementCompletionUnknown, pgerrcode.DeadlockDetected, pgerrcode.LockNotAvailable, "",
+	} {
+		conflict := code == pgerrcode.SerializationFailure || code == pgerrcode.DeadlockDetected
+		pgErr := &pgconn.PgError{Code: code}
+		err := fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", pgErr))
+		attempt := new(Attempt)
+		attempt.refused(err, AtStatement)
+		if got := attempt.Refusals(); (len(got) == 1 && got[0].cause == pgErr && got[0].SQLState == code) != conflict || len(got) > 1 {
+			t.Errorf("an attempt refused with %q records %+v, want a conflict: %t", code, got, conflict)
+		}
+		if got := attempt.RefusedWith(err); got != conflict {
+			t.Errorf("RefusedWith(%q) = %t, want %t", code, got, conflict)
+		}
+		if err := attempt.SetConflictFault(ConflictFault{SQLState: code, Place: CommitConflict}); (err == nil) != conflict {
+			t.Errorf("SetConflictFault(%q) = %v, want it taken: %t", code, err, conflict)
+		}
+	}
+	for name, err := range map[string]error{"typed nil": (*pgconn.PgError)(nil), "other error": errors.New("40001")} {
+		attempt := new(Attempt)
+		attempt.refused(err, AtStatement)
+		if len(attempt.Refusals()) != 0 || attempt.RefusedWith(err) {
+			t.Errorf("%s: an attempt takes it for a conflict", name)
+		}
+	}
+}
+
 func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
