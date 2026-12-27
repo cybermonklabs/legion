@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop keeps up with the webhook listener's verify requests under load. It
+  answered one head at a time, each answer three GitHub reads in turn, and stamped the request
+  revision listed at the start of its pass, so a request written since was left unanswered and
+  its head read again. Each answer now looks up the head's newest request just before its GitHub
+  read: a head whose request is gone is not read, and one the listener wrote again goes back in
+  the queue at its own write. A pass lists the read requests at every pass and answers up to 8
+  heads at once from one queue, oldest first: each verify or read request at its write, or, for a
+  request Dispatch held (read from the head's record, whichever process held it), at its last held
+  answer, whatever its head stands at. A request whose retry is not due, or whose head is being
+  answered, is passed over and keeps its place. A request whose last attempt failed after holding
+  its place more than 5 seconds, as a read that hangs, is limited until an answer or a held
+  answer: while others are due, limited requests take at most 2 places, filled first with the one
+  tried longest ago while one may still start, and start only where their 25-second budget, from
+  their first GitHub request, ends inside the pass. Its REST requests start at most five a second
+  (`cireconcile.VerifyRequestPace`), each sent after its read of the shared rate limits and at
+  least 200 milliseconds after the one before, and each request's 25-second budget starts at its
+  first of them.
+  When at least one attempt fails and failures match or exceed written answers, the process waits
+  five seconds after releasing the verify lease so a healthy peer can take over. Only new answers
+  or holds written after a whole GitHub read count against failures; no-read cleanup, shared
+  rate-limit refusals and permanent-error give-ups do not. A failed deletion after an existing
+  answer counts as failed, not as another written answer.
+  A request waiting for its REST turn checks the client's newly learned rate holds before it
+  sends, without another database read, including a hold GitHub answered whose ledger write failed.
+  A held head's named-pull check starts its 30-minute interval only when its request is sent,
+  so a rate hold or an ended budget before its REST turn does not postpone the next attempt.
+time: 2026-12-06T16:17:30Z
+custom:
+    Issue: verify-loop-keeps-up
