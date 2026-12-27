@@ -14,7 +14,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/delivery/deliverydata",
         "//packages/envoy/internal/dispatch/delivery/linearhistory",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
@@ -41,7 +40,6 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/delivery/deliverydata",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/store",

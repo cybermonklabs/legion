@@ -27,7 +27,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 		return "", err
 	}
 	issueKey := message.IssueKey
-	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor, nil)
+	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
 	if isUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr

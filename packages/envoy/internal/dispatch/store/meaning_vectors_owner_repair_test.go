@@ -112,20 +112,19 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	inner := InnerConnForTest(tx)
-	gid := fmt.Sprintf("meaning_owner_repair_%d", inner.PgConn().PID())
+	gid := fmt.Sprintf("meaning_owner_repair_%d", tx.Conn().PgConn().PID())
 	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, "enqueue repair", `insert into meaning_vectors_owner_repairs(kind,owner_id) values ('issue','missing')`)
 	repairRun(t, db, 10, 0)
-	if _, err := inner.Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
+	if _, err := tx.Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 		t.Fatal(err)
 	}
 	prepared := true
 	t.Cleanup(func() {
 		if prepared {
-			preparedControl(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
+			execFixture(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
 		}
 	})
 	var preparedAfterObservation bool
@@ -137,21 +136,9 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); n != 1 {
 		t.Fatalf("prepared transaction lost queue row: %d", n)
 	}
-	preparedControl(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
+	execFixture(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
 	prepared = false
 	repairRun(t, db, 10, 1)
-}
-
-func preparedControl(t *testing.T, ctx context.Context, db *Store, what, sql string) {
-	t.Helper()
-	conn, err := db.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, sql); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
 }
 
 func TestMeaningVectorOwnerObservationIsBoundedAndSkipsLocks(t *testing.T) {
@@ -260,7 +247,7 @@ func TestMeaningVectorOwnerRepairIgnoresOtherDatabaseTransactions(t *testing.T) 
 
 func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 	t.Parallel()
-	db := openLabelTestStore(t)
+	db := openProjectMoveTestStore(t)
 	ctx := context.Background()
 	execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
 	execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)

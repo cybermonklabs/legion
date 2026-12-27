@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/messages",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
 	Description: "Post an issue message; target and delivery address a session or role. A reply names the message it answers in in_reply_to, and one block of it in in_reply_to_block. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + " A reply to a deleted message is 409 POST_DELETED: a withdrawn post takes no new text." +
 		" " + projectNamesDescription + limitedLinkMentionDescription +
@@ -19,9 +19,7 @@ var _ = declareRoute(routeDecl{
 		"occurrence select text from the named block on all three message routes, using the same matching " +
 		"rules as a comment quote. A block quote ambiguity does not include candidate ranges. A reply written " +
 		"before deletion keeps its body and place in the thread.",
-	Recovery: func(s *server) recoveryRoute {
-		return bindRecoveryRoute(recoveryHandle[messageRecovery]{server: s}, s.createMessage, s.replayIssueMessage, nil)
-	},
+	Handler:    (*server).createMessage,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: scopeProject,
 	Delegation: delegationIssueMessage,

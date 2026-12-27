@@ -221,6 +221,7 @@ the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
+Restoring a backup taken before the retired one-time fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking; check [the upgrade preconditions](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) before leaving it enabled.
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
@@ -315,8 +316,11 @@ out-of-order migration only through the max. The first deploy under a new tag
 records the set.
 
 The deployer's database clients (`pg_dump` for the backup, `psql` for the schema
-version) run in the `pg_dump` image under `docker run --init`, so the bound
-`timeout` puts on the schema read also ends a hung connection. Each gets
+version) run in the `PG_DUMP_IMAGE` image, `postgres:18.7-alpine` unless it is
+set, under `docker run --init`, so the bound `timeout` puts on the schema read
+also ends a hung connection. `pg_dump` reads a server of its own major or an older
+one and refuses a newer one, so only a server newer than PostgreSQL 18 needs
+`PG_DUMP_IMAGE` set. Each gets
 `DATABASE_URL` with its password removed as its argument, and the password as
 `PGPASSWORD`; docker reads both from the deployer's environment by name. So no
 process's arguments carry the password, the containers' included, which are host
@@ -824,6 +828,11 @@ listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL
 Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its clients through the auth service.
 Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
 An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
+
+For a remote hub, use `tls://` or a link already encrypted end-to-end, such as the tailnet described above.
+Dispatch sends the identity token as the NATS password.
+`ENVOY_ALLOW_REMOTE_NATS=1` permits a remote connection; it does not encrypt it.
+A user name or password in any `NATS_URLS` entry overrides the file credential, so leave credentials out of those URLs.
 
 - `DISPATCH_NATS_TOKEN_DIR` is the host directory that holds the token, as the file `token`.
   Compose binds the directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`.

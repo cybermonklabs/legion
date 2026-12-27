@@ -18,22 +18,6 @@ func scrape(t *testing.T, r *Registry) string {
 	return recorder.Body.String()
 }
 
-func TestADeclaredSeriesRendersZero(t *testing.T) {
-	t.Parallel()
-	registry := New()
-	counter := registry.NewCounter("envoy_test_writes_total", "Writes.")
-	route := [2]string{"route", "PATCH /items/{id}"}
-	counter.Declare(route)
-	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 0\n") {
-		t.Fatalf("the series is not visible at zero:\n%s", got)
-	}
-	counter.Inc(route)
-	counter.Declare(route)
-	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 1\n") {
-		t.Fatalf("the series did not retain its increment:\n%s", got)
-	}
-}
-
 func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	var value atomic.Int64
 	var known atomic.Bool
@@ -99,6 +83,44 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
 		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
 		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+func TestACounterSuppliesItsDeclaredAndCountedSeriesToAGauge(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_counts_total", "Events the test counts")
+	registry.NewGaugeSetFunc("envoy_test_counts", "Events the test counts", counter.Samples)
+	requireSamples := func(want ...string) {
+		t.Helper()
+		var got []string
+		for line := range strings.Lines(scrape(t, registry)) {
+			if strings.HasPrefix(line, "envoy_test_counts{") {
+				got = append(got, strings.TrimSpace(line))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the counter-backed gauge serves %q; want %q", got, want)
+		}
+	}
+	requireSamples()
+	labels := [][2]string{{"stream", "notifications"}, {"writer", "session"}}
+	counter.Declare(labels...)
+	labels[1][1] = "caller-reused-the-label-slice"
+	requireSamples(`envoy_test_counts{stream="notifications",writer="session"} 0`)
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Add(2, [2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 2`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	counter.Declare([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 3`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	var unset *Counter
+	if samples := unset.Samples(); len(samples) != 0 {
+		t.Fatalf("an unset counter supplies %+v; want no gauge samples", samples)
 	}
 }
 

@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -214,37 +213,28 @@ func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, 
 
 func stepFailed(err error) error {
 	var answered *pgconn.PgError
-	var control *store.TransactionControlError
-	if errors.As(err, &answered) || errors.As(err, &control) {
+	if errors.As(err, &answered) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", err, errLoadMayBeWritten)
 }
 
 func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
-	if _, err := execOneStatement(ctx, tx, "explain (analyze false) "+sql); err != nil {
+	connection := tx.Conn().PgConn()
+	if _, err := connection.ExecParams(ctx, "explain (analyze false) "+sql, nil, nil, nil, nil).Close(); err != nil {
 		return fmt.Errorf("its explain failed, so it did not run: %w", stepFailed(err))
 	}
-	tag, err := execOneStatement(ctx, tx, sql)
+	tag, err := connection.ExecParams(ctx, sql, nil, nil, nil, nil).Close()
 	if err != nil {
 		return stepFailed(err)
 	}
-	if store.TxStatus(tx) != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
+	if connection.TxStatus() != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
 		return fmt.Errorf("%s ended the plan's transaction: %w", tag, errLoadMayBeWritten)
 	}
 	if !tag.Insert() && !tag.Update() && !tag.Delete() {
 		return fmt.Errorf("%s is not an insert, an update or a delete", tag)
 	}
 	return nil
-}
-
-func execOneStatement(ctx context.Context, tx pgx.Tx, sql string) (pgconn.CommandTag, error) {
-	rows, err := tx.Query(ctx, sql, pgx.QueryExecModeExec)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	rows.Close()
-	return rows.CommandTag(), rows.Err()
 }
 
 func loadedSchemaVersion(markdown string) int {

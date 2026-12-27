@@ -1,0 +1,17 @@
+# nats-first-hold-info-and-consumer-calls-not-imported: at the first hold CLIENTS imports every JetStream API subject from JETSTREAM but a stream info and the consumer calls.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-topology
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -248,7 +248,10 @@
+ 	// containment cut each store's calls from the account that holds it, the readiness get, which
+ 	// the first hold's API import already carries, and Dispatch's two reads of the control store.
+ 	if step == StepFirstHold {
+-		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
++		b.service(JetStreamAccount, ClientsAccount, info, readResponse)
++		for _, api := range []string{"STREAM.*", "STREAM.CREATE.>", "STREAM.UPDATE.>", "STREAM.DELETE.>", "STREAM.PURGE.>", "STREAM.MSG.>", "STREAM.SNAPSHOT.>", "STREAM.RESTORE.>", "STREAM.LEADER.>", "STREAM.PEER.>", "DIRECT.>", "ACCOUNT.>", "META.>", "SERVER.>"} {
++			b.service(JetStreamAccount, ClientsAccount, jsAPI+api, streamedResponse)
++		}
+ 		b.service(JetStreamAccount, ClientsAccount, jsAck+">", Response{})
+ 		b.service(JetStreamAccount, ClientsAccount, jsFlow+">", Response{})
+ 	} else {

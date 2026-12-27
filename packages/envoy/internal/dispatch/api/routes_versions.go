@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -186,7 +187,7 @@ const (
 type routeRow struct {
 	Method       string
 	Pattern      string
-	Auth         routeAuth
+	Caller       callerRule
 	Sight        sightClass
 	Description  string
 	Handler      http.HandlerFunc
@@ -207,8 +208,6 @@ type routeRow struct {
 	Refusals []apicode.Refusal
 	List     listBounds
 
-	OAuthScopes             routeScopeSet
-	OAuthAlternative        scopeRule
 	Authorities             []authorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -218,10 +217,9 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	SessionPath string
-	IDs         *idRoute
-	Read        readEntry
+	SessionPath             string
+	IDs                     *idRoute
+	Read                    readEntry
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
@@ -231,35 +229,22 @@ type routeRow struct {
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit routeBodyLimit
-	// spooled (refuseUploadToAClosedIssue).
+	BodyLimit              routeBodyLimit
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
 	NoSession              bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool
-	Recovery               recoveryRoute
+	OwnProjectOnly         bool
+	Replay                 keyedReplay
 	Reread                 keyedReread
+	Resumes                bool
+	RefuseKey              func(http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret      bool
+	CacheControl           string
 	DocumentOwner          documentOwnerKind
-}
-
-func (row routeRow) handler() http.HandlerFunc {
-	if row.Recovery.handler != nil {
-		return row.Recovery.handler
-	}
-	return row.Handler
-}
-
-func (row *routeRow) keyed(r *http.Request) keyedRoute {
-	var keyed keyedRoute
-	if row.Recovery.when == nil || row.Recovery.when(r) {
-		keyed = row.Recovery.keyed
-	}
-	keyed.reread = row.Reread
-	keyed.authorizeStoredSuccess = row.AuthorizeStoredSuccess
-	return keyed
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -312,18 +297,13 @@ func (route apiRoute) shape() routeShape {
 	return shape
 }
 
-func v1Route(s *server, declaration routeDecl) apiRoute {
+func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
-		Description: declaration.Description,
-		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
-		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
+		Description: declaration.Description, Handler: s.bound(declaration.Handler),
+		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
+		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
-	}
-	if declaration.Recovery != nil {
-		row.Recovery = declaration.Recovery(s)
-	} else {
-		row.Handler = s.bound(declaration.Handler)
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -333,6 +313,8 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	limit, tooLarge := routeBody(row.Method, row.Pattern)
 	row.BodyLimit = routeBodyLimit{limit, tooLarge}
 	row.RefusesClosedOwner = name == issueUploadRoute
+	keyed := replays[name]
+	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
@@ -374,7 +356,7 @@ func mountRow(row routeRow) []apiRoute {
 }
 
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook)
+	atV1 := v1Route(s, hook, nil)
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

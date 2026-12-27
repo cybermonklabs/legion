@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/provider/websocket"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const documentStoreDeliveryLimit = 10 * time.Second
@@ -214,10 +212,6 @@ func (s *Service) liveInstance(room string) *roomInstance {
 }
 
 func (s *Service) failInstance(room string, instance *roomInstance, cause error) {
-	s.failInstanceForAttempt(room, instance, cause, nil)
-}
-
-func (s *Service) failInstanceForAttempt(room string, instance *roomInstance, cause error, attempt *store.Attempt) {
 	if instance == nil {
 		return
 	}
@@ -231,7 +225,7 @@ func (s *Service) failInstanceForAttempt(room string, instance *roomInstance, ca
 	}
 	defer s.unlockState(room, state)
 	if s.liveInstance(room) == instance {
-		s.failRoomLocked(room, state, cause, attempt)
+		s.failRoomLocked(room, state, cause)
 	}
 }
 

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -12,7 +11,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 	t.Parallel()
 	for _, xidControl := range []bool{false, true} {
 		t.Run(map[bool]string{false: "seen_at barrier", true: "xid-rule control"}[xidControl], func(t *testing.T) {
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := testwait.Context(t)
 			if _, err := db.Pool.Exec(ctx, `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test');
 				insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
@@ -36,17 +35,19 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer blocker.Exec(context.Background(), `select pg_advisory_unlock($1)`, gate)
-			copyOldProject := fmt.Sprintf(`do $$
+			if _, err := db.Pool.Exec(ctx, `create function public.test_copy_old_project(p_gate bigint) returns void language plpgsql as $$
 				declare old_project text;
 				begin
 				 select project_key into old_project from public.issues where key='LABL-1';
-				 perform pg_advisory_lock(%[1]d);
-				 perform pg_advisory_unlock(%[1]d);
+				 perform pg_advisory_lock(p_gate);
+				 perform pg_advisory_unlock(p_gate);
 				 insert into public.meaning_vectors(project_key,kind,id,owner_id,author_kind,model,embedding)
 				 select old_project,'issue','LABL-1','LABL-1','user',model,embedding::halfvec(1536)
 				 from public.embeddings where kind='issue' and id='LABL-1'
 				 on conflict(project_key,kind,id) do nothing;
-				end $$`, gate)
+				end $$`); err != nil {
+				t.Fatal(err)
+			}
 			writer, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -64,7 +65,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 			if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
 				t.Fatal(err)
 			}
-			go func() { _, err := writer.Exec(ctx, copyOldProject); written <- err }()
+			go func() { _, err := writer.Exec(ctx, `select public.test_copy_old_project($1)`, gate); written <- err }()
 			started = true
 			testwait.Eventually(t, "copy to read the old project and wait before its write", func() bool {
 				var blocked bool

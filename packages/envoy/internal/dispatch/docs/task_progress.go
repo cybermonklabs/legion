@@ -469,7 +469,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err := tx.QueryRow(ctx, taskProgressRemaining).Scan(&remaining); err != nil {
 			return fmt.Errorf("check for owed issue task counts left: %w", err)
 		}
-		s.taskProgressTest.written(ctx, store.BackendPID(tx))
+		s.taskProgressTest.written(ctx, tx.Conn().PgConn().PID())
 		return nil
 	})
 	if err != nil {
@@ -497,9 +497,10 @@ var taskProgressLimits = taskProgressBounds{
 	idle:        taskProgressIdleTimeout,
 }
 
-func (b taskProgressBounds) settings() string {
+func (b taskProgressBounds) beginQuery() string {
 	millis := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	return strings.Join([]string{
+		"begin isolation level read committed",
 		"set local transaction_timeout = " + millis(b.transaction),
 		store.StatementTimeoutSetting(b.statement),
 		"set local lock_timeout = " + millis(b.lock),
@@ -529,19 +530,16 @@ func (s *Service) runTaskProgressTransaction(
 			test.afterTransaction(record)
 		}()
 	}
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: bounds.beginQuery()})
 	if err != nil {
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}
-	record.pid = store.BackendPID(tx)
+	record.pid = tx.Conn().PgConn().PID()
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskProgressRollbackTimeout)
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, bounds.settings()); err != nil {
-		return fmt.Errorf("bound the task progress %s: %w", phase, err)
-	}
 	if err := fn(ctx, tx); err != nil {
 		return err
 	}

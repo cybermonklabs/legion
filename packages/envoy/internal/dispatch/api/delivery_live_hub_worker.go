@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -240,7 +239,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		}
 		ctx = model.WithSocketReader(ctx, *spec.reader)
 	}
-	head, err := deliverystore.ChangesHead(ctx, pool)
+	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
 	if err != nil {
 		return read, err
@@ -260,7 +259,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.mu.Unlock()
 	if classes.unownedP0 {
 		started = time.Now()
-		read.p0, err = deliverystore.OpenP0Keys(ctx, pool)
+		read.p0, err = delivery.OpenP0Keys(ctx, pool)
 		read.times.read += time.Since(started)
 		if err != nil {
 			return read, err
@@ -361,7 +360,7 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	for _, pr := range read.pop.waiting {
 		name(pr.IssueKey, pr.Sessions)
 	}
-	if read.ancestors, err = deliverystore.IssueAncestors(ctx, pool, slices.Sorted(maps.Keys(read.issues)), parentDepthCap); err != nil {
+	if read.ancestors, err = delivery.IssueAncestors(ctx, pool, slices.Sorted(maps.Keys(read.issues)), parentDepthCap); err != nil {
 		return nil, err
 	}
 	computing := time.Now()

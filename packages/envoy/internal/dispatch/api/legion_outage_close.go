@@ -12,10 +12,9 @@ import (
 )
 
 type outageEndWrite struct {
-	project  string
-	issue    string
-	input    legionOutageInput
-	recovery recoveryHandle[outageRecovery]
+	project string
+	issue   string
+	input   legionOutageInput
 }
 
 func (o *outageEndWrite) prepare(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
@@ -34,16 +33,16 @@ func (o *outageEndWrite) prepare(ctx context.Context, tx pgx.Tx, issue string) (
 		return false, err
 	}
 	answer := legionOutageRecord{Project: o.project, Item: o.input.Item, Issue: issue, Ended: true}
-	return true, o.recovery.bind(ctx, tx, outageRecovery{Answer: answer})
+	return true, bindRequestKeyRecovery(ctx, tx, outageRecovery{Answer: answer})
 }
 
 func (o *outageEndWrite) queue(ctx context.Context, b *store.WriteBatch) error {
 	b.Queue("end outage item", `update core_outage_items set ended = true, closed_at = coalesce(closed_at, now()) where project = $1 and item = $2`, o.project, o.input.Item)
 	queueOutageEffect(b, o.project, o.input)
-	return o.recovery.queue(ctx, b, outageRecovery{Answer: legionOutageRecord{Project: o.project, Item: o.input.Item, Issue: o.issue, Ended: true}})
+	return queueRequestKeyRecovery(ctx, b, outageRecovery{Answer: legionOutageRecord{Project: o.project, Item: o.input.Item, Issue: o.issue, Ended: true}})
 }
 
-func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project string, input legionOutageInput, writer issueWriter, recovery recoveryHandle[outageRecovery]) {
+func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project string, input legionOutageInput, writer issueWriter) {
 	ctx := r.Context()
 	issue, _, found, err := readOutageItem(ctx, s.deps.Store.Pool, project, input.Item)
 	if err != nil {
@@ -58,7 +57,7 @@ func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project strin
 	_, err = s.writeIssue(ctx, issueWriteCall{
 		writer: writer, key: issue, fields: updateIssueInput{Status: &status},
 		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx),
-		outageEnd: &outageEndWrite{project: project, issue: issue, input: input, recovery: recovery},
+		outageEnd: &outageEndWrite{project: project, issue: issue, input: input},
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

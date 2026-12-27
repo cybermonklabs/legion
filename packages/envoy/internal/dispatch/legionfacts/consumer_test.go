@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -140,7 +140,7 @@ func (c *consumer) rows(t *testing.T) map[string]Row {
 // row is computed at; the cursor of the observations read ahead carries the moment of the last
 // page that wrote it, and the observations cursor the moment of the last page of the last pass
 // that ended holding none; and the change cursor carries when a page last read the change log to
-// its end (deliverydata.ChangeCursor.ReadAt).
+// its end (delivery.ChangeCursor.ReadAt).
 type cursor struct {
 	position  int64
 	updatedAt time.Time
@@ -1439,7 +1439,7 @@ func untilIdle(t *testing.T, run *consumer, what string) {
 //     newest setting already held, so only the list of projects moved;
 //   - the compare a new listener connection owes (WorkflowSignals.connected), with no key;
 //   - the clock moved past half the change log's retention since a page last read the log to its
-//     end, after which the change cursor would read lost (deliverystore.CursorLost) and every project
+//     end, after which the change cursor would read lost (delivery.CursorLost) and every project
 //     be read whole; the page the pass then reads stamps the cursor again.
 func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	t.Parallel()
@@ -1533,9 +1533,9 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	requireNotIdle(t, run, "with the compare a new listener connection owes")
 	untilIdle(t, run, "after the compare")
 
-	run.at = run.at.Add(deliverydata.ChangeRetention/2 + time.Minute)
+	run.at = run.at.Add(delivery.ChangeRetention/2 + time.Minute)
 	requireNotIdle(t, run, "after half the change log's retention passed since a page read it to its end")
-	if stamped := run.cursors(t)[changesCursor].updatedAt; run.at.Sub(stamped) > deliverydata.ChangeRetention/2 {
+	if stamped := run.cursors(t)[changesCursor].updatedAt; run.at.Sub(stamped) > delivery.ChangeRetention/2 {
 		t.Errorf("the pass left the change cursor's read of the log to its end at %s, %s before its own moment, over half the retention",
 			stamped.UTC(), run.at.Sub(stamped))
 	}

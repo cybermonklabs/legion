@@ -62,9 +62,6 @@ type legionIssueRead struct {
 }
 
 func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	answer, err := s.readLegionIssue(r.Context(), r.PathValue("key"), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -74,7 +71,7 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.Issue) (legionIssueResponse, error) {
-	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return legionIssueResponse{}, err
 	}

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -12,7 +14,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/delivery-rank", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/delivery-rank", Caller: callerRule{Kind: callerSignedIn},
 		Sight:    sightFiltered,
 		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
@@ -45,9 +47,8 @@ type deliveryRankOrderUnread struct {
 }
 
 func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	request := v2Body[deliveryRankOrderRequest](r)
@@ -61,7 +62,7 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := pool.Snapshot(ctx)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

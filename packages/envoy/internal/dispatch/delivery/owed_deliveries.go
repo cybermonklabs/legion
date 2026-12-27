@@ -9,12 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,7 +42,15 @@ func needsPullRequestReplay(raw string) bool {
 
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
 	fields, _ := readOwedPayload(payload)
-	return deliverystore.SaveOwedEnvelope(ctx, pool, guid, subject, payload, fields.Kind, fields.Action, lastError, received)
+	var receivedAt *time.Time
+	if !received.IsZero() {
+		receivedAt = &received
+	}
+	tag, err := pool.Exec(ctx, `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, last_error, received_at)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now())) on conflict (delivery_guid) do nothing`,
+		guid, subject, payload, fields.Kind, fields.Action, lastError, receivedAt)
+	return tag.RowsAffected() != 0, err
 }
 
 func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
@@ -96,14 +103,36 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 }
 
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
-	return deliverystore.ExpireOwedDeliveries(ctx, pool, cutoff, owedDeliveryBatch, func(delivery deliverydata.ExpiredOwedDelivery) {
+	rows, err := pool.Query(ctx, `
+		delete from delivery_owed_envelopes where delivery_guid in (
+			select delivery_guid from delivery_owed_envelopes where owed_since < $1
+			order by owed_since, delivery_guid limit $2
+		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var guid, subject, lastError string
+		var since time.Time
+		if err := rows.Scan(&guid, &subject, &since, &lastError); err != nil {
+			return err
+		}
 		log.Error("dispatch delivery: owed envelope expired with its work still owed",
-			"delivery_guid", delivery.GUID, "subject", delivery.Subject, "owed_since", delivery.Since, "last_error", delivery.LastError)
-	})
+			"delivery_guid", guid, "subject", subject, "owed_since", since, "last_error", lastError)
+	}
+	return rows.Err()
+}
+
+type owedDelivery struct {
+	GUID       string
+	Payload    []byte
+	Attempts   int64
+	ReceivedAt time.Time
 }
 
 type owedFailure struct {
-	delivery deliverydata.OwedDelivery
+	delivery owedDelivery
 	err      error
 }
 
@@ -112,8 +141,15 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	for _, failure := range kept {
 		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
 	}
-	owed, err := deliverystore.OwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow), now,
-		owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs)
+	rows, err := r.pool.Query(ctx, `
+		select delivery_guid, payload, attempts, received_at from delivery_owed_envelopes
+		where (owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr')) or delivery_guid = any($5)
+		order by next_attempt_at, owed_since, delivery_guid limit $3`,
+		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs)
+	if err != nil {
+		return nil, err
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedDelivery])
 	if err != nil || len(owed) == 0 {
 		return nil, err
 	}
@@ -132,7 +168,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 			continue
 		}
 		if err == nil || (!retry && timelineFinal(err)) {
-			if err := deliverystore.ClearOwedDelivery(ctx, r.pool, delivery.GUID); err != nil {
+			if _, err := r.pool.Exec(ctx, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
 				return failed, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 			}
 			if err == nil {
@@ -165,7 +201,9 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 		}
 		next := r.clock.Now().Add(wait)
 		shown := githubapp.ShownErr(failure.err)
-		if err := deliverystore.OweDeliveryAgain(ctx, r.pool, failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
+		if _, err := r.pool.Exec(ctx, `
+			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
+			failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
 			return fmt.Errorf("retain owed delivery %s: %w", failure.delivery.GUID, err)
 		}
 		slog.Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,

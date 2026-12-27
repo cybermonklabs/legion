@@ -3,6 +3,7 @@ package delivery
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -105,9 +106,14 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 					}
 				}
 			}
-			repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, pool, row.issue, sha("1"), sha("2"))
+			recorder := &storetest.StatementRecorder{}
+			traced := storetest.Traced(t, pool, recorder, nil)
+			repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, row.issue, sha("1"), sha("2"))
 			if err != nil || repo != row.want {
 				t.Errorf("shared head repository of %s = %q, %v; want %q, nil", row.issue, repo, err, row.want)
+			}
+			if sent := recorder.Statements(); len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {
+				t.Errorf("shared head read sent %d statements: %q; want its one statement", len(sent), sent)
 			}
 		})
 	}
@@ -119,10 +125,15 @@ func TestSharedPullRequestHeadRepoReturnsQueryErrors(t *testing.T) {
 	if _, err := pool.Exec(ctx, `alter table pull_request_former_heads rename to unavailable_former_heads`); err != nil {
 		t.Fatalf("make former heads unavailable: %v", err)
 	}
-	repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, pool, foldIssue, sha("1"), sha("2"))
+	recorder := &storetest.StatementRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, foldIssue, sha("1"), sha("2"))
 	var databaseError *pgconn.PgError
 	if repo != "" || !errors.As(err, &databaseError) || databaseError.Code != "42P01" {
 		t.Errorf("shared head repository with former heads unavailable = %q, %v; want empty repository and PostgreSQL undefined-table error", repo, err)
+	}
+	if sent := recorder.Statements(); len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {
+		t.Errorf("failed shared head read sent %d statements: %q; want its one statement", len(sent), sent)
 	}
 }
 

@@ -42,8 +42,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -102,9 +100,9 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
-	in.records.watch = &recordWatch{nats: natsClient, pool: pool, debt: tuning.checkDebt, tuning: tuning}
+	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
-	in.heldDurable.beforeTakeOver = in.records.watch.markOpenHeads
+	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
 	in.heldDurable.createdAtTip = in.recordTipCreateGap
@@ -116,8 +114,11 @@ func (in *Intake) recordTipCreateGap(ctx context.Context) error {
 	if len(in.windowRepos) == 0 {
 		return nil
 	}
-	return deliverystore.RecordTipCreateGap(ctx, in.pool,
+	_, err := in.pool.Exec(ctx, `
+		insert into merge_window_event_gaps (repo, reason, recorded_at)
+		select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
 		"the delivery durable was created at the stream's next message with no start of its own")
+	return err
 }
 
 const windowMissedGapWait = 10 * time.Second
@@ -306,7 +307,7 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	case workflowPathIs(path, settings.DeployWorkflowPath):
 		return storeDeployDelivery(ctx, in.clock, in.pool, in.github, *settings, payload)
 	case workflowPathIs(path, settings.PRChecksWorkflowPath):
-		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, deliverydata.DeliveryRunKindPRChecks, payload)
+		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, DeliveryRunKindPRChecks, payload)
 		return false, err
 	default:
 		return false, nil
@@ -340,7 +341,7 @@ func timelineRetry(err error) error {
 }
 
 func storeDeployDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string) (bool, error) {
-	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, deliverydata.DeliveryRunKindDeploy, payload)
+	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindDeploy, payload)
 	return wrote, deployTimelineRetry(err, settings.DeployRepo, settings)
 }
 
@@ -522,7 +523,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case !handled:
 		return
 	}
-	if err := deliverystore.RecordEventAt(ctx, in.pool); err != nil {
+	if err := RecordEventAt(ctx, in.pool); err != nil {
 		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
 	}
 }
@@ -574,13 +575,35 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 		return fmt.Errorf("checks envelope: malformed number %q: %w", payload["number"], err)
 	}
 	repo := payload["repo"]
-	if in.tuning.checkDebt == nil {
-		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, deliverystore.ErrCheckDebtNotConfigured)
-	}
-	if err := in.tuning.checkDebt.RecordedPullRequest(ctx, in.pool, repo, number); err != nil {
+	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
 	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
+}
+
+var settledPullRequestOwed = recordedPullRequestOwed("true")
+
+func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, `
+		select check_states_owe(owed.issue_key)
+		from (
+		  select h.issue_key from pull_request_heads h
+		  where h.state = 'open' and h.issue_key is not null
+		  union
+		  select l.issue_key
+		  from (
+		    select issue_key, regexp_match(url, '`+pullRequestURLPattern+`') as part
+		    from issue_external_links
+		  ) l
+		  join pull_request_heads h
+		    on lower(h.repo) = any(check_states_repo_spellings(lower(l.part[1] || '/' || l.part[2])))
+		   and h.number = l.part[3]::integer and h.state = 'open'
+		  where l.part is not null and l.part[2] not in ('.', '..')
+		) owed
+		order by owed.issue_key`); err != nil {
+		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
+	}
+	return nil
 }
 
 type pullRequestWriter struct {
@@ -622,7 +645,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
 	}
 	if payload["action"] == "edited" && payload["merged"] == "true" {
-		if err := deliverystore.ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {
+		if err := ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {
 			return false, markHeadNotStored(err)
 		}
 	}
@@ -691,7 +714,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, deliverystore.DeletePullRequest(ctx, pool, repoFull, number)
+		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
 	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
@@ -726,7 +749,7 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
 	})
 	inputs.HeadRepo = &fetched.HeadRepo
-	return a.storeCompletedPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
@@ -735,7 +758,7 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 	}, mergeEventAt)
 }
 
-func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind deliverydata.DeliveryRunKind, payload map[string]string) (bool, error) {
+func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
 	}
@@ -754,7 +777,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
 
-	if kind == deliverydata.DeliveryRunKindDeploy && payload["action"] == "completed" {
+	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
 		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
 		readAttempt := 0
 		if fetched.RunAttempt != nil {
@@ -809,12 +832,13 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 
 // proves reports whether list, GitHub's list of a pull request's commits (PullRequestCommits), is
 // the list of the commits at: a merged pull request's list is its final head's, since GitHub moves
-// no merged head, and any other list is at's only when it came in one page whose last commit is
-// at's commit. A list of several pages may join pages GitHub answered at different heads, and a
-// list that names no last commit, one of no commits included, names no head: GitHub answers the
-// commits of the head the pull request stands at when it reads them, which a head or base move
-// can change under the read. Where the list proves nothing, the head's own commits are read
-// through GitHub's comparison of the base and the head (readAt), which names both.
+// no merged head, and any other list is at's only when all its commits came from the first page
+// and its last commit is at's commit. Nonempty later pages may join commits GitHub answered at
+// different heads; empty continuation probes cannot. A list that names no last commit, one of
+// no commits included, names no head: GitHub answers the commits of the head the pull request
+// stands at when it reads them, which a head or base move can change under the read. Where the
+// list proves nothing, the head's own commits are read through GitHub's comparison of the base
+// and the head (readAt), which names both.
 //
 // The list names no base either. The reconcile's refresh and the results read-through take the
 // base from GitHub's answer of the same read (baseRead, payloadCommitHead), so their pair is one
@@ -825,7 +849,7 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 // attributed from a pair no read named.
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
-		list.Pages == 1 && list.Last == at.sha
+		list.FirstPageOnly && list.Last == at.sha
 }
 
 // CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
@@ -955,20 +979,20 @@ func sessionTrailers(messages []string) []string {
 	return sessions.List()
 }
 
-func mapRunConclusion(raw string) *deliverydata.DeliveryRunConclusion {
-	c := deliverydata.DeliveryRunConclusion(raw)
-	if !slices.Contains(deliverydata.DeliveryRunConclusions, c) {
+func mapRunConclusion(raw string) *DeliveryRunConclusion {
+	c := DeliveryRunConclusion(raw)
+	if !slices.Contains(DeliveryRunConclusions, c) {
 		return nil
 	}
 	return &c
 }
 
-func mapJobConclusion(raw *string) *deliverydata.DeliveryJobConclusion {
+func mapJobConclusion(raw *string) *DeliveryJobConclusion {
 	if raw == nil {
 		return nil
 	}
-	c := deliverydata.DeliveryJobConclusion(*raw)
-	if !slices.Contains(deliverydata.DeliveryJobConclusions, c) {
+	c := DeliveryJobConclusion(*raw)
+	if !slices.Contains(DeliveryJobConclusions, c) {
 		return nil
 	}
 	return &c

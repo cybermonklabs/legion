@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -56,7 +55,7 @@ func legacyWindowAppsRecord(t *testing.T, sha string, edit func(map[string]any))
 	return st
 }
 
-func windowAppsFacts(t *testing.T, ctx context.Context, pool *store.Pool, head string) *deliverydata.WindowFacts {
+func windowAppsFacts(t *testing.T, ctx context.Context, pool *store.Pool, head string) *WindowFacts {
 	t.Helper()
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
 	if err != nil {

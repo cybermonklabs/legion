@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,26 +43,26 @@ func seedDeployedIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 func seedMergedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, merged time.Time, issue string) {
 	t.Helper()
 	created := merged.Add(-time.Hour)
-	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: repo, Number: number, Title: fmt.Sprintf("%s: a widget", issue), URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, IssueKey: &issue, MergeCommitSHA: new(fmt.Sprintf("%040x", number)),
-		Attribution: &deliverydata.AttributionInputs{TitleKeys: []string{issue}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}},
+		Attribution: &AttributionInputs{TitleKeys: []string{issue}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}},
 	}); err != nil {
 		t.Fatalf("seed %s#%d: %v", repo, number, err)
 	}
 }
 
-func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, created, done time.Time, conclusion deliverydata.DeliveryJobConclusion) {
+func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, created, done time.Time, conclusion DeliveryJobConclusion) {
 	t.Helper()
 	const repo = "acme/widgets"
-	if err := UpsertRun(ctx, pool, deliverydata.DeliveryRun{
-		Repo: repo, RunID: runID, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", runID),
+	if err := UpsertRun(ctx, pool, DeliveryRun{
+		Repo: repo, RunID: runID, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", runID),
 		HeadCommitAt: created, StartedAt: created, CreatedAt: &created, CompletedAt: &done,
 		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("seed run %d: %v", runID, err)
 	}
-	if err := UpsertRunJobs(ctx, pool, repo, runID, nil, []deliverydata.DeliveryRunJob{{
+	if err := UpsertRunJobs(ctx, pool, repo, runID, nil, []DeliveryRunJob{{
 		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
 	}}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run %d's jobs: %v", runID, err)
@@ -164,10 +162,10 @@ func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 		}
 	}
 	pass("no deploy run")
-	seedDeployRun(t, ctx, pool, 899, merged.Add(-time.Hour), merged.Add(-30*time.Minute), deliverydata.DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 899, merged.Add(-time.Hour), merged.Add(-30*time.Minute), DeliveryJobConclusionSuccess)
 	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 	pass("a deploy created before the merge")
-	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), deliverydata.DeliveryJobConclusionFailure)
+	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionFailure)
 	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 	pass("a failed deploy created after the merge")
 }
@@ -182,11 +180,11 @@ func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) 
 	seedDeployedIssues(t, ctx, pool)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "Acme/Widgets", 501, merged, deployedIssue)
-	waiting, err := deliverystore.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, merged.Add(30*time.Minute))
+	waiting, err := ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, merged.Add(30*time.Minute))
 	if err != nil || len(waiting) != 1 {
 		t.Errorf("the waiting line = %+v, %v; want Acme/Widgets#501", waiting, err)
 	}
-	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), deliverydata.DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
 	attributeLinearHistory(t, ctx, pool, settings.DeployRepo, settings.Production())
 	deploys, err := ReadDeploys(ctx, pool, settings, merged.Add(30*time.Minute), merged.Add(3*time.Hour))
 	if err != nil || len(deploys.Earlier) != 1 {
@@ -212,7 +210,7 @@ func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, merged, deployedIssue)
 	seedMergedPullRequest(t, ctx, pool, "acme/other", 77, merged, deployedOtherIssue)
-	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), deliverydata.DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
 	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 	broker := events.NewBroker()
 
@@ -257,7 +255,7 @@ func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC), deployedIssue)
 
 	seedDeployRun(t, ctx, pool, 900, time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC),
-		time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC), deliverydata.DeliveryJobConclusionSuccess)
+		time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC), DeliveryJobConclusionSuccess)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
 	fake.handle("GET /repos/acme/widgets/compare/{spec}", func(w http.ResponseWriter, r *http.Request) {

@@ -80,10 +80,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
 		ran := 0
 		route := unmarked[at]
-		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
+		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusNoContent)
-		})
+		}
 		handler := rig.served.routeHandler(route)
 		for _, row := range []struct {
 			name, code string
@@ -211,11 +211,11 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 
 func futureIntrospectionRoutes() []apiRoute {
 	check := mountRow(routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true,
 	})[0]
 	read := mountRow(routeRow{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "invocations", Kind: kindItem, Key: "{id}", Read: readNoHistory, CallerIntrospection: true,
 	})[0]
 	return []apiRoute{check, read}
@@ -330,10 +330,10 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	recorder := &cutRecorder{}
-	route.replaceHandler(recorder.handler)
+	route.Handler = recorder.handler
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
-		admitted := served.refuseLimitedToken(name, route, route.handler())
+		admitted := served.refuseLimitedToken(name, route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
 		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
 	} else {

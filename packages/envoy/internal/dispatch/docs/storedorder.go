@@ -95,7 +95,7 @@ type storedVersion struct {
 
 func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
-	tx, err := store.SnapshotOn(ctx, db)
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return report, fmt.Errorf("begin stored-order check: %w", err)
 	}

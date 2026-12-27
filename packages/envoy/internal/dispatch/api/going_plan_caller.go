@@ -81,31 +81,6 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 }
 
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
-	var answer agentwire.CallAnswer
-	var refusal *agentwire.Error
-	var unjudged map[string]model.IssueClaim
-	holders := make(map[string]planHolder)
-	_, err := resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
-		for key, claim := range unjudged {
-			live, err := a.s.fetchHolderLiveness(ctx, claim)
-			holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
-		}
-		return struct{}{}, nil
-	}, func(ctx context.Context, _ struct{}) (struct{}, error) {
-		unjudged = nil
-		answer, refusal = a.callApprovedRowWith(ctx, request, admitted, holders, &unjudged)
-		if len(unjudged) != 0 {
-			return struct{}{}, errStaleResolution
-		}
-		return struct{}{}, nil
-	}, errPlanClaimContended)
-	if err != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeWriteNotApproved, "%v", err)
-	}
-	return answer, refusal
-}
-
-func (a *AgentListener) callApprovedRowWith(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, holders map[string]planHolder, unjudged *map[string]model.IssueClaim) (agentwire.CallAnswer, *agentwire.Error) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *agentwire.Error) {
 		return none, goingAgentRefusal(agentwire.CodeWriteNotApproved, "%s", reason)
@@ -128,7 +103,7 @@ func (a *AgentListener) callApprovedRowWith(ctx context.Context, request agentwi
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer guard.Rollback(ctx)
-	caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: guard}, a.s.goingMembershipRecorded, request)
+	caller, refused := a.authorizeCallOn(ctx, guard, request, false)
 	if refused != nil {
 		return none, refused
 	}
@@ -143,7 +118,7 @@ func (a *AgentListener) callApprovedRowWith(ctx context.Context, request agentwi
 	if row.Tool != request.Tool || !goingplan.SameValue(row.Arguments, request.Arguments) {
 		return denied("the tool and arguments must match the approved row")
 	}
-	backend, err := a.s.goingPlanBackend(ctx, guard, caller.actor, holders)
+	backend, err := a.s.goingPlanBackend(ctx, guard, caller.actor)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -222,10 +197,6 @@ func (a *AgentListener) callApprovedRowWith(ctx context.Context, request agentwi
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return denied("the run's person can no longer make this change")
 	}
-	if len(backend.unjudged) != 0 {
-		*unjudged = backend.unjudged
-		return none, nil
-	}
 	calls, err := goingplan.Translate(ctx, backend.lookups, resolved)
 	if err != nil || len(calls) != 1 {
 		return denied("the approved row no longer translates to one route")
@@ -258,7 +229,7 @@ func (a *AgentListener) callApprovedRowWith(ctx context.Context, request agentwi
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		current, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
+		current, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return refused
 		}
@@ -346,7 +317,7 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return err
 	}
-	if _, refusal := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, req); refusal != nil {
+	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
 	}
 	lease, err := goingrun.ReadLease(ctx, tx, req.Run, req.LeaseToken)
@@ -371,7 +342,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	if _, refusal := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, req); refusal != nil {
+	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
 	}
 	plan.State = "waiting"
@@ -384,7 +355,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
 	}
 	if err == nil {
-		if _, refusal := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, req); refusal != nil {
+		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 			return refusal
 		}
 		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
@@ -422,7 +393,7 @@ func (s *server) renewGoingApproval(ctx context.Context, run string, plan int, l
 	if err != nil || approval.kind != goingGrantSignIn {
 		return err
 	}
-	return s.goingSignInStands(ctx, goingGrantCheck{q: pool, held: true}, s.goingMembershipConfirmed, approval)
+	return s.goingSignInStands(ctx, pool, approval, true, refreshGoingMembership)
 }
 
 func readGoingApproval(ctx context.Context, q queryer, run string, plan int, login string, pendingRow *int) (goingGrant, error) {

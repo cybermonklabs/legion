@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -156,20 +155,19 @@ func mustWindowEvidence(t *testing.T, ctx context.Context, q store.Queryer, head
 	return evidence
 }
 
-// Neither selecting an event view nor falling back to legacy treats the other source as evidence.
 func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedWindowRepository(t, ctx, pool)
 	seedApprovedSeven(t, ctx, pool, "h1")
 	seedOlderBuildsView(t, ctx, pool)
-	facts := func() *deliverydata.WindowFacts {
+	facts := func() *WindowFacts {
 		t.Helper()
 		read, err := ReadWindow(ctx, pool, "acme/widgets")
 		if err != nil {
 			t.Fatal(err)
 		}
-		i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 && p.Facts != nil })
+		i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 && p.Facts != nil })
 		if i < 0 {
 			t.Fatalf("ReadWindow answered no facts of #7: %+v", read.PullRequests)
 		}
@@ -272,6 +270,9 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 			if err != nil {
 				t.Fatalf("load current heads with a malformed %s settlement: %v", row.name, err)
 			}
+			if snapshot.EventCIEvidence == row.legacyMode {
+				t.Errorf("the snapshot reads event evidence: %t, want %t", snapshot.EventCIEvidence, !row.legacyMode)
+			}
 			want := []struct {
 				number     int
 				head       string
@@ -294,9 +295,8 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 				got := snapshot.PullRequests[i]
 				if got.Number != expected.number || got.Head != expected.head || got.ChecksHead != expected.checksHead ||
 					!slices.Equal(got.PassedChecks, expected.passed) || !slices.Equal(got.FailedChecks, expected.failed) ||
-					len(got.RunningChecks) != 0 || slices.Contains(got.Unread, mergewindow.UnreadChecks) != expected.unread ||
-					got.EventCIEvidence == row.legacyMode {
-					t.Errorf("snapshot head[%d] = %+v, want %+v with event evidence %t", i, got, expected, !row.legacyMode)
+					len(got.RunningChecks) != 0 || slices.Contains(got.Unread, mergewindow.UnreadChecks) != expected.unread {
+					t.Errorf("snapshot head[%d] = %+v, want %+v", i, got, expected)
 				}
 			}
 		})

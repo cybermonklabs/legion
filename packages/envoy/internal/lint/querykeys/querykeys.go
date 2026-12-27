@@ -133,11 +133,10 @@ func namedByRoutes(pass *analysis.Pass, declarations []routes.Declared) (map[str
 	byFile := map[string]named{}
 	anywhere := newNamed()
 	for _, declared := range declarations {
-		at := declared.HandlerPos()
-		if !at.IsValid() {
+		if declared.Handler == nil {
 			continue
 		}
-		file := filepath.Base(pass.Fset.File(at).Name())
+		file := filepath.Base(pass.Fset.File(declared.Handler.Pos()).Name())
 		keys := newNamed()
 		for _, key := range tagsOf(declared.Query, "query") {
 			keys.params[key] = true

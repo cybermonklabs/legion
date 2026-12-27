@@ -15,7 +15,7 @@ func TestAWriteOutsideTheJudgedWritersIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/cmd/dispatch-seed",
 		"github.com/sjawhar/envoy/cmd/dispatch-seeder",
 		"github.com/sjawhar/envoy/internal/dispatch/api",
-		"github.com/sjawhar/envoy/internal/dispatch/issuelist/issuestore",
+		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed",
 		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
 		"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest")

@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -45,7 +43,6 @@ func tuningFor(t testing.TB) *intakeTuning {
 		return tuning
 	}
 	tuning := newIntakeTuning()
-	tuning.checkDebt = checkstore.Debt{}
 	tuning.callWait.Store(math.MaxInt64)
 	tuning.mergedHeadClock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	for ancestor := name; strings.Contains(ancestor, "/"); {
@@ -66,7 +63,6 @@ func tuningFor(t testing.TB) *intakeTuning {
 
 func copyTuning(from *intakeTuning) *intakeTuning {
 	to := &intakeTuning{
-		checkDebt:               from.checkDebt,
 		messageTimeout:          from.messageTimeout,
 		maxAckPending:           from.maxAckPending,
 		ackLanding:              from.ackLanding,
@@ -141,7 +137,7 @@ func holdsTransactionID(t *testing.T, pool *store.Pool, pid uint32) bool {
 	return holds
 }
 
-var seededProduction = deliverydata.Production{JobNames: []string{"widgets-release / widgets-release"}}
+var seededProduction = Production{JobNames: []string{"widgets-release / widgets-release"}}
 
 func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
 	t.Helper()
@@ -253,6 +249,11 @@ func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer lockedBuffer
 	tuningFor(t).log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the intake's log:\n%s", buffer.String())
+		}
+	})
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
 

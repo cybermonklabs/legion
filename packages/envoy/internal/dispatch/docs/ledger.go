@@ -26,7 +26,6 @@ import (
 type Ledger struct {
 	service         *Service
 	tx              pgx.Tx
-	attempt         *store.Attempt
 	writer          pgx.Tx
 	ownTx           bool
 	events          []model.Event
@@ -703,7 +702,7 @@ type ledgerContextKey struct{}
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, writer: tx, attempt: store.RoomWaitAttempt(ctx)}
+	ledger := &Ledger{service: s, tx: tx, writer: tx}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -1209,19 +1208,9 @@ func (l *Ledger) publish() {
 }
 
 func (l *Ledger) fail(cause error) {
-	var seen map[string]struct{}
-	if len(l.flushes) > 1 {
-		seen = make(map[string]struct{}, len(l.flushes))
-	}
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			if _, failed := seen[flush.room]; failed {
-				continue
-			}
-			if seen != nil {
-				seen[flush.room] = struct{}{}
-			}
-			l.service.failRoomForAttempt(flush.room, fmt.Errorf("commit flushed document updates: %w", cause), l.attempt)
+			l.service.failRoom(flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
 		}
 	}
 	for _, artifactID := range l.order {
@@ -1230,7 +1219,7 @@ func (l *Ledger) fail(cause error) {
 			continue
 		}
 		if len(write.updates) > 0 {
-			l.service.failRoomForAttempt(artifactID, fmt.Errorf("commit live document write: %w", cause), l.attempt)
+			l.service.failRoom(artifactID, fmt.Errorf("commit live document write: %w", cause))
 		}
 		l.service.finishLiveWrite(write)
 	}

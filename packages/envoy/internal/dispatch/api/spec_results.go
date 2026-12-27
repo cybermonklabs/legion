@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -32,16 +34,13 @@ type specCheckResults struct {
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
-// again (githubUnanswered). The project check of the path is withinProjectScope's, which register
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
-	if actor.Credential == nil || !actor.Credential.ResultsOnly || actor.Credential.CI == nil {
-		writeError(w, r, apicode.ResultsScopeRequired,
-			"only a CI job's results token writes the result of a spec check, and this request's credential is not one")
+	if !provesResultsToken(actor.Credential) {
+		s.refuseCaller(w, r, callerRule{Kind: callerResultsToken})
 		return
 	}
 	run := *actor.Credential.CI
@@ -179,9 +178,6 @@ func jobRefusal(err error) error {
 
 // (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
 	if !commitid.Valid(commit) {
@@ -197,7 +193,7 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}

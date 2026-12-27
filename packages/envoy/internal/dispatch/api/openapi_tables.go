@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -121,7 +120,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(measures.Timing{}):                    "DeliveryTiming",
 	reflect.TypeOf(measures.Cell{}):                      "DeliveryTimingCell",
 	reflect.TypeOf(measures.Day{}):                       "DeliveryTimingDay",
-	reflect.TypeOf(deliverydata.UnownedIssue{}):          "DeliveryUnownedIssue",
+	reflect.TypeOf(delivery.UnownedIssue{}):              "DeliveryUnownedIssue",
 	reflect.TypeOf(delivery.DeliveryWaitingPRView{}):     "DeliveryWaitingPR",
 	reflect.TypeOf(itemblocks.Carried{}):                 "CarriedBlock",
 

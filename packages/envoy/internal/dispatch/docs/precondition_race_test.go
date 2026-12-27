@@ -95,7 +95,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				t.Fatalf("begin edit transaction: %v", err)
 			}
 			defer conditionalTx.Rollback(context.Background())
-			editBackend := storetest.InnerConn(conditionalTx).PgConn().PID()
+			editBackend := conditionalTx.Conn().PgConn().PID()
 			joined, ledger := service.Join(context.Background(), conditionalTx)
 			defer ledger.Discard()
 			result := make(chan error, 1)

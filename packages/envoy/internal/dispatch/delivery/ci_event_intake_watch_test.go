@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,12 +38,18 @@ func (r *ciRig) purge(seq uint64) {
 	}
 }
 
-func (r *ciRig) awaitGaps(n int) []deliverydata.CIGap {
+func (r *ciRig) awaitGaps(n int) []ciGap {
 	r.t.Helper()
-	return testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]deliverydata.CIGap, bool) {
+	gaps := testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
 		gaps := r.gapRows()
 		return gaps, len(gaps) == n
 	})
+	want := r.watches.Load() + 1
+	testwait.Until(r.t, fmt.Sprintf("%d completed watches after gap rows", want), func() (int64, bool) {
+		got := r.watches.Load()
+		return got, got >= want
+	})
+	return gaps
 }
 
 func (r *ciRig) awaitStreamFirst(first uint64) {
@@ -225,7 +229,7 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		r.makeDurable()
 		r.start()
 		gap := r.awaitGaps(1)[0]
-		if gap.Epoch != oldEpoch || gap.FirstSeq != last+1 || r.gapCounter() != 1 {
+		if gap.epoch != oldEpoch || gap.firstSeq != last+1 || r.gapCounter() != 1 {
 			t.Errorf("recreation gap %+v, count %d; want epoch %d at %d, count 1", gap, r.gapCounter(), oldEpoch, last+1)
 		}
 		next := r.publishDelivery(ciTestKind, "new", `{}`)
@@ -323,9 +327,7 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	recorded := make(chan error, 1)
 	read := func(context.Context) (ciStreamReading, error) {
 		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
-		go func() {
-			recorded <- deliverystore.RecordCIFetch(context.Background(), pool, durable, epoch, 15, at, at)
-		}()
+		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
 		select {
 		case err := <-recorded:
 			recorded <- err
@@ -391,7 +393,7 @@ func recreatedWhileRunning(t *testing.T) {
 		}
 	}
 	gaps := r.awaitGaps(1)
-	if gaps[0].Epoch != oldEpoch || gaps[0].FirstSeq != last+1 || gaps[0].LastSeq != last+1 {
+	if gaps[0].epoch != oldEpoch || gaps[0].firstSeq != last+1 || gaps[0].lastSeq != last+1 {
 		t.Errorf("the re-creation wrote %+v, want one row of the old epoch %d at %d", gaps[0], oldEpoch, last+1)
 	}
 	if position, _ := r.position(); position.epoch != newEpoch {

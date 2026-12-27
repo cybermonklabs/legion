@@ -67,23 +67,20 @@ type agentConversationRead struct {
 	Unread  bool                       `json:"unread,omitempty"`
 }
 
-func (s *server) createMessage(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		var input createMessageInput
-		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		s.postIssueMessage(w, r, actor, human, input, handle)
+func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
 	}
+	var input createMessageInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.postIssueMessage(w, r, actor, human, input)
 }
 
-func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput, handle recoveryHandle[messageRecovery]) {
+func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
 	if !human {
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
@@ -99,7 +96,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	issueKey := r.PathValue("key")
 	var people []string
 	input.mentionPeople = &people
-	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &handle)
+	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -119,26 +116,24 @@ type createAgentMessageInput struct {
 	ConnectedOnly  bool    `json:"connected_only"`
 }
 
-func (s *server) createAgentMessage(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := s.actingPerson(w, r)
-		if !ok {
-			return
-		}
-		var input createAgentMessageInput
-		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		s.sendAgentMessage(w, r, actor, input, handle)
+func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
 	}
+	var input createAgentMessageInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.sendAgentMessage(w, r, actor, input)
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
 	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
-func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput, handle recoveryHandle[messageRecovery]) {
+func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
@@ -155,7 +150,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
 		messageInput.sendRequestKey = &claim.key
 	}
-	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &handle)
+	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -306,7 +301,6 @@ func (s *server) createStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
-	handle *recoveryHandle[messageRecovery],
 ) (model.Message, *writeAdvice, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -463,12 +457,10 @@ func (s *server) createStoredMessage(
 				insert into message_send_request_keys (message_id, send_request_key) values ($1, $2)
 			`, messageID, *input.sendRequestKey)
 		}
-		if handle != nil {
-			if err := handle.queue(ctx, b, messageRecovery{
-				MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
-			}); err != nil {
-				return err
-			}
+		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{
+			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
+		}); err != nil {
+			return err
 		}
 		if marksAgentRead {
 			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
@@ -805,7 +797,7 @@ func messageTarget(target *string) string {
 }
 
 func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -832,11 +824,6 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
-	_, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return messageRead{}, false
-	}
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
@@ -863,7 +850,11 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 		if !read.hasSession(session) {
-			replaced, err := s.threadReplacedSession(r, read, session)
+			caller, _, ok := s.admittedCaller(w, r)
+			if !ok {
+				return messageRead{}, false
+			}
+			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return messageRead{}, false
@@ -879,21 +870,21 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	return read, true
 }
 
-func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
+func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
 	route := messageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return "", err
-	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
 		return "", nil
 	}
 	actor.Kind, actor.ID = "session", session
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return "", err
+	}
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, principal)
 	if err != nil || !resolution.allows(route) {
 		return "", err
 	}
@@ -1118,14 +1109,11 @@ var agentConversationPage = agentConversationRootsCTE + `
 	limit $6 offset $7`
 
 func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	caller, _, ok := admittedCallerIn(ctx)
 	if !ok {
-		return nil, errNoRequestViewer
+		return nil, errNoAdmittedCaller
 	}
-	if caller.err != nil {
-		return nil, caller.err
-	}
-	viewer, err := access.Resolve(ctx, q, caller.actor)
+	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return nil, err
 	}
@@ -1133,7 +1121,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 }
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, 0, err
 	}

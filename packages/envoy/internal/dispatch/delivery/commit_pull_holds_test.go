@@ -11,8 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -122,7 +120,7 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	head := func(repo string, number int, sha string, eventAt time.Time) PullRequestHead {
 		return PullRequestHead{
 			Repo: repo, Number: number, HeadSHA: sha, HeadRef: "topic", BaseRef: "main", State: "open",
-			AttributionSource: string(deliverydata.AttributionSourceNone), AttributionComplete: true, Title: "the work",
+			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
 			URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), EventAt: &eventAt,
 		}
 	}
@@ -268,7 +266,7 @@ func TestPullRequestEventsArriveReadsTheIntakesDeliveries(t *testing.T) {
 				t.Fatalf("%s: %v", row.name, err)
 			}
 		}
-		arrive, err := deliverystore.PullRequestEventsArrive(ctx, pool, CommitPullHeldMost)
+		arrive, err := PullRequestEventsArrive(ctx, pool)
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}

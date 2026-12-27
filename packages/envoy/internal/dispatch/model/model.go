@@ -163,7 +163,7 @@ func (c *Credential) Holds(scope string) bool {
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
 // (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
-// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// for its person and is not that person, as the api's refusePersonPodDecision refuses it a person's own
 // decision. A browser's cookie, a personal token holding person and a person-scoped broker token
 // are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
 // write is a person's own, rather than one made for them, reads this.
@@ -211,12 +211,13 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. actorFrom drops it here, bearerSessionActor builds a session
-// actor without it, and actingPerson answers the person with its Act alone. The handlers that
-// record optionalActor's own actor for a browser caller (messages.go, message_delivery.go,
-// comment_delivery.go, issue_claim.go) keep the cookie's credential in memory and hand that actor
-// to no document write. A layer that needs the request's own credential reads it from
-// optionalActor (callerHoldsScope). Proven is a fact of the record and stays.
+// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
+// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// handlers that record the caller gate's own actor for a browser caller (messages.go,
+// message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
+// and hand that actor to no document write. A layer that needs the request's own credential reads
+// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
 	a.Viewer = nil
@@ -1399,9 +1400,6 @@ const (
 	ArtifactRolePlan         = "plan"
 )
 
-const VerificationDocumentSlug = "verification-md"
-const PlanDocumentSlug = "plan-md"
-
 // ArtifactRoles are the non-empty document roles this build writes.
 var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
 
@@ -1437,8 +1435,8 @@ func ArtifactSlug(name string) string {
 // hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
 // read, and documentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
-	ArtifactRoleVerification: VerificationDocumentSlug,
-	ArtifactRolePlan:         PlanDocumentSlug,
+	ArtifactRoleVerification: "verification-md",
+	ArtifactRolePlan:         "plan-md",
 }
 
 // RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug

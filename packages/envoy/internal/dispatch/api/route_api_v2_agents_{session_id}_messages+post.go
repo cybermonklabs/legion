@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
@@ -22,12 +22,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
 			replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Recovery: bindRecoveryRoute(recoveryHandle[messageRecovery]{server: s}, s.createAgentMessageV2, s.replayAgentMessage, nil),
+		Handler:  s.createAgentMessageV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
-		Shape:       routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeSession, SessionPath: "session_id",
+		Body:  requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}},
+		Scope: scopeSession, SessionPath: "session_id",
+		Replay:   replayRecovered(s, s.replayAgentMessage),
 		Refusals: messageWriteRefusals(),
 	}
 })

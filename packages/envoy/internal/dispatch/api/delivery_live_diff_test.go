@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +36,7 @@ func livePR(n int) delivery.DeliveryPRView {
 		URL: "https://github.com/" + liveRepo + "/pull/" + strconv.Itoa(n), Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged, Issue: &issue, IssueTitle: &title, Priority: &priority,
 		Components: []string{"ACME/api"}, Sessions: []string{"s-1"}, ParentAgent: &agent,
-		DeployedStatus: deliverydata.DeployedStatusWaiting,
+		DeployedStatus: delivery.DeployedStatusWaiting,
 	}
 }
 
@@ -47,15 +46,15 @@ func withIssue(pr delivery.DeliveryPRView, key, title string) delivery.DeliveryP
 }
 
 func shippedBy(pr delivery.DeliveryPRView, run int64, at time.Time) delivery.DeliveryPRView {
-	pr.DeployRun, pr.DeployedAt, pr.DeployedStatus = &run, &at, deliverydata.DeployedStatusDeployed
+	pr.DeployRun, pr.DeployedAt, pr.DeployedStatus = &run, &at, delivery.DeployedStatusDeployed
 	return pr
 }
 
 func liveRun(id int64, n int, prs ...delivery.DeliveryPRView) delivery.DeliveryRunView {
 	started := liveFrom.Add(time.Duration(n) * time.Hour)
 	completed := started.Add(time.Hour)
-	success := deliverydata.DeliveryJobConclusionSuccess
-	runSuccess := deliverydata.DeliveryRunConclusionSuccess
+	success := delivery.DeliveryJobConclusionSuccess
+	runSuccess := delivery.DeliveryRunConclusionSuccess
 	shipped := []delivery.DeliveryShippedPRView{}
 	for _, pr := range prs {
 		shipped = append(shipped, delivery.DeliveryShippedPRView{ID: pr.ID, Title: pr.Title})
@@ -105,7 +104,7 @@ func liveMeasuresOf(window delivery.DeliveryWindowView, computedAt time.Time, de
 	return deliveryMeasuresResponse{
 		Window: window, ComputedAt: computedAt,
 		Measures:    measures.Result{DeployFrequency: measures.DeployFrequency{SuccessfulDeploys: deploys}, Daily: []measures.DailyPoint{}},
-		FlagsSource: deliveryFlagsSourceNone, UnownedP0: []deliverydata.UnownedIssue{}, Targets: measures.DefaultTargets,
+		FlagsSource: deliveryFlagsSourceNone, UnownedP0: []delivery.UnownedIssue{}, Targets: measures.DefaultTargets,
 		Status:    measures.Status{UnownedP0: true},
 		Freshness: delivery.DeliveryFreshnessView{LastEventAt: &computedAt},
 	}
@@ -532,7 +531,7 @@ func TestOneMergeSendsOnlyTheCountsItMoved(t *testing.T) {
 	to := liveFrom.Add(48 * time.Hour)
 	elsewhere := livePR(9)
 	elsewhere.Repo, elsewhere.ID, elsewhere.Author = "acme/other", "acme/other#9", "hubot"
-	elsewhere.Sessions, elsewhere.ParentAgent, elsewhere.DeployedStatus = []string{"s-2"}, new("s-2"), deliverydata.DeployedStatusNotTracked
+	elsewhere.Sessions, elsewhere.ParentAgent, elsewhere.DeployedStatus = []string{"s-2"}, new("s-2"), delivery.DeployedStatusNotTracked
 	before := []delivery.DeliveryPRView{livePR(1), livePR(2), livePR(3), elsewhere}
 	merged := withIssue(livePR(4), "ACME-2", "Second issue")
 	after := append(slices.Clone(before), merged)
@@ -776,7 +775,7 @@ func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
 	}
 
 	nextBody = liveMeasuresOf(window, at, 1)
-	nextBody.UnownedP0 = []deliverydata.UnownedIssue{{Key: "ACME-7", Title: "Outage"}}
+	nextBody.UnownedP0 = []delivery.UnownedIssue{{Key: "ACME-7", Title: "Outage"}}
 	nextBody.Status.UnownedP0 = false
 	if delta, ok := liveDiff(t, held, mustEncodeLive(t, deliveryLiveMeasures, nextBody)); !ok {
 		t.Error("an unowned P0 sent no delta")

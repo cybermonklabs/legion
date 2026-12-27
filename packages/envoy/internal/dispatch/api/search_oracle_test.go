@@ -1086,11 +1086,8 @@ const mainAt4975RelatedMeaningScopedQuery = mainAt4975RelatedMeaningOpener + mai
 var (
 	mainAt4975RelatedMeaningQuery = mainAt4975RelatedMeaningOpener +
 		strings.ReplaceAll(mainAt4975SearchMeaningArms, "$18", "$14") + mainAt4975RelatedMeaningTail
-	mainAt4975RelatedMeaningJoinedQuery = mainAt4975RelatedMeaningOpener +
-		strings.ReplaceAll(mainAt4975SearchMeaningArmsJoined, "$18", "$14") + mainAt4975RelatedMeaningTail
 	mainAt4975RelatedMeaningExcludingQuery       = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArms)
 	mainAt4975RelatedMeaningScopedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsScoped)
-	mainAt4975RelatedMeaningJoinedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsJoined)
 )
 
 func mainAt4975RelatedMeaningExcluding(arms string) string {
@@ -2647,14 +2644,15 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 	}
 	answers := make([]statementAnswer, len(reads))
 	for index, read := range reads {
-		savepoint, err := tx.Begin(ctx)
-		if err != nil {
+		if _, err := tx.Exec(ctx, "savepoint reference"); err != nil {
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
 		answer := statementAnswer{rows: []string{}}
-		runSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.read)
-		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
-			t.Fatalf("end the savepoint of reference %d: %v", index, err)
+		runSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.read)
+		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s %d: %v", statement, index, err)
+			}
 		}
 		answers[index] = answer
 	}

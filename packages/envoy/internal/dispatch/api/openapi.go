@@ -357,7 +357,11 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		return nil
 	}
 	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
-		p.PropertySchema.RemoveType(jsonschema.Null)
+		if p.Field.Tag.Get("nullable") == "true" {
+			p.PropertySchema.AddType(jsonschema.Null)
+		} else {
+			p.PropertySchema.RemoveType(jsonschema.Null)
+		}
 	}
 	return nil
 }
@@ -647,23 +651,21 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	operation.WithID(openAPIOperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 
-	extensions := map[string]any{"x-auth": string(route.Auth)}
+	extensions := map[string]any{"x-auth": route.Caller.auth()}
 	if route.Scope != "" {
 		extensions["x-write-scope"] = string(route.Scope)
 	}
-	if len(route.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
+	if scopes := route.Caller.scopes(); len(scopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(scopes)
 	}
-	if route.OAuthAlternative != noScopeRule {
-		extensions["x-oauth-alternative"] = route.OAuthAlternative.String()
+	if alternative := route.Caller.alternative(); alternative != noScopeRule {
+		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if hook {
 		extensions["x-test-hook"] = true
 	}
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
-	} else if writeMethod(route.Method) {
-		extensions["x-refusal-codes"] = openAPIOperationCodes(route)
 	}
 	if route.Version == apiV2 {
 		switch {
@@ -750,25 +752,6 @@ var callerCodes = []apicode.Code{
 }
 
 func openAPIOperationCodes(route apiRoute) map[string]any {
-	var codes []apicode.Code
-	if route.v2Bound() {
-		codes = openAPIV2OperationCodes(route)
-	} else if writeMethod(route.Method) {
-		codes = []apicode.Code{apicode.WriteConflict}
-		if route.Version == apiV2 && route.Scope == scopeProject {
-			codes = append(codes, apicode.ProjectScope)
-		}
-	} else {
-		return nil
-	}
-	named := make(map[string]any, len(codes))
-	for _, code := range codes {
-		named[code.Name()] = openAPICodeStatus(code)
-	}
-	return named
-}
-
-func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
@@ -794,11 +777,11 @@ func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
 	if !route.DeploysScope {
 		codes = append(codes, apicode.DeploysOnlyToken)
 	}
-	if route.Auth == authBrowser || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+	if route.Caller.Kind == callerBrowserSignIn || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-	if route.Auth != authPublic || gated {
+	gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
+	if !route.Caller.Kind.facts().noCredential || gated {
 		codes = append(codes, callerCodes...)
 	}
 	if query, err := compileV2Query(route.Query); err == nil {
@@ -836,9 +819,6 @@ func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {
-		if writeMethod(route.Method) {
-			codes = append(codes, apicode.WriteConflict, apicode.RequestBodyUnreadable)
-		}
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
 		switch route.Scope {
@@ -877,14 +857,18 @@ func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
+	actsAsPerson, namesWriter := slices.Contains(route.Caller.scopes(), model.ScopePerson), bodyNamesWriter(route.Body)
 	if namesWriter || actsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
 	if namesWriter && !actsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
-	return codes
+	named := map[string]any{}
+	for _, code := range codes {
+		named[code.Name()] = openAPICodeStatus(code)
+	}
+	return named
 }
 
 func bodyNamesWriter(body requestBody) bool {

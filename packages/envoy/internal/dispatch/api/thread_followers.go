@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
@@ -171,16 +171,24 @@ func writeThreadRootless(w http.ResponseWriter, r *http.Request, commentID strin
 		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth))
 }
 
-func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
+func readThreadFollowState(ctx context.Context, q queryer, root, sessionID string) (threadFollowState, error) {
 	var state threadFollowState
 	var follows *bool
 	var since *time.Time
-	if err := tx.QueryRow(ctx, threadFollowStateQuery, root, sessionID, threadreach.MaxDepth).
+	if err := q.QueryRow(ctx, threadFollowStateQuery, root, sessionID, threadreach.MaxDepth).
 		Scan(&follows, &since, &state.lastWritten); err != nil {
-		return false, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
+		return threadFollowState{}, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
 	}
 	if follows != nil && since != nil {
 		state.recorded, state.follows, state.since = true, *follows, *since
+	}
+	return state, nil
+}
+
+func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
+	state, err := readThreadFollowState(ctx, tx, root, sessionID)
+	if err != nil {
+		return false, err
 	}
 	if follow && state.following() || !follow && state.leaveStands() {
 		return false, nil
@@ -288,7 +296,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	for index, follower := range followers {
 		sessions[index] = follower.SessionID
 	}
-	titles, err := deliverystore.ResolveSessionTitles(ctx, q, sessions)
+	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
 	}

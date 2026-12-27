@@ -17,19 +17,6 @@ const IssueDepthCap = 32
 
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
-const issueDepthCapText = "32"
-
-var (
-	_ [IssueDepthCap - 32]byte
-	_ [32 - IssueDepthCap]byte
-)
-
-// IssueInheritingDescentText is the condition that a child of IssueInheritingDescent's walk meets.
-// A statement of an owner store is a constant, so a store composes its SQL from the constants of this
-// file whose names end in Text. A package that still runs its SQL outside a store takes the variable of
-// the same text, which keeps the SQL lint's record of that statement as it is until it moves.
-const IssueInheritingDescentText = `c.priority is null and d.depth < ` + issueDepthCapText
-
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {
@@ -92,22 +79,40 @@ func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key str
 }
 
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
-	columns := `c.key`
-	if extraColumns != "" {
-		columns += `, ` + extraColumns
+	return issueInheritingDescent(term, extraColumns, extraColumns, seeds)
+}
+
+// IssueInheritingLevelDescent is IssueInheritingDescent whose rows carry `level`, the priority of
+// the seed each descends from, after c.key and before its depth. It reaches an issue exactly where
+// the issue's climb (IssuePriorityTerms) reaches the seed through issues with no priority of their
+// own, in any project, so the issue resolves to the seed's priority.
+func IssueInheritingLevelDescent(term string, seeds ...string) string {
+	return issueInheritingDescent(term, `c.priority as level`, `d.level`, seeds)
+}
+
+func issueInheritingDescent(term, seedColumns, stepColumns string, seeds []string) string {
+	columns := func(extra string) string {
+		if extra == "" {
+			return `c.key`
+		}
+		return `c.key, ` + extra
 	}
 	arms := make([]string, 0, len(seeds)+1)
 	for _, seed := range seeds {
-		arms = append(arms, `select `+columns+`, 0 as depth from issues c where `+seed)
+		arms = append(arms, `select `+columns(seedColumns)+`, 0 as depth from issues c where `+seed)
 	}
-	arms = append(arms, `select `+columns+`, d.depth + 1
-		from `+term+` d join issues c on c.parent_key = d.key
-		where `+IssueInheritingDescentText)
+	arms = append(arms, `select `+columns(stepColumns)+`, d.depth + 1
+		from `+term+` d `+IssueChildrenLateral("c", "d.key")+`
+		where c.priority is null and d.depth < `+issueDepthCapSQL)
 	return term + ` as (
 		` + strings.Join(arms, `
 		union all
 		`) + `
 	)`
+}
+
+func IssueChildrenLateral(alias, parent string) string {
+	return `cross join lateral (select * from issues ` + alias + ` where ` + alias + `.parent_key = ` + parent + ` offset 0) ` + alias
 }
 
 const (
@@ -155,24 +160,17 @@ const (
 	issueRowNoPriority   = `c.priority is null`
 )
 
-const (
-	issueRepoTermsPrefix = `repo_chain as (
+var IssueRepoTerms = issueRepoTermsFrom("subjects s join issues i on i.key = s.key")
+
+func issueRepoTermsFrom(from string) string {
+	return `repo_chain as (
 		select i.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
-		from `
-	issueRepoTermsSuffix = `
+		from ` + from + `
 		union all
 		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
 		from repo_chain c join issues p on p.key = c.parent_key and ` + IssueParentInProject + `
-		where ` + issueRowNoRepo + ` and c.depth < ` + issueDepthCapText + `
+		where ` + issueRowNoRepo + ` and c.depth < ` + issueDepthCapSQL + `
 	), ` + issueRepoAnswer
-	// IssueRepoTermsText is the text of IssueRepoTerms.
-	IssueRepoTermsText = issueRepoTermsPrefix + "subjects s join issues i on i.key = s.key" + issueRepoTermsSuffix
-)
-
-var IssueRepoTerms = IssueRepoTermsText
-
-func issueRepoTermsFrom(from string) string {
-	return issueRepoTermsPrefix + from + issueRepoTermsSuffix
 }
 
 func IssueRepoTermsOn(chain string) string {
@@ -183,26 +181,68 @@ func IssueRepoTermsOn(chain string) string {
 	), ` + issueRepoAnswer
 }
 
-const issueRepoAnswer = `repo as (
+var issueRepoAnswer = `repo as (
 		select c.start as key,
 		       max(c.repo) as owned,
-		       bool_or(c.depth = ` + issueDepthCapText + ` and c.repo is null and c.parent_key is not null) as too_deep
+		       bool_or(c.depth = ` + issueDepthCapSQL + ` and c.repo is null and c.parent_key is not null) as too_deep
 		from repo_chain c
 		group by c.start
 	)`
 
 func IssueChainTerm(chain, from string) string {
+	return issueChainTermStepping(chain, from, `join issues p on p.key = c.parent_key`, nil)
+}
+
+// IssueChainTermOver is IssueChainTerm whose walk reads each parent from source, a table or a term
+// the statement defines before it with at least the columns of issues the walk reads (key,
+// parent_key, project_key, priority and repo), in place of the issues table, and whose rows carry
+// seen_open by seen: api's filtered listings under ancestor= climb over the rows their subtree's
+// walk already read (ancestor_nodes), so their chains read no row of issues.
+func IssueChainTermOver(chain, from, source string, seen func(alias string) string) string {
+	return issueChainTermStepping(chain, from, `join `+source+` p on p.key = c.parent_key`, seen)
+}
+
+// IssueChainTermByKey is IssueChainTerm whose walk reads each parent from issues by its key alone,
+// and whose rows carry seen_open by seen: the step reads a row's parent through a lateral subquery
+// of issues with `limit 1`, which Postgres never pulls up into the join, so it plans the subquery
+// for each row of the step, one probe of issues_pkey (`key = c.parent_key`), and cannot join the
+// step to the whole table. api's filtered /api/v2 listings climb so from a small seed, a page's
+// subjects or the rows their filter chain tests (issueFilteredStartTerms). Over IssueChainTerm's
+// join, the custom plan of the `key=` listing over a fixture of a few hundred issues, whose heap
+// stays compact since issue_last_event keeps each issue's newest event off its row, joined the
+// recursive term to issues by a merge join over a full scan of issues_pkey with no index
+// condition, once for each step of the recursion (6 loops reading 3669 rows), where the generic
+// plan of the same text probed the key (296 loops, 246 rows): on a table that small the planner
+// priced the whole table below the probes, a plan that reads every issue to climb a page's
+// parents. A key names at most one issue, so the limit drops no parent the join keeps, and the
+// walk yields IssueChainTerm's rows with its columns and flags.
+func IssueChainTermByKey(chain, from string, seen func(alias string) string) string {
+	return issueChainTermStepping(chain, from, `cross join lateral (
+			select p.key, p.parent_key, p.project_key, p.priority, p.repo
+			from issues p
+			where p.key = c.parent_key
+			limit 1
+		) p`, seen)
+}
+
+func issueChainTermStepping(chain, from, parent string, seen func(alias string) string) string {
+	seenOpen, seenStep := "", ""
+	if seen != nil {
+		seenOpen = `, ` + seen("i") + ` as seen_open`
+		seenStep = `,
+		       c.seen_open and ` + seen("p")
+	}
 	return chain + ` as (
 		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
-		       true as in_project, true as repo_open, true as priority_open, 0 as depth
+		       true as in_project, true as repo_open, true as priority_open, 0 as depth` + seenOpen + `
 		from ` + from + `
 		union all
 		select c.start, p.key, p.parent_key, c.project_key, p.priority, p.repo,
 		       c.in_project and ` + IssueParentInProject + `,
 		       c.repo_open and ` + issueRowNoRepo + ` and ` + IssueParentInProject + `,
 		       c.priority_open and ` + issueRowNoPriority + `,
-		       c.depth + 1
-		from ` + chain + ` c join issues p on p.key = c.parent_key
+		       c.depth + 1` + seenStep + `
+		from ` + chain + ` c ` + parent + `
 		where c.depth < ` + issueDepthCapSQL + `
 	)`
 }
@@ -232,15 +272,9 @@ const IssueRepoJoin = `left join repo on repo.key = i.key
 
 const IssueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
 
-// IssueRepoResolvedText and IssueRepoTooDeepText are the texts of IssueRepoResolved and IssueRepoTooDeep.
-const (
-	IssueRepoResolvedText = `coalesce(repo.owned, repo_default.default_repo)`
-	IssueRepoTooDeepText  = `coalesce(repo.too_deep, false)`
-)
+var IssueRepoResolved = issueRepoResolvedOver(`repo.owned`)
 
-var IssueRepoResolved = IssueRepoResolvedText
-
-var IssueRepoTooDeep = IssueRepoTooDeepText
+var IssueRepoTooDeep = issueRepoTooDeepOver(`repo.too_deep`)
 
 var IssueRepoColumns = IssueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
 
@@ -308,36 +342,17 @@ func errIssueRepoTooDeep(key string) error {
 	return fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
 }
 
-const (
-	issuePriorityTermsPrefix = `_chain as (
-		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
-		from `
-	issuePriorityTermsMiddle = ` s join issues i on i.key = s.key
-		union all
-		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
-		from `
-	issuePriorityTermsSuffix = `_chain c join issues p on p.key = c.parent_key
-		where ` + issueRowNoPriority + ` and c.depth < ` + issueDepthCapText + `
-	), `
-	issuePriorityAnswerPrefix = ` as (
-		select c.start as key, max(c.priority) as priority,
-		       max(c.key) filter (where c.depth > 0) as source
-		from `
-	issuePriorityAnswerSuffix = `_chain c
-		where c.priority is not null
-		group by c.start
-	)`
-	issuePriorityJoinPrefix = `left join priority_resolved on priority_resolved.key = `
-
-	// IssuePriorityTermsText and IssuePriorityJoinText are the texts of IssuePriorityTerms and IssuePriorityJoin.
-	IssuePriorityTermsText = `priority_resolved` + issuePriorityTermsPrefix + `subjects` + issuePriorityTermsMiddle + `priority_resolved` + issuePriorityTermsSuffix + `priority_resolved` + issuePriorityAnswerPrefix + `priority_resolved` + issuePriorityAnswerSuffix
-	IssuePriorityJoinText  = issuePriorityJoinPrefix + "i.key"
-)
-
-var IssuePriorityTerms = IssuePriorityTermsText
+var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 func IssuePriorityTermsOver(subjects, resolved string) string {
-	return resolved + issuePriorityTermsPrefix + subjects + issuePriorityTermsMiddle + resolved + issuePriorityTermsSuffix + issuePriorityAnswer(resolved)
+	return resolved + `_chain as (
+		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
+		from ` + subjects + ` s join issues i on i.key = s.key
+		union all
+		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
+		from ` + resolved + `_chain c join issues p on p.key = c.parent_key
+		where ` + issueRowNoPriority + ` and c.depth < ` + issueDepthCapSQL + `
+	), ` + issuePriorityAnswer(resolved)
 }
 
 func IssuePriorityTermsOn(chain string) string {
@@ -349,14 +364,20 @@ func IssuePriorityTermsOn(chain string) string {
 }
 
 func issuePriorityAnswer(resolved string) string {
-	return resolved + issuePriorityAnswerPrefix + resolved + issuePriorityAnswerSuffix
+	return resolved + ` as (
+		select c.start as key, max(c.priority) as priority,
+		       max(c.key) filter (where c.depth > 0) as source
+		from ` + resolved + `_chain c
+		where c.priority is not null
+		group by c.start
+	)`
 }
 
 func IssuePriorityJoinOn(keyExpr string) string {
-	return issuePriorityJoinPrefix + keyExpr
+	return `left join priority_resolved on priority_resolved.key = ` + keyExpr
 }
 
-var IssuePriorityJoin = IssuePriorityJoinText
+var IssuePriorityJoin = IssuePriorityJoinOn("i.key")
 
 const IssuePriorityResolved = `priority_resolved.priority`
 

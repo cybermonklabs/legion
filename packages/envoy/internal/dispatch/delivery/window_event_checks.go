@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,11 +26,13 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 }
 
 func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) (json.RawMessage, error) {
-	return deliverystore.ReadWindowEvidence(ctx, q, repo, sha)
+	var evidence json.RawMessage
+	err := q.QueryRow(ctx, `select to_jsonb(e) from ci_window_evidence_stamp($1, $2) e`, repo, sha).Scan(&evidence)
+	return evidence, err
 }
 
 func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.Head, cievents.WindowChecks, error) {
-	tx, err := pool.Snapshot(ctx)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return cievents.Head{}, cievents.WindowChecks{}, err
 	}
@@ -98,22 +99,27 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	inserted, err := deliverystore.InsertEventWindowChecks(ctx, tx, repo, number, head, encoded, failed)
+	tag, err := tx.Exec(ctx, `
+		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
+		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
+		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, failed)
 	if err != nil {
 		return false, err
 	}
-	if inserted {
+	if tag.RowsAffected() == 1 {
 		return true, commitWindowObservation(ctx, tx, then)
 	}
-	found, replace, unread, err := deliverystore.LockEventWindowChecks(ctx, tx, repo, number, head, encoded)
-	if err != nil {
+	var replace, unread bool
+	if err := tx.QueryRow(ctx, `
+		select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded).Scan(&replace, &unread); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
 		return false, err
 	}
-	if !found {
-		return false, nil
-	}
-	current, err := deliverystore.EventWindowEvidenceCurrent(ctx, tx, repo, head, encoded)
-	if err != nil {
+	var current bool
+	if err := tx.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3)`, repo, head, encoded).Scan(&current); err != nil {
 		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
 	}
 	if !current {
@@ -121,9 +127,13 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	}
 	switch {
 	case replace:
-		err = deliverystore.ReplaceEventWindowChecks(ctx, tx, repo, number, head, encoded, failed)
+		_, err = tx.Exec(ctx, `
+			update pull_request_event_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, failed)
 	case unread:
-		err = deliverystore.MarkEventWindowChecksRead(ctx, tx, repo, number, head)
+		_, err = tx.Exec(ctx, `
+			update pull_request_event_window_checks set unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head)
 	}
 	if err != nil {
 		return false, err

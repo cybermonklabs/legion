@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -155,7 +154,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return cmp.Compare(a.Generation, b.Generation)
 	})
 
-	requests, err := deliverystore.BlockerEvidencePulls(ctx, pool, key)
+	requests, err := s.deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
 	if err != nil {
 		return nil, err
 	}

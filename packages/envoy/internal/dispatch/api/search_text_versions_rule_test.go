@@ -592,7 +592,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
 		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
-		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
+		keys, err := searchOwnIssueKeys(ctx, w.database.Pool, text, parameters.numberScope(), parameters.viewer)
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
@@ -644,6 +644,8 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 	return answered, nil
 }
 
+var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
+
 func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]r3Answer, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -655,17 +657,16 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
-	conn := storetest.InnerConn(tx)
-	for _, statement := range bound {
-		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
-			return nil, fmt.Errorf("prepare the bound statement: %w", err)
+	for ranksFirst, statement := range bound {
+		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
+			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
 		}
-		defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), statement) }()
+		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
 	var batch pgx.Batch
 	for _, query := range queries {
 		if query.sent {
-			batch.Queue(bound[query.ranksFirst], query.arguments...)
+			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
 		}
 	}
 	results := tx.SendBatch(ctx, &batch)

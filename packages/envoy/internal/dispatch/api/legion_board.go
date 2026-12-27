@@ -115,9 +115,6 @@ type legionBoardWaiting struct {
 }
 
 func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return
@@ -290,7 +287,7 @@ func (p *legionBoardPopulation) cardsByProject() map[string][]string {
 }
 
 func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Pool) error {
-	tx, err := pool.Snapshot(ctx)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}

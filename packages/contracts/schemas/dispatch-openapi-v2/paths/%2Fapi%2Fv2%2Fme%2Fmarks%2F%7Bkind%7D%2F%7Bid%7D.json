@@ -292,8 +292,7 @@
       "THREAD_NOT_FOUND": 404,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401,
-      "WRITE_CONFLICT": 503
+      "UNAUTHORIZED": 401
     },
     "x-write-scope": "session"
   }

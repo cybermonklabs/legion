@@ -50,9 +50,6 @@
       "person",
       "approve"
     ],
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-write-scope": "session"
   },
   "patch": {
@@ -113,9 +110,6 @@
       "person",
       "approve"
     ],
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-write-scope": "session"
   }
 }

@@ -1,8 +1,0 @@
-table: agent_read_tokens
-owner: identity
-class: entity
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -110,13 +109,13 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	rig.merged(t, "acme/widgets", untried, commitNumbered(1000+untried), merged.Add(30*time.Minute))
 	rig.compares.answer(unanswerable, commitNumbered(1000+untried), answerNotFound)
 	rig.compares.answer(holding, commitNumbered(1000+untried), answerBehind)
-	pending, err := deliverystore.ListUnattributedPullRequests(ctx, pool, attributionPassPullRequests)
+	pending, err := listUnattributedPullRequests(ctx, pool, attributionPassPullRequests)
 	if err != nil {
 		t.Fatal(err)
 	}
 	listed := make([]int, len(pending))
 	for i, pr := range pending {
-		listed[i] = pr.Number
+		listed[i] = pr.number
 	}
 	turns := append([]int{untried}, numbers...)
 	if !slices.Equal(listed, turns) {
@@ -167,12 +166,12 @@ func TestOneRepositoryWithManyPullRequestsHoldsBackNoOtherRepository(t *testing.
 			holder := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(2), merged.Add(2*time.Hour))
 			rig.compares.answer(commitNumbered(2), commitNumbered(2001), answerBehind)
 
-			pending, err := deliverystore.ListUnattributedPullRequests(ctx, pool, attributionPassPullRequests)
+			pending, err := listUnattributedPullRequests(ctx, pool, attributionPassPullRequests)
 			if err != nil || len(pending) != attributionPassPullRequests {
 				t.Fatalf("the listing holds %d pull requests, %v: want %d", len(pending), err, attributionPassPullRequests)
 			}
-			if second := pending[1]; second.Repo != "acme/widgets" || second.Number != 1 {
-				t.Fatalf("the listing's second pull request is %s#%d, want acme/widgets#1, the first of its repository", second.Repo, second.Number)
+			if second := pending[1]; second.repo != "acme/widgets" || second.number != 1 {
+				t.Fatalf("the listing's second pull request is %s#%d, want acme/widgets#1, the first of its repository", second.repo, second.number)
 			}
 			rig.pass(t)
 			if got := rig.deployOf(t, "acme/widgets", 1); got != holder {

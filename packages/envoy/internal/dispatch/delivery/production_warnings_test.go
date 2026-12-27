@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,15 +22,15 @@ const (
 	noApplyStepWarning     = "dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy"
 )
 
-func seedConcludedDeploy(t *testing.T, ctx context.Context, pool *store.Pool, id int64, branch string, completed time.Time, job deliverydata.DeliveryRunJob) {
+func seedConcludedDeploy(t *testing.T, ctx context.Context, pool *store.Pool, id int64, branch string, completed time.Time, job DeliveryRunJob) {
 	t.Helper()
-	run := changeTestRun(id, deliverydata.DeliveryRunKindDeploy, completed.Add(-time.Hour), completed.Add(-30*time.Minute))
-	run.CompletedAt, run.Conclusion, run.HeadBranch = &completed, new(deliverydata.DeliveryRunConclusionSuccess), &branch
+	run := changeTestRun(id, DeliveryRunKindDeploy, completed.Add(-time.Hour), completed.Add(-30*time.Minute))
+	run.CompletedAt, run.Conclusion, run.HeadBranch = &completed, new(DeliveryRunConclusionSuccess), &branch
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("seed run %d: %v", id, err)
 	}
-	job.Repo, job.RunID, job.CompletedAt, job.Conclusion = "acme/widgets", id, &completed, new(deliverydata.DeliveryJobConclusionSuccess)
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []deliverydata.DeliveryRunJob{job}, ListedAfterEnd(nil)); err != nil {
+	job.Repo, job.RunID, job.CompletedAt, job.Conclusion = "acme/widgets", id, &completed, new(DeliveryJobConclusionSuccess)
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{job}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run %d's job: %v", id, err)
 	}
 }
@@ -65,9 +64,9 @@ func TestAReconcileWarnsOnceOfAConcludedRunWithNoProductionJob(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	now := time.Now().UTC().Truncate(time.Second)
 	settled := now.Add(-2 * ReconcileInterval)
-	renamed := deliverydata.DeliveryRunJob{Name: "release / release"}
+	renamed := DeliveryRunJob{Name: "release / release"}
 	seedConcludedDeploy(t, ctx, pool, 501, "main", settled, renamed)
-	seedConcludedDeploy(t, ctx, pool, 502, "main", settled, deliverydata.DeliveryRunJob{Name: seededProduction.JobNames[0]})
+	seedConcludedDeploy(t, ctx, pool, 502, "main", settled, DeliveryRunJob{Name: seededProduction.JobNames[0]})
 	seedConcludedDeploy(t, ctx, pool, 503, "try-a-release", settled, renamed)
 	seedConcludedDeploy(t, ctx, pool, 504, "main", now, renamed)
 
@@ -100,8 +99,8 @@ func TestAReconcileWarnsAgainUnderAChangedConfiguration(t *testing.T) {
 	step := "Run ./.github/actions/apply"
 	now := time.Now().UTC().Truncate(time.Second)
 	settled := now.Add(-2 * ReconcileInterval)
-	seedConcludedDeploy(t, ctx, pool, 501, "main", settled, deliverydata.DeliveryRunJob{Name: "release / release"})
-	seedConcludedDeploy(t, ctx, pool, 502, "main", settled, deliverydata.DeliveryRunJob{Name: seededProduction.JobNames[0], ApplyStep: &step})
+	seedConcludedDeploy(t, ctx, pool, 501, "main", settled, DeliveryRunJob{Name: "release / release"})
+	seedConcludedDeploy(t, ctx, pool, 502, "main", settled, DeliveryRunJob{Name: seededProduction.JobNames[0], ApplyStep: &step})
 
 	var log bytes.Buffer
 	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())

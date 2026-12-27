@@ -52,10 +52,10 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	case until:
 		return statements.meaningJoinedUntil
 	case several:
-		statement, _ := meaningStatementForSeveral(statements, true, parameters.filtered())
+		statement, _ := meaningStatementForSeveral(statements, parameters.filtered())
 		return statement
 	}
-	statement, _ := meaningStatementFor(statements, parameters.project, true, parameters.filtered())
+	statement, _ := meaningStatementFor(statements, parameters.project, parameters.filtered())
 	return statement
 }
 
@@ -412,7 +412,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 			if scan.readOnly != "on" || scan.isolation != "repeatable read" {
 				return
 			}
-			_, err = store.InnerConnForTest(tx).Exec(ctx, `update issues set title = title where false`)
+			_, err = tx.Exec(ctx, `update issues set title = title where false`)
 			if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
 				t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 			}

@@ -89,7 +89,7 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 		t.Fatalf("begin second transaction: %v", err)
 	}
 	defer txTwo.Rollback(context.Background())
-	secondBackend := storetest.InnerConn(txTwo).PgConn().PID()
+	secondBackend := txTwo.Conn().PgConn().PID()
 	secondDone := make(chan error, 1)
 	go func() {
 		joinedTwo, ledgerTwo := service.Join(ctx, txTwo)

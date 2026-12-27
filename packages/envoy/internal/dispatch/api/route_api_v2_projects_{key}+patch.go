@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/projects/{key}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightProjectSettings,
 		Description: "Change a project, a " +
 			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false from a " +
@@ -20,9 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"which binds the controller for P0 and settings writes, the project's registered Legion controller writes default_assignee and " +
 			"proven_sessions without the settings scope, on a broker credential that proves the controller's session, " +
 			"for its own project alone; a controller replaced or cleared before the write commits is refused 403 " +
-			"OAUTH_SCOPE_REQUIRED and nothing is written, unless a repeat under the same Idempotency-Key took the key " +
-			"over while this write ran: 409 KEY_IN_FLIGHT answers first, and nothing is written either. default_assignee moves " +
-			projectDefaultAssigneeText + " to another " +
+			"OAUTH_SCOPE_REQUIRED and nothing is written. default_assignee moves " + projectDefaultAssigneeText + " to another " +
 			"person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends " +
 			"settings.project_default_assignee.updated naming the people; since a project always names a " +
 			"person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the " +

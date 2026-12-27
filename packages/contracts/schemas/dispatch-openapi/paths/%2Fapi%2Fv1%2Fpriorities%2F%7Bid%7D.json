@@ -55,9 +55,6 @@
       }
     },
     "x-auth": "any",
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-write-scope": "deployment"
   },
   "patch": {
@@ -114,9 +111,6 @@
       }
     },
     "x-auth": "any",
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-write-scope": "deployment"
   }
 }

@@ -104,9 +104,6 @@
       }
     },
     "x-auth": "bearer",
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-write-scope": "session"
   }
 }

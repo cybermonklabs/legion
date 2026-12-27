@@ -16,7 +16,6 @@ var testHelperSites = map[string][]string{
 		"lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
 	"internal/dispatch/dashboard/dashboard.go": {"lockAssets"},
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
-	"internal/dispatch/typedstore/typed.go":    {"Lock", "composed", "noLongerLocks"},
 }
 
 var testExemptions = map[string]map[string][]exemption{
@@ -41,9 +40,6 @@ var testExemptions = map[string]map[string][]exemption{
 		"lockTwice": {{"select pg_advisory_xact_lock(12)", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/typedstore/typed.go": {
-		"rowRead":   {{"select id from issues for update", rowLockReadsItsAnswer}},
-		"badReason": {{"select pg_advisory_xact_lock(72)", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {
 		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
 }
@@ -75,7 +71,7 @@ func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	const module = report.ModulePath + "/internal/"
 	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions), linttest.Unmatched,
 		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/storetest",
-		module+"dispatch/typedstore", module+"dispatch/typedcaller", module+"other", module+"pgmigrate")
+		module+"other", module+"pgmigrate")
 	linttest.Expect(t, got)
 }
 

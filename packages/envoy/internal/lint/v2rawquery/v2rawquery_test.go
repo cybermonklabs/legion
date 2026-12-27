@@ -11,10 +11,8 @@ import (
 )
 
 const (
-	serverFile   = "internal/dispatch/api/server.go"
-	moreFile     = "internal/dispatch/api/server_more.go"
-	recoveryFile = "internal/dispatch/api/server_recovery.go"
-	formsFile    = "internal/dispatch/api/server_forms.go"
+	serverFile = "internal/dispatch/api/server.go"
+	moreFile   = "internal/dispatch/api/server_more.go"
 )
 
 var census = Census{
@@ -40,10 +38,6 @@ func reads(root string) []string {
 		at(serverFile, 55, "api.stray reads the raw query (Query), and no handler reaches it: list it in v2rawquery.RawQueryReaders"),
 		at(moreFile, 8, "api.server.readFormsV2 reads the raw query (ParseForm), and a /api/v2 handler reaches it"),
 		at(moreFile, 25, "api.queryWriter.WriteHeader reads the raw query (RawQuery), and a /api/v2 handler reaches it"),
-		at(recoveryFile, 25, "the function literal at internal/dispatch/api/server_recovery.go:24 in api.server.createUploadV2 reads the raw query (FormValue), and a /api/v2 handler reaches it"),
-		at(formsFile, 10, "api.server.clearFormV2 reads the raw query (Form), and a /api/v2 handler reaches it"),
-		at(formsFile, 11, "api.server.clearFormV2 reads the raw query (Form), and a /api/v2 handler reaches it"),
-		at(formsFile, 12, "api.server.clearFormV2 reads the raw query (RawQuery), and a /api/v2 handler reaches it"),
 	}
 }
 

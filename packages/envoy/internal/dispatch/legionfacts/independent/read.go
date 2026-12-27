@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// mark is one value as of one moment: a status an event carried, or a field the sampler recorded.
 // read.go is everything this reading takes out of the database, and the shape it keeps it in.
 // Three tables hold what R1's words are written over: `events` is what Dispatch recorded of an
 // issue, `handoffs` is each phase handed on, and `legion_observations` is what the daemon's
@@ -23,6 +22,7 @@ import (
 // move them: `workflow_nodes` and `workflow_tuples`. The reading reads them itself, with
 // statements of its own, so a fault in another reader's statements cannot reach it.
 
+// mark is one value as of one moment: a status an event carried, or a field the sampler recorded.
 type mark struct {
 	at    time.Time
 	value string
@@ -130,7 +130,7 @@ func readPopulation(ctx context.Context, db store.Queryer, scope Scope, window W
 	var tx pgx.Tx
 	if beginner, ok := db.(txBeginner); ok {
 		var err error
-		tx, err = store.SnapshotOn(ctx, beginner)
+		tx, err = beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
 			return nil, fmt.Errorf("begin repeatable-read snapshot of %s: %w", scope.Project, err)
 		}
@@ -252,10 +252,6 @@ func (p *population) readEvents(ctx context.Context, db store.Queryer) error {
 	return nil
 }
 
-// readTitles is the title each of the sessions went by as of window.To: the newest title that
-// session stamped on anything it wrote by window.To, whatever issue it wrote it on. When two
-// titled events share a created_at, the lower id (first inserted) wins, matching session_titles'
-// trigger and backfill (store/session_titles_fill.go). A session that stamped none has none.
 func (p *population) readTitles(ctx context.Context, db store.Queryer, sessions map[string]bool) (map[string]string, error) {
 	named := make([]string, 0, len(sessions))
 	for session := range sessions {

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -401,15 +399,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if !overflowed.SettledEmitted {
 				t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 			}
-			js, err := r.conn.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			logger := logging.New("overflow-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-			if err != nil {
-				t.Fatal(err)
-			}
+			writer := r.writer("overflow-writer")
 			var runs []contracts.CIObservation
 			longName := strings.Repeat("<", 2044)
 			for i := range 60 {
@@ -473,6 +463,133 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 }
 
+func (r *recordWatchRig) fold(attempt int, startedAt string) {
+	r.t.Helper()
+	if err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
+		SHA: watchH1, SuiteID: "100", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "9001",
+		Attempt: attempt, RunStartedAt: startedAt}); err != nil {
+		r.t.Fatalf("fold attempt %d of suite 100 into acme/tools#%d: %v", attempt, watchedPull, err)
+	}
+}
+
+func (r *recordWatchRig) writer(name string) *cistore.Writer {
+	r.t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	logger := logging.New(name)
+	writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return writer
+}
+
+func (r *recordWatchRig) list(suite string) {
+	r.t.Helper()
+	writer := r.writer("reconcile-writer")
+	head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
+	if changed, err := writer.RecordWorkflowRuns(r.ctx, head, nil, []string{suite}); err != nil || !changed {
+		r.t.Fatalf("list suite %s of acme/tools#%d with no run of it: changed %t, %v", suite, watchedPull, changed, err)
+	}
+}
+
+func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	client := r.startKeyedIntake()
+	r.awaitAttaches(1)
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	r.barrier()
+	r.row("a delivery that adds a suite", true, func() { r.fold(1, "2026-12-10T23:00:35Z") })
+	var claimed cistore.State
+	r.row("the listener's claim, which adds nothing", false, func() { claimed = r.claim(watchedPull, watchH1) })
+	r.row("a delivery that adds a second attempt with no start", true, func() { r.fold(2, "") })
+	r.row("a delivery that gives the second attempt its start", true, func() { r.fold(2, "2026-12-10T23:21:56Z") })
+	r.row("a late run older than the one Checks holds", true, func() { r.record(watchedPull, watchH1, "job-a", 900, "completed", "success") })
+	r.row("a listing that adds a suite held as listed, with no facts and no attempt", true, func() { r.list("200") })
+
+	client.Connection().Close()
+	r.awaitAttaches(2)
+	r.row("the settled record, whose facts the watch read again at its attach", false, func() { r.settle(watchedPull, watchH1, claimed) })
+}
+
+func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	held := map[int]time.Time{}
+	for number, from := range map[int]string{watchedPull: "-1 minute", betweenPull: "30 minutes"} {
+		var at time.Time
+		if err := r.pool.QueryRow(r.ctx, `update pull_request_heads set ci_record_expires_at = now() + $3::interval where repo = $1 and number = $2 returning ci_record_expires_at`,
+			marksRepo, number, from).Scan(&at); err != nil {
+			t.Fatalf("set the expiry of acme/tools#%d: %v", number, err)
+		}
+		held[number] = at
+	}
+	if at, kept := r.expiresAt(sentinelPull); kept {
+		t.Fatalf("#79 keeps the expiry %s before its first put, want none", at)
+	}
+	r.startKeyedIntake()
+	r.awaitAttaches(1)
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	r.record(betweenPull, watchH1, "job-a", 771, "completed", "success")
+	r.barrier()
+	if at, kept := r.expiresAt(watchedPull); !kept || !at.Equal(held[watchedPull]) {
+		t.Errorf("#70's expiry is %s (kept %t), want the passed one it held, %s: a put after it leaves it", at, kept, held[watchedPull])
+	}
+	for _, number := range []int{betweenPull, sentinelPull} {
+		put, err := r.bucket().Get(testnats.Context(t), watchKey(number, watchH1))
+		if err != nil {
+			t.Fatalf("read the record of acme/tools#%d: %v", number, err)
+		}
+		want := put.Created().Add(time.Hour).Truncate(time.Microsecond)
+		if at, kept := r.expiresAt(number); !kept || !at.Equal(want) {
+			t.Errorf("#%d's expiry is %s (kept %t), want its latest put plus the bucket's hour, %s", number, at, kept, want)
+		}
+	}
+
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set ci_record_expires_at = '-infinity', ci_read_sha = null where repo = $1 and number = $2`,
+		marksRepo, watchedPull); err != nil {
+		t.Fatalf("leave acme/tools#%d unread at -infinity: %v", watchedPull, err)
+	}
+	r.row("a put of a running job at #70, unread at -infinity", true, func() {
+		r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "")
+	})
+	var passed, unread bool
+	if err := r.pool.QueryRow(r.ctx, `select ci_record_expires_at = '-infinity', ci_read_sha is null from pull_request_heads where repo = $1 and number = $2`,
+		marksRepo, watchedPull).Scan(&passed, &unread); err != nil {
+		t.Fatalf("read the expiry of acme/tools#%d: %v", watchedPull, err)
+	}
+	if !passed || !unread {
+		t.Errorf("#70 after the put holds -infinity %t and no stamp %t, want both: a put leaves the -infinity the CI reconcile left", passed, unread)
+	}
+}
+
+func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
+	t.Parallel()
+	st := cistore.State{
+		Checks:     map[string]cistore.Check{"job-a": {Name: "job-a", CheckRunID: 901, Status: "completed", Conclusion: "success"}},
+		Runs:       map[string][]cistore.Check{"job-a": {{Name: "job-a", CheckRunID: 900, Status: "completed", Conclusion: "success"}}},
+		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "push", Attempts: []cistore.Attempt{{Number: 1}}}},
+	}
+	put := time.Date(2026, 12, 10, 23, 0, 0, 0, time.UTC)
+	seen := recordFacts{}
+	if !seen.see("acme.tools.pr70.h1", st, put) {
+		t.Fatal("the first put of a suite's facts adds nothing")
+	}
+	seen.forget(put.Add(time.Hour-time.Second), time.Hour)
+	if seen.see("acme.tools.pr70.h1", st, put) {
+		t.Fatal("a put of the facts the watch saw before the record expired adds something")
+	}
+	seen.forget(put.Add(time.Hour), time.Hour)
+	if _, kept := seen["acme.tools.pr70.h1"]; kept {
+		t.Fatal("the watch keeps what it saw of a record the bucket's age limit expired")
+	}
+}
+
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
 	infos, err := bus.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+bus.CIStateBucket)
@@ -520,7 +637,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.url}, bus.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil, nil, WithCheckDebt(checkstore.Debt{}))
+		NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)
@@ -618,345 +735,5 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	}
 	if writes != 1 {
 		t.Fatalf("the record of acme/tools#%d was written %d times, want once: the write made again after the one whose answer was lost replaced it", watchedPull, writes)
-	}
-}
-
-func TestTheRecordWatchWriteRollsBackExpiryAndDebtTogether(t *testing.T) {
-	t.Parallel()
-	for _, failure := range []struct {
-		name, constraint, wantError string
-	}{
-		{"debt", `
-			create function reject_watch_debt_after_expiry() returns trigger language plpgsql as $$
-			begin
-				if not exists (select from pull_request_heads
-					where repo = 'acme/tools' and number = 70 and ci_record_expires_at is not null) then
-					raise exception 'debt preceded expiry';
-				end if;
-				raise exception 'debt refused after expiry';
-			end $$;
-			create trigger reject_watch_debt before insert on check_states_owed
-				for each row execute function reject_watch_debt_after_expiry()`, "debt refused after expiry"},
-		{"expiry", `alter table pull_request_heads add constraint reject_watch_expiry check (ci_record_expires_at is null) not valid`, "reject_watch_expiry"},
-	} {
-		t.Run(failure.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			seedMarksIssues(t, ctx, pool)
-			storeMarksHead(t, ctx, pool, marksRepo, watchedPull, watchH1, "open", marksIssue)
-			linkPullRequest(t, ctx, pool, marksLinked, marksRepo, watchedPull)
-			clearMarks(t, ctx, pool)
-			if _, err := pool.Exec(ctx, failure.constraint); err != nil {
-				t.Fatal(err)
-			}
-			if err := deliverystore.RecordCIRecordWrite(ctx, pool, checkstore.Debt{}, marksRepo, watchedPull, watchH1, time.Now(), time.Hour, true); err == nil || !strings.Contains(err.Error(), failure.wantError) {
-				t.Fatalf("the refused %s write = %v, want %q", failure.name, err, failure.wantError)
-			}
-			requireWatchWriteRolledBack(t, ctx, pool)
-		})
-	}
-}
-
-func requireWatchWriteRolledBack(t *testing.T, ctx context.Context, pool *store.Pool) {
-	t.Helper()
-	var expires *time.Time
-	if err := pool.QueryRow(ctx, `select ci_record_expires_at from pull_request_heads where repo = $1 and number = $2`, marksRepo, watchedPull).Scan(&expires); err != nil {
-		t.Fatal(err)
-	}
-	if expires != nil {
-		t.Errorf("the failed write kept expiry %s", expires)
-	}
-	if marks := marksByIssue(t, ctx, pool); len(marks) != 0 {
-		t.Errorf("the failed write kept debt %v", marks)
-	}
-}
-
-func TestTheRecordWatchWriteCancellationRollsBackExpiryAndDebt(t *testing.T) {
-	t.Parallel()
-	for _, blocked := range []struct {
-		name, lock string
-	}{
-		{"expiry", `select 1 from pull_request_heads where repo = 'acme/tools' and number = 70 for update`},
-		{"debt", `lock table check_states_owed in share mode`},
-	} {
-		t.Run(blocked.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			seedMarksIssues(t, ctx, pool)
-			storeMarksHead(t, ctx, pool, marksRepo, watchedPull, watchH1, "open", marksIssue)
-			clearMarks(t, ctx, pool)
-			holder, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := holder.Exec(ctx, blocked.lock); err != nil {
-				t.Fatal(err)
-			}
-			writing, cancel := context.WithCancel(ctx)
-			defer cancel()
-			done := make(chan error, 1)
-			go func() {
-				done <- deliverystore.RecordCIRecordWrite(writing, pool, checkstore.Debt{}, marksRepo, watchedPull, watchH1, time.Now(), time.Hour, true)
-			}()
-			storetest.WaitForLockWaiters(t, holder, 1)
-			cancel()
-			if err := testwait.Receive(t, "the cancelled record write", done); err == nil {
-				t.Fatal("the cancelled record write succeeded")
-			}
-			if err := holder.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
-			requireWatchWriteRolledBack(t, ctx, pool)
-		})
-	}
-}
-
-func TestTheRecordWatchWriteKeepsDebtAcrossConcurrentHeadChanges(t *testing.T) {
-	t.Parallel()
-	for _, change := range []struct {
-		name, repo, state, head, nextRepo, nextState, nextHead string
-		unchangedExpiry, locksExpiry                           bool
-		headFirstMarks, expiryFirstMarks                       [3]int
-	}{
-		{"head", marksRepo, "open", watchH1, marksRepo, "open", watchH2, false, true, [3]int{1, 2, 2}, [3]int{2, 1, 2}},
-		{"repository", marksRepo, "open", watchH1, "acme/moved", "open", watchH2, false, true, [3]int{1, 1, 1}, [3]int{2, 1, 2}},
-		{"stale record", marksRepo, "open", watchH2, marksRepo, "open", watchH3, false, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
-		{"unchanged expiry", marksRepo, "open", watchH1, marksRepo, "open", watchH1, true, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
-		{"parent", parentRepo, "open", watchH1, parentRepo, "open", watchH2, false, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
-		{"reopened", marksRepo, "closed", watchH1, marksRepo, "open", watchH1, false, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
-	} {
-		for _, headFirst := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/head_first=%t", change.name, headFirst), func(t *testing.T) {
-				t.Parallel()
-				pool, ctx := deliveryTestPool(t)
-				seedMarksIssues(t, ctx, pool)
-				storeMarksHead(t, ctx, pool, change.repo, watchedPull, change.head, change.state, marksIssue)
-				if change.repo == parentRepo {
-					if _, err := pool.Exec(ctx, `update pull_request_heads set read_via = $1 where repo = $2 and number = $3`, marksRepo, parentRepo, watchedPull); err != nil {
-						t.Fatal(err)
-					}
-				}
-				linkPullRequest(t, ctx, pool, marksLinked, change.repo, watchedPull)
-				created := time.Now().UTC().Truncate(time.Microsecond)
-				priorExpiry := created.Add(2 * time.Hour)
-				if change.unchangedExpiry {
-					if _, err := pool.Exec(ctx, `update pull_request_heads set ci_record_expires_at = $1 where repo = $2 and number = $3`, priorExpiry, change.repo, watchedPull); err != nil {
-						t.Fatal(err)
-					}
-				}
-				clearMarks(t, ctx, pool)
-				ctx, cancel := context.WithCancel(ctx)
-				defer cancel()
-				var running sync.WaitGroup
-				gate, err := pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = gate.Rollback(context.WithoutCancel(ctx)) }()
-				if _, err := gate.Exec(ctx, `lock table check_states_owed in share mode`); err != nil {
-					t.Fatal(err)
-				}
-				headPool, headPID := oneConnectionPool(t, pool)
-				headTx, err := headPool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = headTx.Rollback(context.WithoutCancel(ctx)) }()
-				headDone := make(chan error, 1)
-				startHead := func() {
-					running.Go(func() {
-						if _, err := headTx.Exec(ctx, `update pull_request_heads
-							set repo = $3, head_sha = $4, state = $5, issue_key = $6
-							where repo = $1 and number = $2`,
-							change.repo, watchedPull, change.nextRepo, change.nextHead, change.nextState, marksOther); err != nil {
-							headDone <- err
-							return
-						}
-						headDone <- headTx.Commit(ctx)
-					})
-				}
-				beforeDebt, allowDebt := make(chan struct{}), make(chan struct{})
-				releaseDebt := sync.OnceFunc(func() { close(allowDebt) })
-				defer releaseDebt()
-				watching := store.ObserveStatements(ctx, func(statement store.RanStatement) {
-					if statement.Name == "checks.oweRecordedPullRequest" {
-						close(beforeDebt)
-						<-allowDebt
-					}
-				})
-				watchPool, watchPID := oneConnectionPool(t, pool)
-				watchTx, err := watchPool.Begin(watching)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = watchTx.Rollback(context.WithoutCancel(ctx)) }()
-				watchDone := make(chan error, 1)
-				startWatch := func() {
-					running.Go(func() {
-						if err := deliverystore.RecordCIRecordWrite(watching, watchTx, checkstore.Debt{}, marksRepo, watchedPull, watchH1, created, time.Hour, true); err != nil {
-							watchDone <- err
-							return
-						}
-						watchDone <- watchTx.Commit(watching)
-					})
-				}
-				debtBoundary := func() {
-					t.Helper()
-					testwait.UntilBeforeAnswer(t, "the record write to reach debt marking", "the record write", watchDone, func() (bool, bool) {
-						select {
-						case <-beforeDebt:
-							return true, true
-						default:
-							return false, false
-						}
-					})
-				}
-				defer func() {
-					cancel()
-					releaseDebt()
-					_ = gate.Rollback(context.WithoutCancel(ctx))
-					testwait.Returns(t, "the concurrent head and record writes to stop", running.Wait)
-				}()
-				database := &store.Store{Pool: pool}
-				if headFirst {
-					startHead()
-					if err, early := storetest.WaitForQueuedBehind(t, gate, headPID, headDone); early {
-						t.Fatalf("the head update answered before its trigger waited for the debt gate: %v", err)
-					}
-					startWatch()
-					if change.locksExpiry {
-						testwait.Until(t, "expiry to wait for the concurrent head update", func() (bool, bool) {
-							select {
-							case <-beforeDebt:
-								t.Fatal("the record write reached debt before waiting for the head update")
-							case err := <-watchDone:
-								t.Fatalf("the record write answered before waiting for the head update: %v", err)
-							default:
-							}
-							queued, err := storetest.QueuedBehindBackend(ctx, database, headPID, watchPID)
-							if err != nil {
-								t.Fatal(err)
-							}
-							return queued, queued
-						})
-					} else {
-						debtBoundary()
-					}
-					if err := gate.Commit(ctx); err != nil {
-						t.Fatal(err)
-					}
-					if err := testwait.Receive(t, "the concurrent head update", headDone); err != nil {
-						t.Fatal(err)
-					}
-					debtBoundary()
-					releaseDebt()
-				} else {
-					startWatch()
-					debtBoundary()
-					startHead()
-					blocker := testwait.Until(t, "the concurrent head update to wait on expiry or its debt trigger", func() (string, bool) {
-						select {
-						case err := <-headDone:
-							t.Fatalf("the head update answered before taking its expected lock: %v", err)
-						default:
-						}
-						if queued, err := storetest.QueuedBehindBackend(ctx, database, watchPID, headPID); err != nil {
-							t.Fatal(err)
-						} else if queued {
-							return "expiry", true
-						}
-						if queued, err := storetest.QueuedBehind(ctx, gate, headPID); err != nil {
-							t.Fatal(err)
-						} else if queued {
-							return "debt trigger", true
-						}
-						return "", false
-					})
-					if change.locksExpiry {
-						if blocker != "expiry" {
-							t.Fatalf("the head update waits on %s, want the expiry's head-row lock", blocker)
-						}
-						releaseDebt()
-						if _, early := storetest.WaitForQueuedBehind(t, gate, watchPID, watchDone); early {
-							t.Fatal("the record write answered before debt waited on the gate")
-						}
-						if err := gate.Commit(ctx); err != nil {
-							t.Fatal(err)
-						}
-					} else {
-						if blocker != "debt trigger" {
-							t.Fatalf("an unchanged or nonmatching expiry held the head row: %s", blocker)
-						}
-						if err := gate.Commit(ctx); err != nil {
-							t.Fatal(err)
-						}
-						if err := testwait.Receive(t, "the head update between expiry and debt", headDone); err != nil {
-							t.Fatal(err)
-						}
-						releaseDebt()
-					}
-				}
-				if err := testwait.Receive(t, "the record write and its commit", watchDone); err != nil {
-					t.Fatal(err)
-				}
-				if !headFirst && change.locksExpiry {
-					if err := testwait.Receive(t, "the head update after the expiry transaction committed", headDone); err != nil {
-						t.Fatal(err)
-					}
-				}
-				var expires *time.Time
-				if err := pool.QueryRow(ctx, `select ci_record_expires_at from pull_request_heads where number = $1`, watchedPull).Scan(&expires); err != nil {
-					t.Fatal(err)
-				}
-				if change.unchangedExpiry {
-					if expires == nil || !expires.Equal(priorExpiry) {
-						t.Errorf("the unchanged expiry = %v, want %s", expires, priorExpiry)
-					}
-				} else if expires != nil {
-					t.Errorf("the moved, stale, parent or reopened head kept expiry %s", expires)
-				}
-				marks := marksByIssue(t, ctx, pool)
-				want := change.expiryFirstMarks
-				if headFirst {
-					want = change.headFirstMarks
-				}
-				if got := [3]int{marks[marksIssue], marks[marksOther], marks[marksLinked]}; got != want {
-					t.Fatalf("former, new and linked holder debt = %v, want %v (all marks %v)", got, want, marks)
-				}
-			})
-		}
-	}
-}
-
-func TestTheRecordWatchWriteRequiresChecksDebt(t *testing.T) {
-	t.Parallel()
-	for _, owe := range []bool{true, false} {
-		t.Run(fmt.Sprintf("owe=%t", owe), func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			seedMarksIssues(t, ctx, pool)
-			storeMarksHead(t, ctx, pool, marksRepo, watchedPull, watchH1, "open", marksIssue)
-			clearMarks(t, ctx, pool)
-			if err := deliverystore.RecordCIRecordWrite(ctx, pool, nil, marksRepo, watchedPull, watchH1, time.Now(), time.Hour, owe); !errors.Is(err, deliverystore.ErrCheckDebtNotConfigured) {
-				t.Fatalf("record write with no checks capability (owe=%t) = %v", owe, err)
-			}
-			requireWatchWriteRolledBack(t, ctx, pool)
-		})
-	}
-}
-
-func TestStartIntakesRequiresChecksDebt(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	connect := func(string) (*bus.Client, error) {
-		t.Fatal("connect ran without checks debt capability")
-		return nil, nil
-	}
-	if _, err := StartIntakes(ctx, connect, pool, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil, nil); !errors.Is(err, deliverystore.ErrCheckDebtNotConfigured) {
-		t.Fatalf("watch-only StartIntakes with no checks capability = %v", err)
-	}
-	if _, err := StartIntakes(ctx, connect, pool, IntakeLeases{}, newFakeGitHub(t).newTestClient(), nil, nil, nil, NewAttributor(), nil, nil, nil); !errors.Is(err, deliverystore.ErrCheckDebtNotConfigured) {
-		t.Fatalf("keyed StartIntakes with no checks capability = %v", err)
 	}
 }

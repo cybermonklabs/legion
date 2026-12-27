@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -218,7 +216,7 @@ func (r *hubRig) changeCursor() int64 {
 
 func (r *hubRig) settle(t *testing.T) {
 	t.Helper()
-	head, err := deliverystore.ChangesHead(t.Context(), r.database.Pool)
+	head, err := delivery.ChangesHead(t.Context(), r.database.Pool)
 	if err != nil {
 		t.Fatalf("read the newest delivery change: %v", err)
 	}
@@ -615,16 +613,16 @@ func seedHubSettings(t *testing.T, database *store.Store) {
 	}
 }
 
-func hubPR(n int, merged time.Time) deliverydata.DeliveryPullRequest {
+func hubPR(n int, merged time.Time) delivery.DeliveryPullRequest {
 	opened := merged.Add(-2 * time.Hour)
-	return deliverydata.DeliveryPullRequest{
+	return delivery.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: n, Title: "feat: change " + strconv.Itoa(n),
 		URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(n), Author: "octocat",
 		MergedAt: &merged, CreatedAt: &opened,
 	}
 }
 
-func upsertPR(t *testing.T, database *store.Store, pr deliverydata.DeliveryPullRequest) {
+func upsertPR(t *testing.T, database *store.Store, pr delivery.DeliveryPullRequest) {
 	t.Helper()
 	if err := delivery.UpsertPullRequest(context.Background(), database.Pool, pr); err != nil {
 		t.Fatalf("upsert %s#%d: %v", pr.Repo, pr.Number, err)
@@ -634,16 +632,16 @@ func upsertPR(t *testing.T, database *store.Store, pr deliverydata.DeliveryPullR
 func upsertDeploy(t *testing.T, database *store.Store, id int64, head, done time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	success := deliverydata.DeliveryRunConclusionSuccess
-	jobSuccess := deliverydata.DeliveryJobConclusionSuccess
-	if err := delivery.UpsertRun(ctx, database.Pool, deliverydata.DeliveryRun{
-		Repo: "acme/widgets", RunID: id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(id, 10),
+	success := delivery.DeliveryRunConclusionSuccess
+	jobSuccess := delivery.DeliveryJobConclusionSuccess
+	if err := delivery.UpsertRun(ctx, database.Pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(id, 10),
 		HeadCommitAt: head, StartedAt: head, CompletedAt: &done, Conclusion: &success,
 		URL: "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(id, 10), HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("upsert deploy run %d: %v", id, err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []deliverydata.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: id, Name: "release / release", StartedAt: &head, CompletedAt: &done, Conclusion: &jobSuccess},
 	}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("upsert deploy run %d's job: %v", id, err)
@@ -752,7 +750,7 @@ func latestChange(t *testing.T, database *store.Store) int64 {
 	if _, err := delivery.DrainPending(context.Background(), database.Pool); err != nil {
 		t.Fatalf("drain the change log's outbox: %v", err)
 	}
-	head, err := deliverystore.ChangesHead(context.Background(), database.Pool)
+	head, err := delivery.ChangesHead(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the newest change: %v", err)
 	}
@@ -768,14 +766,14 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 		upsertPR(t, rig.database, hubPR(n, now.Add(-time.Duration(10-n)*time.Hour)))
 	}
 	head, started := now.Add(-5*time.Hour), now.Add(-4*time.Hour)
-	if err := delivery.UpsertRun(t.Context(), rig.database.Pool, deliverydata.DeliveryRun{
-		Repo: "acme/widgets", RunID: 300, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha300",
+	if err := delivery.UpsertRun(t.Context(), rig.database.Pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: 300, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha300",
 		HeadCommitAt: head, StartedAt: started, URL: "https://github.com/acme/widgets/actions/runs/300",
 		HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("upsert the running deploy: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []deliverydata.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started},
 	}, delivery.ListedWhileRunning()); err != nil {
 		t.Fatalf("upsert the running production job: %v", err)
@@ -786,8 +784,8 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	rig.settlePastQuiet(t)
 
 	done := now.Add(-3 * time.Hour)
-	success := deliverydata.DeliveryJobConclusionSuccess
-	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []deliverydata.DeliveryRunJob{
+	success := delivery.DeliveryJobConclusionSuccess
+	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &success},
 	}, delivery.ListedWhileRunning()); err != nil {
 		t.Fatalf("finish the production job: %v", err)
@@ -818,9 +816,9 @@ func TestAPRChecksRunMarksOnlyPipelineViews(t *testing.T) {
 	start := rig.mark()
 	now := rig.clock.Now()
 	started, done := now.Add(-time.Hour), now.Add(-50*time.Minute)
-	success := deliverydata.DeliveryRunConclusionSuccess
-	if err := delivery.UpsertRun(t.Context(), rig.database.Pool, deliverydata.DeliveryRun{
-		Repo: "acme/widgets", RunID: 400, Kind: deliverydata.DeliveryRunKindPRChecks, HeadSHA: "sha400",
+	success := delivery.DeliveryRunConclusionSuccess
+	if err := delivery.UpsertRun(t.Context(), rig.database.Pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: 400, Kind: delivery.DeliveryRunKindPRChecks, HeadSHA: "sha400",
 		HeadCommitAt: started, StartedAt: started, CompletedAt: &done, Conclusion: &success,
 		URL: "https://github.com/acme/widgets/actions/runs/400", HeadBranch: new("feature"), Event: new("pull_request"),
 	}); err != nil {
@@ -996,7 +994,7 @@ func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_changes set at = now() - interval '2 days' where seq <= 2`); err != nil {
 		t.Fatalf("age the first changes: %v", err)
 	}
-	if _, err := deliverystore.PruneChanges(t.Context(), rig.database.Pool); err != nil {
+	if _, err := delivery.PruneChanges(t.Context(), rig.database.Pool); err != nil {
 		t.Fatalf("prune the change log: %v", err)
 	}
 	conn := newFakeLiveConn()
@@ -1009,7 +1007,7 @@ func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	snapshot := conn.snapshot(t, "t")
 	requireSameBody(t, "a resume from before the kept day", snapshot.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, ""))
 
-	oldest, err := deliverystore.OldestChangeSeq(t.Context(), rig.database.Pool)
+	oldest, err := delivery.OldestChangeSeq(t.Context(), rig.database.Pool)
 	if err != nil {
 		t.Fatalf("read the oldest kept change: %v", err)
 	}
@@ -1049,7 +1047,7 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_changes set at = now() - interval '2 days'`); err != nil {
 		t.Fatalf("age the change log by two days: %v", err)
 	}
-	if _, err := deliverystore.PruneChanges(t.Context(), rig.database.Pool); err != nil {
+	if _, err := delivery.PruneChanges(t.Context(), rig.database.Pool); err != nil {
 		t.Fatalf("prune the change log: %v", err)
 	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into delivery_changes (kind, repo, ref) values ('issue_filings', 'NONE', 'NONE-1')`); err != nil {
@@ -1181,7 +1179,7 @@ func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[str
 	}
 }
 
-func prNaming(n int, merged time.Time, issue string) deliverydata.DeliveryPullRequest {
+func prNaming(n int, merged time.Time, issue string) delivery.DeliveryPullRequest {
 	pr := hubPR(n, merged)
 	pr.IssueKey = &issue
 	return pr
@@ -2497,13 +2495,13 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 
 	for range 2 {
 		at := clock.Now()
-		if err := deliverystore.RecordReconcileSuccess(t.Context(), pool, at); err != nil {
+		if err := delivery.RecordReconcileSuccess(t.Context(), pool, at); err != nil {
 			t.Fatalf("record a reconcile: %v", err)
 		}
 		rig.waitFreshnessHeard(t, "the hub to hear the reconcile that changed no verdict", reconciledAt(at))
 		conn.empty(t, "a reconcile that changed no verdict")
 	}
-	if err := deliverystore.RecordReconcileError(t.Context(), pool, "GitHub answered 502"); err != nil {
+	if err := delivery.RecordReconcileError(t.Context(), pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record a reconcile error: %v", err)
 	}
 	failed := conn.freshness(t, "the freshness frame naming the error")
@@ -2511,7 +2509,7 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 		t.Fatalf("the error's freshness frame = %+v, want last_error \"GitHub answered 502\" and nothing stale", failed)
 	}
 	cleared := clock.Now()
-	if err := deliverystore.RecordReconcileSuccess(t.Context(), pool, cleared); err != nil {
+	if err := delivery.RecordReconcileSuccess(t.Context(), pool, cleared); err != nil {
 		t.Fatalf("record the next reconcile: %v", err)
 	}
 	clearing := conn.freshness(t, "the freshness frame clearing the error")
@@ -2527,7 +2525,7 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 		t.Fatalf("the stale freshness frame names %v, want [prs runs ci]", stale.Stale)
 	}
 	passed := clock.Now()
-	if err := deliverystore.RecordReconcileSuccess(t.Context(), pool, passed); err != nil {
+	if err := delivery.RecordReconcileSuccess(t.Context(), pool, passed); err != nil {
 		t.Fatalf("record the reconcile that clears the stale sources: %v", err)
 	}
 	again := conn.freshness(t, "the freshness frame clearing the stale sources")
@@ -2549,7 +2547,7 @@ func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	rig.waitConnected(t)
 	rig.settlePastQuiet(t)
 
-	if err := deliverystore.MarkPullRequestUnfetchable(t.Context(), rig.database.Pool, "acme/widgets", 1, "the pull request is gone"); err != nil {
+	if err := delivery.MarkPullRequestUnfetchable(t.Context(), rig.database.Pool, "acme/widgets", 1, "the pull request is gone"); err != nil {
 		t.Fatalf("mark the pull request unfetchable: %v", err)
 	}
 	rig.passQuiet(t)
@@ -2584,7 +2582,7 @@ func TestASubscriptionAfterAVerdictChangeIsSentThatVerdict(t *testing.T) {
 	rig.requireNothingSentPastQuiet(t, page, "the first snapshot, whose verdict is set silently")
 	rig.waitConnected(t)
 
-	if err := deliverystore.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
+	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record a reconcile error: %v", err)
 	}
 	requireVerdict := func(conn *fakeLiveConn, what string) {
@@ -2700,11 +2698,11 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
 	seedHubSettings(t, rig.database)
-	if err := deliverystore.RecordReconcileSuccess(t.Context(), rig.database.Pool, rig.clock.Now()); err != nil {
+	if err := delivery.RecordReconcileSuccess(t.Context(), rig.database.Pool, rig.clock.Now()); err != nil {
 		t.Fatalf("record a reconcile: %v", err)
 	}
 	now := rig.clock.Now()
-	prs := []deliverydata.DeliveryPullRequest{hubPR(1, now.Add(-30*time.Hour)), hubPR(2, now.Add(-3*time.Hour))}
+	prs := []delivery.DeliveryPullRequest{hubPR(1, now.Add(-30*time.Hour)), hubPR(2, now.Add(-3*time.Hour))}
 	for _, pr := range prs {
 		upsertPR(t, rig.database, pr)
 	}
@@ -2720,7 +2718,7 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	}
 	upsertDeploy(t, rig.database, 100, now.Add(-29*time.Hour), now.Add(-28*time.Hour))
 	passed := rig.clock.Now()
-	if err := deliverystore.RecordReconcileSuccess(t.Context(), rig.database.Pool, passed); err != nil {
+	if err := delivery.RecordReconcileSuccess(t.Context(), rig.database.Pool, passed); err != nil {
 		t.Fatalf("record the pass: %v", err)
 	}
 	rig.waitFreshnessHeard(t, "the hub to hear the reconcile pass recorded at "+passed.UTC().Format(time.RFC3339Nano), reconciledAt(passed))
@@ -2755,7 +2753,7 @@ func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) 
 	})
 	seedHubSettings(t, rig.database)
 	pool := rig.database.Pool
-	if err := deliverystore.RecordReconcileSuccess(t.Context(), pool, rig.clock.Now().Add(-deliveryStaleAfter-time.Minute)); err != nil {
+	if err := delivery.RecordReconcileSuccess(t.Context(), pool, rig.clock.Now().Add(-deliveryStaleAfter-time.Minute)); err != nil {
 		t.Fatalf("record a pass past the stale threshold: %v", err)
 	}
 	conn := newFakeLiveConn()
@@ -2763,7 +2761,7 @@ func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) 
 	conn.snapshot(t, "m")
 
 	passed := rig.clock.Now()
-	if err := deliverystore.RecordReconcileSuccess(t.Context(), pool, passed); err != nil {
+	if err := delivery.RecordReconcileSuccess(t.Context(), pool, passed); err != nil {
 		t.Fatalf("record the pass: %v", err)
 	}
 	close(recorded)
@@ -2806,7 +2804,7 @@ func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing
 
 	blind.Store(true)
 	terminateListener(t, rig.database, &dials)
-	if err := deliverystore.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
+	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record a reconcile error: %v", err)
 	}
 	close(recorded)
@@ -2849,7 +2847,7 @@ func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testi
 	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 	testwait.Receive(t, "the first recompute's read", read)
 	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
-	if err := deliverystore.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
+	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record a reconcile error: %v", err)
 	}
 	rig.waitFreshnessHeard(t, "the hub to hear the error recorded while the first recompute held its read", func(heard deliveryFreshnessHeard) bool {
@@ -2893,7 +2891,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 	requireNothingOnANotification := func(t *testing.T, rig *hubRig, conn *fakeLiveConn) {
 		t.Helper()
 		pool := rig.database.Pool
-		if err := deliverystore.RecordEventAt(t.Context(), pool); err != nil {
+		if err := delivery.RecordEventAt(t.Context(), pool); err != nil {
 			t.Fatalf("record a GitHub event: %v", err)
 		}
 		settings, err := delivery.GetSettings(t.Context(), pool)
@@ -2935,7 +2933,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 
 		blind.Store(true)
 		terminateListener(t, rig.database, &dials)
-		if err := deliverystore.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
+		if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
 			t.Fatalf("record a reconcile error: %v", err)
 		}
 		close(recorded)
@@ -2959,7 +2957,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 			}
 		})
 		seedHubSettings(t, rig.database)
-		if err := deliverystore.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
+		if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
 			t.Fatalf("record a reconcile error: %v", err)
 		}
 		conn := newFakeLiveConn()
@@ -2997,22 +2995,22 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	now := rig.clock.Now().Truncate(time.Second)
 
 	merged := now.Add(-30 * time.Hour)
-	prs := []deliverydata.DeliveryPullRequest{hubPR(1, merged), hubPR(2, merged), hubPR(3, merged)}
+	prs := []delivery.DeliveryPullRequest{hubPR(1, merged), hubPR(2, merged), hubPR(3, merged)}
 	for _, pr := range prs {
 		upsertPR(t, rig.database, pr)
 	}
 	upsertDeploy(t, rig.database, 101, now.Add(-29*time.Hour), now.Add(-28*time.Hour))
 
 	started, finished := now.Add(-27*time.Hour), now.Add(-26*time.Hour)
-	failure, jobFailure, jobSkipped := deliverydata.DeliveryRunConclusionFailure, deliverydata.DeliveryJobConclusionFailure, deliverydata.DeliveryJobConclusionSkipped
-	if err := delivery.UpsertRun(ctx, rig.database.Pool, deliverydata.DeliveryRun{
-		Repo: "acme/widgets", RunID: 102, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha102",
+	failure, jobFailure, jobSkipped := delivery.DeliveryRunConclusionFailure, delivery.DeliveryJobConclusionFailure, delivery.DeliveryJobConclusionSkipped
+	if err := delivery.UpsertRun(ctx, rig.database.Pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: 102, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha102",
 		HeadCommitAt: started, StartedAt: started, CompletedAt: &finished, Conclusion: &failure,
 		URL: "https://github.com/acme/widgets/actions/runs/102", HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("upsert failed run 102: %v", err)
 	}
-	jobs := []deliverydata.DeliveryRunJob{
+	jobs := []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 102, Name: "test / unit", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobFailure},
 		{Repo: "acme/widgets", RunID: 102, Name: "lint", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobFailure},
 		{Repo: "acme/widgets", RunID: 102, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobFailure},

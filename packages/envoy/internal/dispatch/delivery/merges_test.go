@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -55,7 +54,7 @@ func readMerge(t *testing.T, ctx context.Context, pool *store.Pool, repo string,
 	return merge
 }
 
-func numbersOf(merged []deliverydata.MergedPullRequest) []int {
+func numbersOf(merged []MergedPullRequest) []int {
 	numbers := make([]int, len(merged))
 	for i, pull := range merged {
 		numbers[i] = pull.Number
@@ -504,7 +503,7 @@ func TestTheNewestMergeReadsBreakATieByRepository(t *testing.T) {
 	read := func(plan string, q store.Queryer) {
 		t.Helper()
 		newest, found, err := NewestPullRequestHead(ctx, q, issue, HeadAnswers{})
-		if err != nil || !found || newest != (deliverydata.NewestHead{Repo: "acme/a", Number: 70, HeadSHA: headOfTen}) {
+		if err != nil || !found || newest != (NewestHead{Repo: "acme/a", Number: 70, HeadSHA: headOfTen}) {
 			t.Errorf("%s: NewestPullRequestHead(%s) = %+v, %t, %v; want acme/a#70 at %s", plan, issue, newest, found, err, headOfTen)
 		}
 		pulls, err := NewAttributor().MergeOfIssue(ctx, q, issue, HeadAnswers{})

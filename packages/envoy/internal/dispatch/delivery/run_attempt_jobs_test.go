@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -23,26 +21,26 @@ func attemptStart(attempt int) time.Time {
 	return time.Date(2026, 12, 1, attempt, 0, 0, 0, time.UTC)
 }
 
-func attemptRun(attempt int, ended bool) deliverydata.DeliveryRun {
-	run := changeTestRun(attemptRunID, deliverydata.DeliveryRunKindDeploy, attemptStart(1).Add(-time.Minute), attemptStart(attempt))
+func attemptRun(attempt int, ended bool) DeliveryRun {
+	run := changeTestRun(attemptRunID, DeliveryRunKindDeploy, attemptStart(1).Add(-time.Minute), attemptStart(attempt))
 	run.CreatedAt = new(attemptStart(1))
 	run.HeadBranch, run.Event = new("main"), new("push")
 	run.RunAttempt = new(attempt)
 	if ended {
 		run.CompletedAt = new(attemptStart(attempt).Add(10 * time.Minute))
-		run.Conclusion = new(deliverydata.DeliveryRunConclusionSuccess)
+		run.Conclusion = new(DeliveryRunConclusionSuccess)
 	}
 	return run
 }
 
-func attemptJobs(attempt int) []deliverydata.DeliveryRunJob {
+func attemptJobs(attempt int) []DeliveryRunJob {
 	start := attemptStart(attempt)
-	conclusion := deliverydata.DeliveryJobConclusionSuccess
+	conclusion := DeliveryJobConclusionSuccess
 	if attempt == 1 {
-		conclusion = deliverydata.DeliveryJobConclusionFailure
+		conclusion = DeliveryJobConclusionFailure
 	}
-	return []deliverydata.DeliveryRunJob{
-		{Repo: "acme/widgets", RunID: attemptRunID, Name: "build", StartedAt: new(start), CompletedAt: new(start.Add(4 * time.Minute)), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess)},
+	return []DeliveryRunJob{
+		{Repo: "acme/widgets", RunID: attemptRunID, Name: "build", StartedAt: new(start), CompletedAt: new(start.Add(4 * time.Minute)), Conclusion: new(DeliveryJobConclusionSuccess)},
 		{Repo: "acme/widgets", RunID: attemptRunID, Name: "widgets-release / widgets-release", StartedAt: new(start.Add(5 * time.Minute)), CompletedAt: new(start.Add(9 * time.Minute)), Conclusion: &conclusion},
 	}
 }
@@ -124,14 +122,14 @@ func describeAttempt(attempt *int) string {
 
 func storedJobsAttempt(t *testing.T, ctx context.Context, pool *store.Pool) int {
 	t.Helper()
-	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", attemptRunID)
+	stored, err := ListRunJobs(ctx, pool, "acme/widgets", attemptRunID)
 	if err != nil {
 		t.Fatalf("list the jobs of run %d: %v", attemptRunID, err)
 	}
 	if len(stored) == 0 {
 		return 0
 	}
-	ended := func(jobs []deliverydata.DeliveryRunJob) []string {
+	ended := func(jobs []DeliveryRunJob) []string {
 		times := make([]string, 0, len(jobs))
 		for _, job := range jobs {
 			times = append(times, job.Name+"@"+job.CompletedAt.UTC().Format(time.RFC3339))
@@ -186,7 +184,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
 	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
-	if !errors.Is(err, deliverystore.ErrRunAttemptMoved) {
+	if !errors.Is(err, ErrRunAttemptMoved) {
 		t.Fatalf("attempt 1's late jobs write answered %v; want ErrRunAttemptMoved", err)
 	}
 	if message := err.Error(); !strings.Contains(message, "acme/widgets") || !strings.Contains(message, fmt.Sprint(attemptRunID)) {
@@ -232,7 +230,7 @@ const olderRunJobsStatement = `
 		select exists (select 1 from locked)
 	`
 
-func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *store.Pool, jobs []deliverydata.DeliveryRunJob, complete bool) {
+func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *store.Pool, jobs []DeliveryRunJob, complete bool) {
 	t.Helper()
 	var names []string
 	var started, completed []*time.Time
@@ -285,7 +283,7 @@ func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	run := changeTestRun(500, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Minute), started)
+	run := changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)
 	run.RunAttempt = new(2)
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("store run 500 at attempt 2: %v", err)
@@ -297,7 +295,7 @@ func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
 	if calls := fake.calls.Load(); calls != 1 {
 		t.Fatalf("jobs reads = %d, want 1", calls)
 	}
-	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 500)
+	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
 	if err != nil || len(stored) != 2 {
 		t.Fatalf("run 500's stored jobs = %+v, %v; want the two listed", stored, err)
 	}

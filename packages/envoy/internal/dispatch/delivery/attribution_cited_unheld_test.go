@@ -5,9 +5,6 @@ import (
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) {
@@ -42,12 +39,12 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 	cases := []struct {
 		name, cited, want string
 		number            int
-		from              deliverydata.AttributionSource
+		from              attributionSource
 	}{
-		{"a citation linked by an issue of no repository", "#711", "ATTR-931", 9310, deliverydata.AttributionSourceBranch},
-		{"control: a citation linked by an issue of this repository", "#712", "ATTR-932", 9311, deliverydata.AttributionSourceGitHubIssueLink},
-		{"a citation linked by an issue of another repository", "#713", "ATTR-931", 9312, deliverydata.AttributionSourceBranch},
-		{"a full URL of another repository's issue", "https://github.com/acme/other/issues/5", "ATTR-931", 9313, deliverydata.AttributionSourceBranch},
+		{"a citation linked by an issue of no repository", "#711", "ATTR-931", 9310, sourceBranch},
+		{"control: a citation linked by an issue of this repository", "#712", "ATTR-932", 9311, sourceGitHubIssueLink},
+		{"a citation linked by an issue of another repository", "#713", "ATTR-931", 9312, sourceBranch},
+		{"a full URL of another repository's issue", "https://github.com/acme/other/issues/5", "ATTR-931", 9313, sourceBranch},
 	}
 	single := map[int]string{}
 	for _, tc := range cases {
@@ -62,7 +59,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 			t.Errorf("%s: resolved %q from %q, want %q from %q", tc.name, key, source, tc.want, tc.from)
 		}
 		inputs := attributionInputsFrom(facts)
-		if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: facts.Repo, Number: tc.number, Title: facts.Title, URL: facts.URL,
 			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(facts.Repo, inputs),
 		}); err != nil {
@@ -72,11 +69,11 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
-	pulls := []deliverydata.PullRequestKey{}
+	pulls := []PullRequestKey{}
 	for _, tc := range cases {
-		pulls = append(pulls, deliverydata.PullRequestKey{Repo: "acme/widgets", Number: tc.number})
+		pulls = append(pulls, PullRequestKey{Repo: "acme/widgets", Number: tc.number})
 	}
-	resolved, err := deliverystore.ResolvedCandidates(ctx, pool, pulls)
+	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
 	if err != nil {
 		t.Fatalf("read the stored rows' candidates: %v", err)
 	}
@@ -88,7 +85,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 		if stored != single[tc.number] {
 			t.Errorf("%s: the batch read credits #%d to %s, the one-pull-request read to %s", tc.name, tc.number, stored, single[tc.number])
 		}
-		candidates := resolved[deliverydata.PullRequestKey{Repo: "acme/widgets", Number: tc.number}]
+		candidates := resolved[PullRequestKey{Repo: "acme/widgets", Number: tc.number}]
 		if len(candidates) == 0 || candidates[0].Key != single[tc.number] {
 			t.Errorf("%s: #%d's ranked candidates read %+v, want %s first, as the one-pull-request read credits it", tc.name, tc.number, candidates, single[tc.number])
 		}

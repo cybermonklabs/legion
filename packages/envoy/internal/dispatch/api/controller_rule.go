@@ -51,18 +51,10 @@ func controllerRuleRefusal(scope, needer string) string {
 		"which Dispatch binds for P0 and settings writes only when the project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it", scope, needer)
 }
 
-const controllerRuleWrite = " Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, " +
+const controllerRuleText = " Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, " +
 	"the project's registered Legion controller writes it without the settings scope, on a " +
 	"broker credential that proves the controller's session, for its own project alone; a controller replaced " +
-	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written"
-
-func controllerRuleText(keyed bool) string {
-	if keyed {
-		return controllerRuleWrite + ", unless a repeat under the same Idempotency-Key took the key over while " +
-			"this write ran: 409 KEY_IN_FLIGHT answers first, and nothing is written either."
-	}
-	return controllerRuleWrite + "."
-}
+	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written."
 
 func (s *server) admitController(r *http.Request, route apiRoute, caller model.Actor) (*http.Request, bool, error) {
 	if _, admitted := r.Context().Value(controllerAdmissionKey{}).(controllerAdmission); admitted {
@@ -80,7 +72,10 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	if err != nil || project == "" {
 		return r, false, err
 	}
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		return r, false, err
+	}
 	role, err := controllerRole(r.Context(), pool, issueWriter{actor: caller, credential: caller.Credential, callerProject: callerProject}, project)
 	if err != nil || role == "" {
 		return r, false, err
@@ -94,17 +89,17 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 }
 
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.OAuthAlternative != controllerRule {
+	if route.Caller.alternative() != controllerRule {
 		return handler
 	}
+	scopes := route.Caller.scopes()
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
 		missing := ""
-		for _, scope := range route.OAuthScopes {
+		for _, scope := range scopes {
 			if !caller.Credential.Holds(scope) {
 				missing = scope
 				break
@@ -157,8 +152,8 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.OAuthAlternative == controllerRule {
-			if fault := placed(route, route.OAuthScopes); fault != "" {
+		if route.Caller.alternative() == controllerRule {
+			if fault := placed(route, route.Caller.scopes()); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}

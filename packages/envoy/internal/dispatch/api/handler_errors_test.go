@@ -298,11 +298,6 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 	}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createArtifactIssue(t, handler)
-	statusDeclaration, ok := declaredRoute(statusChangeRoute)
-	if !ok || statusDeclaration.Recovery == nil {
-		t.Fatal("the status-change route has no recovery binding")
-	}
-	statusKeyed := statusDeclaration.Recovery(served).keyed
 	for _, sent := range []struct {
 		method, pattern, key, forward string
 	}{
@@ -330,7 +325,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 			}
 			route := table[index]
 			var lastLine int
-			route.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
+			route.Handler = func(w http.ResponseWriter, r *http.Request) {
 				switch sent.forward {
 				case "prefix":
 					served.writeIDPrefixError(w, r, failure)
@@ -345,14 +340,14 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				case "round trip":
 					served.writeRoundTrip(w, r, "", failure)
 				case "status key":
-					served.refuseStatusChangeKey(w, r, failure, nil, nil)
+					served.refuseStatusChangeKey(w, r, failure, nil)
 				case "keyed":
 					served.refuseKeyed(w, r, keyedRoute{}, failure, nil)
 				case "keyed status":
-					served.refuseKeyed(w, r, statusKeyed, failure, nil)
+					served.refuseKeyed(w, r, served.statusChangeKeyedRoute(), failure, nil)
 				}
 				_, _, lastLine, _ = runtime.Caller(0)
-			})
+			}
 			alone := http.NewServeMux()
 			alone.HandleFunc(sent.method+" "+sent.pattern, served.routeHandler(route))
 			request := httptest.NewRequest(sent.method, routeProbePath(sent.pattern), strings.NewReader(routeProbeBody(route)))

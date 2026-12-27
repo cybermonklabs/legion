@@ -1,3 +1,0 @@
-package issuestore
-
-func SeedIssues() {}

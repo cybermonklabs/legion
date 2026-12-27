@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -20,8 +21,8 @@ func main() {
 }
 
 func run(args []string) (err error) {
-	if !(len(args) == 5 && args[0] == "sdk" || len(args) == 10 && args[0] == "coverage" || len(args) == 7 && args[0] == "guardinputs") {
-		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES SOURCES, or actionrunner guardinputs GO GOROOT OUT PROXY PRODUCER SOURCES")
+	if !(len(args) == 5 && args[0] == "sdk" || (len(args) == 10 || len(args) == 12) && args[0] == "coverage") {
+		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES SOURCES [STD_COVERPKG OVERLAY_TOOL]")
 	}
 	goBin, err := filepath.Abs(args[1])
 	if err != nil {
@@ -57,27 +58,25 @@ func run(args []string) (err error) {
 		"TMP=" + tmp,
 	}
 	if args[0] == "sdk" {
-		cmd := command(goBin, tmp, append(env, "GOWORK=off", "GOPROXY=off"), "build", "-trimpath", "-o", out, args[4])
-		return cmd.Run()
-	}
-	if args[0] == "guardinputs" {
-		root, env, err := stageModule(tmp, env, args[4], args[6])
-		if err != nil {
-			return err
-		}
-		producer, err := filepath.Abs(args[5])
-		if err != nil {
-			return err
-		}
-		cmd := command(producer, root, append(env, "GOWORK=off"), goBin, out, root)
+		cmd := goCommand(goBin, tmp, append(env, "GOWORK=off", "GOPROXY=off"), "build", "-trimpath", "-o", out, args[4])
 		return cmd.Run()
 	}
 
-	root, env, err := stageModule(tmp, env, args[5], args[9])
-	if err != nil {
+	root := filepath.Join(tmp, "src")
+	if err := stageSources(root, args[9]); err != nil {
 		return err
 	}
 	cwd := filepath.Join(root, args[4])
+	proxy, err := filepath.Abs(args[5])
+	if err != nil {
+		return err
+	}
+	proxy = filepath.ToSlash(proxy)
+	if !strings.HasPrefix(proxy, "/") {
+		proxy = "/" + proxy
+	}
+	fileProxy := url.URL{Scheme: "file", Path: proxy}
+	env = append(env, "GOFLAGS=-modcacherw", "GOPROXY="+fileProxy.String())
 	coverpkg := args[7]
 	if modules := args[8]; modules != "" {
 		coverpkg, err = listPackages(goBin, cwd, env, modules)
@@ -85,36 +84,41 @@ func run(args []string) (err error) {
 			return err
 		}
 	}
-	cmd := command(goBin, cwd, env, "test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-covermode="+args[6], "-coverpkg="+coverpkg, ".")
+	test := []string{"test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-covermode=" + args[6]}
+	if len(args) == 12 {
+		if std := args[10]; std != "" {
+			coverpkg += "," + std
+		}
+		if tool := args[11]; tool != "" {
+			tool, err := filepath.Abs(tool)
+			if err != nil {
+				return err
+			}
+			dir := filepath.Join(tmp, "overlay")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				return err
+			}
+			overlay := filepath.Join(dir, "overlay.json")
+			if err := goCommand(tool, cwd, env, goroot, overlay).Run(); err != nil {
+				return fmt.Errorf("overlay tool %s: %w", tool, err)
+			}
+			env[slices.Index(env, "GOROOT="+goroot)] = "GOROOT=" + filepath.Join(dir, "goroot")
+			test = append(test, "-overlay="+overlay)
+		}
+	}
+	cmd := goCommand(goBin, cwd, env, append(test, "-coverpkg="+coverpkg, ".")...)
 	return cmd.Run()
 }
 
-func command(name, dir string, env []string, args ...string) *exec.Cmd {
-	cmd := exec.Command(name, args...)
+func goCommand(goBin, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := exec.Command(goBin, args...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd
 }
 
-func stageModule(tmp string, env []string, proxy, sources string) (string, []string, error) {
-	root := filepath.Join(tmp, "src")
-	if err := stageSources(root, sources); err != nil {
-		return "", nil, err
-	}
-	proxy, err := filepath.Abs(proxy)
-	if err != nil {
-		return "", nil, err
-	}
-	proxy = filepath.ToSlash(proxy)
-	if !strings.HasPrefix(proxy, "/") {
-		proxy = "/" + proxy
-	}
-	fileProxy := url.URL{Scheme: "file", Path: proxy}
-	return root, append(env, "GOFLAGS=-modcacherw", "GOPROXY="+fileProxy.String()), nil
-}
-
 func listPackages(goBin, cwd string, env []string, modules string) (string, error) {
-	cmd := command(goBin, cwd, env, "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
+	cmd := goCommand(goBin, cwd, env, "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	cmd.Stdout = nil
 	raw, err := cmd.Output()
 	if err != nil {
@@ -144,7 +148,7 @@ func stageSources(root, list string) error {
 	for rows.Scan() {
 		src, dst, ok := strings.Cut(rows.Text(), "\t")
 		if !ok || !filepath.IsLocal(dst) {
-			return fmt.Errorf("invalid source mapping: %q", rows.Text())
+			return fmt.Errorf("invalid coverage source mapping: %q", rows.Text())
 		}
 		dst = filepath.Join(root, dst)
 		dir := filepath.Dir(dst)

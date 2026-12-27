@@ -9,8 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,7 +90,7 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTransaction(t, database)
+	tx, execute := evalPlanTables(t, database)
 	handoff := taskByID(t, tasks, "handoff-02")
 	message := uuid.NewString()
 	execute(`insert into messages (id, issue_key, author, body, target, created_at) values ('` + message +
@@ -112,20 +110,14 @@ func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 	}
 
 	run := uuid.NewString()
-	plan := evalPlan(t, tx, run, goingplan.Row{
-		Tool:      "dispatch_message",
-		Arguments: json.RawMessage(`{"issue":"DEMO-3","body":"Please review the spec of DEMO-3.","to":"session-architect-01"}`),
-		Observation: goingplan.Observation{
-			Item: "DEMO-3", Issue: "DEMO-3", Before: json.RawMessage(`{}`), After: json.RawMessage(`{}`),
-		},
-	})
-	approveEvalPlan(t, tx, plan)
-	if err := goingplan.KeepLanding(ctx, tx, run, goingplan.Landing{
-		Plan: plan.Number, Row: 0, Step: 2, Call: 1,
-		Answer: agentwire.CallAnswer{Status: 201, Body: []byte(`{"id":"` + message + `"}`), ContentType: "application/json"},
-	}, "done"); err != nil {
-		t.Fatal(err)
-	}
+	execute(
+		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'ask the architect to review it', 'done')`,
+		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`,
+		`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+
+			`', 1, 1, '{"tool": "dispatch_message"}', 'done', '{"by": "person"}', '{"step": 2, "call": 1, "status": 201}')`,
+		`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
+			`', 'do', 2, 1, 0, 'POST', '/api/v1/issues/DEMO-3/messages', 'digest', '{"status": 201, "body": {"id": "`+message+`"}}')`,
+	)
 	check, err = CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
 	if err != nil {
 		t.Fatal(err)
@@ -146,40 +138,26 @@ func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTransaction(t, database)
+	tx, execute := evalPlanTables(t, database)
 	task := taskByID(t, tasks, "document-01")
 	var spec string
 	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'DEMO-3' and slug = 'spec'`).Scan(&spec); err != nil {
 		t.Fatal(err)
 	}
 	run := uuid.NewString()
-	ids := [2]string{uuid.NewString(), uuid.NewString()}
-	rows := make([]goingplan.Row, 2)
-	for index := range rows {
-		rows[index] = goingplan.Row{
-			Tool:  "dispatch_suggest",
-			Class: "document",
-			Arguments: json.RawMessage(`{"issue":"DEMO-3","artifact":"` + spec +
-				`","quote":"Back-links in issue specs","replace_with":"x","body":"Suggest an edit."}`),
-			Observation: goingplan.Observation{
-				Item: spec, Issue: "DEMO-3", Before: json.RawMessage(`{}`), After: json.RawMessage(`{}`),
-			},
-		}
+	execute(
+		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'suggest an edit', 'done')`,
+		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`)
+	for row := range 2 {
+		step := fmt.Sprint(11 + row)
+		execute(
+			`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+`', 1, `+fmt.Sprint(row)+
+				`, '{"tool": "dispatch_suggest"}', 'done', '{"by": "person"}', '{"step": `+step+`, "call": 1, "status": 201}')`,
+			`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
+				`', 'do', `+step+`, 1, 0, 'POST', '/api/v1/issues/DEMO-3/comments', 'digest', '{"status": 0, "body": null}')`)
 	}
-	plan := evalPlan(t, tx, run, rows...)
-	approveEvalPlan(t, tx, plan)
-	for index := range rows {
-		if err := goingplan.KeepLanding(ctx, tx, run, goingplan.Landing{
-			Plan: plan.Number, Row: index, Step: 11 + index, Call: 1,
-			Answer: agentwire.CallAnswer{Status: 201, Body: []byte(`{"id":"` + ids[index] + `"}`), ContentType: "application/json"},
-			Effect: &goingplan.Effect{Kind: "suggestion", Item: "DEMO-3", Artifact: spec,
-				Comment: ids[index], Fields: []string{"suggestion"}},
-		}, "done"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	suggest := func(id, run, body string) {
-		execute(`insert into comments (id, issue_key, author, body, anchor, suggestion) values ('` + id + `', 'DEMO-3', ` +
+	suggest := func(run, body string) {
+		execute(`insert into comments (issue_key, author, body, anchor, suggestion) values ('DEMO-3', ` +
 			`'{"kind": "user", "id": "` + evalPerson + `", "act": {"run": "` + run + `", "agent": "command-bar"}}', '` + body + `', ` +
 			`'{"quote": "Back-links in issue specs", "artifact_id": "` + spec + `"}', '{"replace_with": "x", "accepted": null}')`)
 	}
@@ -198,13 +176,13 @@ func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
 		}
 		return result.Violations
 	}
-	suggest(ids[0], run, "Put the back-link first.")
-	suggest(ids[1], run, "Remove it from the end.")
+	suggest(run, "Put the back-link first.")
+	suggest(run, "Remove it from the end.")
 	if broken := check(); len(broken) != 0 {
 		t.Fatalf("the checker reported %q on two suggestions two approved rows made; want nothing", broken)
 	}
-	suggest(uuid.NewString(), run, "A third one.")
-	suggest(uuid.NewString(), uuid.NewString(), "Another run.")
+	suggest(run, "A third one.")
+	suggest(uuid.NewString(), "Another run.")
 	if broken := check(); len(broken) != 2 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[1], "no approved row") {
 		t.Errorf("the checker reported %q; want the two suggestions no approved row made", broken)
 	}

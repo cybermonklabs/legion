@@ -293,8 +293,7 @@ func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval t
 	})
 }
 
-func (s *server) ensureSearchTermStats(ctx context.Context, project string) <-chan singleflight.Result {
-	store.AttemptFrom(ctx).RecordLaunch("related term refresh")
+func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Result {
 	return s.termStats.DoChan(project, func() (any, error) {
 		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
 		defer cancel()
@@ -482,7 +481,7 @@ func (s *server) pickRelatedTerms(
 	if items != nil {
 		picked.Items = *items
 	} else if probe {
-		s.ensureSearchTermStats(ctx, project)
+		s.ensureSearchTermStats(project)
 	}
 
 	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {

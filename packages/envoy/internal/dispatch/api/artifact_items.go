@@ -42,9 +42,6 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
@@ -64,17 +61,12 @@ func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 	s.answerCommentList(w, r, who, owner, "", r.PathValue("id"))
 }
 
-func (s *server) createArtifactComment(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireAuthenticated(w, r) {
-			return
-		}
-		owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
-		if !ok {
-			return
-		}
-		s.createCommentFor(w, r, owner, handle)
+func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
+	if !ok {
+		return
 	}
+	s.createCommentFor(w, r, owner)
 }
 
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {

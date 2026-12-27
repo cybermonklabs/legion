@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,7 +39,7 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 		t.Fatalf("seed issue: %v", err)
 	}
 	issueKey := "ACME-1"
-	for _, pr := range []deliverydata.DeliveryPullRequest{
+	for _, pr := range []delivery.DeliveryPullRequest{
 		{Repo: "acme/widgets", Number: 1, Title: "feat: shipped", URL: "https://github.com/acme/widgets/pull/1", Author: "octocat", MergedAt: &merged, CreatedAt: &merged, IssueKey: &issueKey},
 		{Repo: "acme/widgets", Number: 2, Title: "feat: waiting", URL: "https://github.com/acme/widgets/pull/2", Author: "octocat", MergedAt: &waitingMerged, CreatedAt: &waitingMerged},
 		{Repo: "acme/other", Number: 3, Title: "feat: elsewhere", URL: "https://github.com/acme/other/pull/3", Author: "octocat", MergedAt: &merged, CreatedAt: &merged},
@@ -51,16 +49,16 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 		}
 	}
 
-	runSuccess := deliverydata.DeliveryRunConclusionSuccess
-	jobSuccess := deliverydata.DeliveryJobConclusionSuccess
-	if err := delivery.UpsertRun(ctx, pool, deliverydata.DeliveryRun{
-		Repo: "acme/widgets", RunID: 100, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "deadbeef",
+	runSuccess := delivery.DeliveryRunConclusionSuccess
+	jobSuccess := delivery.DeliveryJobConclusionSuccess
+	if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: 100, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "deadbeef",
 		HeadCommitAt: merged, StartedAt: deployedAt, CreatedAt: new(merged.Add(time.Minute)), CompletedAt: &deployedAt, Conclusion: &runSuccess,
 		URL: "https://github.com/acme/widgets/actions/runs/100", HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", 100, nil, []deliverydata.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", 100, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 100, Name: "widgets-release / widgets-release", StartedAt: &deployedAt, CompletedAt: &deployedAt, Conclusion: &jobSuccess},
 	}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run job: %v", err)
@@ -74,24 +72,24 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	if len(body.PRs) != 3 {
 		t.Fatalf("len(prs) = %d, want 3; body=%+v", len(body.PRs), body)
 	}
-	status := map[string]deliverydata.DeployedStatus{}
+	status := map[string]delivery.DeployedStatus{}
 	for _, pr := range body.PRs {
 		status[pr.ID] = pr.DeployedStatus
 	}
-	if status["acme/widgets#1"] != deliverydata.DeployedStatusDeployed {
+	if status["acme/widgets#1"] != delivery.DeployedStatusDeployed {
 		t.Errorf("acme/widgets#1 deployed_status = %q, want deployed", status["acme/widgets#1"])
 	}
-	if status["acme/widgets#2"] != deliverydata.DeployedStatusWaiting {
+	if status["acme/widgets#2"] != delivery.DeployedStatusWaiting {
 		t.Errorf("acme/widgets#2 deployed_status = %q, want waiting", status["acme/widgets#2"])
 	}
-	if status["acme/other#3"] != deliverydata.DeployedStatusNotTracked {
+	if status["acme/other#3"] != delivery.DeployedStatusNotTracked {
 		t.Errorf("acme/other#3 deployed_status = %q, want not_tracked", status["acme/other#3"])
 	}
 	if len(body.Runs) != 1 || len(body.Runs[0].PRs) != 1 || body.Runs[0].PRs[0].ID != "acme/widgets#1" || body.Runs[0].PRs[0].Title != "feat: shipped" {
 		t.Fatalf("runs = %+v, want one run shipping acme/widgets#1 with its title", body.Runs)
 	}
 	production := body.Runs[0].Production
-	if production == nil || production.Conclusion == nil || *production.Conclusion != deliverydata.DeliveryJobConclusionSuccess ||
+	if production == nil || production.Conclusion == nil || *production.Conclusion != delivery.DeliveryJobConclusionSuccess ||
 		production.CompletedAt == nil || !production.CompletedAt.Equal(deployedAt) {
 		t.Fatalf("runs[0].production = %+v, want the production job's success at %s", production, deployedAt)
 	}
@@ -135,13 +133,13 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	merged := time.Date(2024, 4, 1, 10, 0, 0, 0, time.UTC)
 	created, started := merged.Add(time.Minute), merged.Add(2*time.Hour)
 	stoodDownAt, appliedAt := started.Add(time.Hour), started.Add(2*time.Hour)
-	runSuccess, jobSuccess, jobSkipped := deliverydata.DeliveryRunConclusionSuccess, deliverydata.DeliveryJobConclusionSuccess, deliverydata.DeliveryJobConclusionSkipped
-	run := deliverydata.DeliveryRun{
-		Repo: "acme/widgets", RunID: 704, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "deadbeef",
+	runSuccess, jobSuccess, jobSkipped := delivery.DeliveryRunConclusionSuccess, delivery.DeliveryJobConclusionSuccess, delivery.DeliveryJobConclusionSkipped
+	run := delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: 704, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "deadbeef",
 		HeadCommitAt: created, CreatedAt: &created, StartedAt: started, CompletedAt: new(appliedAt), Conclusion: &runSuccess,
 		URL: "https://github.com/acme/widgets/actions/runs/704", HeadBranch: new("main"), Event: new("push"),
 	}
-	jobs := []deliverydata.DeliveryRunJob{
+	jobs := []delivery.DeliveryRunJob{
 		{Repo: run.Repo, RunID: run.RunID, Name: stoodDownName, StartedAt: new(started), CompletedAt: new(stoodDownAt), Conclusion: &jobSuccess, ApplyStep: new(step), ApplyStepConclusion: &jobSkipped},
 		{Repo: run.Repo, RunID: run.RunID, Name: appliedName, StartedAt: new(started), CompletedAt: new(appliedAt), Conclusion: &jobSuccess, ApplyStep: new(step), ApplyStepConclusion: &jobSuccess},
 	}
@@ -151,24 +149,24 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	if err := delivery.UpsertRunJobs(ctx, pool, run.Repo, run.RunID, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run jobs: %v", err)
 	}
-	pr := deliverydata.DeliveryPullRequest{Repo: run.Repo, Number: 704, Title: "feat: applied", URL: "https://github.com/acme/widgets/pull/704", Author: "octocat", CreatedAt: &merged, MergedAt: &merged}
+	pr := delivery.DeliveryPullRequest{Repo: run.Repo, Number: 704, Title: "feat: applied", URL: "https://github.com/acme/widgets/pull/704", Author: "octocat", CreatedAt: &merged, MergedAt: &merged}
 	if err := delivery.UpsertPullRequest(ctx, pool, pr); err != nil {
 		t.Fatalf("seed pull request: %v", err)
 	}
 	production := settings.Production()
-	applies := deliverydata.ProductionApplies([]deliverydata.DeliveryRun{run}, map[int64][]deliverydata.DeliveryRunJob{run.RunID: jobs}, production).Applies
+	applies := delivery.ProductionApplies([]delivery.DeliveryRun{run}, map[int64][]delivery.DeliveryRunJob{run.RunID: jobs}, production).Applies
 	if len(applies) != 1 || applies[0].RunID != run.RunID || !applies[0].CompletedAt.Equal(appliedAt) {
 		t.Fatalf("containment applies = %+v, want run %d at %s", applies, run.RunID, appliedAt)
 	}
 	deliverytest.ShipAsALinearHistory(t, pool)
-	waiting, err := deliverystore.ListPullRequestsWaitingAt(ctx, pool, run.Repo, stoodDownAt.Add(30*time.Minute))
+	waiting, err := delivery.ListPullRequestsWaitingAt(ctx, pool, run.Repo, stoodDownAt.Add(30*time.Minute))
 	if err != nil {
 		t.Fatalf("list waiting pull requests: %v", err)
 	}
 	if len(waiting) != 1 || waiting[0].Deploy == nil || waiting[0].Deploy.RunID == nil || *waiting[0].Deploy.RunID != run.RunID || !waiting[0].Deploy.DeployedAt.Equal(appliedAt) {
 		t.Fatalf("SQL waiting result = %+v, want run %d at %s", waiting, run.RunID, appliedAt)
 	}
-	timing := measures.DeployJobs([]deliverydata.DeliveryRun{run}, map[int64][]deliverydata.DeliveryRunJob{run.RunID: jobs}, []measures.DeployJobCard{{
+	timing := measures.DeployJobs([]delivery.DeliveryRun{run}, map[int64][]delivery.DeliveryRunJob{run.RunID: jobs}, []measures.DeployJobCard{{
 		CardID: "production_apply", Production: production,
 	}}, measures.ShownDays(appliedAt))["production_apply"]
 	if timing.Total.N != 1 || timing.Total.Success != 1 {
@@ -197,7 +195,7 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 	from := time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) *time.Time { v := from.Add(d); return &v }
 	day := 24 * time.Hour
-	for _, pr := range []deliverydata.DeliveryPullRequest{
+	for _, pr := range []delivery.DeliveryPullRequest{
 		{Repo: "acme/widgets", Number: 11, Title: "feat: shipped before", Author: "octocat", MergedAt: at(-3 * day)},
 		{Repo: "acme/widgets", Number: 10, Title: "feat: still waiting", Author: "octocat", MergedAt: at(-2 * day)},
 		{Repo: "acme/widgets", Number: 12, Title: "feat: ships later", Author: "hubot", MergedAt: at(-1 * day)},
@@ -211,8 +209,8 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 			t.Fatalf("seed PR %s#%d: %v", pr.Repo, pr.Number, err)
 		}
 	}
-	runSuccess := deliverydata.DeliveryRunConclusionSuccess
-	jobSuccess := deliverydata.DeliveryJobConclusionSuccess
+	runSuccess := delivery.DeliveryRunConclusionSuccess
+	jobSuccess := delivery.DeliveryJobConclusionSuccess
 	for _, run := range []struct {
 		id         int64
 		head, done *time.Time
@@ -220,14 +218,14 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 		{id: 200, head: at(-2*day - 12*time.Hour), done: at(-2*day - 11*time.Hour)},
 		{id: 201, head: at(-12 * time.Hour), done: at(2 * time.Hour)},
 	} {
-		if err := delivery.UpsertRun(ctx, pool, deliverydata.DeliveryRun{
-			Repo: "acme/widgets", RunID: run.id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
+		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
+			Repo: "acme/widgets", RunID: run.id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
 			HeadCommitAt: *run.head, StartedAt: *run.head, CompletedAt: run.done, Conclusion: &runSuccess,
 			URL: "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.id, 10), HeadBranch: new("main"), Event: new("push"),
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", run.id, err)
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []deliverydata.DeliveryRunJob{
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []delivery.DeliveryRunJob{
 			{Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: run.head, CompletedAt: run.done, Conclusion: &jobSuccess},
 		}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", run.id, err)
@@ -279,13 +277,13 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 	}
 	merged := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	opened := merged.Add(-time.Hour)
-	if err := delivery.UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+	if err := delivery.UpsertPullRequest(ctx, pool, delivery.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 1, Title: "feat: through the merge queue", URL: "https://github.com/acme/widgets/pull/1",
 		Author: "octocat", CreatedAt: &opened, MergedAt: &merged,
 	}); err != nil {
 		t.Fatalf("seed PR: %v", err)
 	}
-	runSuccess, jobSuccess := deliverydata.DeliveryRunConclusionSuccess, deliverydata.DeliveryJobConclusionSuccess
+	runSuccess, jobSuccess := delivery.DeliveryRunConclusionSuccess, delivery.DeliveryJobConclusionSuccess
 	for _, run := range []struct {
 		id                           int64
 		head, created, started, done time.Time
@@ -294,14 +292,14 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 		{id: 700, head: merged.Add(-20 * time.Minute), created: merged.Add(time.Minute), started: merged.Add(time.Minute), done: merged.Add(30 * time.Minute)},
 		{id: 701, head: merged.Add(10 * time.Minute), created: merged.Add(11 * time.Minute), started: merged.Add(11 * time.Minute), done: merged.Add(70 * time.Minute)},
 	} {
-		if err := delivery.UpsertRun(ctx, pool, deliverydata.DeliveryRun{
-			Repo: "acme/widgets", RunID: run.id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
+		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
+			Repo: "acme/widgets", RunID: run.id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
 			HeadCommitAt: run.head, StartedAt: run.started, CreatedAt: &run.created, CompletedAt: &run.done, Conclusion: &runSuccess,
 			URL: "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.id, 10), HeadBranch: new("main"), Event: new("push"),
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", run.id, err)
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []deliverydata.DeliveryRunJob{
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []delivery.DeliveryRunJob{
 			{Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: &run.started, CompletedAt: &run.done, Conclusion: &jobSuccess},
 		}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's job: %v", run.id, err)
@@ -377,7 +375,7 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 
 	merged := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
 	key := func(k string) *string { return &k }
-	for _, pr := range []deliverydata.DeliveryPullRequest{
+	for _, pr := range []delivery.DeliveryPullRequest{
 		{Repo: "acme/widgets", Number: 1, Title: "feat: ship the api", Author: "octocat", IssueKey: key("ACME-1")},
 		{Repo: "acme/widgets", Number: 2, Title: "fix: child widget", Author: "hubot", IssueKey: key("ACME-2"), Rework: true},
 		{Repo: "acme/widgets", Number: 5, Title: "fix: follow up the launch", Author: "octocat", IssueKey: key("ACME-4")},
@@ -499,7 +497,7 @@ func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	}
 	merged := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
 	key := func(k string) *string { return &k }
-	for _, pr := range []deliverydata.DeliveryPullRequest{
+	for _, pr := range []delivery.DeliveryPullRequest{
 		{Repo: "acme/widgets", Number: 1, Title: "feat: ship the api", Author: "octocat", IssueKey: key("ACME-1")},
 		{Repo: "acme/widgets", Number: 3, Title: "docs: tidy", Author: "octocat", IssueKey: key("ACME-3")},
 	} {
@@ -542,7 +540,7 @@ func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
-	if err := deliverystore.RecordReconcileError(ctx, database.Pool, "the installation lacks Actions: read on acme/widgets"); err != nil {
+	if err := delivery.RecordReconcileError(ctx, database.Pool, "the installation lacks Actions: read on acme/widgets"); err != nil {
 		t.Fatalf("seed reconcile error: %v", err)
 	}
 

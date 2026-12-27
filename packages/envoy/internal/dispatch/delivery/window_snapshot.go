@@ -12,18 +12,56 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func everyProject(string, bool) bool { return true }
 
+var windowIssueFactsQuery = `
+	with recursive subjects as (select unnest($2::text[]) as key), ` + refs.IssuePriorityTerms + `
+	select i.key, i.status = 'backlog', ` + refs.IssuePriorityResolved + `
+	from issues i
+	` + refs.IssuePriorityJoin + `
+	where i.key = any($1)`
+
+const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.checked_at, c.event_at, c.in_repo
+	from merge_bot_claimed_heads($1, $2, $3::int[], $4) c
+	join pull_request_heads h on h.repo = c.repo and h.number = c.number
+	order by c.number`
+
+// MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
+// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
+// since unread is not proof that its check is not due. A body claim does not win where a link
+// names a different issue. An unlinked fork is a head of its own gate alone. Acceptance reads
+// the stored branch; a fork's branch stays hidden from check placement by ApplicabilityBranch.
+func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
+	if broadOpen == nil {
+		broadOpen = []int{}
+	}
+	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue, broadOpen, requested)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var heads []AttributedHead
+	for rows.Next() {
+		h := AttributedHead{Open: true}
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo); err != nil {
+			return nil, err
+		}
+		heads = append(heads, h)
+	}
+	return heads, rows.Err()
+}
+
 type windowStore interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
+
+var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
 
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
 // (WindowSnapshotInput), with the delivery rank of each issue the window ranks a pull request by
@@ -33,7 +71,7 @@ type windowStore interface {
 // statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
 // repository in check mode it holds each pull request with that mode's approval evidence and that
 // evidence (windowCheckEvidence, windowPullRequest). It reads Backlog status independently of
-// rank, and resolves the priority of issues whose rank was read (deliverystore.ReadWindowIssueFacts).
+// rank, and resolves the priority of issues whose rank was read (windowIssueFactsQuery).
 // An issue whose rank the loader cannot read (its closure bound, a cycle) carries why; an issue
 // Dispatch does not hold is left out, and BuildSnapshot names it. It reads in one read-only
 // REPEATABLE READ transaction, so the facts, the queue record and the issue facts are one snapshot of the
@@ -54,12 +92,16 @@ func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore
 }
 
 func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time, every bool) (mergewindow.Snapshot, error) {
-	tx, err := store.SnapshotOn(ctx, db)
+	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	defer tx.Rollback(ctx)
-	read, err := readWindow(ctx, tx, repo, a.approvalCheck, every, !every)
+	query := a.windowQuery
+	if every {
+		query = a.windowClaimsQuery
+	}
+	read, err := readWindow(ctx, tx, query, repo, a.approvalCheck, every)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
@@ -94,14 +136,20 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 			return mergewindow.Snapshot{}, err
 		}
 	}
-	issueFacts, err := deliverystore.ReadWindowIssueFacts(ctx, tx, keys, slices.Collect(maps.Keys(ranks.Ranked)))
+	rows, err := tx.Query(ctx, windowIssueFactsQuery, keys, slices.Collect(maps.Keys(ranks.Ranked)))
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	for _, row := range issueFacts {
-		facts := in.Issues[row.Key]
-		facts.Backlog, facts.Ranked, facts.Priority = row.Backlog, ranks.Ranked[row.Key], row.Priority
-		in.Issues[row.Key] = facts
+	var key string
+	var backlog bool
+	var priority *int
+	if _, err := pgx.ForEachRow(rows, []any{&key, &backlog, &priority}, func() error {
+		facts := in.Issues[key]
+		facts.Backlog, facts.Ranked, facts.Priority = backlog, ranks.Ranked[key], priority
+		in.Issues[key] = facts
+		return nil
+	}); err != nil {
+		return mergewindow.Snapshot{}, err
 	}
 	for key, unread := range ranks.Unread {
 		if unread.Code != deliveryrank.RankInputMissing {
@@ -128,8 +176,9 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 // check is read, and a pull request holds none and no mark of one unread (windowPullRequest). Each
 // pull request holds what its base requires of its reviews, and its code owners where that is a
 // code owner's review (windowReviewsOf).
-func WindowSnapshotInput(read deliverydata.WindowRead, repo string) mergewindow.SnapshotInput {
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
+func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck,
+		EventCIEvidence: read.EventCIEvidence, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
@@ -147,21 +196,21 @@ func WindowSnapshotInput(read deliverydata.WindowRead, repo string) mergewindow.
 		}
 		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
 		switch {
-		case !read.ClaimsOnly:
+		case !read.claimsOnly:
 			pr.IssueKey = windowIssueKey(p)
-		case p.ClaimIssue == nil || pr.CheckedAt == nil:
+		case p.claimIssue == nil || pr.CheckedAt == nil:
 			pr.CheckedAt = nil
 		default:
-			pr.IssueKey = *p.ClaimIssue
-			pr.ClaimIssueMissing = pr.IssueKey == "" && p.ClaimDeclared && !p.LinkReadOwed
+			pr.IssueKey = *p.claimIssue
+			pr.ClaimIssueMissing = pr.IssueKey == "" && p.claimDeclared && !p.LinkReadOwed
 		}
-		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.QueueStay
+		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
 		in.PullRequests = append(in.PullRequests, pr)
 	}
 	return in
 }
 
-func withWindowApprovalCheck(pr mergewindow.PullRequest, p deliverydata.WindowPullRequest, check mergewindow.ApprovalCheck) mergewindow.PullRequest {
+func withWindowApprovalCheck(pr mergewindow.PullRequest, p WindowPullRequest, check mergewindow.ApprovalCheck) mergewindow.PullRequest {
 	run, unread := windowApprovalCheck(p, check)
 	if unread {
 		pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadApprovalCheck)
@@ -171,14 +220,14 @@ func withWindowApprovalCheck(pr mergewindow.PullRequest, p deliverydata.WindowPu
 	return pr
 }
 
-func windowIssueKey(p deliverydata.WindowPullRequest) string {
+func windowIssueKey(p WindowPullRequest) string {
 	switch {
 	case p.Head.IssueKey != nil:
 		return *p.Head.IssueKey
-	case p.Head.CheckedAt == nil || p.LinkReadOwed || p.LinkedFrom == nil:
+	case p.Head.CheckedAt == nil || p.LinkReadOwed || p.linkedFrom == nil:
 		return ""
 	}
-	return *p.LinkedFrom
+	return *p.linkedFrom
 }
 
 func dispatchClaimKey(body string) string {
@@ -195,10 +244,10 @@ func dispatchClaimKeyOf(lines iter.Seq[string]) string {
 	return ""
 }
 
-func windowPullRequest(p deliverydata.WindowPullRequest) mergewindow.PullRequest {
+func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
-		CrossRepository: p.Cross != nil && *p.Cross,
+		CrossRepository: p.cross != nil && *p.cross,
 	}
 	if p.SelectedLayer {
 		pr.HeadRef = p.Head.HeadRef
@@ -222,7 +271,6 @@ func windowPullRequest(p deliverydata.WindowPullRequest) mergewindow.PullRequest
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.NotPassedChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.NotPassedChecks
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.CheckRuns = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.CheckRuns
-	pr.StatusContexts, pr.EventCIEvidence = f.StatusContexts, f.EventCIEvidence
 	pr.Labels = f.Labels
 	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {

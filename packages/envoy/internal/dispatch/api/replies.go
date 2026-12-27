@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -367,10 +366,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
 	var credential model.Actor
 	if wantReply || after != nil {
-		var err error
-		credential, _, err = s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
+		var admitted bool
+		if credential, _, admitted = admittedCallerOf(r); !admitted {
+			return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
 		}
 	}
 
@@ -379,7 +377,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
@@ -488,9 +486,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if len(issueKeys) != 0 || len(sessions) != 0 {
 		var batch pgx.Batch
 		gates = queueApprovalGates(ctx, &batch, issueKeys)
-		if titles, err = deliverystore.QueueSessionTitles(&batch, sessions); err != nil {
-			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
-		}
+		titles = delivery.QueueSessionTitles(&batch, sessions)
 		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 		}

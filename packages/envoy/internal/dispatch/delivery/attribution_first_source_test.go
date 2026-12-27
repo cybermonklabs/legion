@@ -12,8 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,7 +63,7 @@ var firstSourceMerged = func() time.Time {
 
 type firstSourcePick struct {
 	key    string
-	source deliverydata.AttributionSource
+	source attributionSource
 }
 
 func creditedTo(issue *string) string {
@@ -162,7 +160,7 @@ func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Poo
 		headRepo = "acme/gadgets"
 	}
 	inputs.HeadRepo = &headRepo
-	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/gadgets", Number: number, Title: pull.title, URL: firstSourceURL(number), Author: "octocat",
 		CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: issue,
 		Sessions: sessionTrailers(pull.commits), Attribution: &inputs,
@@ -204,7 +202,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
 	head := readHead(t, ctx, pool, "acme/gadgets", number)
-	picks.head = firstSourcePick{key: creditedTo(head.IssueKey), source: deliverydata.AttributionSource(head.AttributionSource)}
+	picks.head = firstSourcePick{key: creditedTo(head.IssueKey), source: attributionSource(head.AttributionSource)}
 	picks.commitReads = commitReads.Load()
 
 	facts := attributionFacts{
@@ -246,7 +244,7 @@ type firstSourceCase struct {
 	number       int
 	pull         firstSourcePull
 	want         string
-	from         deliverydata.AttributionSource
+	from         attributionSource
 	readsCommits bool
 }
 
@@ -267,8 +265,8 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 		t.Errorf("the refresh read #%d's commits %d times, want reads %v: they are read only where no source above them names an issue",
 			tc.number, picks.commitReads, tc.readsCommits)
 	}
-	pull := deliverydata.PullRequestKey{Repo: "acme/gadgets", Number: tc.number}
-	resolved, err := deliverystore.ResolvedCandidates(ctx, pool, []deliverydata.PullRequestKey{pull})
+	pull := PullRequestKey{Repo: "acme/gadgets", Number: tc.number}
+	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, []PullRequestKey{pull})
 	if err != nil {
 		t.Fatalf("resolve bulk candidates: %v", err)
 	}
@@ -303,7 +301,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: the work", body: "Dispatch: " + own, branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows", "Do the work\n\nDispatch: " + own},
 			},
-			want: own, from: deliverydata.AttributionSourceTitleBody,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "the first source names only an issue of another repository, so nobody is credited and the walk stops",
@@ -312,19 +310,19 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: the work", body: "Dispatch: " + other, branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows", "Do the work\n\nDispatch: " + other},
 			},
-			want: "", from: deliverydata.AttributionSourceNone,
+			want: "", from: sourceNone,
 		},
 		{
 			name:   "an issue of another repository links the pull request, above a title naming this repository's issue",
 			number: 303,
 			pull:   firstSourcePull{title: own + ": the work", branch: "topic", linkedBy: other},
-			want:   "", from: deliverydata.AttributionSourceNone,
+			want:   "", from: sourceNone,
 		},
 		{
 			name:   "the branch names an issue of another repository, so the walk goes on to the title's issue of this repository",
 			number: 304,
 			pull:   firstSourcePull{title: own + ": the work", branch: "legion/head-47"},
-			want:   own, from: deliverydata.AttributionSourceTitleBody,
+			want:   own, from: sourceTitleBody,
 		},
 		{
 			name:   "the first sources' keys name no issue, so the walk goes on to the commit messages",
@@ -333,7 +331,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "Handle UTF-8 and SHA-256 for GDGT-9999", body: "See HEAD-9999.", branch: "legion/gdgt-9998",
 				commits: []string{"wip", "Do the work\n\nDispatch: " + own},
 			},
-			want: own, from: deliverydata.AttributionSourceCommitMessage, readsCommits: true,
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 		{
 			name:   "the branch's key names no issue, so the walk goes on to the title",
@@ -342,7 +340,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: own + ": the work", branch: "legion/head-9999",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: deliverydata.AttributionSourceTitleBody,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "one source names an issue of another repository and then one of this repository, which wins",
@@ -351,7 +349,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: other + ": the other repository's issue, and " + own + " (this one)", branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: deliverydata.AttributionSourceTitleBody,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "no source names an issue",
@@ -360,7 +358,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "chore: tidy", body: "No key here.", branch: "topic",
 				commits: []string{"wip", "Tidy\n\nDispatch: NOPE-1"},
 			},
-			want: "", from: deliverydata.AttributionSourceNone, readsCommits: true,
+			want: "", from: sourceNone, readsCommits: true,
 		},
 		{
 			name:   "the body's trailer names an issue of another repository, its prose one of this repository",
@@ -368,7 +366,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			pull: firstSourcePull{
 				title: "feat: the work", body: "Dispatch: " + other + "\n\nKeeps the " + bystander + " rows.", branch: "topic",
 			},
-			want: "", from: deliverydata.AttributionSourceNone,
+			want: "", from: sourceNone,
 		},
 		{
 			name:   "the body's trailer names a key that names no issue, its prose one of this repository",
@@ -376,7 +374,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			pull: firstSourcePull{
 				title: "feat: the work", body: "Dispatch: GDGT-9999\n\nKeeps the " + bystander + " rows.", branch: "topic",
 			},
-			want: "", from: deliverydata.AttributionSourceNone,
+			want: "", from: sourceNone,
 		},
 		{
 			name:   "a merge commit's prose names an issue of this repository, the last commit's trailer the pull request's own",
@@ -385,7 +383,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: the work", branch: "topic",
 				commits: []string{"Merge main\n\nKeep the " + bystander + " rows.", "Do the work\n\nDispatch: " + own},
 			},
-			want: own, from: deliverydata.AttributionSourceCommitMessage, readsCommits: true,
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 		{
 			name:   "a merge commit's prose names an issue of this repository, the last commit's trailer one of another repository",
@@ -394,7 +392,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: UTF-8", body: "See GDGT-9999.", branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows.", "Do the work\n\nDispatch: " + other},
 			},
-			want: "", from: deliverydata.AttributionSourceNone, readsCommits: true,
+			want: "", from: sourceNone, readsCommits: true,
 		},
 		{
 			name:   "a merge commit's prose names an issue of this repository, the last commit's trailer a key that names no issue",
@@ -403,7 +401,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: UTF-8", body: "See GDGT-9999.", branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows.", "Do the work\n\nDispatch: GDGT-9998"},
 			},
-			want: "", from: deliverydata.AttributionSourceNone, readsCommits: true,
+			want: "", from: sourceNone, readsCommits: true,
 		},
 		{
 			name:   "a commit subject that begins with the word dispatch is no trailer",
@@ -412,40 +410,40 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: the work", branch: "topic",
 				commits: []string{"dispatch: keep the " + bystander + " rows", "Do the work\n\nDispatch: " + own},
 			},
-			want: own, from: deliverydata.AttributionSourceCommitMessage, readsCommits: true,
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 		{
 			name:   "the title names one issue of this repository, above the body's trailer",
 			number: 402,
 			pull:   firstSourcePull{title: "Follow " + bystander, body: "Dispatch: " + own, branch: "topic"},
-			want:   bystander, from: deliverydata.AttributionSourceTitleBody,
+			want:   bystander, from: sourceTitleBody,
 		},
 		{
 			name:   "a title naming two issues does not displace the body's trailer",
 			number: 413,
 			pull:   firstSourcePull{title: "Follow " + bystander + " and " + own, body: "Dispatch: " + own, branch: "topic"},
-			want:   own, from: deliverydata.AttributionSourceTitleBody,
+			want:   own, from: sourceTitleBody,
 		},
 		{
 			name:   "the title's single key names an issue of another repository, so the commit trailer decides",
 			number: 414,
 			pull: firstSourcePull{title: "Follow " + other, branch: "topic",
 				commits: []string{"Do the work\n\nDispatch: " + own}},
-			want: own, from: deliverydata.AttributionSourceCommitMessage, readsCommits: true,
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 		{
 			name:   "the title's single key names no issue, so the commit trailer decides",
 			number: 415,
 			pull: firstSourcePull{title: "Follow GDGT-9999", branch: "topic",
 				commits: []string{"Do the work\n\nDispatch: " + own}},
-			want: own, from: deliverydata.AttributionSourceCommitMessage, readsCommits: true,
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 		{
 			name:   "a key-shaped word does not make a title that names one issue ambiguous",
 			number: 416,
 			pull: firstSourcePull{title: "Handle UTF-16 (" + own + ")", branch: "topic",
 				commits: []string{"Do the work\n\nDispatch: " + bystander}},
-			want: own, from: deliverydata.AttributionSourceTitleBody,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "body mentions and quoted evidence cannot outrank another repository's commit trailers",
@@ -454,7 +452,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: the work", body: "Works on " + own + ".\n\n> Evidence from " + bystander, branch: "topic",
 				commits: []string{"Do the work\n\nDispatch: " + other, "Keep the rows\n\nDispatch: " + other},
 			},
-			want: "", from: deliverydata.AttributionSourceNone, readsCommits: true,
+			want: "", from: sourceNone, readsCommits: true,
 		},
 		{
 			name:   "a commit trailer names the own issue above a body mention of a bystander",
@@ -463,7 +461,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: "feat: the work", body: "Follows " + bystander, branch: "topic",
 				commits: []string{"Do the work\n\nDispatch: " + own},
 			},
-			want: own, from: deliverydata.AttributionSourceCommitMessage, readsCommits: true,
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -550,7 +548,7 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 				}
 				fromEnvelopes := readHead(t, ctx, pool, "acme/gadgets", number)
 				switch {
-				case carried && (creditedTo(fromEnvelopes.IssueKey) != issues.own || fromEnvelopes.AttributionSource != string(deliverydata.AttributionSourceTitleBody) || fromEnvelopes.CheckedAt == nil):
+				case carried && (creditedTo(fromEnvelopes.IssueKey) != issues.own || fromEnvelopes.AttributionSource != string(sourceTitleBody) || fromEnvelopes.CheckedAt == nil):
 					t.Errorf("the envelopes left #%d credited to %q from %q and read at %v, want %s from the whole body's trailer and read: they carry the whole body's inputs",
 						number, creditedTo(fromEnvelopes.IssueKey), fromEnvelopes.AttributionSource, fromEnvelopes.CheckedAt, issues.own)
 				case !carried && (creditedTo(fromEnvelopes.IssueKey) != credited || fromEnvelopes.CheckedAt != nil):
@@ -560,7 +558,7 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 
 				NewReconcile(pool, client, events.NewBroker(), NewAttributor()).runOnce(ctx)
 				after := readHead(t, ctx, pool, "acme/gadgets", number)
-				if creditedTo(after.IssueKey) != issues.own || after.AttributionSource != string(deliverydata.AttributionSourceTitleBody) {
+				if creditedTo(after.IssueKey) != issues.own || after.AttributionSource != string(sourceTitleBody) {
 					t.Fatalf("after a reconcile pass #%d is credited to %q from %q, want %s from the whole body's trailer",
 						number, creditedTo(after.IssueKey), after.AttributionSource, issues.own)
 				}
@@ -600,7 +598,7 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			broker := events.NewBroker()
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-				State: state, IssueKey: &issues.bystander, AttributionSource: string(deliverydata.AttributionSourceCommitMessage), AttributionComplete: true,
+				State: state, IssueKey: &issues.bystander, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
 				AttributionReason: issues.bystander + " mentioned in commit 1 of 1",
 				Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
 			}); err != nil {
@@ -613,9 +611,9 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			NewReconcile(pool, fake.newTestClient(), broker, NewAttributor()).runOnce(ctx)
 
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
-			if head.IssueKey != nil || head.AttributionSource != string(deliverydata.AttributionSourceNone) || head.attributionRule != AttributionRuleVersion {
+			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != AttributionRuleVersion {
 				t.Fatalf("the %s row after a pass = %s from %q under rule %d, want nobody from %q under rule %d",
-					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, deliverydata.AttributionSourceNone, AttributionRuleVersion)
+					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, sourceNone, AttributionRuleVersion)
 			}
 			if headSetHolds(t, ctx, pool, issues.bystander, number) {
 				t.Fatalf("%s's head set still holds #4028 after the pass", issues.bystander)
@@ -686,7 +684,7 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 		t.Fatalf("write the incomplete head: %v", err)
 	}
 	got := readHead(t, ctx, pool, "acme/gadgets", number)
-	if got.IssueKey != nil || got.CheckedAt != nil || got.AttributionSource != string(deliverydata.AttributionSourceNone) || reads.Load() != 1 {
+	if got.IssueKey != nil || got.CheckedAt != nil || got.AttributionSource != string(sourceNone) || reads.Load() != 1 {
 		t.Errorf("head = %+v after %d commit reads, want nobody credited and the head unread", got, reads.Load())
 	}
 	if found := attributionEvents(t, ctx, pool, issues.own); len(found) != 0 {
@@ -727,7 +725,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 				t.Fatalf("refresh #%d: %v", tc.number, err)
 			}
 			got := readHead(t, ctx, pool, "acme/gadgets", tc.number)
-			if creditedTo(got.IssueKey) != "" || got.AttributionSource != string(deliverydata.AttributionSourceNone) {
+			if creditedTo(got.IssueKey) != "" || got.AttributionSource != string(sourceNone) {
 				t.Errorf("head credits %q with source %q, want nobody with source none", creditedTo(got.IssueKey), got.AttributionSource)
 			}
 			if checked := got.CheckedAt != nil; checked != tc.wantChecked {
@@ -788,7 +786,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			read := time.Now().Add(-time.Hour)
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-				State: "open", IssueKey: &issues.bystander, AttributionSource: string(deliverydata.AttributionSourceTitleBody), AttributionComplete: true,
+				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 				AttributionReason: issues.bystander + " mentioned in the body",
 				Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
 			}); err != nil {
@@ -826,11 +824,11 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				t.Errorf("commit reads after the first refresh = %d, want at least 1", got)
 			}
 			after := readHead(t, ctx, pool, "acme/gadgets", number)
-			if creditedTo(after.IssueKey) != issues.bystander || after.AttributionSource != string(deliverydata.AttributionSourceTitleBody) ||
+			if creditedTo(after.IssueKey) != issues.bystander || after.AttributionSource != string(sourceTitleBody) ||
 				after.CheckedAt != nil || after.attributionRule != AttributionRuleVersion-1 {
 				t.Fatalf("after the refresh GitHub failed to answer #%d is credited to %q from %q, read at %v under rule %d; want %s from %q, unread, under rule %d",
 					number, creditedTo(after.IssueKey), after.AttributionSource, after.CheckedAt, after.attributionRule,
-					issues.bystander, deliverydata.AttributionSourceTitleBody, AttributionRuleVersion-1)
+					issues.bystander, sourceTitleBody, AttributionRuleVersion-1)
 			}
 			if !offered() {
 				t.Errorf("#%d is not offered after the refresh GitHub failed to answer, want the next pass to read it again", number)
@@ -844,9 +842,9 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				t.Fatalf("the refresh after GitHub answers: %v", err)
 			}
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
-			if creditedTo(head.IssueKey) != issues.own || head.AttributionSource != string(deliverydata.AttributionSourceCommitMessage) || head.attributionRule != AttributionRuleVersion {
+			if creditedTo(head.IssueKey) != issues.own || head.AttributionSource != string(sourceCommitMessage) || head.attributionRule != AttributionRuleVersion {
 				t.Fatalf("after the refresh GitHub answered #%d is credited to %q from %q under rule %d, want %s from %q under rule %d",
-					number, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, issues.own, deliverydata.AttributionSourceCommitMessage, AttributionRuleVersion)
+					number, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, issues.own, sourceCommitMessage, AttributionRuleVersion)
 			}
 			if offered() {
 				t.Errorf("#%d is still offered after the refresh GitHub answered, want its offer ended", number)

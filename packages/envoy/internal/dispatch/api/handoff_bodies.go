@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,9 +27,6 @@ type handoffBody struct {
 }
 
 func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -87,7 +85,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 }
 
 func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
-	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}

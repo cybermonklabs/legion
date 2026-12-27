@@ -66,17 +66,12 @@ func TestArtifactRemovalReadsOnlyTheAsksThatNameIt(t *testing.T) {
 			exec(`set local enable_seqscan = off`)
 			exec(`set local enable_mergejoin = off`)
 			for _, mode := range explaintest.PlanCacheModes {
-				removal, err := tx.Begin(ctx)
-				if err != nil {
-					t.Fatalf("savepoint removal: %v", err)
-				}
+				exec(`savepoint removal`)
 				exec(`set local plan_cache_mode = ` + mode)
 				before := read()
 				exec(`delete from artifacts where id = '` + document + `'`)
 				fetched := read() - before
-				if err := removal.Rollback(ctx); err != nil {
-					t.Fatalf("roll back the savepoint removal: %v", err)
-				}
+				exec(`rollback to savepoint removal`)
 				t.Logf("under %s the removal read %d rows of asks", mode, fetched)
 				if !control && fetched != 0 {
 					t.Errorf("under %s the removal of a document no ask names read %d rows of asks, want none", mode, fetched)

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +52,7 @@ type runKey struct {
 
 type pendingRun struct {
 	first      time.Time
-	production deliverydata.Production
+	production Production
 	timer      clock.Timer
 }
 
@@ -136,7 +134,7 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		return
 	}
 	repo := settings.DeployRepo
-	tracked, err := deliverystore.RunTracked(ctx, j.pool, repo, runID)
+	tracked, err := RunTracked(ctx, j.pool, repo, runID)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", repo, "run_id", runID, "error", err)
 		return
@@ -147,7 +145,7 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 	j.schedule(runKey{repo: repo, runID: runID}, settings.Production())
 }
 
-func (j *JobIntake) schedule(key runKey, production deliverydata.Production) {
+func (j *JobIntake) schedule(key runKey, production Production) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := j.clock.Now()
@@ -185,13 +183,13 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	j.read(ctx, key, run.production)
 }
 
-func (j *JobIntake) read(ctx context.Context, key runKey, production deliverydata.Production) {
+func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: job run repository", "repo", key.repo, "error", err)
 		return
 	}
-	attempt, err := deliverystore.StoredRunAttempt(ctx, j.pool, key.repo, key.runID)
+	attempt, err := StoredRunAttempt(ctx, j.pool, key.repo, key.runID)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: read the attempt of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 		return

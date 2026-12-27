@@ -1,8 +1,0 @@
-table: doc_settlements_pending
-owner: documents
-class: queue
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

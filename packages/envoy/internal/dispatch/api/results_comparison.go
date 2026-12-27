@@ -13,8 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +35,7 @@ type comparisonReader struct {
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
-	issueHeads        map[string][]deliverydata.AttributedHead
+	issueHeads        map[string][]delivery.AttributedHead
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
 	gateHeads         *gateOpenHeads
@@ -53,6 +51,7 @@ type comparisonReader struct {
 	commits           map[[3]string]comparedBranchCommit
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
+	wholeReads        []delivery.CIWholeRead
 	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
 	answers           delivery.HeadAnswers
@@ -132,15 +131,13 @@ type comparedBranchCommit struct {
 	stored delivery.StoredBranchObservation
 }
 
-type readOnlyCheckDiscoveryKey struct{}
-
-func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
+func newComparisonReader(s *server, at string, readOnly bool, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: ctx.Value(readOnlyCheckDiscoveryKey{}) == true || readOnlyCredential(ctx) != nil,
+		server: s, readOnly: readOnly,
 		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
-		issueHeads:     map[string][]deliverydata.AttributedHead{},
+		issueHeads:     map[string][]delivery.AttributedHead{},
 		docs:           map[string]checkapply.Doc{},
 		applying:       map[applyKey][]string{},
 		linkedBases:    map[[3]string]comparison{},
@@ -998,7 +995,7 @@ func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 		return false
 	}
 	if c.eventsArrive == nil {
-		arrive, err := deliverystore.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool, delivery.CommitPullHeldMost)
+		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool)
 		if err != nil {
 			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
 			if ctx.Err() != nil {

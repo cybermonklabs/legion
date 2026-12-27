@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -21,7 +19,7 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, merged, deployedIssue)
-	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), deliverydata.DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
 	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatalf("record the deploy of run 900: %v", err)
 	}
@@ -44,11 +42,11 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 		t.Fatalf("the marker of acme/widgets#502, which the route's deploy shipped, is set at %v, want unset", at)
 	}
 
-	prs, err := deliverystore.ListPullRequestsInWindow(ctx, pool, time.Unix(0, 0), time.Now())
+	prs, err := ListPullRequestsInWindow(ctx, pool, time.Unix(0, 0), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	deployOf := map[int]*deliverydata.PullRequestDeploy{}
+	deployOf := map[int]*PullRequestDeploy{}
 	for _, pr := range prs {
 		deployOf[pr.Number] = pr.Deploy
 	}
@@ -58,7 +56,7 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 	if deploy := deployOf[502]; deploy == nil || deploy.DeployID != route || deploy.RunID != nil || !deploy.DeployedAt.Equal(routeAt) {
 		t.Fatalf("acme/widgets#502 reads the deploy %v, want the route's deploy %d, deployed at %v, with no run", deploy, route, routeAt)
 	}
-	if status := rig.statusOf(t, "acme/widgets", 502); status != deliverydata.DeployedStatusDeployed {
+	if status := rig.statusOf(t, "acme/widgets", 502); status != DeployedStatusDeployed {
 		t.Fatalf("acme/widgets#502 is %q, want deployed", status)
 	}
 
@@ -67,7 +65,7 @@ func TestIssueDeployedNamesOnlyADeployWithARun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDeploys: %v", err)
 	}
-	window, err := deliverystore.ListPullRequestsInWindow(ctx, pool, from, to)
+	window, err := ListPullRequestsInWindow(ctx, pool, from, to)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,9 +53,6 @@ type issueMapRows struct {
 }
 
 func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx, key := r.Context(), r.PathValue("key")
 	rows, err := s.readIssueMap(ctx, key)
 	if err != nil {
@@ -74,7 +71,7 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
 	pool := s.deps.Store.Pool
-	tx, err := pool.Snapshot(ctx)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueMapRows{}, err
 	}

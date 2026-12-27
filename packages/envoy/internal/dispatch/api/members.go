@@ -15,27 +15,14 @@ type memberInput struct {
 
 const maxMemberPage = 100
 
-func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return false
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if !s.adminReaches(r, viewer, "") {
-		writeError(w, r, apicode.AdminRequired,
-			"only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members")
-		return false
-	}
-	return true
+const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
+
+func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
+	viewer, read := viewerFrom(r.Context())
+	return !read || !s.adminReaches(r, viewer, "")
 }
 
 func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	query := v2Query[pageQuery](r)
 	pool, err := s.readyPool()
 	if err != nil {
@@ -51,9 +38,6 @@ func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	kind, err := access.ParseMemberKind(v2Body[memberInput](r).MemberKind)
 	if err != nil {
 		writeError(w, r, apicode.MemberInput, err.Error())
@@ -61,11 +45,6 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if kind == model.MemberRestricted {
 		writeError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
-		return
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
@@ -79,7 +58,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	var owns *access.MemberOwns
 	switch {
 	case errors.As(err, &owns):
-		writeMemberOwns(w, r, viewer, owns)
+		s.writeMemberOwns(w, r, owns)
 		return
 	case errors.Is(err, access.ErrPrincipalInput), errors.Is(err, access.ErrMemberKindInput):
 		writeError(w, r, apicode.MemberInput, err.Error())
@@ -98,7 +77,12 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, member)
 }
 
-func writeMemberOwns(w http.ResponseWriter, r *http.Request, viewer model.Viewer, owns *access.MemberOwns) {
+func (s *server) writeMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	writeError(w, r, apicode.MemberOwns, owns.Message(func(project string) bool {
 		return viewerReads(viewer, project)
 	}))

@@ -138,11 +138,7 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 }
 
 func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	pool := s.deps.Store.Pool
-	if s.nearCopyRecordPool != nil {
-		pool = s.nearCopyRecordPool
-	}
-	tx, err := pool.Begin(store.WithoutAttempt(ctx))
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}
@@ -150,11 +146,7 @@ func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 	if err := s.writeNearCopyCheck(ctx, tx, row, check); err != nil {
 		return err
 	}
-	err = tx.Commit(ctx)
-	if store.CommitHadNoAnswer(err) {
-		store.AttemptFrom(ctx).RecordDurable("the near-copy check's row may have landed: its COMMIT had no answer")
-	}
-	return err
+	return tx.Commit(ctx)
 }
 
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
@@ -179,7 +171,7 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if err == nil {
 		return
 	}
-	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 
@@ -207,9 +199,6 @@ func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
 }
 
 func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	page := model.NearCopyChecksPage{
 		Project: strings.TrimSpace(query.Get("project")),
@@ -291,9 +280,6 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "near_copy_check", apicode.NearCopyCheckIDInput) {
 		return
 	}

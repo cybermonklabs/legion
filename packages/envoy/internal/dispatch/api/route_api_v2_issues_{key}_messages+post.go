@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Post a message on an issue, a bearer naming its session in actor. " +
 			projectNamesDescription + limitedLinkMentionDescription +
@@ -18,11 +18,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"attempt as the relay settled it within a second, or pending, with advice beside it; a repeat under its " +
 			"Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Recovery: bindRecoveryRoute(recoveryHandle[messageRecovery]{server: s}, s.createIssueMessageV2, s.replayIssueMessage, nil),
+		Handler:  s.createIssueMessageV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Replay:   replayRecovered(s, s.replayIssueMessage),
 		Refusals: messageWriteRefusals(issueMissingRefusal),
 	}
 })

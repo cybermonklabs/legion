@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
@@ -23,7 +22,7 @@ func TestAMeasuresViewIsMarkedByAMergeBeforeItsWindow(t *testing.T) {
 		{"inside the window", from.Add(36 * time.Hour), true},
 		{"at the window's end", to, false},
 	} {
-		change := deliverydata.Change{Seq: 1, Kind: "pull_request", Repo: "acme/widgets", Ref: "1", TNew: &merged.at}
+		change := delivery.Change{Seq: 1, Kind: "pull_request", Repo: "acme/widgets", Ref: "1", TNew: &merged.at}
 		if got := view.touchedBy(change, now); got != merged.want {
 			t.Errorf("a pull request merged %s marks the measures view of %s..%s: %t, want %t", merged.what,
 				from.Format(time.DateOnly), to.Format(time.DateOnly), got, merged.want)
@@ -52,7 +51,7 @@ func TestAMeasuresViewIsMarkedByEveryDeployRunChange(t *testing.T) {
 			{"an hour before the window", from.Add(-time.Hour)},
 			{"inside the window", from.Add(36 * time.Hour)},
 		} {
-			change := deliverydata.Change{Seq: 1, Kind: kind, RunKind: string(deliverydata.DeliveryRunKindDeploy), Repo: "acme/widgets", Ref: "7", TOld: &created.at, TNew: &created.at}
+			change := delivery.Change{Seq: 1, Kind: kind, RunKind: string(delivery.DeliveryRunKindDeploy), Repo: "acme/widgets", Ref: "7", TOld: &created.at, TNew: &created.at}
 			if !measuresView.touchedBy(change, now) {
 				t.Errorf("a %s change of a deploy run created %s does not mark the measures view of %s..%s", kind, created.what,
 					from.Format(time.DateOnly), to.Format(time.DateOnly))

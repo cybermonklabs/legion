@@ -189,7 +189,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				name := route.Method + " " + route.Pattern
 				entry := declaredClass(route)
 				recorder := &cutRecorder{}
-				route.replaceHandler(recorder.handler)
+				route.Handler = recorder.handler
 				callerRow := name == asOfCallerRow || name == asOfCallerV2Row
 				memberReadsRow := name == asOfMemberReadsRow || name == asOfMemberReadsV2Row
 				if callerRow {
@@ -197,13 +197,13 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					if name == asOfCallerV2Row {
 						own = rig.served.getMeV2
 					}
-					route.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
+					route.Handler = func(w http.ResponseWriter, r *http.Request) {
 						recorder.runs = append(recorder.runs, "")
 						if seen, carried := asof.CutFrom(r.Context()); carried {
 							recorder.runs[len(recorder.runs)-1] = seen.String()
 						}
 						own(w, r)
-					})
+					}
 				}
 				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern)+query, token, routeProbePayload(route))
 				request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
@@ -211,7 +211,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				rig.served.routeHandler(route).ServeHTTP(response, request)
 
 				missingScope := ""
-				for _, scope := range route.OAuthScopes {
+				for _, scope := range route.Caller.scopes() {
 					if missingScope == "" && !credential.Holds(scope) {
 						missingScope = scope
 					}

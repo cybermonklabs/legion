@@ -17,17 +17,19 @@ import {
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
+  ADMITTED_CALLER_GLUE,
+  admittedCallerGlue,
   DOCUMENT_TEXT_GLUE,
   documentTextGlue,
   LAYOUT_GLUE,
   layoutGlue,
+  PREPARED_UPLOAD_GLUE,
   parserDeclarations,
+  preparedUploadGlue,
   READ_BACK_GLUE,
   readBackGlue,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
-  UPLOAD_RECOVERY_GLUE,
   uploadPreconditionGlue,
-  uploadRecoveryGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
@@ -858,73 +860,135 @@ test("the document-text glue selects buildable forms, detects handler refusal co
   expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
 });
 
-const UPLOAD_RECOVERY_DECLARATIONS = {
-  withRecovery:
-    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
-  withoutRecovery:
-    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
-  other:
-    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
+const ADMITTED_CALLER_DECLARATIONS = {
+  declared: [
+    "type admittedCallerKey struct{}",
+    "",
+    "func admittedCallerOf(ctx context.Context) (resolvedCaller, bool) {",
+    "\tcaller, ok := ctx.Value(admittedCallerKey{}).(resolvedCaller)",
+    "\treturn caller, ok",
+    "}",
+  ],
+  other: ["type admittedCallerKey string"],
 } as const;
 
-function uploadRecoveryModule(declaration?: keyof typeof UPLOAD_RECOVERY_DECLARATIONS): string {
+function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARATIONS): string {
   return plantedModule({
-    "internal/dispatch/api/artifacts.go": [
+    "internal/dispatch/api/request_keys.go": [
       "package api",
-      ...(declaration === undefined ? [] : ["", 'import "net/http"']),
       "",
-      "type server struct{}",
-      "type artifactTarget struct{}",
-      "type uploadRecovery struct{}",
-      "type recoveryHandle[T any] struct{}",
-      ...(declaration === undefined ? [] : ["", UPLOAD_RECOVERY_DECLARATIONS[declaration]]),
+      'import "context"',
+      "",
+      "type resolvedCallerKey struct{}",
+      "",
+      "type resolvedCaller struct{ human bool }",
+      "",
+      "func resolvedCallerOf(ctx context.Context) (resolvedCaller, bool) {",
+      "\tcaller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)",
+      "\treturn caller, ok",
+      "}",
+      ...(declaration === undefined ? [] : ["", ...ADMITTED_CALLER_DECLARATIONS[declaration]]),
     ],
     "internal/dispatch/api/probe.go": [
       "package api",
       "",
-      `import (\n\t"net/http"\n\t"net/http/httptest"\n)`,
+      'import "context"',
       "",
-      "func Probe() string {",
-      "\tanswer := httptest.NewRecorder()",
-      '\tskillScenariosUploadArtifact(answer, httptest.NewRequest(http.MethodPost, "/api/v1", nil))',
-      "\treturn answer.Body.String()",
+      "func Probe() []any {",
+      "\tctx := skillScenariosCarryCaller(context.Background(), resolvedCaller{human: true})",
+      "\tresolved, decided := resolvedCallerOf(ctx)",
+      ...(declaration === "declared"
+        ? [
+            "\tadmitted, passed := admittedCallerOf(ctx)",
+            "\treturn []any{resolved.human, decided, admitted.human, passed}",
+          ]
+        : ["\treturn []any{resolved.human, decided}"]),
       "}",
     ],
   });
 }
 
-test("the upload-recovery glue selects each handler signature's form and refuses another", () => {
-  const commit = "5".repeat(40);
-  const { withRecovery, withoutRecovery } = UPLOAD_RECOVERY_GLUE.forms;
-  const recovering = uploadRecoveryModule("withRecovery");
-  const plain = uploadRecoveryModule("withoutRecovery");
-  expect([recovering, plain].map((module) => uploadRecoveryGlue(module, commit))).toEqual([
-    withRecovery.source,
-    withoutRecovery.source,
+test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
+  const commit = "4".repeat(40);
+  const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
+  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  const declaring = admittedCallerModule("declared");
+  const none = admittedCallerModule();
+  expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
+    declared.source,
+    undeclared.source,
   ]);
-  const other = uploadRecoveryModule("other");
-  expect(() => uploadRecoveryGlue(other, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of server.uploadArtifactFor: ${UPLOAD_RECOVERY_DECLARATIONS.other}`
-  );
-  const none = uploadRecoveryModule();
-  expect(() => uploadRecoveryGlue(none, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${none} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(none, "internal", "dispatch", "api")} declares of server.uploadArtifactFor: it declares none`
+  const other = admittedCallerModule("other");
+  expect(() => admittedCallerGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its admitted-caller glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of admittedCallerKey: ${ADMITTED_CALLER_DECLARATIONS.other[0]}`
   );
   const probe = (module: string, source: string) =>
-    runProbe(probedModule(module, [[UPLOAD_RECOVERY_GLUE.placed, source]], "api"));
+    runProbe(probedModule(module, [[ADMITTED_CALLER_GLUE.placed, source]], "api"));
   for (const [module, answered] of [
-    [recovering, "with recovery"],
-    [plain, "without recovery"],
+    [declaring, [true, true, true, true]],
+    [none, [true, true]],
   ] as const) {
-    const called = probe(module, uploadRecoveryGlue(module, commit));
+    const called = probe(module, admittedCallerGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toBe(answered);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
   }
-  const mismatched = probe(uploadRecoveryModule("withRecovery"), withoutRecovery.source);
+  const mismatched = probe(admittedCallerModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
-  expect(mismatched.stderr).toContain(
-    "not enough arguments in call to (&server{}).uploadArtifactFor"
+  expect(mismatched.stderr).toContain("undefined: admittedCallerKey");
+});
+
+const PREPARED_UPLOAD_DECLARATIONS = {
+  prepare:
+    "func (s *server) prepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation, media artifactUploadMedia) {}",
+  read: "func (s *server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation) (artifactUploadInput, bool) { return artifactUploadInput{}, true }",
+  other:
+    "func (s *server) prepareArtifactUpload(r *http.Request) *artifactUploadPreparation { return nil }",
+} as const;
+
+test("the prepared-upload glue takes the form whose upload readers the api package declares, and refuses another signature or one reader alone", () => {
+  const commit = "5".repeat(40);
+  const { declared, undeclared } = PREPARED_UPLOAD_GLUE.forms;
+  const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
+  const module = (...declarations: string[]) =>
+    plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
+  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
+  expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
+  for (const declarations of [[other, read], [prepare]]) {
+    expect(() => preparedUploadGlue(module(...declarations), commit)).toThrow(
+      `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
+    );
+  }
+});
+
+test("an upload's read answers the file's bytes, and a refusal with its status and code", () => {
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  const text = "# Plan\n\nThe naïve reader dropped this file.\n";
+  const form = (part: string) =>
+    Buffer.from(`--fixture\r\nContent-Disposition: form-data; ${part}\r\n--fixture--\r\n`);
+  const contentType = "multipart/form-data; boundary=fixture";
+  const file = parser.readUpload(
+    contentType,
+    form(`name="file"; filename="plan.md"\r\nContent-Type: text/markdown\r\n\r\n${text}`),
+    ""
   );
+  expect(file.multipart).toBe(true);
+  expect(file.upload).toMatchObject({ content: Buffer.from(text).toString("base64") });
+  const inline = parser.readUpload(
+    "application/json",
+    Buffer.from(JSON.stringify({ name: "plan.md", content: text })),
+    ""
+  );
+  expect(inline.multipart).toBe(false);
+  expect(inline.upload).toMatchObject({ content: Buffer.from(text).toString("base64") });
+  expect(parser.readUpload(contentType, form('name="name"\r\n\r\nplan.md'), "").upload).toEqual({
+    status: 400,
+    body: { code: "INVALID_ARTIFACT", error: expect.any(String) },
+  });
+  expect(parser.readUpload("application/json", Buffer.from("{"), "").upload).toEqual({
+    status: 400,
+    body: { code: "INVALID_JSON", error: expect.any(String) },
+  });
 });
 
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {

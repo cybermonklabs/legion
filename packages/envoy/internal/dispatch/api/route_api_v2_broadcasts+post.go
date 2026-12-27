@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/broadcasts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/broadcasts", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
@@ -20,12 +20,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"broadcast the key made, every recipient's attempts as they stand and the first answer's exclusions. 400 " +
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
 			"ENVOY_UNAVAILABLE without a listener.",
-		Recovery: bindRecoveryRoute(recoveryHandle[broadcastRecovery]{server: s}, s.createBroadcastV2, s.replayBroadcast, nil),
+		Handler:  s.createBroadcastV2,
 		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
-		Body:        requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
-		Shape:       routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeDeployment,
+		Body:   requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
+		Shape:  routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
+		Scope:  scopeDeployment,
+		Replay: replayRecovered(s, s.replayBroadcast),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 			envoyUnreachableRefusal,

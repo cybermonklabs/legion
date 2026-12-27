@@ -204,7 +204,6 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 		i.afterCalledAt()
 	}
 	for {
-		store.AttemptFrom(ctx).RecordLaunch("architecture sync flight")
 		answered := i.syncs.DoChan(key, func() (any, error) {
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err

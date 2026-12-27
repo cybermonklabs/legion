@@ -56,9 +56,6 @@
     "x-oauth-scopes": [
       "settings"
     ],
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-write-scope": "project"
   },
   "delete": {
@@ -109,9 +106,6 @@
     "x-oauth-scopes": [
       "settings"
     ],
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-write-scope": "project"
   }
 }

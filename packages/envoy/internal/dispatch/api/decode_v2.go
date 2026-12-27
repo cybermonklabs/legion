@@ -64,13 +64,14 @@ type uploadFile struct {
 }
 
 type v2Request struct {
-	query    any
-	values   map[string][]string
-	body     any
-	bodyRead bool
-	members  map[string]json.RawMessage
-	raw      []byte
-	file     *uploadFile
+	query     any
+	values    map[string][]string
+	body      any
+	bodyRead  bool
+	delegated bool
+	members   map[string]json.RawMessage
+	raw       []byte
+	file      *uploadFile
 }
 
 type v2RequestKey struct{}
@@ -82,6 +83,16 @@ func decodedV2(r *http.Request) (*v2Request, bool) {
 
 func withDecodedV2(r *http.Request, decoded *v2Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), v2RequestKey{}, decoded))
+}
+
+func markedDelegated(r *http.Request) *http.Request {
+	marked := &v2Request{}
+	if read, ok := decodedV2(r); ok {
+		copied := *read
+		marked = &copied
+	}
+	marked.delegated = true
+	return withDecodedV2(r, marked)
 }
 
 func v2Query[T any](r *http.Request) T {
@@ -237,7 +248,7 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && delegatedRequest(r) {
+		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && decoded.delegated {
 			handler(w, r)
 			return
 		}
@@ -779,7 +790,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
-		if d.route.Delegation != "" && delegatedRequest(r) {
+		if decoded.delegated {
 			return delegationRefusal("this operation accepts JSON text, not an upload or form")
 		}
 		return refusal
@@ -788,20 +799,11 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if err != nil {
 		return err
 	}
-	if err := d.decodeJSONBytes(r, decoded, data); err != nil {
-		return err
-	}
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	return nil
-}
-
-func (d *v2Decoder) decodeJSONBytes(r *http.Request, decoded *v2Request, data []byte) error {
-	body := d.route.Body
 	if body.Optional && len(data) == 0 {
 		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
 		return nil
 	}
-	if d.route.Delegation != "" && delegatedRequest(r) {
+	if decoded.delegated {
 		if json.Unmarshal(data, &decoded.members) == nil {
 			if err := delegationBodyRefusal(d.route, decoded.members, data); err != nil {
 				return err
@@ -813,15 +815,16 @@ func (d *v2Decoder) decodeJSONBytes(r *http.Request, decoded *v2Request, data []
 		return err
 	}
 	value := reflect.New(typ)
-	if err := decodeOneJSON(json.NewDecoder(bytes.NewReader(data)), value.Interface(), d.route.BodyLimit.TooLarge, func() []byte { return data }); err != nil {
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	read := readJSONBody
+	if body.TextChecked {
+		read = readJSONBodyAllowingNUL
+	}
+	if _, err := read(r, value.Interface(), d.route.BodyLimit.Bytes, d.route.BodyLimit.TooLarge); err != nil {
 		return err
 	}
-	if !body.TextChecked {
-		if refusal := unstorableJSON("", data); refusal != nil {
-			return refusal
-		}
-	}
 	logUndeclaredMembers(r, value.Interface(), data)
+	r.Body = io.NopCloser(bytes.NewReader(data))
 	if decoded.members == nil {
 		var members map[string]json.RawMessage
 		if json.Unmarshal(data, &members) == nil {
@@ -880,18 +883,14 @@ func jsonContentTypeRefusal(r *http.Request) *apiError {
 
 func readBounded(r *http.Request, limit routeBodyLimit) ([]byte, error) {
 	data, err := io.ReadAll(http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit.Bytes))
-	if err != nil {
-		return nil, unreadableBody(err, limit)
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return nil, limit.TooLarge
+	case err != nil:
+		return nil, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 	}
 	return data, nil
-}
-
-func unreadableBody(err error, limit routeBodyLimit) error {
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		return limit.TooLarge
-	}
-	return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 }
 
 func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {

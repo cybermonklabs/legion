@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -47,7 +45,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 				t.Fatalf("read #%d: %v", tc.number, err)
 			}
 			if tc.partial {
-				if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 					Repo: "acme/gadgets", Number: tc.number, Title: pull.title, URL: firstSourceURL(tc.number), Author: "octocat",
 					CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, Partial: true,
 				}); err != nil {
@@ -70,7 +68,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 			if !edited {
 				t.Fatalf("no read of #%d's commits came after the reader's read of the pull request, so the edit never landed during a read", tc.number)
 			}
-			listed, err := deliverystore.ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
+			listed, err := ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
 			if err != nil {
 				t.Fatalf("list the unread rows: %v", err)
 			}

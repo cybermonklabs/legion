@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
@@ -17,7 +16,7 @@ type deliveryMeasuresResponse struct {
 	ComputedAt  time.Time                      `json:"computed_at"`
 	Measures    measures.Result                `json:"measures"`
 	FlagsSource deliveryFlagsSource            `json:"flags_source"`
-	UnownedP0   []deliverydata.UnownedIssue    `json:"unowned_p0"`
+	UnownedP0   []delivery.UnownedIssue        `json:"unowned_p0"`
 	Targets     measures.Targets               `json:"targets"`
 	Status      measures.Status                `json:"status"`
 	Freshness   delivery.DeliveryFreshnessView `json:"freshness"`
@@ -43,7 +42,7 @@ func deliveryMeasuresCompute(settings delivery.DeliverySettings, pop deliveryPop
 }
 
 func deliveryMeasuresOver(settings delivery.DeliverySettings, pop deliveryPopulation, derived deliveryDerived, from, to, now time.Time) deliveryMeasuresResponse {
-	applies := deliverydata.ProductionApplies(pop.windowRuns, pop.windowJobs, settings.Production()).Applies
+	applies := delivery.ProductionApplies(pop.windowRuns, pop.windowJobs, settings.Production()).Applies
 	reached := map[int64]bool{}
 	for _, apply := range applies {
 		reached[apply.RunID] = true
@@ -57,7 +56,7 @@ func deliveryMeasuresOver(settings delivery.DeliverySettings, pop deliveryPopula
 	}
 	unowned := pop.unownedP0
 	if unowned == nil {
-		unowned = []deliverydata.UnownedIssue{}
+		unowned = []delivery.UnownedIssue{}
 	}
 	result := measures.Compute(derived.measuresPRs(), runs, nil, measures.Window{From: from, To: to})
 	return deliveryMeasuresResponse{

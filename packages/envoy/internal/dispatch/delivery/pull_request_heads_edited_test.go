@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -59,7 +58,7 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse(t *te
 	requireCreditedByTheCommit := func(when string) {
 		t.Helper()
 		row := readHead(t, ctx, pool, "acme/widgets", number)
-		if row.IssueKey == nil || *row.IssueKey != key || row.AttributionSource != string(deliverydata.AttributionSourceCommitMessage) {
+		if row.IssueKey == nil || *row.IssueKey != key || row.AttributionSource != string(sourceCommitMessage) {
 			t.Fatalf("%s: #%d is credited to %v by %q; want %s by its commit's trailer", when, number, row.IssueKey, row.AttributionSource, key)
 		}
 	}

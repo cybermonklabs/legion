@@ -25,9 +25,7 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int
 	if !copied {
 		return false, nil
 	}
-	if filled {
-		fillReusedAsOfCorpus(t, database)
-	} else {
+	if !filled {
 		deriveAsOfCorpusWith(t, database, asOfCorpusDerivation(t))
 	}
 	return true, countAsOfCorpus(t, database)
@@ -42,25 +40,11 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
-func execAsOfCorpusDerivation(t *testing.T, database *store.Store, statements string) error {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, statements); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
-	if err := execAsOfCorpusDerivation(t, database, statements); err != nil {
+	if _, err := database.Pool.Exec(ctx, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
@@ -71,19 +55,6 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 		}
 	}
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
-}
-
-func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
-	t.Helper()
-	started := time.Now()
-	written, err := database.FillIssueSessions(t.Context())
-	if err != nil {
-		t.Fatalf("fill issue_sessions on the copy an earlier run derived: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.issue_sessions"); err != nil {
-		t.Fatalf("vacuum public.issue_sessions: %v", err)
-	}
-	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
 }
 
 func countAsOfCorpus(t *testing.T, database *store.Store) map[string]int64 {

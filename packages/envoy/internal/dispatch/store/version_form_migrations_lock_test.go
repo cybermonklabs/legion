@@ -247,7 +247,7 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatal(err)
 	}
 	defer observer.Release()
-	holderPID := BackendPID(holder)
+	holderPID := holder.Conn().PgConn().PID()
 	var held bool
 	if err := observer.QueryRow(ctx, `
 		select exists (select 1 from pg_locks where pid = $1 and granted
@@ -256,17 +256,12 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatalf("reader %d does not hold the form table: held=%t, err=%v", holderPID, held, err)
 	}
 
-	migrating, err := store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer migrating.Release()
-	attempt, err := migrating.Begin(ctx)
+	attempt, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer attempt.Rollback(context.Background())
-	attemptPID := migrating.Conn().PgConn().PID()
+	attemptPID := attempt.Conn().PgConn().PID()
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	finished := make(chan error, 1)
 	exited := make(chan struct{})
@@ -402,12 +397,7 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	for _, oid := range oids {
 		existed[oid] = true
 	}
-	conn, err := store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for %s: %v", migration.Name, err)
-	}
-	defer conn.Release()
-	tx, err := conn.Begin(ctx)
+	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", migration.Name, err)
 	}

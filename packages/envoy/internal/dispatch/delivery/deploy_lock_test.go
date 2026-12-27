@@ -8,8 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,11 +93,11 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	settings := seedDeliverySettings(t, ctx, pool)
 	issue := seedLiveCheck(t, ctx, pool, 900, "")
 	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), deliverydata.DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
 	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatal(err)
 	}
-	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
 	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	finishesWithoutWaiting(t, ctx, pool, "the route's deploy write", func() error {
@@ -191,7 +189,7 @@ func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if err := deliverystore.LockDeployProgram(ctx, holder, "acme/widgets", "renderer"); err != nil {
+	if err := lockDeployProgram(ctx, holder, "acme/widgets", "renderer"); err != nil {
 		t.Fatal(err)
 	}
 

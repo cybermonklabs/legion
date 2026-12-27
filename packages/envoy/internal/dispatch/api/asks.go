@@ -155,9 +155,6 @@ type createAskInput struct {
 }
 
 func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owner) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -182,11 +179,13 @@ func (readBack askReadBack) read(ctx context.Context, q queryer, id string) erro
 	return readBack(ctx, q, id)
 }
 
-func (readBack askReadBack) forCommit(id string) func(context.Context, pgx.Tx) error {
+func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
 	if readBack == nil {
-		return nil
+		return ledger.Commit(ctx)
 	}
-	return func(ctx context.Context, tx pgx.Tx) error { return readBack(ctx, tx, id) }
+	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return readBack(ctx, tx, id)
+	})
 }
 
 func (s *server) openAsk(
@@ -407,7 +406,7 @@ func (s *server) openAsk(
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
-	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
+	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -436,9 +435,6 @@ type editAskInput struct {
 }
 
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input editAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -497,7 +493,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	holdsPerson := s.callerHoldsScope(r, model.ScopePerson)
 	var asThePerson *model.Actor
-	if actsAsPerson(r, holdsPerson) {
+	if actsAsPerson(r) {
 		person, held := s.personWithAgent(w, r, input.Actor)
 		if !held {
 			return model.Ask{}, false
@@ -569,7 +565,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
+	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -579,9 +575,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
-func actsAsPerson(r *http.Request, holdsPerson bool) bool {
-	return holdsPerson && !personPodRequest(r)
+func actsAsPerson(r *http.Request) bool {
+	caller, _, ok := admittedCallerOf(r)
+	return ok && caller.Credential.IsPerson()
 }
 
 func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -794,9 +790,6 @@ type openAsksResponse struct {
 }
 
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sessionID := strings.TrimSpace(r.URL.Query().Get("author_session"))
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	if sessionID == "" && project == "" {
@@ -934,7 +927,7 @@ type issueAskRow struct {
 
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+	if refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)

@@ -3,10 +3,10 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/issuelist/issuestore" // want `^fixtureimports: the server program imports internal/dispatch/issuelist/issuestore, which declares functions in the directory of internal/dispatch/issuelist/issuestore/seed\.go, a writer issuecolumns\.Writers exempts as imported by no package of the server`
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed" // want `^fixtureimports: the server program imports internal/dispatch/delivery/deliveryseed, which declares functions in the directory of internal/dispatch/delivery/deliveryseed/deliveryseed\.go, a writer issuecolumns\.Writers exempts as imported by no package of the server`
 )
 
 func main() {
 	api.Serve()
-	issuestore.SeedIssues()
+	deliveryseed.Seed()
 }

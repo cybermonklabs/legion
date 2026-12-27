@@ -17,7 +17,6 @@ type documentTestHooks interface {
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
-	HoldFailedEviction(artifactID string, hold func()) error
 	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -51,9 +50,6 @@ func pauseWait(w http.ResponseWriter, r *http.Request) (wait time.Duration, ok b
 }
 
 func (s *server) requireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (documentTestHooks, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	hooks, ok := s.deps.Docs.(documentTestHooks)
 	if !ok {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)

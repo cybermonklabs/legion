@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type xidPoll struct {
@@ -66,7 +65,6 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 	blind := x.blind
 	x.mu.Unlock()
 	x.recording.Store(true)
-	stopOracleSkip := storetest.StartXidRecording()
 
 	stop := make(chan struct{})
 	var polls []xidPoll
@@ -102,7 +100,6 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 		close(stop)
 		<-polled
 		x.recording.Store(false)
-		stopOracleSkip()
 	})
 	dropOpenClocks := sync.OnceFunc(func() {
 		x.mu.Lock()

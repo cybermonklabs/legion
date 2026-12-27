@@ -3,7 +3,6 @@ package delivery
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,7 +26,7 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 		storedNewer <- func() error {
 			run := runningCheckRun(runID, 2, "2024-01-01T02:20:00Z")
 			run.CompletedAt = ptrTime("2024-01-01T02:30:00Z")
-			conclusion := deliverydata.DeliveryRunConclusionSuccess
+			conclusion := DeliveryRunConclusionSuccess
 			run.Conclusion = &conclusion
 			if err := UpsertRun(ctx, pool, run); err != nil {
 				return err
@@ -36,7 +35,7 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			jobs := RunJobs("acme/widgets", runID, listedJobs, deliverydata.Production{})
+			jobs := RunJobs("acme/widgets", runID, listedJobs, Production{})
 			return UpsertRunJobs(ctx, pool, "acme/widgets", runID, run.RunAttempt, jobs, ListedAfterEnd(run.RunAttempt))
 		}()
 	})
@@ -47,5 +46,5 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 	}
 	reconcile.runOnce(ctx)
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
-	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
 }

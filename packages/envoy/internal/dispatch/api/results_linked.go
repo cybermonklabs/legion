@@ -11,8 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,7 +30,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		return nil, nil
 	}
 	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil, nil)
-	if at := slices.IndexFunc(heads, func(head deliverydata.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
+	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return headRepositoryOther(heads[at], *repo), nil
 	}
 	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
@@ -99,7 +97,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		repositoriesHold(checked), sha, reads.couldNotRead(), reads.setAside(), reads.leftUnread())
 }
 
-func headRepositoryOther(head deliverydata.AttributedHead, repo string) *string {
+func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
 	switch {
 	case head.LinkedRepo != "":
 		return &head.LinkedRepo
@@ -110,7 +108,7 @@ func headRepositoryOther(head deliverydata.AttributedHead, repo string) *string 
 }
 
 // request's repository is not among them: refuseUnknownCommit reads it as a linked repository.
-func otherHeadRepositories(heads []deliverydata.AttributedHead, repo string) []string {
+func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []string {
 	var others []string
 	for _, head := range heads {
 		if head.LinkedRepo != "" || strings.EqualFold(head.Repo, repo) {
@@ -238,7 +236,7 @@ type linkedRepository struct {
 }
 
 func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]linkedRepository, error) {
-	pulls, err := deliverystore.LinkedPullRequests(ctx, q, issueKey)
+	pulls, err := s.deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +323,7 @@ func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, c
 	return linked
 }
 
-func parentReadThroughOwn(heads []deliverydata.AttributedHead, own, repo string) bool {
+func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {
 	held := false
 	for _, head := range heads {
 		switch {

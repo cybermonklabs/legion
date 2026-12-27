@@ -6,7 +6,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,7 +49,7 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 	if identity.FactsPassStartedRaw == "" || identity.FactsLoopStartUpperBound.IsZero() {
 		return observation, fmt.Errorf("observe Legion facts: the server's first-pass evidence and loop-start upper bound are required")
 	}
-	tx, err := pool.Snapshot(ctx)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return observation, fmt.Errorf("open the Legion facts debt snapshot: %w", err)
 	}
@@ -59,7 +61,7 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 	}
 	lost := false
 	if committed {
-		if lost, err = deliverystore.CursorLost(ctx, tx, cursors.changes, now); err != nil {
+		if lost, err = delivery.CursorLost(ctx, tx, cursors.changes, now); err != nil {
 			return observation, fmt.Errorf("judge the Legion facts' change cursor: %w", err)
 		}
 	}

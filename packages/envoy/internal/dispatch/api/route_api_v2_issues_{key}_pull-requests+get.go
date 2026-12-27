@@ -4,12 +4,12 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
@@ -38,7 +38,7 @@ type pageOfIssuePullRequestV2 struct {
 const issuePullRequestsPage = `
 	with credited as materialized (
 		select h.repo, h.number, h.state from pull_request_heads h
-		where h.issue_key = $1 and ` + deliverystore.HeadWinsItsSpellings + `
+		where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
 	), selected as (
 		select repo, number, state from credited
 		order by lower(repo), number limit $2 offset $3
@@ -50,9 +50,6 @@ const issuePullRequestsPage = `
 
 func (s *server) listIssuePullRequestsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[pageQuery](r)
 	var pulls []issuePullRequestV2
 	var total int

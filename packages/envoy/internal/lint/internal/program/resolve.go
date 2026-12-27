@@ -203,18 +203,6 @@ func (p *Program) Func(path, name string) *Func {
 }
 
 func (p *Program) Handler(declaration *routes.Declaration) *Func {
-	if declaration.HandlerAt != (report.Site{}) {
-		api := p.Package(routes.APIPackage)
-		if api == nil {
-			return nil
-		}
-		for _, fn := range p.nodes[api] {
-			if fn.Function.Name == "" && api.Site(fn.Function.At) == declaration.HandlerAt {
-				return fn
-			}
-		}
-		return nil
-	}
 	full := declaration.Handler
 	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
 	if !ok || !strings.HasPrefix(full, "(") {
@@ -425,7 +413,7 @@ func (p *Program) render(fn *Func) string {
 		for _, kind := range []struct {
 			kind StatementKind
 			name string
-		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
+		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}, {SearchItemsWrite, "searchitems"}} {
 			if statement.Kinds&kind.kind != 0 {
 				items = append(items, kind.name)
 			}

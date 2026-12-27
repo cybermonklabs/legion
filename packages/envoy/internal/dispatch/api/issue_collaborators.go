@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -119,9 +120,6 @@ func tallyOf(tallies map[string]*collaboratorTally, id string) *collaboratorTall
 }
 
 func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	collaborators, err := s.issueCollaboratorsOf(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -131,7 +129,7 @@ func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
-	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueCollaborators{}, err
 	}
@@ -347,7 +345,7 @@ func (s *server) collaboratorAgents(
 	for index, agent := range agents {
 		ids[index] = agent.SessionID
 	}
-	titles, err := deliverystore.ResolveSessionTitles(ctx, s.deps.Store.Pool, ids)
+	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}

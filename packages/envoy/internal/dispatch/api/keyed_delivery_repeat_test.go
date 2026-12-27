@@ -19,7 +19,7 @@ import (
 func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	issue := createTestIssue(t, handler, "KEYD", "Keyed issue messages")
 	const body = "Status before the deploy?"
 	input := map[string]any{"body": body, "target": "session:s1", "delivery": "steer"}
@@ -73,13 +73,14 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	if response := keyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", live, "alice", "live-1"); response.Code != http.StatusCreated {
 		t.Fatalf("a live keyed message: status=%d body=%s", response.Code, response.Body.String())
 	}
-	held, found, err := served.readHeldRequestKey(t.Context(), "alice", "live-1")
-	if err != nil || !found || held.recovery == nil {
-		t.Fatalf("read the live send's key: found=%t, recovery=%s, error=%v; want a point", found, held.recovery, err)
+	var recovered string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select coalesce(recovery ->> 'message_id', '') from request_keys where idempotency_key = 'live-1'`,
+	).Scan(&recovered); err != nil {
+		t.Fatalf("read the live send's key: %v", err)
 	}
-	point, err := (recoveryHandle[messageRecovery]{}).decode(held.recovery)
-	if err != nil || point.MessageID == "" {
-		t.Fatalf("the live keyed message's point = %+v (%v), want its message ID", point, err)
+	if recovered == "" {
+		t.Fatal("the live keyed message's key holds no recovery point")
 	}
 }
 
@@ -226,5 +227,35 @@ func TestAReplayKeepsTheFirstAnswersShape(t *testing.T) {
 	}
 	if code := again.Header().Get(contracts.IdempotencyKeyHeader); code != "shape-1" {
 		t.Fatalf("the replay's key header = %q, want shape-1", code)
+	}
+}
+
+func TestARepeatOfACommentNamesTheThreadTheFirstJoined(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "KEYJ", "Keyed thread joins")
+	post := func() (id, joined string, repeated bool) {
+		t.Helper()
+		response := keyedSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": "Which day do we cut the release?", "actor": sessionActor()}, "join-1")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("post the comment: status=%d body=%s", response.Code, response.Body.String())
+		}
+		written := decodeBody[struct {
+			ID     string `json:"id"`
+			Joined string `json:"joined_thread"`
+		}](t, response)
+		return written.ID, written.Joined, replayed(response)
+	}
+	first, joined, _ := post()
+	if joined != first {
+		t.Fatalf("the comment names thread %q, want itself, %s", joined, first)
+	}
+	if id, joined, repeated := post(); !repeated || id != first || joined != first {
+		t.Fatalf("the repeat: replayed=%v id=%s joined_thread=%q, want %s replayed with the thread it joined", repeated, id, joined, first)
+	}
+	loseAnswer(t, database, "join-1")
+	if id, joined, repeated := post(); !repeated || id != first || joined != first {
+		t.Fatalf("the repeat after the lost answer: replayed=%v id=%s joined_thread=%q, want %s replayed with the thread it joined", repeated, id, joined, first)
 	}
 }

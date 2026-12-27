@@ -116,11 +116,7 @@ type defineSubject struct {
 	version    *int
 }
 
-func (s *server) createDefinition(handle recoveryHandle[definitionRecovery]) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { s.define(w, r, handle) }
-}
-
-func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryHandle[definitionRecovery]) {
+func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	started := s.clock().Now()
 	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
@@ -130,9 +126,8 @@ func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryH
 	if !ok {
 		return
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	input := v2Body[defineInput](r)
@@ -210,7 +205,7 @@ func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryH
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := handle.bind(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
+	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -230,7 +225,6 @@ func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryH
 		Agent: agent, Calls: []reviewerCall{}, CreatedAt: created,
 	}
 	WriteJSON(w, http.StatusCreated, read)
-	store.AttemptFrom(ctx).RecordLaunch("detached work")
 	s.detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})

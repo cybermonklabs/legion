@@ -16,7 +16,6 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
@@ -27,24 +26,41 @@ const (
 	docsPackage          = report.ModulePath + "/internal/dispatch/docs"
 	copyLockConstant     = "projectCopiesLock"
 	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
-	storePackage         = report.ModulePath + "/internal/dispatch/store"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
+	pgxPackage           = "github.com/jackc/pgx/v5"
+	searchItemsTable     = "search_items"
 )
 
 var (
 	pendingRowWrite      = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
 	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
+	// SearchItemsWriteStatement is a write of the table search_items (SearchItemsWrite): an insert
+	// into, a delete from, a merge into, a copy into, a truncate or an update of it, wherever in the
+	// statement it sits, a data-modifying common table expression's included. search_items_queue
+	// and search_items_fill are tables of their own, which it leaves out.
+	SearchItemsWriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|copy|truncate(?:\s+table)?)(?:\s+only)?\s+` +
+		sqltext.TablePattern(searchItemsTable) + `|\bupdate\s+(?:only\s+)?` + sqltext.TablePattern(searchItemsTable) + `(?:\s+(?:as\s+)?\w+)?\s+set\b`)
 )
+
+func CopiesIntoSearchItems(info *types.Info, fold *sqltext.Result, node ast.Node) bool {
+	literal, ok := node.(*ast.CompositeLit)
+	if !ok || len(literal.Elts) == 0 {
+		return false
+	}
+	named, ok := types.Unalias(info.TypeOf(literal)).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != pgxPackage || named.Obj().Name() != "Identifier" {
+		return false
+	}
+	table, ok := fold.Text(literal.Elts[len(literal.Elts)-1])
+	return ok && table == searchItemsTable
+}
 
 const AdvisoryLockWord = "pg_advisory"
 
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
-var poolStatementMethods = append([]string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}, TypedStatementMethods...)
-
-// TypedStatementMethods are the store pool's entries that take a declared statement in place of SQL.
-var TypedStatementMethods = []string{"ExecStatement", "QueryStatement", "QueryRowStatement", "ExecLockWaitStatement"}
+var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
 
 var storeWriters = graphstoretest.WriteFunctions()
 
@@ -66,7 +82,6 @@ type builder struct {
 	encoder  *objectpath.Encoder
 	fields   map[*types.Package]map[*types.Var]string
 	writers  map[*types.TypeName]bool
-	declares *tables.Declarations
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -121,7 +136,6 @@ type target struct {
 	node  *node
 	fn    *types.Func
 	iface *types.Func
-	via   types.Type
 }
 
 func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
@@ -285,7 +299,6 @@ func (b *builder) resolveCall(c *call) {
 	info := b.pass.TypesInfo
 	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
-	var selection *types.Selection
 	switch f := fun.(type) {
 	case *ast.FuncLit:
 		if lit := b.literals[f]; lit != nil {
@@ -294,9 +307,9 @@ func (b *builder) resolveCall(c *call) {
 	case *ast.Ident:
 		object = info.Uses[f]
 	case *ast.SelectorExpr:
-		if selected, ok := info.Selections[f]; ok {
-			object, selection = selected.Obj(), selected
-			if selected.Kind() == types.MethodVal {
+		if selection, ok := info.Selections[f]; ok {
+			object = selection.Obj()
+			if selection.Kind() == types.MethodVal {
 				c.field = b.fieldOf(f.X)
 			}
 		} else {
@@ -305,7 +318,7 @@ func (b *builder) resolveCall(c *call) {
 	}
 	switch object := object.(type) {
 	case *types.Func:
-		c.names = b.selected(object, selection)
+		c.names = b.targetOf(object)
 	case *types.Var:
 		c.variable = object.Origin()
 	}
@@ -379,19 +392,6 @@ func (b *builder) targetOf(fn *types.Func) target {
 	return target{fn: fn}
 }
 
-func (b *builder) selected(fn *types.Func, selection *types.Selection) target {
-	t := b.targetOf(fn)
-	if t.iface == nil || selection == nil {
-		return t
-	}
-	recv := selection.Recv()
-	if _, parameter := recv.(*types.TypeParam); parameter || !types.IsInterface(recv) || types.Identical(recv, t.iface.Signature().Recv().Type()) {
-		return t
-	}
-	t.via = recv
-	return t
-}
-
 func (b *builder) functionValue(value ast.Expr) []target {
 	info := b.pass.TypesInfo
 	switch v := withoutInstance(value).(type) {
@@ -406,7 +406,7 @@ func (b *builder) functionValue(value ast.Expr) []target {
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[v]; ok {
 			if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
-				return []target{b.selected(fn, selection)}
+				return []target{b.targetOf(fn)}
 			}
 		} else if fn, ok := info.Uses[v.Sel].(*types.Func); ok {
 			return []target{b.targetOf(fn)}
@@ -444,6 +444,10 @@ func (b *builder) readEffects(n *node) {
 		if _, ok := visited.(*ast.FuncLit); ok {
 			return false
 		}
+		if CopiesIntoSearchItems(b.pass.TypesInfo, b.fold, visited) {
+			fn.Statements = append(fn.Statements, Statement{At: b.pos(visited.Pos()), Kinds: SearchItemsWrite})
+			return false
+		}
 		expression, ok := visited.(ast.Expr)
 		if !ok {
 			return true
@@ -465,6 +469,9 @@ func (b *builder) readEffects(n *node) {
 		if EventInsertStatement.MatchString(statement) {
 			kinds |= EventInsert
 		}
+		if SearchItemsWriteStatement.MatchString(statement) {
+			kinds |= SearchItemsWrite
+		}
 		if kinds != 0 {
 			fn.Statements = append(fn.Statements, Statement{At: b.pos(expression.Pos()), Kinds: kinds, Text: held})
 		}
@@ -472,23 +479,12 @@ func (b *builder) readEffects(n *node) {
 	})
 	projections := n.object != nil || n.declaring != nil
 	inner := map[*ast.BinaryExpr]bool{}
-	cleared := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
 			return false
-		case *ast.AssignStmt:
-			if x.Tok == token.ASSIGN && len(x.Lhs) == len(x.Rhs) {
-				for index, left := range x.Lhs {
-					selector, isSelector := left.(*ast.SelectorExpr)
-					value, isName := ast.Unparen(x.Rhs[index]).(*ast.Ident)
-					if isSelector && isName && b.pass.TypesInfo.Uses[value] == types.Universe.Lookup("nil") {
-						cleared[selector] = true
-					}
-				}
-			}
 		case *ast.SelectorExpr:
-			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && !cleared[x] && selection.Obj().Pkg() != nil &&
+			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && selection.Obj().Pkg() != nil &&
 				slices.Contains(rawQueryReads, selection.Obj().Pkg().Path()+"."+selection.Obj().Name()) {
 				fn.RawQueries = append(fn.RawQueries, Selector{At: b.pos(x.Pos()), Name: x.Sel.Name})
 			}
@@ -587,10 +583,10 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 		return Pool{}, false
 	}
 	pool := Pool{At: b.pos(c.Pos()), Receiver: named.Obj().Pkg().Path() + "." + named.Obj().Name(), Method: method.Name()}
-	switch name := method.Name(); {
-	case name == "Begin" || name == "BeginTx" || name == "BeginFunc":
+	switch method.Name() {
+	case "Begin", "BeginTx", "BeginFunc":
 		pool.ReadOnly = readOnly(c)
-	case slices.Contains(statementMethods, name) || slices.Contains(TypedStatementMethods, name):
+	case "Exec", "Query", "QueryRow":
 		if len(c.Args) >= 2 {
 			pool.SQL = b.sql(n, c.Args[1])
 		}
@@ -602,19 +598,8 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
 		return &SQL{Param: index}
 	}
-	text, known := b.statementText(expression)
+	text, known := b.fold.Text(expression)
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
-}
-
-func (b *builder) statementText(expression ast.Expr) (string, bool) {
-	if !isStatement(b.pass.TypesInfo.TypeOf(expression)) {
-		return b.fold.Text(expression)
-	}
-	if b.declares == nil {
-		b.declares = tables.ReadDeclarations(b.pass.Files, b.pass.TypesInfo)
-	}
-	declaration, _ := b.declares.Resolve(expression)
-	return declaration.SQL, declaration.Status == "static"
 }
 
 func readOnly(c *ast.CallExpr) bool {
@@ -636,14 +621,10 @@ func (b *builder) markHandlers() {
 		return
 	}
 	for _, declared := range read.Declared {
-		var n *node
-		switch {
-		case declared.Literal != nil:
-			n = b.literals[declared.Literal]
-		case declared.Handler != nil:
-			n = b.declared[declared.Handler.Origin()]
+		if declared.Handler == nil {
+			continue
 		}
-		if n != nil {
+		if n := b.declared[declared.Handler.Origin()]; n != nil {
 			n.handler = true
 		}
 	}
@@ -811,10 +792,10 @@ func (b *builder) recordCalls(n *node) []Call {
 		if b.readsArguments(c) {
 			record.Flags |= ReadArgs
 			for at, argument := range c.expr.Args {
-				if typ := b.pass.TypesInfo.TypeOf(argument); !isString(typ) && !isStatement(typ) {
+				if !isString(b.pass.TypesInfo.TypeOf(argument)) {
 					continue
 				}
-				text, known := b.statementText(argument)
+				text, known := b.fold.Text(argument)
 				param := -1
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					param = index
@@ -849,11 +830,6 @@ func isString(t types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
-func isStatement(t types.Type) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == storePackage && named.Obj().Name() == "Statement"
-}
-
 func runs(indices []int) []int {
 	var out []int
 	for _, index := range indices {
@@ -875,7 +851,7 @@ func (b *builder) value(t target) (Value, bool) {
 	case t.fn != nil && t.fn.Pkg() != nil:
 		return Value{Func: -(b.ref(Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}) + 1)}, true
 	case t.iface != nil:
-		return b.interfaceMethod(t), true
+		return b.interfaceMethod(t.iface), true
 	}
 	return Value{}, false
 }
@@ -929,11 +905,8 @@ func (b *builder) inSource(p token.Pos) bool {
 	return file != nil && strings.HasSuffix(file.Name(), ".go") && !strings.HasSuffix(file.Name(), "_test.go")
 }
 
-func (b *builder) interfaceMethod(t target) Value {
-	fn, recv := t.iface, t.via
-	if recv == nil {
-		recv = fn.Signature().Recv().Type()
-	}
+func (b *builder) interfaceMethod(fn *types.Func) Value {
+	recv := fn.Signature().Recv().Type()
 	key := types.TypeString(recv, nil)
 	index, ok := b.ifaces[key]
 	if !ok {
@@ -997,66 +970,31 @@ func (b *builder) recordTypes() {
 		if !ok || named.TypeParams().Len() > 0 || types.IsInterface(named) {
 			continue
 		}
-		b.recordType(name, named)
-	}
-	byName := func(pkg *types.Package) string {
-		if pkg == b.pass.Pkg {
-			return ""
-		}
-		return pkg.Name()
-	}
-	for _, instance := range b.instances() {
-		b.recordType(types.TypeString(instance, byName), instance)
-	}
-}
-
-func (b *builder) recordType(name string, named *types.Named) {
-	set := types.NewMethodSet(types.NewPointer(named))
-	recorded := Type{Name: name}
-	runs := false
-	for selection := range set.Methods() {
-		method, ok := selection.Obj().(*types.Func)
-		if !ok {
-			continue
-		}
-		if origin := method.Origin(); origin.Pkg() == b.pass.Pkg && !b.inSource(origin.Pos()) {
-			continue
-		}
-		entry := Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))}
-		if t := b.targetOf(method); t.iface == nil && b.targetLive(t) {
-			if value, ok := b.value(t); ok {
-				entry.Func = value.Func
-				runs = true
+		set := types.NewMethodSet(types.NewPointer(named))
+		recorded := Type{Name: name}
+		runs := false
+		for selection := range set.Methods() {
+			method, ok := selection.Obj().(*types.Func)
+			if !ok {
+				continue
 			}
+			method = method.Origin()
+			if method.Pkg() == b.pass.Pkg && !b.inSource(method.Pos()) {
+				continue
+			}
+			entry := Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))}
+			if t := b.targetOf(method); t.iface == nil && b.targetLive(t) {
+				if value, ok := b.value(t); ok {
+					entry.Func = value.Func
+					runs = true
+				}
+			}
+			recorded.Methods = append(recorded.Methods, entry)
 		}
-		recorded.Methods = append(recorded.Methods, entry)
-	}
-	if runs {
-		b.pkg.Types = append(b.pkg.Types, recorded)
-	}
-}
-
-func (b *builder) instances() []*types.Named {
-	found := map[string]*types.Named{}
-	for expression, held := range b.pass.TypesInfo.Types {
-		if !b.inSource(expression.Pos()) {
-			continue
+		if runs {
+			b.pkg.Types = append(b.pkg.Types, recorded)
 		}
-		t := held.Type
-		if pointer, ok := t.(*types.Pointer); ok {
-			t = pointer.Elem()
-		}
-		named, ok := t.(*types.Named)
-		if !ok || named.TypeArgs().Len() == 0 || types.IsInterface(named) || named.Obj().Pkg() == nil || !report.InModule(named.Obj().Pkg().Path()) {
-			continue
-		}
-		found[types.TypeString(named, nil)] = named
 	}
-	instances := make([]*types.Named, 0, len(found))
-	for _, key := range slices.Sorted(maps.Keys(found)) {
-		instances = append(instances, found[key])
-	}
-	return instances
 }
 
 func (b *builder) recordStores() {

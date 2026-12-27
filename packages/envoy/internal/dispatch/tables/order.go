@@ -174,7 +174,7 @@ func (s *Set) claimProblems() []Problem {
 		}
 		if (c.path == WireRoot || strings.HasPrefix(c.path, WireRoot+"/")) && !wireClaimAllowed(c) {
 			problems = append(problems, Problem{c.path, fmt.Sprintf(
-				"%s.md: the claim %q is under %s, where a module note claims only the root and the kit packages blocks, doctree and events (dispatch-lib), its own family %s/%s, or its own events file %s/events/%s.go",
+				"%s.md: the claim %q is under %s, where a module note claims only the root and the kit packages blocks, doctree, events and report (dispatch-lib), its own family %s/%s, or its own events file %s/events/%s.go",
 				c.note, c.path, WireRoot, WireRoot, c.module, WireRoot, c.module)})
 		}
 	}
@@ -185,7 +185,7 @@ func wireClaimAllowed(c claim) bool {
 	rel := strings.TrimPrefix(c.path, WireRoot)
 	if c.kind == directoryClaim {
 		switch rel {
-		case "", "/blocks", "/doctree", "/events":
+		case "", "/blocks", "/doctree", "/events", "/report":
 			return c.module == "lib"
 		}
 		return rel == "/"+c.module

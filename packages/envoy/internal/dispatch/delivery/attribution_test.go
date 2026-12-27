@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,7 +38,7 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, deliverydata.AttributionSource) {
+func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
 	attributor := NewAttributor()
 	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
@@ -71,7 +69,7 @@ func storedIssueKey(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	return *issue
 }
 
-func ownHead(repo string, inputs deliverydata.AttributionInputs) *deliverydata.AttributionInputs {
+func ownHead(repo string, inputs AttributionInputs) *AttributionInputs {
 	inputs.HeadRepo = &repo
 	return &inputs
 }
@@ -124,8 +122,8 @@ func TestAttributionTakesACitedGitHubIssue(t *testing.T) {
 			if key != tc.want {
 				t.Fatalf("resolved %q from %q, want %q", key, source, tc.want)
 			}
-			if tc.want != "" && source != deliverydata.AttributionSourceGitHubIssueLink {
-				t.Fatalf("source = %q, want %q", source, deliverydata.AttributionSourceGitHubIssueLink)
+			if tc.want != "" && source != sourceGitHubIssueLink {
+				t.Fatalf("source = %q, want %q", source, sourceGitHubIssueLink)
 			}
 		})
 	}
@@ -139,8 +137,8 @@ func TestAttributionFallsBackToCommitMessages(t *testing.T) {
 		Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/130",
 		CommitMessages: []string{"wip", "refs ATTR-999 and ATTR-132", "closes ATTR-131"},
 	})
-	if key != "ATTR-132" || source != deliverydata.AttributionSourceCommitMessage {
-		t.Fatalf("resolved %q from %q, want ATTR-132 from %q", key, source, deliverydata.AttributionSourceCommitMessage)
+	if key != "ATTR-132" || source != sourceCommitMessage {
+		t.Fatalf("resolved %q from %q, want ATTR-132 from %q", key, source, sourceCommitMessage)
 	}
 }
 
@@ -159,14 +157,14 @@ func TestAttributionTakesTheSourcesInOrder(t *testing.T) {
 	steps := []struct {
 		drop   func(*attributionFacts)
 		want   string
-		source deliverydata.AttributionSource
+		source attributionSource
 	}{
-		{func(*attributionFacts) {}, "ATTR-142", deliverydata.AttributionSourceExternalLink},
-		{func(f *attributionFacts) { f.URL = "https://github.com/acme/widgets/pull/149" }, "ATTR-143", deliverydata.AttributionSourceGitHubIssueLink},
-		{func(f *attributionFacts) { f.Body = "" }, "ATTR-144", deliverydata.AttributionSourceBranch},
-		{func(f *attributionFacts) { f.HeadRef = "main" }, "ATTR-141", deliverydata.AttributionSourceTitleBody},
-		{func(f *attributionFacts) { f.Title = "feat: none" }, "ATTR-145", deliverydata.AttributionSourceCommitMessage},
-		{func(f *attributionFacts) { f.CommitMessages = nil }, "", deliverydata.AttributionSourceNone},
+		{func(*attributionFacts) {}, "ATTR-142", sourceExternalLink},
+		{func(f *attributionFacts) { f.URL = "https://github.com/acme/widgets/pull/149" }, "ATTR-143", sourceGitHubIssueLink},
+		{func(f *attributionFacts) { f.Body = "" }, "ATTR-144", sourceBranch},
+		{func(f *attributionFacts) { f.HeadRef = "main" }, "ATTR-141", sourceTitleBody},
+		{func(f *attributionFacts) { f.Title = "feat: none" }, "ATTR-145", sourceCommitMessage},
+		{func(f *attributionFacts) { f.CommitMessages = nil }, "", sourceNone},
 	}
 	facts := all
 	for _, step := range steps {
@@ -188,17 +186,17 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-251"}, map[string][]string{"ATTR-251": {link("Acme/Widgets", 250), link("acme/widgets", 255)}})
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-252"}, map[string][]string{"ATTR-252": {link("Acme/Widgets", 255)}})
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	pulls := []deliverydata.PullRequestKey{{Repo: "acme/widgets", Number: 250}, {Repo: "acme/widgets", Number: 255}}
+	pulls := []PullRequestKey{{Repo: "acme/widgets", Number: 250}, {Repo: "acme/widgets", Number: 255}}
 	for _, pull := range pulls {
 		url := "https://github.com/acme/widgets/pull/" + strconv.Itoa(pull.Number)
 		key, source := resolvedKey(t, ctx, pool, attributionFacts{Repo: pull.Repo, URL: url, Title: "feat: no key here"})
-		if key != "ATTR-251" || source != deliverydata.AttributionSourceExternalLink {
+		if key != "ATTR-251" || source != sourceExternalLink {
 			t.Errorf("#%d resolved %q from %q, want ATTR-251, the lower key of the two linking it, from %q",
-				pull.Number, key, source, deliverydata.AttributionSourceExternalLink)
+				pull.Number, key, source, sourceExternalLink)
 		}
-		if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: pull.Repo, Number: pull.Number, Title: "feat: no key here", URL: url,
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(pull.Repo, deliverydata.AttributionInputs{}),
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(pull.Repo, AttributionInputs{}),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", pull.Number, err)
 		}
@@ -206,7 +204,7 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
-	resolved, err := deliverystore.ResolvedCandidates(ctx, pool, pulls)
+	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
 	if err != nil {
 		t.Fatalf("read the stored rows' candidates: %v", err)
 	}
@@ -231,7 +229,7 @@ func TestAttributionRefusesAKeyDispatchDoesNotHave(t *testing.T) {
 		Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/150",
 		Title: "feat: ATTR-9150", Body: "ATTR-9151, #9152", HeadRef: "attr-9153-x", CommitMessages: []string{"ATTR-9154"},
 	})
-	if key != "" || source != deliverydata.AttributionSourceNone {
+	if key != "" || source != sourceNone {
 		t.Fatalf("resolved %q from %q, want no issue: no source names a stored issue", key, source)
 	}
 }
@@ -291,7 +289,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	reconcile.runOnce(ctx)
 	reconcile.runOnce(ctx)
 
-	pr, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where number = 160`))
+	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 160`))
 	if err != nil {
 		t.Fatalf("read #160: %v", err)
 	}
@@ -315,7 +313,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-181"}, nil)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 180, Title: "feat: commits fail once", URL: "https://github.com/acme/widgets/pull/180",
 		Author: "octocat", CreatedAt: &merged, Partial: true,
 	}); err != nil {
@@ -349,7 +347,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
-	first, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where number = 180`))
+	first, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
 	if err != nil {
 		t.Fatalf("read #180 after the first pass: %v", err)
 	}
@@ -360,7 +358,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 
 	commitsFailing.Store(false)
 	reconcile.runOnce(ctx)
-	second, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where number = 180`))
+	second, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
 	if err != nil {
 		t.Fatalf("read #180 after the second pass: %v", err)
 	}
@@ -376,9 +374,9 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-191"}, nil)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	for number := 190; number < 195; number++ {
-		if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: "acme/widgets", Number: number, Title: "feat: walked", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", deliverydata.AttributionInputs{}),
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
@@ -425,9 +423,9 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-171"}, nil)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 170, Title: "feat: unlinked", URL: "https://github.com/acme/widgets/pull/170",
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", deliverydata.AttributionInputs{}),
+		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 	}); err != nil {
 		t.Fatalf("seed #170: %v", err)
 	}

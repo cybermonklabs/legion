@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,11 +27,26 @@ const (
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
 
 func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error {
-	permitted, err := deliverystore.PermitWindowFileBootstrap(ctx, r.pool, windowFileBootstrapRequests)
-	if err == nil && !permitted {
+	tag, err := r.pool.Exec(ctx, `
+		insert into merge_window_file_bootstrap_budget as budget (singleton, used, last_admitted_at)
+		values (true, 1, clock_timestamp())
+		on conflict (singleton) do update set
+			used = case when budget.last_admitted_at <= clock_timestamp() - interval '1 hour'
+				then 1 else budget.used + 1 end,
+			last_admitted_at = clock_timestamp()
+		where budget.used < $1 or budget.last_admitted_at <= clock_timestamp() - interval '1 hour'`,
+		windowFileBootstrapRequests)
+	if err == nil && tag.RowsAffected() == 0 {
 		return errWindowFileBootstrapBudgetSpent
 	}
 	return err
+}
+
+// WindowCodeOwners is the reconcile's last read of a repository's code owners
+// (merge_window_code_owners): the CODEOWNERS file it found at the base's head, Path "" and Content
+// "" where none exists. Unread says why it is no read, "" where it is one.
+type WindowCodeOwners struct {
+	Path, Content, Unread string
 }
 
 func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, readFile bool, cost *windowPassCost) (fileRead bool, err error) {
@@ -44,16 +59,40 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	}
 	if err != nil {
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
-		owners = deliverydata.WindowCodeOwners{Unread: err.Error()}
+		owners = WindowCodeOwners{Unread: err.Error()}
 	}
-	if err := deliverystore.WriteWindowCodeOwners(ctx, r.pool, repo.full, base, owners); err != nil {
+	if _, err := r.pool.Exec(ctx, `
+		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
+		values ($1, $2, $3, $4, $5, clock_timestamp())
+		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
+			unread = excluded.unread, read_at = excluded.read_at
+		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
+		repo.full, base, owners.Path, owners.Content, owners.Unread); err != nil {
 		return false, err
 	}
 	return owners.Unread == "", nil
 }
 
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
-	return deliverystore.PruneWindowFiles(ctx, r.pool, repo.full, windowReplayHorizon)
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_window_files f where f.repo = $1
+			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		repo.full); err != nil {
+		return err
+	}
+	if _, err := r.pool.Exec(ctx, `
+		delete from merge_window_file_failures f where f.repo = $1
+			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		repo.full); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(ctx, `
+		delete from merge_window_base_force_pushes p where p.repo = $1
+			and p.invalidated_at < clock_timestamp() - $2::interval
+			and not exists (select from pull_request_window_files f
+				where f.repo = p.repo and f.base_ref = p.base_ref and f.read_at <= p.invalidated_at)`,
+		repo.full, windowReplayHorizon)
+	return err
 }
 
 type windowFileBatch struct {
@@ -156,7 +195,18 @@ func (r *WindowReconcile) readAgedPassFiles(ctx context.Context, repos []string,
 	if len(repos) == 0 || ctx.Err() != nil {
 		return
 	}
-	heads, err := deliverystore.ReadAgedWindowFiles(ctx, r.pool, repos, r.approvalCheck.Name, windowFileMaxAge, windowAgedFileReads)
+	rows, err := r.pool.Query(ctx, `
+		select c.repo, c.number, c.head_sha, c.base_ref from `+windowCurrentFiles+`
+		join merge_window_repositories r on r.repo = c.repo
+		`+windowOpenFileHead+`
+		where c.repo = any($1) and r.require_code_owner_review
+			and ($2 = '' or not ($2 = any(r.required_checks)))
+			and c.unread = '' and `+windowFilesCounted+`
+			and f.read_at <= statement_timestamp() - $3::interval
+			and not exists (select from merge_window_file_failures d
+				where d.repo = c.repo and d.number = c.number and d.head_sha = c.head_sha and d.base_ref = c.base_ref
+					and d.failed_at > statement_timestamp() - interval '1 hour')
+		order by f.read_at, c.repo, c.number limit $4`, repos, r.approvalCheck.Name, windowFileMaxAge, windowAgedFileReads)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.logger.Warn("dispatch: merge window: choose old file lists", "error", err)
@@ -164,20 +214,23 @@ func (r *WindowReconcile) readAgedPassFiles(ctx context.Context, repos []string,
 		return
 	}
 	var batches []windowFileBatch
-	for _, record := range heads {
-		head := PullRequestHeadFromRecord(record)
+	var head PullRequestHead
+	if _, err := pgx.ForEachRow(rows, []any{&head.Repo, &head.Number, &head.HeadSHA, &head.BaseRef}, func() error {
 		if len(batches) == 0 || batches[len(batches)-1].repo.full != head.Repo {
 			repo, err := settingRepo(head.Repo)
 			if err != nil {
-				if ctx.Err() == nil {
-					r.logger.Warn("dispatch: merge window: choose old file lists", "error", err)
-				}
-				return
+				return err
 			}
 			batches = append(batches, windowFileBatch{repo: repo})
 		}
 		batch := &batches[len(batches)-1]
 		batch.heads = append(batch.heads, head)
+		return nil
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.logger.Warn("dispatch: merge window: choose old file lists", "error", err)
+		}
+		return
 	}
 	if len(batches) != 0 {
 		read, failed := cost.filesRead, cost.filesFailed
@@ -186,6 +239,11 @@ func (r *WindowReconcile) readAgedPassFiles(ctx context.Context, repos []string,
 			"files_read", cost.filesRead-read, "files_failed", cost.filesFailed-failed, "error", errors.Join(errs...))
 	}
 }
+
+const windowCatchUpFileLists = `
+	select f.number, f.head_sha, f.base_ref from pull_request_window_files f
+	join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
+	where f.repo = $1 and (f.read_at <= p.bootstrap_at or (p.uncertain and f.read_at <= p.invalidated_at))`
 
 func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windowRepo, []PullRequestHead, int, error) {
 	repo, err := settingRepo(full)
@@ -199,7 +257,10 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	if err != nil {
 		return repo, nil, 0, err
 	}
-	failures, err := deliverystore.ReadWindowFileFailures(ctx, r.pool, full)
+	rows, err := r.pool.Query(ctx, `
+		select number, head_sha, base_ref, failed_at from merge_window_file_failures where repo = $1
+		union all
+		select number, head_sha, base_ref, null from (`+windowCatchUpFileLists+`) catch_up`, full)
 	if err != nil {
 		return repo, nil, 0, err
 	}
@@ -209,13 +270,17 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	}
 	failed := map[at]time.Time{}
 	catchingUp := map[at]bool{}
-	for _, failure := range failures {
-		key, when := at{failure.Number, failure.Head, failure.Base}, failure.FailedAt
+	var key at
+	var when *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &when}, func() error {
 		if when == nil {
 			catchingUp[key] = true
 		} else {
 			failed[key] = *when
 		}
+		return nil
+	}); err != nil {
+		return repo, nil, 0, err
 	}
 	reviews := windowReviewsOf(read)
 	var required []string
@@ -230,7 +295,7 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	)
 	var groups [4][]PullRequestHead
 	for _, p := range read.PullRequests {
-		if p.FilesRead {
+		if p.filesRead {
 			continue
 		}
 		group := ordinaryWaiting
@@ -240,7 +305,7 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		if catchingUp[at{p.Head.Number, p.Head.HeadSHA, p.Head.BaseRef}] {
 			group += catchUpWaiting
 		}
-		groups[group] = append(groups[group], PullRequestHeadFromRecord(p.Head))
+		groups[group] = append(groups[group], p.Head)
 	}
 	byFailure := func(a, b PullRequestHead) int {
 		return failed[at{a.Number, a.HeadSHA, a.BaseRef}].Compare(failed[at{b.Number, b.HeadSHA, b.BaseRef}])
@@ -263,20 +328,36 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 	if required, err := r.codeOwnersRequired(ctx, repo.full); err != nil || !required {
 		return err
 	}
-	records, err := deliverystore.ReadApprovedWindowFileHeads(ctx, r.pool, repo.full, numbers)
+	rows, err := r.pool.Query(ctx, `
+		select h.number, h.head_sha, h.head_ref, h.base_ref from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.number = any($2) and h.state = 'open'
+			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = h.number and r.state = 'APPROVED' and r.write_access)
+			and not exists (select from `+windowCurrentFiles+`
+				where c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha and c.base_ref = h.base_ref and `+windowFilesCounted+`)
+		order by exists (select from (`+windowCatchUpFileLists+`) b
+			where b.number = h.number and b.head_sha = h.head_sha and b.base_ref = h.base_ref), h.number`, repo.full, numbers)
 	if err != nil {
 		return err
 	}
-	heads := make([]PullRequestHead, len(records))
-	for i, record := range records {
-		heads[i] = PullRequestHeadFromRecord(record)
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
+		head := PullRequestHead{Repo: repo.full, State: "open"}
+		return head, row.Scan(&head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef)
+	})
+	if err != nil {
+		return err
 	}
 	return r.readHeadsFiles(ctx, repo, heads, postpone, false, cost)
 }
 
 func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (bool, error) {
-	found, codeOwners, required, err := deliverystore.ReadWindowCodeOwnersRequirement(ctx, r.pool, full)
-	if err != nil || !found {
+	var codeOwners bool
+	var required []string
+	switch err := r.pool.QueryRow(ctx, `
+		select require_code_owner_review, required_checks from merge_window_repositories where repo = $1`, full).
+		Scan(&codeOwners, &required); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
 		return false, err
 	}
 	return codeOwners && !r.approvalCheck.CheckMode(required), nil
@@ -316,7 +397,7 @@ func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, h
 	if recorded {
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if err := deliverystore.NotifyWindow(writeCtx, r.pool, mergewindow.MergeWindowChannel, repo.full); err != nil {
+		if _, err := r.pool.Exec(writeCtx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full); err != nil {
 			r.logger.Warn("dispatch: merge window: wake the evaluator after the file reads", "repo", repo.full, "error", err)
 			stop = errors.Join(stop, err)
 		}
@@ -336,7 +417,7 @@ type windowBlob struct {
 	IsBinary    bool    `json:"isBinary"`
 }
 
-func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRepo, base string, cost *windowPassCost) (deliverydata.WindowCodeOwners, error) {
+func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRepo, base string, cost *windowPassCost) (WindowCodeOwners, error) {
 	const blob = `__typename ...on Blob{text isTruncated isBinary}`
 	query := `query($owner:String!,$name:String!,$root:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){` +
 		`root:object(expression:$root){oid} a:object(expression:$a){` + blob + `} b:object(expression:$b){` + blob + `} c:object(expression:$c){` + blob + `}}rateLimit{cost}}`
@@ -351,24 +432,24 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 		} `json:"repository"`
 	}
 	if _, err := r.query(ctx, repo, query, vars, &data, cost); err != nil {
-		return deliverydata.WindowCodeOwners{}, err
+		return WindowCodeOwners{}, err
 	}
 	if data.Repository == nil {
-		return deliverydata.WindowCodeOwners{}, fmt.Errorf("GitHub answered no repository %s", repo.gitHubName())
+		return WindowCodeOwners{}, fmt.Errorf("GitHub answered no repository %s", repo.gitHubName())
 	}
 	if data.Repository.Root == nil {
-		return deliverydata.WindowCodeOwners{}, fmt.Errorf("GitHub answered no commit %s in %s", base, repo.gitHubName())
+		return WindowCodeOwners{}, fmt.Errorf("GitHub answered no commit %s in %s", base, repo.gitHubName())
 	}
 	for i, found := range []*windowBlob{data.Repository.A, data.Repository.B, data.Repository.C} {
 		if found == nil || found.Typename != "Blob" {
 			continue
 		}
 		if found.IsTruncated || found.IsBinary || found.Text == nil {
-			return deliverydata.WindowCodeOwners{}, fmt.Errorf("%s at %s is binary or too large to read", windowCodeOwnersPaths[i], base)
+			return WindowCodeOwners{}, fmt.Errorf("%s at %s is binary or too large to read", windowCodeOwnersPaths[i], base)
 		}
-		return deliverydata.WindowCodeOwners{Path: windowCodeOwnersPaths[i], Content: *found.Text}, nil
+		return WindowCodeOwners{Path: windowCodeOwnersPaths[i], Content: *found.Text}, nil
 	}
-	return deliverydata.WindowCodeOwners{}, nil
+	return WindowCodeOwners{}, nil
 }
 
 func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, head PullRequestHead, postpone *[]PullRequestHead, aged bool) (stored, capped bool, err error) {
@@ -376,16 +457,32 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	defer cancel()
 	defer func() {
 		if err != nil && !windowReadEnds(outer, err) && !errors.Is(err, errWindowFileBootstrapBudgetSpent) {
-			if failureErr := deliverystore.RecordWindowFileFailure(outer, r.pool, repo.full, head.Number, head.HeadSHA, head.BaseRef); failureErr != nil {
+			if _, failureErr := r.pool.Exec(outer, `
+				insert into merge_window_file_failures (repo, number, head_sha, base_ref, failed_at)
+				values ($1, $2, $3, $4, clock_timestamp())
+				on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
+					failed_at = excluded.failed_at`,
+				repo.full, head.Number, head.HeadSHA, head.BaseRef); failureErr != nil {
 				err = errors.Join(err, fmt.Errorf("record the failed read: %w", failureErr))
 			}
 		}
 	}()
-	read, err := deliverystore.ReadWindowFileState(ctx, r.pool, repo.full, head.Number, head.HeadSHA, head.BaseRef, aged)
-	if err != nil {
+	var started time.Time
+	var current *time.Time
+	var counts []*int64
+	var catchUp bool
+	if err := r.pool.QueryRow(ctx, `
+		select clock_timestamp(), saved.read_at, saved.counts,
+			exists (select from (`+windowCatchUpFileLists+`) b
+				where b.number = $2 and b.head_sha = $3 and b.base_ref = $4)
+		from (select 1) seed left join lateral (
+			select f.read_at, case when $5 then array[w.changed_files, w.additions, w.deletions] end as counts
+			from `+windowCurrentFiles+`
+			where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.base_ref = $4 and `+windowFilesCounted+`
+		) saved on true`,
+		repo.full, head.Number, head.HeadSHA, head.BaseRef, aged).Scan(&started, &current, &counts, &catchUp); err != nil {
 		return false, false, err
 	}
-	started, current, counts, catchUp := read.Started, read.Current, read.Counts, read.CatchUp
 	if aged {
 		if current == nil || started.Sub(*current) < windowFileMaxAge {
 			return false, false, nil
@@ -455,7 +552,12 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		stored, err := r.replaceAgedFileList(ctx, head, pull, files, *current, started, counts)
 		return stored, false, err
 	}
-	err = deliverystore.WriteWindowFiles(ctx, r.pool,
+	_, err = r.pool.Exec(ctx, `
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at, changed_files, additions, deletions)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
+			files = excluded.files, unread = excluded.unread, read_at = excluded.read_at,
+			changed_files = excluded.changed_files, additions = excluded.additions, deletions = excluded.deletions`,
 		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started, pull.ChangedFiles, pull.Additions, pull.Deletions)
 	return err == nil, unread != "", err
 }
@@ -472,8 +574,29 @@ func (r *WindowReconcile) replaceAgedFileList(ctx context.Context, head PullRequ
 	if err := lockWindowFacts(ctx, tx, head.Repo, head.Number); err != nil {
 		return false, err
 	}
-	wrote, err := deliverystore.ReplaceAgedWindowFiles(ctx, tx,
-		head.Repo, head.Number, head.HeadSHA, head.BaseRef, files, started, pull.ChangedFiles, pull.Additions, pull.Deletions, previous, counts)
+	var wrote bool
+	err = tx.QueryRow(ctx, `
+		with refreshed as (
+			update pull_request_window_files kept set
+				files = $5, read_at = $6, changed_files = $7, additions = $8, deletions = $9
+			where kept.repo = $1 and kept.number = $2 and kept.head_sha = $3 and kept.base_ref = $4 and kept.read_at = $10
+				and exists (select from `+windowCurrentFiles+`
+					`+windowOpenFileHead+`
+					where c.repo = kept.repo and c.number = kept.number and c.unread = ''
+						and (w.changed_files is null or w.head_sha = c.head_sha)
+						and array[w.changed_files, w.additions, w.deletions] is not distinct from $11::bigint[]
+						and not exists (select from merge_window_base_force_pushes p
+							where p.repo = c.repo and p.base_ref = c.base_ref and p.invalidated_at >= $6)
+						and `+windowFilesCounted+`)
+			returning kept.repo, kept.number, kept.head_sha, kept.changed_files, kept.additions, kept.deletions
+		), counted as (
+			update pull_request_window_facts w set changed_files = f.changed_files, additions = f.additions, deletions = f.deletions
+			from refreshed f
+			where w.repo = f.repo and w.number = f.number and w.head_sha = f.head_sha and w.changed_files is not null
+				and (w.changed_files, w.additions, w.deletions) is distinct from (f.changed_files, f.additions, f.deletions)
+		)
+		select exists (select from refreshed)`,
+		head.Repo, head.Number, head.HeadSHA, head.BaseRef, files, started, pull.ChangedFiles, pull.Additions, pull.Deletions, previous, counts).Scan(&wrote)
 	if err != nil || !wrote {
 		return false, err
 	}
@@ -481,36 +604,60 @@ func (r *WindowReconcile) replaceAgedFileList(ctx context.Context, head PullRequ
 	return err == nil, err
 }
 
-func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *deliverydata.WindowRead, repo string) error {
-	owners, files, err := deliverystore.ReadWindowCodeOwners(ctx, q, repo)
-	if err != nil {
+const (
+	windowCurrentFiles = `merge_window_current_file_lists c
+		join pull_request_window_files f on f.repo = c.repo and f.number = c.number
+		left join pull_request_window_facts w on w.repo = c.repo and w.number = c.number`
+	windowOpenFileHead = `join pull_request_heads h on lower(h.repo) = lower(c.repo) and h.number = c.number and h.state = 'open'
+			and h.head_sha = c.head_sha and h.base_ref = c.base_ref`
+	windowFilesCounted = `(w.changed_files is null or (f.changed_files is not distinct from w.changed_files
+		and f.additions is not distinct from w.additions and f.deletions is not distinct from w.deletions))`
+)
+
+func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead, repo string) error {
+	var owners WindowCodeOwners
+	switch err := q.QueryRow(ctx, `select path, content, unread from merge_window_code_owners where repo = $1`, repo).
+		Scan(&owners.Path, &owners.Content, &owners.Unread); {
+	case err == nil:
+		read.CodeOwners = &owners
+	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	read.CodeOwners = owners
 	byNumber := make(map[int]int, len(read.PullRequests))
 	for i, p := range read.PullRequests {
 		byNumber[p.Head.Number] = i
 	}
-	for _, file := range files {
-		if i, ok := byNumber[file.Number]; ok {
-			p := &read.PullRequests[i]
-			if p.Head.HeadSHA != file.Head || p.Head.BaseRef != file.Base {
-				continue
-			}
-			p.Files, p.FilesUnread, p.FilesRead = file.Files, file.Unread, true
-		}
+	rows, err := q.Query(ctx, `
+		select c.number, c.head_sha, c.base_ref, c.files, c.unread from `+windowCurrentFiles+`
+		`+windowOpenFileHead+`
+		where c.repo = $1 and `+windowFilesCounted, repo)
+	if err != nil {
+		return err
 	}
-	return nil
+	var number int
+	var files []string
+	var head, base, unread string
+	_, err = pgx.ForEachRow(rows, []any{&number, &head, &base, &files, &unread}, func() error {
+		if i, ok := byNumber[number]; ok {
+			p := &read.PullRequests[i]
+			if p.Head.HeadSHA != head || p.Head.BaseRef != base {
+				return nil
+			}
+			p.files, p.filesUnread, p.filesRead = slices.Clone(files), unread, true
+		}
+		return nil
+	})
+	return err
 }
 
-func windowReviewsOf(read deliverydata.WindowRead) func(mergewindow.PullRequest, deliverydata.WindowPullRequest) mergewindow.PullRequest {
+func windowReviewsOf(read WindowRead) func(mergewindow.PullRequest, WindowPullRequest) mergewindow.PullRequest {
 	var rules mergewindow.ReviewRules
 	var required []string
 	if read.Repository != nil {
 		rules, required = read.Repository.Reviews, read.Repository.RequiredChecks
 	}
 	if read.Repository != nil && !read.Repository.ReviewsRead {
-		return func(pr mergewindow.PullRequest, _ deliverydata.WindowPullRequest) mergewindow.PullRequest {
+		return func(pr mergewindow.PullRequest, _ WindowPullRequest) mergewindow.PullRequest {
 			pr.ReviewRules = rules
 			pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadReviewRules)
 			slices.Sort(pr.Unread)
@@ -518,7 +665,7 @@ func windowReviewsOf(read deliverydata.WindowRead) func(mergewindow.PullRequest,
 		}
 	}
 	if !rules.CodeOwners || read.ApprovalCheck.CheckMode(required) {
-		return func(pr mergewindow.PullRequest, _ deliverydata.WindowPullRequest) mergewindow.PullRequest {
+		return func(pr mergewindow.PullRequest, _ WindowPullRequest) mergewindow.PullRequest {
 			pr.ReviewRules = rules
 			return pr
 		}
@@ -528,10 +675,10 @@ func windowReviewsOf(read deliverydata.WindowRead) func(mergewindow.PullRequest,
 	if recorded {
 		owners = mergewindow.ParseCodeOwners(read.CodeOwners.Content)
 	}
-	return func(pr mergewindow.PullRequest, p deliverydata.WindowPullRequest) mergewindow.PullRequest {
+	return func(pr mergewindow.PullRequest, p WindowPullRequest) mergewindow.PullRequest {
 		pr.ReviewRules = rules
-		if recorded && p.FilesRead && p.FilesUnread == "" {
-			pr.CodeOwners = owners.Sets(p.Files)
+		if recorded && p.filesRead && p.filesUnread == "" {
+			pr.CodeOwners = owners.Sets(p.files)
 			return pr
 		}
 		pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadCodeOwners)

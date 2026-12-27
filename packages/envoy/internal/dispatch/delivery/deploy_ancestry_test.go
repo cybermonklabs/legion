@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -152,7 +150,7 @@ func newAttributionRig(t *testing.T) *attributionRig {
 func (rig *attributionRig) merged(t *testing.T, repo string, number int, merge string, merged time.Time) {
 	t.Helper()
 	created := merged.Add(-time.Hour)
-	if err := UpsertPullRequest(rig.ctx, rig.pool, deliverydata.DeliveryPullRequest{
+	if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
 		Repo: repo, Number: number, Title: "feat: a change", URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, MergeCommitSHA: new(merge),
 	}); err != nil {
@@ -187,19 +185,19 @@ func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64
 	return deploy
 }
 
-func (rig *attributionRig) statusOf(t *testing.T, repo string, number int) deliverydata.DeployedStatus {
+func (rig *attributionRig) statusOf(t *testing.T, repo string, number int) DeployedStatus {
 	t.Helper()
-	prs, err := deliverystore.ListPullRequestsInWindow(rig.ctx, rig.pool, time.Unix(0, 0), time.Now())
+	prs, err := ListPullRequestsInWindow(rig.ctx, rig.pool, time.Unix(0, 0), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	deployedRepos, err := deliverystore.ReadDeployedRepositories(rig.ctx, rig.pool)
+	deployedRepos, err := ReadDeployedRepositories(rig.ctx, rig.pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, pr := range prs {
 		if pr.Repo == repo && pr.Number == number {
-			return deliverydata.ComputeDeployedStatus(pr, "acme/widgets", deployedRepos)
+			return ComputeDeployedStatus(pr, "acme/widgets", deployedRepos)
 		}
 	}
 	t.Fatalf("%s#%d is not listed", repo, number)
@@ -217,7 +215,7 @@ func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsIt
 	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
 	rig.compares.answer(commitNumbered(2), commitNumbered(102), answerIdentical)
 	for _, repo := range []string{"acme/widgets", "acme/legion"} {
-		if status := rig.statusOf(t, repo, map[string]int{"acme/widgets": 1, "acme/legion": 2}[repo]); status != deliverydata.DeployedStatusWaiting {
+		if status := rig.statusOf(t, repo, map[string]int{"acme/widgets": 1, "acme/legion": 2}[repo]); status != DeployedStatusWaiting {
 			t.Fatalf("before the pass, %s's pull request is %q, want waiting", repo, status)
 		}
 	}
@@ -228,7 +226,7 @@ func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsIt
 	if got := rig.deployOf(t, "acme/legion", 2); got != legion {
 		t.Errorf("acme/legion#2 is deployed by %d, want %d, whose commit is its merge (identical)", got, legion)
 	}
-	if status := rig.statusOf(t, "acme/legion", 2); status != deliverydata.DeployedStatusDeployed {
+	if status := rig.statusOf(t, "acme/legion", 2); status != DeployedStatusDeployed {
 		t.Errorf("acme/legion#2 is %q, want deployed: a repository with deploys is tracked", status)
 	}
 }
@@ -244,7 +242,7 @@ func TestAPullRequestIsNotDeployedByACommitThatDoesNotContainItsMergeWhateverThe
 	if got := rig.deployOf(t, "acme/widgets", 1); got != 0 {
 		t.Fatalf("acme/widgets#1 is deployed by %d, a deploy after its merge whose commit does not hold it", got)
 	}
-	if status := rig.statusOf(t, "acme/widgets", 1); status != deliverydata.DeployedStatusWaiting {
+	if status := rig.statusOf(t, "acme/widgets", 1); status != DeployedStatusWaiting {
 		t.Fatalf("acme/widgets#1 is %q, want waiting", status)
 	}
 	holder := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(3), merged.Add(2*time.Hour))
@@ -391,7 +389,7 @@ func TestAHoldUnknownLeavesThePullRequestListed(t *testing.T) {
 	if got := rig.deployOf(t, "acme/widgets", 1); got != 0 {
 		t.Fatalf("acme/widgets#1 is deployed by %d while GitHub could not say whether the first deploy holds it", got)
 	}
-	pending, err := deliverystore.ListUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+	pending, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("the pull requests left to attribute are %+v, %v: want acme/widgets#1", pending, err)
 	}
@@ -426,7 +424,7 @@ func TestAnUnreadableRepositoryCostsOneCallAPassAndTheOthersAreStillAttributed(t
 		if got := rig.deployOf(t, "acme/widgets", 1); got != holder {
 			t.Fatalf("after pass %d acme/widgets#1 is deployed by %d, want %d", pass+1, got, holder)
 		}
-		pending, err := deliverystore.ListUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+		pending, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
 		if err != nil || len(pending) != unreadable {
 			t.Fatalf("after pass %d the pull requests left to attribute number %d, %v: want acme/gadgets's %d", pass+1, len(pending), err, unreadable)
 		}

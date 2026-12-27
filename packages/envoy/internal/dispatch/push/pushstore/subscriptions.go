@@ -178,8 +178,7 @@ func subscriptionDBError(operation string, err error) error {
 		return fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)
 	}
 	if pg := store.ReadSQLState(err).PgError(); pg != nil {
-		*pg = pgconn.PgError{Code: pg.Code, Message: operation}
-		return pg
+		return &pgconn.PgError{Code: pg.Code, Message: operation}
 	}
 	return errors.New(operation)
 }

@@ -55,10 +55,10 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("bound the delivery rank cutover's lock waits: %w", err)
 	}
 	defer func() {
-		if err != nil {
+		if tx.Conn().PgConn().TxStatus() != 'T' {
 			return
 		}
-		if _, restore := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); restore != nil {
+		if _, restore := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); restore != nil && err == nil {
 			committed, err = nil, fmt.Errorf("restore lock_timeout after the delivery rank cutover: %w", restore)
 		}
 	}()

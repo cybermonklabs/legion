@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -150,9 +152,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 	order by page.created_at desc, page.kind, page.id desc`
 
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)
@@ -183,7 +184,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		projects = []string{}
 	}
 	seen := refs.VisibilityArg(credential)
-	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return personNodes{}, false, err
 	}
@@ -240,9 +241,8 @@ type personNodesV2Query struct {
 }
 
 func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)

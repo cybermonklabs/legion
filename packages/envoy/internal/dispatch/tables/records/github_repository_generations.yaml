@@ -1,8 +1,0 @@
-table: github_repository_generations
-owner: github
-class: cache
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

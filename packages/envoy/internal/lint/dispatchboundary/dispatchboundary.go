@@ -75,7 +75,7 @@ func allowsImport(path string) bool {
 		"oidc", "principal", "redirects", "weborigin", "githubappjwt", "googleidentity", "serverwait",
 		"legionclaim", "ratelimit", "logging", "statetoken", "githubrepo",
 		"testwait", "testcleanup", "logtest", "testpg/testdb", "explaintest",
-		"githubtest", "testnats", "testport", "eventstoreimage/helper":
+		"githubtest", "testnats", "eventstoreimage/helper":
 		return true
 	default:
 		return false

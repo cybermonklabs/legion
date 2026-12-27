@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -244,7 +243,6 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
 	if !ended {
-		store.AttemptFrom(ctx).RecordLaunch("detached work")
 		s.detached.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
@@ -256,9 +254,8 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if err := s.checkDefinitionAccess(r.Context(), id, person.ID, caller); err != nil {

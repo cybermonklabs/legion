@@ -3,7 +3,6 @@ package delivery
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -20,10 +19,10 @@ func TestALegacyJobsWriteCannotLeaveANewerFinalProofOnStaleJobs(t *testing.T) {
 	github.endAttempt2WithReleaseSucceeded(runID)
 	reconcile.runOnce(ctx)
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
-	requireStoredJob(t, ctx, pool, runID, "build", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:25:00Z")
+	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:25:00Z")
 
 	storeLegacyFinishedBuildListing(t, ctx, pool, runID)
 	reconcile.runOnce(ctx)
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
-	requireStoredJob(t, ctx, pool, runID, "build", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:25:00Z")
+	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:25:00Z")
 }

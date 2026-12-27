@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -932,29 +930,27 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	return read, nil
 }
 
+const searchBM25BroadenedSavepoint = "search_broadened_read"
+
 const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
 
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
+	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	if _, err := savepoint.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
-		return searchBM25Read{path: first.path}, err
-	}
-	read, _, err := readBM25As(ctx, savepoint, parameters, broadened)
+	read, _, err := readBM25As(ctx, tx, parameters, broadened)
 	if err != nil {
 		if !searchStatementEnded(err) || ctx.Err() != nil {
 			return read, err
 		}
-		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
+		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
 			return searchBM25Read{path: first.path}, err
 		}
 		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", searchTraceOf(ctx).recordID(),
 			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.logKey)
 		return first, nil
 	}
-	if err := savepoint.Commit(ctx); err != nil {
+	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	if len(read.ids) == 0 {
@@ -965,12 +961,11 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 }
 
 func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (read searchBM25Read, ran bool, err error) {
-	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
+	path, statement, names, err := parameters.candidateRead(ctx, tx, engine)
 	if err != nil {
 		return searchBM25Read{}, false, err
 	}
-	read = searchBM25Read{engine: engine, path: path.String()}
-	statement, names := parameters.bm25Read(path)
+	read = searchBM25Read{engine: engine, path: path}
 	if statement == "" {
 		return read, false, nil
 	}
@@ -984,6 +979,19 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, eng
 	}
 	answered.path = read.path
 	return answered, true, nil
+}
+
+func (p searchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine) (path, read string, names bool, err error) {
+	if p.builtin {
+		read, names = p.builtinRead()
+		return searchBuiltinPath, read, names, nil
+	}
+	ranked, err := searchBM25PathFor(ctx, tx, p, engine)
+	if err != nil {
+		return "", "", false, err
+	}
+	read, names = p.bm25Read(ranked)
+	return ranked.String(), read, names, nil
 }
 
 func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool) {
@@ -1095,55 +1103,27 @@ func searchBroadenedSnippetQuery(ranked string) string {
 	return strings.Join(words, " OR ")
 }
 
-var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
-
-func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchIndexSet, error) {
-	if err := s.searchItemsReady(ctx); err != nil {
-		return 0, err
-	}
-	missing, err := s.searchIndexesMissing(ctx)
+func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchRead, error) {
+	read, err := s.searchRead(ctx)
 	if err != nil {
-		return 0, err
+		return store.SearchRead{}, err
 	}
-	return missing, s.drainSearchItemsBeforeSearch(ctx)
+	return read, s.drainSearchItemsBeforeSearch(ctx)
 }
 
-func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
-	if s.searchIndexesBuilt.Load() {
-		return 0, nil
+func (s *server) searchRead(ctx context.Context) (store.SearchRead, error) {
+	if settled := s.searchReadSettled.Load(); settled != nil {
+		return *settled, nil
 	}
-	missing, err := s.deps.Store.MissingSearchIndexes(ctx)
+	read, err := s.deps.Store.SearchRead(ctx, s.deps.Store.Pool)
 	if err != nil {
-		return 0, err
+		return store.SearchRead{}, err
 	}
-	if missing == 0 {
-		s.searchIndexesBuilt.Store(true)
+	if read.Missing == 0 {
+		s.searchReadSettled.Store(&read)
 	}
-	return missing, nil
+	return read, nil
 }
-
-func (s *server) searchItemsReady(ctx context.Context) error {
-	if s.searchItemsFilled.Load() {
-		return nil
-	}
-	done, err := s.deps.Store.SearchItemsFillDone(ctx)
-	if errors.Is(err, store.ErrSearchItemsFillGone) {
-		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table's fill has no record of its progress, so whether the table holds every item is unknown")
-	}
-	if err != nil {
-		return err
-	}
-	if !done {
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search table is still filling with the items written before it existed; try again in a few minutes")
-	}
-	s.searchItemsFilled.Store(true)
-	return nil
-}
-
-const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {

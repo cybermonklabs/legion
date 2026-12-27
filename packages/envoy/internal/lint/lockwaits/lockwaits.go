@@ -38,13 +38,6 @@
 // value. A field's builder is called through its field, which only its own package can name, so
 // it exports no fact.
 //
-// A typed statement is read through tables.ReadDeclarations and named at its package-level
-// declaration, with the text its composition makes. Its receiver is what a call of a Statement
-// method carries, and only a lock-wait method of Statement is a helper: Exec, Query, QueryRow,
-// QueueWrite and Batch.Queue leave the role's default on the wait. A use of a helper site's typed
-// statement that no call carries, such as a local that holds it or a method value, is reported
-// (checkTypedUses), since the rule cannot see it reach a helper.
-//
 // Its reach is the fold's and two steps more. It reads a lock spelled in a literal, in a chain of
 // literals, constants and package-level string variables, or in a Sprintf, wherever it stands, so a
 // function that names a lock's constant holds that lock as a site of its own. It folds a local into
@@ -52,8 +45,8 @@
 // constant, and assigns it only from literals or constants (foldableLocals), as asks'
 // heldAnswerStatement holds its row lock in locking. And it reads a select or a perform whose only
 // work is a call of a function, in schema public or none, that the migrations define with a body
-// that does nothing but take a lock that waits (LockFunctions), as store's lockPriorityMembersQuery
-// calls priority_members_lock. What reads a field is beyond it. A value that is not text, as
+// that does nothing but take a lock that waits (LockFunctions), as priority_members_lock does.
+// What reads a field is beyond it. A value that is not text, as
 // store's ownerLockExclusive is, holds its statements in fields (ownerLockLevel{statement:
 // ownersLock}) that lockOwnersAt reads, and no call carries their text: the claim
 // of such a site rests on review and on its package's lock-wait test. A reference to a value that is
@@ -67,9 +60,9 @@
 // `lock owners`. `"lock table " + name` with no mode renders as `lock table` and a gap, which reads
 // the same as internal/pgmigrate's own statement-kind text `lock table`. A lock clause held in a
 // variable the rule cannot fold (such as one set from a call, a parameter, a range variable, or
-// `+=`, or passed to `fmt.Sprintf`), concatenated straight from a call's result, or split across
-// calls such as `strings.Builder` or `strings.Join` rather than `+`, renders as a gap or separate
-// literals because its text is known only at run time. An advisory or row lock written without `select` or `perform` (such as `values
+// `+=`, or passed to `fmt.Sprintf`), or split across calls such as `strings.Builder` or
+// `strings.Join` rather than `+`, renders as a gap or separate literals because its text is known
+// only at run time. An advisory or row lock written without `select` or `perform` (such as `values
 // (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a
 // literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is
 // missed because the rule requires `select` or `perform` beside those clauses, matches only literal
@@ -82,9 +75,8 @@
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// one of these forms, a lock clause concatenated from a call's result (api/going_grant.go's
-// goingGrantCaller and goingTokenCaller; cmd/dispatch/doc.go says more); review, not this rule,
-// holds it and any new one to it.
+// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
+// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
 //
 // An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
@@ -116,7 +108,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -137,7 +128,7 @@ func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[stri
 	return &analysis.Analyzer{
 		Name: "lockwaits",
 		Doc: "reports a statement of a non-test file of the Dispatch server that takes a lock that waits outside the lock-wait helpers " +
-			"(store.ExecLockWait, store.QueueLockWait, WriteBatch.QueueLockWait and Statement lock-wait methods) that lockwaits.Exemptions does not name with its reason, " +
+			"(store.ExecLockWait, store.QueueLockWait, WriteBatch.QueueLockWait) that lockwaits.Exemptions does not name with its reason, " +
 			"a site of lockwaits.HelperSites whose lock reaches no helper, an entry of either list that names no lock, and a package with " +
 			"a helper site whose test files declare no test whose name ends in PastTheRolesDefault",
 		Requires:  []*analysis.Analyzer{sqltext.Analyzer},
@@ -182,72 +173,73 @@ const (
 // module-relative file and then by location: a function, a package-level value, or value.field
 // (site). Each claim is checked from the source (the package doc says how and how far).
 var HelperSites = map[string][]string{
-	"cmd/dispatch-seed/term_statistics.go":                               {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
-	"internal/dispatch/access/store.go":                                  {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
-	"internal/dispatch/api/agent_artifacts.go":                           {"lockAgentArtifacts"},
-	"internal/dispatch/api/going_plan_caller.go":                         {"lockGoingWrites"},
-	"internal/dispatch/api/inbox_dismiss.go":                             {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
-	"internal/dispatch/api/inbox_read.go":                                {"inboxReadLockThreads", "lockInboxThreads"},
-	"internal/dispatch/api/issue_parent.go":                              {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
-	"internal/dispatch/api/message_delivery.go":                          {"lockDeliveredMessage", "lockWithdrawnMessages"},
-	"internal/dispatch/api/own_dismiss.go":                               {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
-	"internal/dispatch/api/relay_comment_intent.go":                      {"lockCommentAttemptTx"},
-	"internal/dispatch/api/relay_message_intent.go":                      {"lockMessageAttemptTx"},
-	"internal/dispatch/api/reply_blocks.go":                              {"queueReplyParentMessageLock"},
-	"internal/dispatch/api/session_moves.go":                             {"lockSessionMoves"},
-	"internal/dispatch/api/spec_terms.go":                                {"lockSpecTerms"},
-	"internal/dispatch/api/state.go":                                     {"lockPersonMarks"},
-	"internal/dispatch/boardrank/lock.go":                                {"Lock", "lockKey"},
-	"internal/dispatch/cievents/jobs.go":                                 {"lockWorkflowJobRows"},
-	"internal/dispatch/cievents/lanestart.go":                            {"laneControlLock", "lockLaneControls"},
-	"internal/dispatch/cievents/repair_receipts.go":                      {"lockReceiptObject"},
-	"internal/dispatch/cievents/runs.go":                                 {"lockCheckRunRows"},
-	"internal/dispatch/cievents/statuses.go":                             {"lockStatusRows"},
-	"internal/dispatch/cievents/suites.go":                               {"lockCheckSuiteRows"},
-	"internal/dispatch/cievents/workflow_runs.go":                        {"lockWorkflowRunRows"},
-	"internal/dispatch/dashboard/dashboard.go":                           {"lockAssets", "lockAssetsShared"},
-	"internal/dispatch/delivery/deliverystore/attribution_stored.go":     {"lockStoredHeadsStatement"},
-	"internal/dispatch/delivery/deliverystore/changes.go":                {"lockChanges"},
-	"internal/dispatch/delivery/deliverystore/ci_merged_heads.go":        {"lockMergedHeadCI"},
-	"internal/dispatch/delivery/deliverystore/deploys.go":                {"lockDeployProgram"},
-	"internal/dispatch/delivery/deliverystore/groups.go":                 {"lockSessionGroups"},
-	"internal/dispatch/delivery/deliverystore/head.go":                   {"lockHeadLinkReadStatement"},
-	"internal/dispatch/delivery/deliverystore/window_facts.go":           {"windowBaseLock"},
-	"internal/dispatch/delivery/deliverystore/window_readiness.go":       {"windowReadinessChecksLock", "windowReadinessPolicyLock", "windowReadinessPolicyLockShared"},
-	"internal/dispatch/delivery/deliverystore/window_reconcile_write.go": {"windowHeadsLock", "windowFactsLock"},
-	"internal/dispatch/docs/conditional_edit_queue.go":                   {"conditionalEditQueueLock", "lockConditionalEditQueue"},
-	"internal/dispatch/docs/copied_asks.go":                              {"lockProjectCopies", "projectCopiesLock"},
-	"internal/dispatch/docs/decision_step.go":                            {"lock"},
-	"internal/dispatch/docs/new_document.go":                             {"LockProjectArtifacts"},
-	"internal/dispatch/docs/persistence.go":                              {"lockDocumentRoom", "lockRoom"},
-	"internal/dispatch/docs/room_appends.go":                             {"appendRoomTx"},
-	"internal/dispatch/docs/settlement.go":                               {"lockSettlementFence"},
-	"internal/dispatch/embedqueue/counts.go":                             {"countsLock", "lockCounts"},
-	"internal/dispatch/goingrun/lease.go":                                {"instanceLock", "lockInstanceRuns"},
-	"internal/dispatch/goingrun/run.go":                                  {"lockPersonRuns", "personLock"},
-	"internal/dispatch/graphcensus/backfill_asks.go":                     {"askRowsLock", "lockOwedAsks"},
-	"internal/dispatch/graphcensus/backfill_fence.go":                    {"lockBlockIndexRow"},
-	"internal/dispatch/graphstore/interaction.go":                        {"LockInteraction", "NodeRowLockSQL"},
-	"internal/dispatch/graphstore/lens_catalogue.go":                     {"AddLensKind"},
-	"internal/dispatch/graphstore/reasoning.go":                          {"planRetarget"},
-	"internal/dispatch/graphstore/pointer_check.go":                      {"lockLenses"},
-	"internal/dispatch/graphstore/scope.go":                              {"lockScopeNodes"},
-	"internal/dispatch/legion/store.go":                                  {"QueueLockObservations"},
-	"internal/dispatch/legionfacts/feeds.go":                             {"lockCursors"},
-	"internal/dispatch/mergebot/mergebotstore/staging.go":                {"lockStagingStarts"},
-	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go":     {"lockStagingPullRequests"},
-	"internal/dispatch/mergewindow/evaluator_state.go":                   {"lockPostBudget"},
-	"internal/dispatch/prioritystore/rank.go":                            {"lockRankAllocation"},
-	"internal/dispatch/processes/processes.go":                           {"LockRegistry"},
-	"internal/dispatch/push/pushstore/subscriptions.go":                  {"LockWaits", "lockPerson"},
-	"internal/dispatch/refs/excerpts.go":                                 {"ClearExcerpts"},
-	"internal/dispatch/refs/item_blocks.go":                              {"queueStateLock"},
-	"internal/dispatch/refs/pull_request_lock.go":                        {"PullRequestHeadsLock"},
-	"internal/dispatch/store/accessrule/access_rule.go":                  {"lockSessionOwnersSQL"},
-	"internal/dispatch/store/cursor_fill.go":                             {"lockPriorityMembers", "lockPriorityMembersQuery"},
-	"internal/dispatch/store/github_link_flow.go":                        {"lockPendingLink"},
-	"internal/dispatch/store/github_snippets.go":                         {"lockSnippetCachePublication"},
-	"internal/dispatch/store/machine_login_revocations.go":               {"LockMachineLoginApprovals"},
+	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
+	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
+	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
+	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
+	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
+	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
+	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
+	"internal/dispatch/api/issue_patch.go":                           {"lockGitHubIssueLinks"},
+	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
+	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
+	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
+	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
+	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
+	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
+	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
+	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
+	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
+	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
+	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
+	"internal/dispatch/cievents/repair_receipts.go":                  {"lockReceiptObject"},
+	"internal/dispatch/cievents/runs.go":                             {"lockCheckRunRows"},
+	"internal/dispatch/cievents/statuses.go":                         {"lockStatusRows"},
+	"internal/dispatch/cievents/suites.go":                           {"lockCheckSuiteRows"},
+	"internal/dispatch/cievents/workflow_runs.go":                    {"lockWorkflowRunRows"},
+	"internal/dispatch/dashboard/dashboard.go":                       {"lockAssets", "lockAssetsShared"},
+	"internal/dispatch/delivery/changes.go":                          {"lockChangesStatement", "queueLockChanges"},
+	"internal/dispatch/delivery/ci_merged_heads.go":                  {"lockMergedHeadCI"},
+	"internal/dispatch/delivery/stored_attribution.go":               {"lockStoredPullRequestHeads"},
+	"internal/dispatch/delivery/deploys.go":                          {"lockDeployProgram"},
+	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
+	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
+	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
+	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
+	"internal/dispatch/delivery/window_github_readiness_policy.go":   {"lockReadinessPolicy", "lockReadinessPolicyShared"},
+	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf", "lockWindowFacts", "windowFactsLock"},
+	"internal/dispatch/docs/conditional_edit_queue.go":               {"conditionalEditQueueLock", "lockConditionalEditQueue"},
+	"internal/dispatch/docs/copied_asks.go":                          {"lockProjectCopies", "projectCopiesLock"},
+	"internal/dispatch/docs/decision_step.go":                        {"lock"},
+	"internal/dispatch/docs/new_document.go":                         {"LockProjectArtifacts"},
+	"internal/dispatch/docs/persistence.go":                          {"lockDocumentRoom", "lockRoom"},
+	"internal/dispatch/docs/room_appends.go":                         {"appendRoomTx"},
+	"internal/dispatch/docs/settlement.go":                           {"lockSettlementFence"},
+	"internal/dispatch/embedqueue/counts.go":                         {"countsLock", "lockCounts"},
+	"internal/dispatch/goingrun/lease.go":                            {"instanceLock", "lockInstanceRuns"},
+	"internal/dispatch/goingrun/run.go":                              {"lockPersonRuns", "personLock"},
+	"internal/dispatch/graphcensus/backfill_asks.go":                 {"askRowsLock", "lockOwedAsks"},
+	"internal/dispatch/graphcensus/backfill_fence.go":                {"lockBlockIndexRow"},
+	"internal/dispatch/graphstore/interaction.go":                    {"LockInteraction", "NodeRowLockSQL"},
+	"internal/dispatch/graphstore/lens_catalogue.go":                 {"AddLensKind"},
+	"internal/dispatch/graphstore/reasoning.go":                      {"planRetarget"},
+	"internal/dispatch/graphstore/pointer_check.go":                  {"lockLenses"},
+	"internal/dispatch/graphstore/scope.go":                          {"lockScopeNodes"},
+	"internal/dispatch/legion/store.go":                              {"QueueLockObservations"},
+	"internal/dispatch/legionfacts/feeds.go":                         {"lockCursors"},
+	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
+	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
+	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
+	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
+	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
+	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
+	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
+	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
+	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
+	"internal/dispatch/store/accessrule/access_rule.go":              {"lockSessionOwnersSQL"},
+	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
+	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
+	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
@@ -277,6 +269,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/going_grant.go": {
+		"goingGrantCallerChecked": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
@@ -320,39 +314,42 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockSuite": {{"from ci_check_suites where check_suite_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/cievents/workflow_runs.go": {
 		"lockAttempt": {{"from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/attribution_stored.go": {
-		"lockedFollowedHeadsStatement":     {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
-		"lockWrittenDeliveryRowsStatement": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/ci_intake_gaps.go": {
-		"extendCIGap":    {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null order by id desc limit 1 for update", lockInsideALargerStatement}},
-		"lockCIPosition": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/deploys.go": {
-		"productionSettingsCurrent": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/head.go": {
-		"droppedHeadCreditsStatement": {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBeforeStatement":    {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/head_sql.go": {
-		"keptHeadReadStatement": {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/jobs.go": {
-		"storeRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
-	"internal/dispatch/delivery/deliverystore/window_checks.go": {
-		"windowEventChecksLock":  {{"from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}},
-		"windowLegacyChecksLock": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/window_mergeable.go": {
-		"windowMergeableLock": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/window_readiness.go": {
-		"windowReadinessLockForInvalidate": {{"order by f.number for update of f", rowLockReadsItsAnswer}},
-		"windowReadinessSubjectLock":       {{"where f.repo = $1 and f.number = $2 for update of f", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/window_reconcile_write.go": {
-		"windowEventVersionLock":  {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
-		"windowLegacyVersionLock": {{"select version is not distinct from $4::bigint from pull_request_window_checks", rowLockReadsItsAnswer}},
-		"windowLinkReadsPark":     {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
-		"windowPullLock":          {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}},
-		"windowUnreadLock":        {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/deliverystore/window_repair.go": {
-		"windowEventStreamLock":       {{"select caught_up_at from merge_window_event_stream where stream = $1 for update", rowLockReadsItsAnswer}},
-		"windowRepositoryBaseMatches": {{"from merge_window_repositories where repo = $1 for update", rowLockReadsItsAnswer}},
-		"windowOwedBaseMovesLock":     {{"select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
+		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
+		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
+		"storeCIGaps":             {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null order by id desc limit 1 for update", lockInsideALargerStatement}}},
+	"internal/dispatch/delivery/deploys.go": {
+		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/pull_request_heads.go": {
+		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
+		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
+		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/stored_attribution.go": {
+		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
+		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/store.go": {
+		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
+	"internal/dispatch/delivery/window_checks.go": {
+		"recordLegacyWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_event_checks.go": {
+		"recordWindowObservation": {{"from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_github_readiness_events.go": {
+		"invalidateWindowReadiness": {{"order by f.number for update of f", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_github_readiness_sweep.go": {
+		"storeReadinessSubject": {{"where f.repo = $1 and f.number = $2 for update of f", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_mergeable.go": {
+		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_reconcile.go": {
+		"keepChecksFailure":       {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
+		"markUnread":              {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
+		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
+		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
+		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_repair.go": {
+		"finishWindowEvents":      {{"select caught_up_at from merge_window_event_stream where stream = $1 for update", rowLockReadsItsAnswer}},
+		"markWindowLostBaseMove":  {{"from merge_window_repositories where repo = $1 for update", rowLockReadsItsAnswer}},
+		"markWindowOwedBaseMoves": {{"select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/block_index_roll.go": {
 		"markVersionedDocuments": {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}},
 		"readEventsAfterCursor":  {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}}},
@@ -430,23 +427,12 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/push/deliveries.go": {
-		"claim": {
-			{"where s.endpoint = $1 and s.login = $2 for no key update of s", rowLockReadsItsAnswer},
-			{"and next_attempt_at <= $4 for no key update", rowLockReadsItsAnswer},
-			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}},
-		"record": {
-			{"select session_generation, p256dh, auth from push_subscriptions where endpoint = $1 and login = $2 for no key update", rowLockReadsItsAnswer},
-			{"and next_attempt_at = $4 for no key update", rowLockReadsItsAnswer}}},
+		"sendOne": {
+			{"and d.sent_at is null for no key update of s", rowLockReadsItsAnswer},
+			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
 		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/cursor_fill.go": {
-		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/document_search_fill.go": {
-		"fillDocumentSearchBatchQuery": {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}}},
-	"internal/dispatch/store/embedding_project_key_fill.go": {
-		"fillEmbeddingProjectKeysBatch":       {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}},
-		"fillEmbeddingProjectKeysCursorQuery": {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/embeddings_write_counts_triggers.go": {
 		"InstallEmbeddingsWriteCountsTriggers": {{"lock table public.embeddings in share row exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/github_connection_refresh.go": {
@@ -468,12 +454,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
-		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/session_titles_fill.go": {
-		"fillSessionTitlesBatch":       {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}},
-		"fillSessionTitlesCursorQuery": {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}}},
+		"fillBM25CountsBatch": {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/text_tree_partitions.go": {
 		"guardedDropTextTreePartition": {{"in access exclusive mode", lockUnderABoundOfItsOwn}},
 		"withTextTreePartitionKey":     {{"select pg_advisory_xact_lock($1)", lockUnderABoundOfItsOwn}}},
@@ -547,9 +528,6 @@ func (listed rules) run(pass *analysis.Pass) error {
 		}
 		byPath[at.Path] = source.Syntax
 		if inScope(at.Path) {
-			if s.declarations == nil {
-				s.declarations = tables.ReadDeclarations(pass.Files, pass.TypesInfo)
-			}
 			s.files = append(s.files, s.readFile(source.Syntax, source.Statements(), at.Path))
 		}
 	}
@@ -601,7 +579,6 @@ func (listed rules) run(pass *analysis.Pass) error {
 		}
 	}
 	s.checkCalls()
-	s.checkTypedUses()
 
 	for _, rel := range slices.Sorted(maps.Keys(listed.helperSites)) {
 		if path.Dir(rel) != within {
@@ -703,11 +680,7 @@ func (s *scan) checkHelperSite(f *file, location string, sites []site) {
 	case inAValue:
 		value, name, ok := packageValue(f.syntax, location)
 		if ok {
-			if declaration, typed := s.declarations.Resolve(value); typed {
-				ok = declaration.Kind == "Statement"
-			} else {
-				_, ok = s.folded.Text(ast.Unparen(value))
-			}
+			_, ok = s.folded.Text(ast.Unparen(value))
 		}
 		if !ok {
 			return
@@ -798,44 +771,6 @@ func (s *scan) checkCalls() {
 				}
 			}
 		}
-	}
-}
-
-func (s *scan) checkTypedUses() {
-	for _, f := range s.files {
-		carried := map[*ast.Ident]bool{}
-		for _, c := range f.calls {
-			for _, expression := range c.carried {
-				switch node := ast.Unparen(expression).(type) {
-				case *ast.Ident:
-					carried[node] = true
-				case *ast.SelectorExpr:
-					carried[node.Sel] = true
-				}
-			}
-		}
-		eachLocatedNode(f.syntax, func(node ast.Node, function, _ string) {
-			if value, ok := node.(ast.Expr); ok && function == "" {
-				if _, typed := s.declarations.Resolve(value); typed {
-					return
-				}
-			}
-			ast.Inspect(node, func(visited ast.Node) bool {
-				use, ok := visited.(*ast.Ident)
-				if !ok || carried[use] {
-					return true
-				}
-				object := s.pass.TypesInfo.Uses[use]
-				if object == nil || !storeType(object.Type(), "Statement") {
-					return true
-				}
-				if target, ok := s.valueOf(use); ok {
-					report.Reportf(s.pass, use.Pos(), "%s uses %s, the lock of %s, outside a call that carries it, so the rule cannot see it reach a lock-wait helper",
-						f.rel, use.Name, target)
-				}
-				return true
-			})
-		})
 	}
 }
 

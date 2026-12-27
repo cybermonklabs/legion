@@ -8,10 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,10 +58,12 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		for _, j := range judged {
 			if j.write == writeMoveHead {
 				issue, source := j.verdict()
-				deliverystore.QueueMoveStoredHead(batch, j.head.repo, j.number, issue, string(source))
+				batch.Queue("move the head row", `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`,
+					j.head.repo, j.number, issue, string(source))
 			}
 		}
-		deliverystore.QueueWriteStoredRows(batch, writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
+		batch.Queue("write the stored rows", writeStoredRows,
+			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
 		return nil
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
@@ -114,7 +115,7 @@ type ownerRow struct {
 	issue *string
 }
 
-func (j storedJudgement) verdict() (*string, deliverydata.AttributionSource) {
+func (j storedJudgement) verdict() (*string, attributionSource) {
 	return attributedTo(j.repo, j.headRepository(), j.picked)
 }
 
@@ -137,26 +138,37 @@ func (j storedJudgement) followedRepo() *string {
 }
 
 func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, limit int) ([]storedJudgement, error) {
-	rows, err := deliverystore.JudgeStoredPullRequests(ctx, tx, limit)
+	rows, err := tx.Query(ctx, a.batchQuery, limit)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("judge stored pull requests: %w", err)
 	}
-	judged := make([]storedJudgement, len(rows))
-	for i, row := range rows {
-		j := storedJudgement{repo: row.Repo, number: row.Number, url: row.URL, issue: row.Issue,
-			readAt: row.ReadAt, unread: row.Unread, headRepo: row.HeadRepo, cited: row.Cited,
-			owner: ownerRow{repo: row.Owner.Repo, issue: row.Owner.Issue}, mover: -1}
-		if p := row.Picked; p != nil {
-			j.picked = &attributionCandidate{key: p.Key, source: p.Source, rank: p.Rank, n: p.N, held: p.Held}
+	defer rows.Close()
+	var judged []storedJudgement
+	for rows.Next() {
+		j := storedJudgement{mover: -1}
+		var pickedKey, pickedSource, passedKey, headRepo, headState, headRef *string
+		var pickedRank, pickedN, passedRank, passedN *int
+		var headIssue *string
+		var headComplete *bool
+		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
+			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue); err != nil {
+			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
-		if p := row.Passed; p != nil {
-			j.passed = &attributionCandidate{key: p.Key, source: p.Source, rank: p.Rank, n: p.N, held: p.Held}
+		if pickedKey != nil {
+			j.picked = &attributionCandidate{key: *pickedKey, source: attributionSource(*pickedSource), rank: *pickedRank, n: *pickedN, held: true}
 		}
-		if h := row.Head; h != nil {
-			j.head = &followedHead{repo: h.Repo, state: h.State, ref: h.Ref, issue: h.Issue, complete: h.Complete}
+		if passedKey != nil {
+			j.passed = &attributionCandidate{key: *passedKey, rank: *passedRank, n: *passedN}
+		}
+		if headRepo != nil {
+			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete}
 		}
 		j.write, j.followed = j.wants()
-		judged[i] = j
+		judged = append(judged, j)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("judge stored pull requests: %w", err)
 	}
 	return judged, nil
 }
@@ -187,36 +199,80 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}
-	heads := map[deliverydata.PullRequestKey]deliverystore.FollowedHead{}
+	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
-		var err error
-		heads, err = deliverystore.LockFollowedHeads(ctx, tx, headRepos, headNumbers)
+		rows, err := tx.Query(ctx, `
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h
+			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
+			order by h.repo collate "C", h.number
+			for no key update of h`, headRepos, headNumbers)
 		if err != nil {
-			return err
+			return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
+		}
+		for rows.Next() {
+			var k pullRequestKey
+			var head followedHead
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete); err != nil {
+				rows.Close()
+				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
+			}
+			heads[k] = head
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 		}
 	}
-	again, err := deliverystore.ReadStoredAttributionsAgain(ctx, tx, repos, numbers)
+	type stored struct {
+		issue, headRepo *string
+		unread          bool
+		followed        *string
+		readAt          time.Time
+		owner           ownerRow
+	}
+	again := map[pullRequestKey]stored{}
+	rows, err := tx.Query(ctx, `
+		select pr.repo, pr.number, pr.issue_key, pr.attribution_head_repo, `+attributionInputsUnread+`, pr.updated_at,
+			h.repo, r.repo, r.issue_key
+		from delivery_pull_requests pr
+			join unnest($1::text[], $2::int[]) as judged(repo, number) on pr.repo = judged.repo and pr.number = judged.number
+			`+followedHeadJoin("pr")+`
+			`+ownerRowJoin("pr"), repos, numbers)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
+	}
+	for rows.Next() {
+		var k pullRequestKey
+		var row stored
+		if err := rows.Scan(&k.repo, &k.number, &row.issue, &row.headRepo, &row.unread, &row.readAt,
+			&row.followed, &row.owner.repo, &row.owner.issue); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
+		}
+		again[k] = row
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 	}
 	for i := range judged {
 		j := &judged[i]
 		if !j.locked {
 			continue
 		}
-		row, found := again[deliverydata.PullRequestKey{Repo: j.repo, Number: j.number}]
-		if !found || !row.ReadAt.Equal(j.readAt) || !sameText(row.Followed, j.followedRepo()) {
+		row, found := again[pullRequestKey{j.repo, j.number}]
+		if !found || !row.readAt.Equal(j.readAt) || !sameText(row.followed, j.followedRepo()) {
 			j.locked = false
 			continue
 		}
-		j.issue, j.headRepo, j.unread, j.owner = row.Issue, row.HeadRepo, row.Unread, ownerRow{repo: row.Owner.Repo, issue: row.Owner.Issue}
+		j.issue, j.headRepo, j.unread, j.owner = row.issue, row.headRepo, row.unread, row.owner
 		if j.head != nil {
-			head, found := heads[deliverydata.PullRequestKey{Repo: j.head.repo, Number: j.number}]
+			head, found := heads[pullRequestKey{j.head.repo, j.number}]
 			if !found {
 				j.locked = false
 				continue
 			}
-			j.head.issue, j.head.state, j.head.complete = head.Issue, head.State, head.Complete
+			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
 		}
 	}
 	return nil
@@ -267,16 +323,34 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	if len(repos) == 0 {
 		return nil
 	}
-	readAt, err := deliverystore.LockWrittenDeliveryRows(ctx, tx, repos, numbers)
+	readAt := map[pullRequestKey]time.Time{}
+	rows, err := tx.Query(ctx, `
+		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr
+		join unnest($1::text[], $2::int[]) as written(repo, number) on pr.repo = written.repo and pr.number = written.number
+		order by pr.repo collate "C", pr.number
+		for no key update of pr`, repos, numbers)
 	if err != nil {
-		return err
+		return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
+	}
+	for rows.Next() {
+		var k pullRequestKey
+		var at time.Time
+		if err := rows.Scan(&k.repo, &k.number, &at); err != nil {
+			rows.Close()
+			return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
+		}
+		readAt[k] = at
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
 	}
 	for i := range judged {
 		j := &judged[i]
 		if j.write == writeNothing {
 			continue
 		}
-		if at, found := readAt[deliverydata.PullRequestKey{Repo: j.repo, Number: j.number}]; !found || !at.Equal(j.readAt) {
+		if at, found := readAt[pullRequestKey{j.repo, j.number}]; !found || !at.Equal(j.readAt) {
 			j.write = writeNothing
 		}
 	}
@@ -365,7 +439,15 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 	return writes
 }
 
-func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr deliverydata.DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
+const writeStoredRows = `
+	update delivery_pull_requests pr
+	set issue_key = case when given.write then given.issue else pr.issue_key end,
+		updated_at = case when given.write and pr.issue_key is distinct from given.issue then now() else pr.updated_at end,
+		attribution_checked_at = now()
+	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
+	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
+
+func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
@@ -381,9 +463,15 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if orderedAt == nil {
 		orderedAt = pr.MergedAt
 	}
-	headed, headIssue, ownerIssue, reopened, err := deliverystore.CompletedHeadCredit(ctx, tx, pr.Repo, pr.Number, orderedAt)
-	if err != nil {
-		return false, err
+	var headed, reopened bool
+	var headIssue, ownerIssue *string
+	if err := tx.QueryRow(ctx, `
+		select h.repo is not null, h.issue_key, r.issue_key,
+			coalesce(h.reopen_event_at > $3::timestamptz, false)
+		from (select $1::text as repo, $2::int as number) pr
+		`+followedHeadJoin("pr")+`
+		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened); err != nil {
+		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
 		return false, nil
@@ -417,9 +505,23 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 }
 
 func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {
-	return deliverystore.GoneHeadRepository(ctx, pool, repo, number)
+	var creditsNobody bool
+	if err := pool.QueryRow(ctx, `
+		select coalesce(h.repo is not null and h.issue_key is null, false)
+		from (select $1::text as repo, $2::int as number) pr
+		`+followedHeadJoin("pr"), repo, number).Scan(&creditsNobody); err != nil {
+		return "", fmt.Errorf("read the head row of %s#%d: %w", repo, number, err)
+	}
+	if creditsNobody {
+		return "", nil
+	}
+	return repo, nil
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	return deliverystore.LockStoredPullRequestHeads(ctx, tx, repos, numbers)
+	return store.ExecLockWait(ctx, tx, `
+		select pg_advisory_xact_lock(key)
+		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
+			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
+		repos, numbers)
 }

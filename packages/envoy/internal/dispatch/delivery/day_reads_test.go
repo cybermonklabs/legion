@@ -5,9 +5,6 @@ import (
 	"reflect"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
@@ -53,13 +50,13 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				r := refused[i]
 				window := "[" + day.Format(time.RFC3339Nano) + ", " + to.Format(time.RFC3339Nano) + ")"
 				if len(got[i]) != 0 || r == nil || !r.From.Equal(day) || !r.To.Equal(to) || r.Repo != "" ||
-					r.Bound != deliverystore.MaxPullRequestsPerWindow || r.Window() != window {
+					r.Bound != maxPullRequestsPerWindow || r.Window() != window {
 					t.Errorf("%s: got %d pull requests and refusal %+v, want no rows and a refusal of %s at bound %d",
-						day, len(got[i]), r, window, deliverystore.MaxPullRequestsPerWindow)
+						day, len(got[i]), r, window, maxPullRequestsPerWindow)
 				}
 				continue
 			}
-			want, err := deliverystore.ListPullRequestsInWindow(ctx, pool, day, to)
+			want, err := ListPullRequestsInWindow(ctx, pool, day, to)
 			if err != nil {
 				t.Fatalf("%s: ListPullRequestsInWindow: %v", day, err)
 			}
@@ -96,7 +93,7 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 					t.Errorf("%s: deploys = %+v, refusal = %+v, want the window's deploys %+v and no refusal", day, got.Deploys[i], got.Refused[i], want)
 				}
 				earlier += len(want.Earlier)
-				merged, err := deliverystore.ListPullRequestsInWindow(ctx, pool, day, to)
+				merged, err := ListPullRequestsInWindow(ctx, pool, day, to)
 				if err != nil {
 					t.Fatalf("%s: ListPullRequestsInWindow: %v", day, err)
 				}
@@ -123,15 +120,15 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: ReadApplyRows: %v", day, err)
 				}
-				applies := deliverydata.ProductionApplies(part.Runs, part.Jobs, production).Applies
-				wantApplies := deliverydata.ProductionApplies(whole.Runs, whole.Jobs, production).Applies
-				var wantByEnd []deliverydata.Apply
+				applies := ProductionApplies(part.Runs, part.Jobs, production).Applies
+				wantApplies := ProductionApplies(whole.Runs, whole.Jobs, production).Applies
+				var wantByEnd []Apply
 				for _, apply := range wantApplies {
 					if !apply.CreatedAt.After(day.AddDate(0, 0, 1)) {
 						wantByEnd = append(wantByEnd, apply)
 					}
 				}
-				var gotByEnd []deliverydata.Apply
+				var gotByEnd []Apply
 				for _, apply := range applies {
 					if !apply.CreatedAt.After(day.AddDate(0, 0, 1)) {
 						gotByEnd = append(gotByEnd, apply)
@@ -211,11 +208,11 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 		{"ListPullRequestsOnDays past the bound", func(t *testing.T) {
 			const overfull = 1
 			day := days[overfull]
-			prs, err := deliverystore.ListPullRequestsInWindow(ctx, pool, day, day.AddDate(0, 0, 1))
+			prs, err := ListPullRequestsInWindow(ctx, pool, day, day.AddDate(0, 0, 1))
 			if err != nil {
 				t.Fatalf("read the day before adding pull requests: %v", err)
 			}
-			seedPullRequestsASecondApart(t, ctx, pool, "acme/overflow", 1000, deliverystore.MaxPullRequestsPerWindow+1-len(prs), day)
+			seedPullRequestsASecondApart(t, ctx, pool, "acme/overflow", 1000, maxPullRequestsPerWindow+1-len(prs), day)
 			checkPullRequests(t, overfull)
 		}},
 	} {

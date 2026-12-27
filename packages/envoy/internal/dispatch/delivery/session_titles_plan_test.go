@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,7 +61,7 @@ func newSessionTitlesPlanFixture(t *testing.T) (*store.Pool, context.Context) {
 func TestTheSessionTitlesReadReadsNoEvents(t *testing.T) {
 	t.Parallel()
 	pool, ctx := newSessionTitlesPlanFixture(t)
-	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, deliverystore.SessionTitles.SQL(), sessionTitlePlanSessions)
+	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, ResolveSessionTitlesQuery, sessionTitlePlanSessions)
 	if read := scannedRelations(t, plan); !slices.Equal(read, []string{"session_titles"}) {
 		t.Fatalf("the session titles read reads %v; want session_titles alone, and no events:\n%s", read, raw)
 	}
@@ -72,7 +71,7 @@ func TestTheSessionTitlesReadReadsNoEvents(t *testing.T) {
 	indexScanOf(t, plan, raw, "session_titles_pkey")
 	explaintest.NewIndexKeys(pool).RequireIndexKeyed(t, plan, "session_titles_pkey", "the session titles read", explaintest.CondOptional)
 
-	titles, err := deliverystore.ResolveSessionTitles(ctx, pool, sessionTitlePlanSessions)
+	titles, err := ResolveSessionTitles(ctx, pool, sessionTitlePlanSessions)
 	if err != nil {
 		t.Fatalf("ResolveSessionTitles: %v", err)
 	}
@@ -105,7 +104,7 @@ func TestARetitleChangesTheStoredTitleInTheEventsOwnTransaction(t *testing.T) {
 	}
 	titleOf := func(t *testing.T) string {
 		t.Helper()
-		titles, err := deliverystore.ResolveSessionTitles(ctx, pool, []string{session})
+		titles, err := ResolveSessionTitles(ctx, pool, []string{session})
 		if err != nil {
 			t.Fatalf("ResolveSessionTitles: %v", err)
 		}

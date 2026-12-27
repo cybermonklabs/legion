@@ -4,11 +4,11 @@
 // `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
-// net/http), the pattern (a literal or a constant, through go/types), the handler, the scopes,
-// the versions, the test-hook and INFRA-979 marks, and the query and
-// body types. The routes the server mounts with its test hooks in, which of them register keys,
-// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
-// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
+// net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
+// the package), the versions, the test-hook and INFRA-979 marks, and the query and body types.
+// The routes the server mounts with its test hooks in, which of them register keys, and which the
+// rules of /api/v2 bind, are derived from them as routes(), keyedMethod (request_keys.go) and
+// apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -43,12 +43,11 @@ import (
 // APIPackage is the package whose route files declare the server's routes.
 const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
+// The fields of a declaration the reader reads, which an Unread names.
 const (
 	FieldMethod       = "Method"
 	FieldPattern      = "Pattern"
 	FieldHandler      = "Handler"
-	FieldRecovery     = "Recovery"
-	FieldOAuthScopes  = "OAuthScopes"
 	FieldTestHook     = "TestHook"
 	FieldVersions     = "Versions"
 	FieldOfINFRA979   = "OfINFRA979"
@@ -59,20 +58,19 @@ const (
 )
 
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldRecovery, FieldOAuthScopes, FieldShape, FieldTestHook},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldRecovery, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
-// why no rule about routes depends on it: none changes a route's method, pattern, handler or
-// scopes, the versions that serve it, whether the decoder reads it, its query and body types, or
-// whether register keys it. The reader lists as unreadable each field of either struct that it
-// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
-// decides keyedMethod, is reported by every rule about routes until the reader reads it.
+// why no rule about routes depends on it: none changes a route's method, pattern or handler, the
+// versions that serve it, whether the decoder reads it, its query and body types, or whether
+// register keys it. The reader lists as unreadable each field of either struct that it neither
+// reads nor names here, so a field that comes to decide one of those, as NoRequestKey decides
+// keyedMethod, is reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
-		"Auth":                  "who may call the route, which its handler checks",
-		"OAuthAlternative":      "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
+		"Caller":                "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
 		"Description":           "the route's prose",
 		"VariesOnAsks":          "that its answer depends on the Dispatch-Asks header",
 		"Successor":             "the /api/v2 route its Link header names",
@@ -93,8 +91,7 @@ var Unmodelled = map[string]map[string]string{
 		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
 	},
 	"routeRow": {
-		"Auth":                    "who may call the route, which its handler checks",
-		"OAuthAlternative":        "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
+		"Caller":                  "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -105,7 +102,7 @@ var Unmodelled = map[string]map[string]string{
 		"CrossProject":            "that it reads across projects",
 		"Refusals":                "the refusals it answers",
 		"List":                    "a list's limit bounds",
-		"Authorities":             "the scopes one value of a request needs beside OAuthScopes",
+		"Authorities":             "the scopes one value of a request needs beside those of its caller rule",
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
@@ -137,6 +134,8 @@ var Unmodelled = map[string]map[string]string{
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
+		"OwnProjectOnly":          "that a project-scoped credential reaches it on its own project alone, which the project check reads",
+		"CacheControl":            "the Cache-Control its handler sets before its checks, which the caller gate writes on a refusal in the handler's place",
 	},
 }
 
@@ -180,8 +179,6 @@ type Declaration struct {
 	Method       string
 	Pattern      string
 	Handler      string
-	HandlerAt    report.Site
-	Scopes       []string
 	TestHook     bool
 	OfINFRA979   bool
 	OnlyV2       bool
@@ -206,13 +203,6 @@ type Arm struct {
 // Unknown reports whether the reader could not read field of the declaration.
 func (d *Declaration) Unknown(field string) bool {
 	return slices.ContainsFunc(d.Unread, func(unread Unread) bool { return unread.Field == field })
-}
-
-func (d *Declaration) HandlerName() string {
-	if d.HandlerAt != (report.Site{}) {
-		return "the function literal at " + d.HandlerAt.String()
-	}
-	return d.Handler
 }
 
 // Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
@@ -245,7 +235,7 @@ func (d *Declaration) String() string {
 	if d.Row {
 		text.WriteString("row ")
 	}
-	fmt.Fprintf(&text, "%s %q %s", d.Method, d.Pattern, short(d.HandlerName()))
+	fmt.Fprintf(&text, "%s %q %s", d.Method, d.Pattern, short(d.Handler))
 	for _, mark := range []struct {
 		on   bool
 		name string
@@ -265,9 +255,6 @@ func (d *Declaration) String() string {
 			arms = append(arms, arm.Value+":"+short(arm.Type))
 		}
 		text.WriteString(" arms=" + strings.Join(arms, ","))
-	}
-	if len(d.Scopes) > 0 {
-		text.WriteString(" scopes=" + strings.Join(d.Scopes, ","))
 	}
 	for _, unread := range d.Unread {
 		text.WriteString(" unread=" + unread.Field)
@@ -386,26 +373,15 @@ type Declared struct {
 	File        string
 	Fields      map[string]ast.Expr
 	Handler     *types.Func
-	Literal     *ast.FuncLit
 	Query       types.Type
 	Request     types.Type
-}
-
-func (d *Declared) HandlerPos() token.Pos {
-	switch {
-	case d.Literal != nil:
-		return d.Literal.Pos()
-	case d.Handler != nil:
-		return d.Handler.Pos()
-	}
-	return token.NoPos
 }
 
 func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() != APIPackage {
 		return &Result{Table: carried(pass)}, nil
 	}
-	read := &reader{pass: pass, result: &Result{Table: &Table{}}, values: map[*types.Var]ast.Expr{}, bodies: map[*types.Func]*ast.BlockStmt{}}
+	read := &reader{pass: pass, result: &Result{Table: &Table{}}, values: map[*types.Var]ast.Expr{}}
 	read.table()
 	pass.ExportPackageFact(read.result.Table)
 	return read.result, nil
@@ -426,7 +402,6 @@ type reader struct {
 	pass   *analysis.Pass
 	result *Result
 	values map[*types.Var]ast.Expr
-	bodies map[*types.Func]*ast.BlockStmt
 }
 
 const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, " +
@@ -452,15 +427,6 @@ func (r *reader) table() {
 	for name, value := range astread.Vars(files) {
 		if object, ok := r.pass.TypesInfo.Defs[name].(*types.Var); ok {
 			r.values[object] = value
-		}
-	}
-	for _, file := range files {
-		for _, declaration := range file.Decls {
-			if function, ok := declaration.(*ast.FuncDecl); ok && function.Body != nil {
-				if object, ok := r.pass.TypesInfo.Defs[function.Name].(*types.Func); ok {
-					r.bodies[object] = function.Body
-				}
-			}
 		}
 	}
 	for _, file := range files {
@@ -616,30 +582,12 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	} else if declaration.Pattern, ok = r.pattern(pattern); !ok {
 		unread(FieldPattern, pattern, "a Pattern that is neither a string literal nor a string constant")
 	}
-	recovery, recovered := fields[FieldRecovery]
-	handler, handled := fields[FieldHandler]
-	switch {
-	case recovered:
-		if read.Handler, read.Literal = r.recovery(recovery); read.Handler == nil && read.Literal == nil {
-			unread(FieldHandler, recovery, recoveryForm)
-		}
-	case !handled:
-		unread(FieldHandler, nil, "a declaration that names neither a Handler nor a Recovery")
-	default:
-		if read.Handler = r.handler(handler); read.Handler == nil {
-			unread(FieldHandler, handler, "a Handler that is no method of package api, as (*server).name or s.name writes one")
-		}
-	}
-	switch {
-	case read.Literal != nil:
-		declaration.HandlerAt = r.site(read.Literal.Pos())
-	case read.Handler != nil:
+	if handler, ok := fields[FieldHandler]; !ok {
+		unread(FieldHandler, nil, "a declaration that names no Handler")
+	} else if read.Handler = r.handler(handler); read.Handler == nil {
+		unread(FieldHandler, handler, "a Handler that is no method of package api, as (*server).name or s.name writes one")
+	} else {
 		declaration.Handler = read.Handler.FullName()
-	}
-	if scopes, ok := fields[FieldOAuthScopes]; ok {
-		if declaration.Scopes, ok = r.scopes(scopes); !ok {
-			unread(FieldOAuthScopes, scopes, "OAuthScopes that are neither a literal of string constants nor a package-level variable holding one")
-		}
 	}
 
 	var shape routeShape
@@ -804,100 +752,6 @@ func (r *reader) handler(expression ast.Expr) *types.Func {
 	return method
 }
 
-const recoveryForm = "a Recovery the reader cannot read: it knows a Recovery as a call of bindRecoveryRoute, or a function literal whose body is a single return of one, " +
-	"either perhaps ending in .onlyWhen(…), whose writer factory, bindRecoveryRoute's second argument, is a function literal or a function or method of package api " +
-	"whose body is a single return of a function literal or of a method of package api"
-
-func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit) {
-	binding := ast.Unparen(expression)
-	if wrapper, ok := binding.(*ast.FuncLit); ok {
-		binding = returned(wrapper.Body)
-	}
-	call, ok := binding.(*ast.CallExpr)
-	if !ok {
-		return nil, nil
-	}
-	onlyWhen := r.method("recoveryRoute", "onlyWhen")
-	for {
-		selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-		if !ok {
-			break
-		}
-		if onlyWhen == nil || r.function(selector) != onlyWhen {
-			return nil, nil
-		}
-		if call, ok = ast.Unparen(selector.X).(*ast.CallExpr); !ok {
-			return nil, nil
-		}
-	}
-	bind, _ := r.pass.Pkg.Scope().Lookup("bindRecoveryRoute").(*types.Func)
-	if bind == nil || r.function(call.Fun) != bind || len(call.Args) != 4 {
-		return nil, nil
-	}
-	var body *ast.BlockStmt
-	if factory, ok := ast.Unparen(call.Args[1]).(*ast.FuncLit); ok {
-		body = factory.Body
-	} else if factory := r.function(call.Args[1]); factory != nil {
-		body = r.bodies[factory]
-	}
-	if body == nil {
-		return nil, nil
-	}
-	switch served := returned(body).(type) {
-	case nil:
-		return nil, nil
-	case *ast.FuncLit:
-		return nil, served
-	default:
-		return r.handler(served), nil
-	}
-}
-
-func returned(body *ast.BlockStmt) ast.Expr {
-	if len(body.List) != 1 {
-		return nil
-	}
-	statement, ok := body.List[0].(*ast.ReturnStmt)
-	if !ok || len(statement.Results) != 1 {
-		return nil
-	}
-	return ast.Unparen(statement.Results[0])
-}
-
-func (r *reader) function(expression ast.Expr) *types.Func {
-	expression = ast.Unparen(expression)
-	switch generic := expression.(type) {
-	case *ast.IndexExpr:
-		expression = ast.Unparen(generic.X)
-	case *ast.IndexListExpr:
-		expression = ast.Unparen(generic.X)
-	}
-	var object types.Object
-	switch name := expression.(type) {
-	case *ast.Ident:
-		object = r.pass.TypesInfo.Uses[name]
-	case *ast.SelectorExpr:
-		if selection := r.pass.TypesInfo.Selections[name]; selection != nil && selection.Kind() == types.MethodVal {
-			object = selection.Obj()
-		}
-	}
-	function, ok := object.(*types.Func)
-	if !ok || function.Pkg() != r.pass.Pkg {
-		return nil
-	}
-	return function.Origin()
-}
-
-func (r *reader) method(typeName, name string) *types.Func {
-	declared, ok := r.pass.Pkg.Scope().Lookup(typeName).(*types.TypeName)
-	if !ok {
-		return nil
-	}
-	object, _, _ := types.LookupFieldOrMethod(declared.Type(), true, r.pass.Pkg, name)
-	method, _ := object.(*types.Func)
-	return method
-}
-
 func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil || value.Kind() != constant.Bool {
@@ -940,22 +794,6 @@ func (r *reader) literalValue(expression ast.Expr) (*ast.CompositeLit, bool) {
 	}
 	literal, ok := expression.(*ast.CompositeLit)
 	return literal, ok
-}
-
-func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
-	literal, ok := r.literalValue(expression)
-	if !ok {
-		return nil, false
-	}
-	scopes := make([]string, 0, len(literal.Elts))
-	for _, element := range literal.Elts {
-		value := r.pass.TypesInfo.Types[element].Value
-		if value == nil || value.Kind() != constant.String {
-			return nil, false
-		}
-		scopes = append(scopes, constant.StringVal(value))
-	}
-	return scopes, true
 }
 
 func (r *reader) body(expression ast.Expr) (kind string, arms []Arm, held types.Type, ok bool) {

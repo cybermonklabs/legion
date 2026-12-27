@@ -288,7 +288,7 @@ func (s *windowChecksSettlement) begin() {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.tx, s.pid = tx, store.BackendPID(tx)
+	s.tx, s.pid = tx, tx.Conn().PgConn().PID()
 }
 
 func (s *windowChecksSettlement) observe() {
@@ -542,9 +542,9 @@ func testWindowChecksOrder(t *testing.T, r *WindowReconcile, ci *windowTestCI, w
 	leave()
 	switch {
 	case o.end == windowOnceReadWaits:
-		statement := `select version is not distinct from $4::bigint from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update`
+		statement := windowChecksVersionLock
 		if a.before == "" {
-			statement = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
+			statement = windowFactsLock
 		}
 		if wait := waitForWindowChecksBackend(t, r.pool, readPID, s.pid, readDone, nil); wait.Finished {
 			t.Errorf("the read ended without waiting on the settlement: %v", readErr)

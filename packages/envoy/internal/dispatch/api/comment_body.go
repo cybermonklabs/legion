@@ -100,23 +100,16 @@ func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 }
 
 func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	tx, err := s.deps.Store.Pool.Snapshot(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	answer, err := readCommentBody(r.Context(), tx, id)
-	if err == nil {
-		err = tx.Commit(r.Context())
-	}
+	var answer commentBodyV2
+	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		answer, err = readCommentBody(r.Context(), tx, id)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -128,7 +121,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	match, named := ifMatchOf(r)

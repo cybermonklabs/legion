@@ -3,7 +3,6 @@ package delivery
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -85,7 +83,8 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
-	if err := deliverystore.PruneWindowReadinessChecks(ctx, r.pool, repo.full, windowGapKeep); err != nil {
+	if _, err := r.pool.Exec(ctx, `delete from merge_window_readiness_check_runs
+		where repo = $1 and recorded_at < clock_timestamp() - $2::interval`, repo.full, windowGapKeep); err != nil {
 		return err
 	}
 	scope := windowReadinessRepo{windowRepo: repo, trunk: queue.branch}
@@ -168,8 +167,10 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if uncovered != nil {
 		return uncovered
 	}
-	wrote, err := deliverystore.CompleteWindowReadiness(ctx, r.pool, repo.full, queue.started)
-	if err == nil && !wrote {
+	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
+		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
+		repo.full, queue.started)
+	if err == nil && tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
 	}
 	return err
@@ -320,23 +321,28 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err != nil {
 		return false, err
 	}
-	if _, err := deliverystore.InsertWindowPull(ctx, tx, repo.full, p.Number, p.Head); err != nil {
+	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
+		on conflict do nothing`, repo.full, p.Number, p.Head); err != nil {
 		return false, err
 	}
+	var held *mergewindow.GitHubReadiness
+	var fence *windowReadinessFence
+	var invalidated *time.Time
+	var settlement []byte
+	var checkVersion *int64
+	var policyAt *time.Time
 	checkHead := ""
 	if o != nil && o.HeadChecks != nil {
 		checkHead = o.Head
 	}
-	read, err := deliverystore.LockWindowReadinessSubject(ctx, tx, repo.full, p.Number, checkHead)
-	if err != nil {
+	if err := tx.QueryRow(ctx, `
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
+			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
+		from pull_request_window_facts f left join pull_request_window_checks c
+			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+		where f.repo = $1 and f.number = $2 for update of f`,
+		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
-	}
-	held, invalidated, settlement, checkVersion, policyAt := read.Observation, read.Invalidated, read.Settlement, read.CheckVersion, read.PolicyAt
-	var fence *windowReadinessFence
-	if len(read.Fence) != 0 {
-		if err := json.Unmarshal(read.Fence, &fence); err != nil {
-			return false, err
-		}
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
 		return true, tx.Commit(ctx)
@@ -369,11 +375,22 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if fence != nil {
 		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 	}
+	var checksUnchanged bool
 	checkedHead := checkHead
 	if newerHeld {
 		checkedHead = ""
 	}
-	checksUnchanged, err := deliverystore.WriteWindowReadinessSubject(ctx, tx, repo.full, p.Number, checkedHead, checkVersion, o, fence)
+	err = tx.QueryRow(ctx, `
+		with checks as materialized (
+			select $3 = '' or $4::bigint is not distinct from (
+				select version from pull_request_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread) as unchanged
+		), written as (
+			update pull_request_window_facts f set github_readiness = $5, github_readiness_fence = $6
+			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
+				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
+		)
+		select unchanged from checks`, repo.full, p.Number, checkedHead, checkVersion, o, fence).Scan(&checksUnchanged)
 	if err != nil {
 		return false, err
 	}

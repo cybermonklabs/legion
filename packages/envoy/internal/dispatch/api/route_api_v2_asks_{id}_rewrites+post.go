@@ -10,7 +10,7 @@ var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGive
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: callerRule{Kind: callerPerson},
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
@@ -30,10 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ask.edited and ask.rewrite_failed reach no session as a card. It takes no body: an empty one, or one of " +
 			"white space alone, is the Rewrite, and one that holds anything else is 400 INVALID_JSON, naming what it " +
 			"holds and, where that is instructions, POST /asks/{id}/instructed-rewrites, before the ask is read: it " +
-			"starts no run. An attempt that has read the ask and its " +
-			"project records the request as rewrite_requested after its transaction ends, even on error, unless it ends " +
-			"in its own transaction conflict. A request whose attempts all conflict answers 503 WRITE_CONFLICT, " +
-			"starts no rewrite and records no row. A " +
+			"starts no run. Each request for an ask is recorded rewrite_requested. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
 			"404 NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or " +
 			"owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
@@ -42,9 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAsk,
 		Resource: "rewrites", Kind: kindCollection,
-		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Scope: scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,

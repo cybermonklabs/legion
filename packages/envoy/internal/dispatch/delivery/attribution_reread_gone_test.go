@@ -7,7 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -78,7 +77,7 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 		}
 	}
 	eraseFirstSourceTrailerKeys(t, ctx, pool, 503)
-	if err := deliverystore.ForgetAttributionInputs(ctx, pool, "acme/gadgets", 504); err != nil {
+	if err := ForgetAttributionInputs(ctx, pool, "acme/gadgets", 504); err != nil {
 		t.Fatalf("forget #504's inputs, as an edit after the merge does: %v", err)
 	}
 
@@ -101,7 +100,7 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 			t.Errorf("after GitHub answered #%d gone it holds\n  %s\nwant\n  %s", number, got, want)
 		}
 	}
-	listed, err := deliverystore.ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
+	listed, err := ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
 	if err != nil {
 		t.Fatalf("list the unread rows: %v", err)
 	}

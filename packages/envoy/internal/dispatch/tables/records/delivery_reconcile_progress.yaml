@@ -1,8 +1,0 @@
-table: delivery_reconcile_progress
-owner: deploys
-class: cursor
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []
