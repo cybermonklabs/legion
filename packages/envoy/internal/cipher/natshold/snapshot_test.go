@@ -112,3 +112,26 @@ func TestRowSnapshotAndMoveUseOnePhaseRule(t *testing.T) {
 		t.Fatalf("fixture effective released to prepare = %+v, %v", moved, err)
 	}
 }
+
+func TestMoveRefusesByTheEffectivePhase(t *testing.T) {
+	pool, schema := testPool(t)
+	ctx := context.Background()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := pool.Exec(ctx, `insert into nats_hold (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
+		values (1, 7, 'released', '', 'stored reason', $1, 'stored operator', $1, 'fixture')`, at); err != nil {
+		t.Fatal(err)
+	}
+	ordinary := natshold.Store{Pool: pool, Schema: schema}
+	held := natshold.WithEffectiveForTest(ordinary, func(row natshold.Row, _ time.Time) natshold.Effective {
+		return natshold.Effective{Phase: "held", Reason: "fixture", At: row.UpdatedAt}
+	})
+	next := natshold.Row{Phase: "prepare", HoldID: "hold-next", Reason: "next", UpdatedBy: "operator", SignedAt: at, Sig: "next"}
+	accept := func(natshold.Row, []natshold.LogEntry) error { return nil }
+	if moved, err := held.Move(ctx, 7, next, accept); !errors.Is(err, natshold.ErrBadTransition) {
+		t.Fatalf("stored released, effective held, to prepare = %+v, %v; want bad transition", moved, err)
+	}
+	moved, err := ordinary.Move(ctx, 7, next, accept)
+	if err != nil || moved.Gen != 8 || moved.Phase != "prepare" {
+		t.Fatalf("the same move under the ordinary rule = %+v, %v; want accepted at generation 8", moved, err)
+	}
+}
