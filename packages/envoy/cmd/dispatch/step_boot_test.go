@@ -619,8 +619,10 @@ func TestAVersionCountReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireVersionCountReceipts(t, db, aID)
-	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassTaskRunStartsFill, bID); err != nil {
-		t.Fatal(err)
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassTaskRunStartsFill} {
+		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	unlock := holdServingRegistry(t, db)
