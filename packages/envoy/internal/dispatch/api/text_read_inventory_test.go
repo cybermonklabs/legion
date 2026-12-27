@@ -1146,6 +1146,15 @@ func seedScopedConversations(t *testing.T, database *store.Store, f *scopedReadF
 			t.Fatalf("seed the message %s: %v", name, err)
 		}
 		f.add(name, "comment", id)
+		if replyTo != nil {
+			return
+		}
+		if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
+			values ($1, 1, 'steer', $2, 'sent', $3, $4::jsonb)
+		`, id, strings.TrimPrefix(target, "session:"), "env-"+name, author); err != nil {
+			t.Fatalf("seed the first attempt of the message %s: %v", name, err)
+		}
 	}
 	issue, reserved := &f.issue, &f.reservedIssue
 	insert("mA", issue, alice, say("Look at #q1, please."), target, nil, nil, nil)
