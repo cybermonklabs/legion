@@ -420,6 +420,12 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 						values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'title', $6, true, $7, now(), $8, $9, $10, $11)`,
 						name, number, row.head, row.state, f.issue.Key, delivery.AttributionRuleVersion,
 						row.eventAt, row.merge, row.mergedAt, row.repositoryID, row.pullID)
+					// The merge bot's claim of the same head and update time proves the observation's head
+					// in its repository (taskPullRepositoryProof). Unlike a webhook's verified head, a
+					// claim also proves an undated observation.
+					seedExec(t, f.database, "prove the observation's head in its repository", `insert into merge_bot_pull_request_claims
+						(repo, number, head_sha, updated_at, body_issue_key, head_in_repo) values ($1, $2, $3, $4, '', true)`,
+						name, number, row.head, row.eventAt)
 				}
 				if input.attributedFirst {
 					record(repo, observation{state: "open", head: taskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
@@ -664,8 +670,8 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 					WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": settlementPull,
 						"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
 				})
-				seedExec(t, f.database, "GitHub moved the original pull and kept its identity",
-					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
+				seedExec(t, f.database, "GitHub moved the original pull and kept its identity, and its webhook proves the head under the new name",
+					`update pull_request_heads set repo = $3, verified_head_repository = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
 				seedExec(t, f.database, "record the renamed repository's protected default branch", `insert into merge_window_repositories
 					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, renamedRepo)
 			}

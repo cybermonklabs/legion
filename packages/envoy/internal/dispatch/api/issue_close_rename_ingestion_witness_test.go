@@ -60,6 +60,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 			mergedAt := now.Add(time.Second)
 			finalized := old
 			finalized.Repo, finalized.State, finalized.HeadSHA = inclusionRepo, "merged", nearHeadCommit
+			finalized.VerifiedHeadRepository = inclusionRepo
 			finalized.MergeCommitSHA, finalized.MergedAt, finalized.EventAt, finalized.CheckedAt = mergeCommit, &mergedAt, &mergedAt, &mergedAt
 			finalized.URL = fmt.Sprintf("https://github.com/%s/pull/%d", inclusionRepo, inclusionPull)
 			write(finalized)

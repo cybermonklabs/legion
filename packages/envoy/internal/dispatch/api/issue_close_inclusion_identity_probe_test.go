@@ -63,8 +63,8 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, inclusionRepo)
 				rig.setRepositoryID(t, inclusionRepo, inclusionRepoID)
-				seedExec(t, rig.database, "the same GitHub pull moves to the repository's new name",
-					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, closeRepo, inclusionPull, inclusionRepo)
+				seedExec(t, rig.database, "the same GitHub pull moves to the repository's new name, where its webhook proves the head",
+					`update pull_request_heads set repo = $3, verified_head_repository = $3 where repo = $1 and number = $2`, closeRepo, inclusionPull, inclusionRepo)
 				rig.setRepositoryID(t, closeRepo, reusedID)
 				if tc.change == "reuse" {
 					seedExec(t, rig.database, "the original pull is no longer attributed here",
@@ -145,6 +145,7 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					 values ($1, 'main', 'base', '{}', now())`, inclusionRepo)
 				writeKnownMergeOnBase(t, rig.database, inclusionRepo, inclusionPull, tc.head, rig.issue, "main", mergeCommit)
+				verifyFixturePullRepository(t, rig.database, inclusionRepo, inclusionPull)
 				rig.setRepositoryID(t, inclusionRepo, inclusionRepoID)
 				wantClosed(t, rig.requestClose(t), closeOutcomeClosed)
 				rig.requireDelivered(t, attempt, true)

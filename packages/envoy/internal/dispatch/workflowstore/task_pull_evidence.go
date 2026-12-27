@@ -191,16 +191,20 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	for rows.Next() {
 		var p TaskPull
 		var readiness *taskPullWindowReadiness
-		var configured, baseCurrent, policyCurrent bool
+		var configured, baseCurrent, policyCurrent, subject bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
 			&p.joinedMerge, &p.pendingJoiner,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
 			&readiness, &configured, &baseCurrent, &policyCurrent,
-			&p.repositoryID, &p.pullRequestID, &p.stateAt); err != nil {
+			&p.repositoryID, &p.pullRequestID, &p.stateAt, &p.stale, &subject); err != nil {
 			return err
 		}
 		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
-		w.PullRequests = append(w.PullRequests, p)
+		if subject {
+			w.PullRequests = append(w.PullRequests, p)
+		} else {
+			w.otherPulls = append(w.otherPulls, p)
+		}
 	}
 	return rows.Err()
 }
@@ -315,6 +319,17 @@ func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
 	return true
 }
 
+// taskPullEvidenceQuery is a task workflow's one reader of pull request observations. Its subjects
+// are the scheduler's: the issue's explicit bindings, the pulls its attempts report or were placed
+// at, the opening pull ($2, $3), and the readiness inputs ($4, $5). It reads every observation of a
+// subject's name under any spelling, and every observation attributed to the issue that carries the
+// exact immutable identity (repository and pull IDs) of an accepted report or of a subject's
+// attributed observation, so a renamed pull is read under each of its names. The issue's other
+// attributed observations come back marked as no subject, for the close alone. It never reads a
+// row attributed to another issue, and reads an unattributed row only for an explicit binding,
+// with the repository proof of that row's current head. Rows match by their own key, never by
+// read_via: a row read through a fork is the fork parent's pull. Each row says whether a later
+// observation of the same name (another spelling) supersedes it.
 const taskPullEvidenceQuery = `
 	with known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound
@@ -324,12 +339,28 @@ const taskPullEvidenceQuery = `
 		from unnest($2::text[], $3::integer[]) r(repo, number)
 		where not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
 	), subjects as (
-		select repo, number, original_author, original_branch, bound, false as needs_issue from known_subjects
+		select repo, number, original_author, original_branch, bound from known_subjects
 		union all
-		select distinct r.repo, r.number, null::text, null::text, false, true
+		select distinct r.repo, r.number, null::text, null::text, false
 		from unnest($4::text[], $5::integer[]) r(repo, number)
 		where not exists (select from known_subjects s where s.repo = r.repo and s.number = r.number)
 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
+	), identities as (
+		select r.pull_repository_id as repository_id, r.pull_request_id as pull_id from workflow_run_reports r
+		where r.issue_key = $1 and r.state in ('accepted', 'applied') and r.pull_repository_id > 0 and r.pull_request_id > 0
+		union
+		select p.pull_repository_id, p.pull_request_id
+		from subjects s join pull_request_heads p on lower(p.repo) = s.repo and p.number = s.number
+		where p.issue_key = $1 and p.attribution_complete and p.pull_repository_id > 0 and p.pull_request_id > 0
+	), observations as (
+		select p.repo, p.number, s.original_author, s.original_branch, s.bound, true as subject
+		from subjects s join pull_request_heads p on lower(p.repo) = s.repo and p.number = s.number
+		union all
+		select p.repo, p.number, null::text, null::text, false,
+		       exists (select from identities i where i.repository_id = p.pull_repository_id and i.pull_id = p.pull_request_id)
+		from pull_request_heads p
+		where p.issue_key = $1 and p.attribution_complete
+		  and not exists (select from subjects s where s.repo = lower(p.repo) and s.number = p.number)
 	)
 	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
@@ -360,11 +391,11 @@ const taskPullEvidenceQuery = `
 	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
 	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
-	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
-	from subjects s cross join lateral (
-		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
-		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
-	) h` + taskPullRepositoryJoins + `
+	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
+	       h.repo <> (select p.repo from pull_request_heads p where lower(p.repo) = lower(h.repo) and p.number = h.number
+	                  order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1),
+	       s.subject
+	from observations s join pull_request_heads h on h.repo = s.repo and h.number = s.number` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join repository_default_branches b on b.repo = lower(h.repo)
@@ -372,7 +403,7 @@ const taskPullEvidenceQuery = `
 	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
 	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
 	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
-	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
+	where h.issue_key = $1 and (h.attribution_complete or s.bound) or s.bound and h.issue_key is null and proof.own
 	order by h.repo, h.number`
 
 func (p *TaskPull) HasJoinedApproval(receipt string) bool {

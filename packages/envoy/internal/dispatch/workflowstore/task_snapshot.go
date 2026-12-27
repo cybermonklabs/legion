@@ -170,6 +170,9 @@ type TaskPull struct {
 	repositoryID    int64
 	pullRequestID   int64
 	stateAt         *time.Time
+	// stale marks an observation of a name that a later observation of the same name (another
+	// spelling of the repository) supersedes; Pull never answers with it.
+	stale bool
 }
 
 // DeliveryMerge is the merge commit that delivers this pull request into its repository's default
@@ -255,6 +258,9 @@ type TaskWorkflow struct {
 	mergeInclusions        map[MergeInclusion]bool
 	dependencies           map[string]resolvedTaskDependencies
 	blockedBy              []string
+	// otherPulls are the issue's attributed observations that are no subject of its tasks. Only the
+	// close weighs them (PullRequestsForClose); no task reads its delivery or head from them.
+	otherPulls []TaskPull
 }
 
 func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string, scan func(pgx.Rows) error) error {
@@ -816,26 +822,32 @@ func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit strin
 	return "pass", set.Serial
 }
 
+// PullRequestsForClose is every attributed observation the close weighs: its tasks' pulls and the
+// issue's other attributed pulls, without an open observation of a pull that another observation
+// of the same immutable identity records as merged.
 func (w *TaskWorkflow) PullRequestsForClose() []TaskPull {
 	type providerIdentity struct {
 		repositoryID  int64
 		pullRequestID int64
 	}
+	pulls := slices.Concat(w.PullRequests, w.otherPulls)
 	merged := make(map[providerIdentity]bool)
-	for _, pull := range w.PullRequests {
+	for _, pull := range pulls {
 		if pull.State == "merged" && pull.repositoryID > 0 && pull.pullRequestID > 0 {
 			merged[providerIdentity{pull.repositoryID, pull.pullRequestID}] = true
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(w.PullRequests), func(pull TaskPull) bool {
+	return slices.DeleteFunc(pulls, func(pull TaskPull) bool {
 		return pull.State == "open" && merged[providerIdentity{pull.repositoryID, pull.pullRequestID}]
 	})
 }
 
+// Pull is the current observation of repo#number: the latest one under any spelling of the name,
+// when the reader kept it.
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
 	for i := range w.PullRequests {
 		p := &w.PullRequests[i]
-		if strings.EqualFold(p.Repository, repo) && p.Number == number {
+		if !p.stale && strings.EqualFold(p.Repository, repo) && p.Number == number {
 			return p
 		}
 	}
