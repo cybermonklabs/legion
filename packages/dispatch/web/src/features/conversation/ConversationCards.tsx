@@ -41,7 +41,7 @@ import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
-import { agentThreadOf, type ReplyTarget } from "./composer-model";
+import { agentThreadOf, type ReplyTarget, replyTargets } from "./composer-model";
 import {
   type CommentDeliveryAttempt,
   type Conversation,
@@ -149,10 +149,7 @@ function commentReplyTarget(
   };
   const thread = agentThreadOf(comment);
   if (thread !== undefined) return { ...base, thread };
-  const targets =
-    author.kind === "session"
-      ? [`session:${author.id}`]
-      : (comment.mentions ?? []).map((mention) => mention.target);
+  const targets = author.kind === "session" ? [`session:${author.id}`] : replyTargets(comment);
   const mentions = [...new Set(targets)].map((target) => {
     const sessionId = sessionOfAddress(target);
     return {

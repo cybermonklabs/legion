@@ -13,7 +13,7 @@ import {
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
-import { agentThreadOf, type ReplyTarget } from "../conversation/composer-model";
+import { agentThreadOf, type ReplyTarget, replyTargets } from "../conversation/composer-model";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
   type SentRequest,
@@ -525,9 +525,7 @@ function replyTargetOf(
   if (thread !== undefined) return { ...base, parentKind: "comment", thread };
   const author = comment?.author ?? item.author;
   const targets =
-    author.kind === "session"
-      ? [`session:${author.id}`]
-      : (comment?.mentions ?? []).map((mention) => mention.target);
+    author.kind === "session" ? [`session:${author.id}`] : replyTargets(comment ?? {});
   const mentions = [...new Set(targets)].map((target) => {
     const sessionId = sessionOfAddress(target);
     const session: Actor =

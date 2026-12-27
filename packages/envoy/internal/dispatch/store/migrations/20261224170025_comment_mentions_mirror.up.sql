@@ -5,10 +5,10 @@
 -- message_deliveries mirrors write. A mention written on a moved reply on an issue, in the
 -- transaction that carried the reply to the message side or once the reply has its comment.created
 -- event, decides the reply's message target again (mirror_comment_mentions_to_message,
--- 20261224170020): its one mention of a session or of a role, or none where it has several. Where
--- the target changes, the message side's attempts of the old target go and the reply's attempts to
--- the new one are carried, so no stray attempt stays on the message side. A post carried from a
--- message keeps the target its message holds.
+-- 20261224170020): the one mention of a session or of a role that it was written with, or its one
+-- mention where it was written with none, and none where it was written with several, so an edit's
+-- mention (added_at) takes no target away. A post carried from a message, and a session's answer,
+-- keep the target their message holds.
 --
 -- `create function` takes no lock on any table, and `create trigger` takes SHARE ROW EXCLUSIVE on
 -- comment_mentions, which holds the table's writes, not its reads, for the moment of the catalog

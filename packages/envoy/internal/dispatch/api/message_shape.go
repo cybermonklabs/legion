@@ -149,9 +149,8 @@ func shapedMessageOf(comment shapedComment) (shapedMessage, error) {
 }
 
 // messageOfComment is comment in a message's read shape, for a route whose answer keeps the shape
-// it gave when the post was a message: its target is the session of its direct conversation, or on
-// an issue its one mention, none where it names none or several; in_reply_to is the post it
-// answers, else the head of its thread; and its attempts are in a message attempt's shape
+// it gave when the post was a message: its target is messageTargetOfComment's; in_reply_to is the
+// post it answers, else the head of its thread; and its attempts are in a message attempt's shape
 // (messageDeliveryOf).
 func messageOfComment(comment model.Comment) (model.Message, error) {
 	inReplyTo := comment.Answers
@@ -195,16 +194,26 @@ func messageDeliveryOf(delivery model.CommentDelivery) (model.MessageDelivery, e
 }
 
 // messageTargetOfComment is the target a message of comment's would name: session:<id> for a post
-// of a direct conversation, and on an issue or a document its one mention's, nil where it has
-// none or several.
+// of a direct conversation, and on an issue or a document its messageMentionOf.
 func messageTargetOfComment(comment model.Comment) *string {
 	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID != nil {
 		target := "session:" + *comment.DirectSessionID
 		return &target
 	}
+	return messageMentionOf(comment)
+}
+
+// messageMentionOf is the mention a message of comment's would go to, as its message side holds it
+// where it has one (mirror_comment_target): the party it was written to (model.Comment.WrittenTo),
+// whichever mentions an edit adds. A reply written to nobody has the one mention an edit gave it,
+// but for a carried one, and a thread's first post, which a tab of the build before sends its
+// replies to, has none.
+func messageMentionOf(comment model.Comment) *string {
+	if target := comment.WrittenTo(); target != nil || comment.ReplyTo == nil || comment.CarriedReply {
+		return target
+	}
 	if len(comment.Mentions) == 1 {
-		target := comment.Mentions[0].Target
-		return &target
+		return &comment.Mentions[0].Target
 	}
 	return nil
 }

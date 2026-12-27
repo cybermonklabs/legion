@@ -241,7 +241,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
+	readBodyParties(&parties, map[string]struct{}{}, mentionedInBody(r.Context(), text.ExtractAt(input.Body, s.deps.Origins)))
 	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
@@ -304,15 +304,18 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		addedMentions = append(addedMentions, mentionForTarget(target, "steer"))
 	}
-	allMentions := append(slices.Clone(existingMentions), addedMentions...)
-	slices.SortFunc(allMentions, func(a, b model.Mention) int {
-		return strings.Compare(a.Target, b.Target)
-	})
 	editedAt, err := ledger.Now(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	for index := range addedMentions {
+		addedMentions[index].AddedAt = &editedAt
+	}
+	allMentions := append(slices.Clone(existingMentions), addedMentions...)
+	slices.SortFunc(allMentions, func(a, b model.Mention) int {
+		return strings.Compare(a.Target, b.Target)
+	})
 	if err := queueExec(ledger, `
 		update comments
 		set body = $2, edited_at = $3

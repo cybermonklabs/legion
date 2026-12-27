@@ -3036,6 +3036,27 @@ type Mention struct {
 	Target    string  `json:"target"`
 	Delivery  string  `json:"delivery"`
 	SessionID *string `json:"session_id"`
+	// AddedAt is the time of the edit that added the mention, nil on one the comment was written
+	// with. A comment's read gives it; an event and a frame do not, since a listener withholds a
+	// direct post's frame that holds a member it does not know.
+	AddedAt *time.Time `json:"-"`
+}
+
+// WrittenTo is the party the comment was written to: the one mention it was written with, nil where
+// it was written with none or with several. A thread's recipient is its first post's, whichever
+// mentions an edit adds, as an edit never gave a message a target.
+func (c Comment) WrittenTo() *string {
+	var target *string
+	for index := range c.Mentions {
+		if c.Mentions[index].AddedAt != nil {
+			continue
+		}
+		if target != nil {
+			return nil
+		}
+		target = &c.Mentions[index].Target
+	}
+	return target
 }
 
 // CommentMentionIdempotencyKey is the idempotency key a send of an attempt of a comment's mention
@@ -3649,6 +3670,11 @@ type Comment struct {
 	Deliveries     []CommentDelivery `json:"deliveries"`
 	ReplyBlock     *ReplyBlock       `json:"reply_block"`
 	RepliesToBlock *string           `json:"-"`
+	// CarriedReply says that the comment is a reply whose message the mirror leaves as it was
+	// written (mirror_comment_mentions_to_message), one a message made or a session's answer, and
+	// that its one mention is one an edit gave it: its message has no target. A read for a message
+	// route sets it. No answer carries it.
+	CarriedReply bool `json:"-"`
 	// BroadcastPosition is a broadcast copy's place in the order its sender listed the sessions
 	// (comments.broadcast_position), which a broadcast's read orders its copies by; nil on every
 	// other comment. No answer carries it.

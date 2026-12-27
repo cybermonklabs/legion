@@ -506,7 +506,10 @@ $$;
 create function mirror_comment_target(p_comment uuid) returns text language sql stable as $$
   select case
     when c.issue_key is null then coalesce('session:' || c.direct_session_id, c.carried_role)
-    else (select case when pg_catalog.count(*) = 1 then pg_catalog.min(n.target) end from public.comment_mentions n
+    else (select case
+            when pg_catalog.count(*) filter (where n.added_at is null) = 1 then pg_catalog.min(n.target) filter (where n.added_at is null)
+            when pg_catalog.count(*) = 1 then pg_catalog.min(n.target)
+          end from public.comment_mentions n
           where n.comment_id = c.id and (n.target like 'session:%' or n.target like 'role:%'))
   end
   from public.comments c where c.id = p_comment

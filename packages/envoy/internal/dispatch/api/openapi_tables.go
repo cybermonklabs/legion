@@ -56,6 +56,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(askEditRead{}):                           "AskEditWithTrees",
 	reflect.TypeOf(askEditPreviousRead{}):                   "AskEditPreviousWithTrees",
 	reflect.TypeOf(shapedComment{}):                         "CommentWithTrees",
+	reflect.TypeOf(mentionRead{}):                           "CommentMentionRead",
 	reflect.TypeOf(shapedMessage{}):                         "MessageWithTrees",
 	reflect.TypeOf(replyBlockRead{}):                        "ReplyBlockWithTrees",
 	reflect.TypeOf(artifactRead{}):                          "ArtifactWithTrees",

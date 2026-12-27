@@ -64,6 +64,7 @@ import type {
   Ask,
   Comment,
   CommentDelivery,
+  CommentWithTrees,
   DispatchEvent,
   DisplayTree,
   Handoff,
@@ -109,7 +110,7 @@ function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
   return { dismissed, last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
 
-function comment(id: string, overrides: Partial<Comment> = {}): Comment {
+function comment(id: string, overrides: Partial<CommentWithTrees> = {}): CommentWithTrees {
   return {
     ...commentDeliveryFields(),
     anchor: null,
@@ -2068,7 +2069,87 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-test("a reply into an agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+test("a Reply to an ordinary comment fills in every mention it has now", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    comments: [
+      comment("comment-a", {
+        body: "Run the checks.",
+        created_at: "2026-09-20T00:00:00Z",
+        send_key_form: "comment",
+        mentions: [
+          { delivery: "steer", session_id: "planner", target: "session:planner" },
+          {
+            added_at: "2026-10-12T00:30:00Z",
+            delivery: "steer",
+            session_id: "later",
+            target: "session:later",
+          },
+        ],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await screen.findByText("Run the checks.");
+    const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+    if (turn === null) throw new Error("expected comment-a's turn");
+    await user.click(within(turn).getByRole("button", { name: "Reply" }));
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect([...field.value.matchAll(/dispatch:\/\/agent\/(\w+)/g)].map(([, id]) => id)).toEqual([
+      "planner",
+      "later",
+    ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a Reply in a message-form thread whose first post only an edit gave a mention names nobody", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    comments: [
+      comment("comment-a", {
+        body: "Run the checks.",
+        created_at: "2026-09-20T00:00:00Z",
+        send_key_form: "message",
+        mentions: [
+          {
+            added_at: "2026-10-12T00:30:00Z",
+            delivery: "steer",
+            session_id: "later",
+            target: "session:later",
+          },
+        ],
+      }),
+    ],
+  });
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await screen.findByText("Run the checks.");
+    const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+    if (turn === null) throw new Error("expected comment-a's turn");
+    await user.click(within(turn).getByRole("button", { name: "Reply" }));
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    await user.click(within(composer).getByRole("textbox", { name: "Comment" }));
+    await user.paste("Ship it.");
+    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.slice(0, 2)).toEqual([
+      "CORE-1",
+      { body: "Ship it.", reply_to: "comment-a" },
+    ]);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a reply into an agent thread that begins with /btw goes as BTW to the mention the root was written with", async () => {
   const user = userEvent.setup();
   const target = "session:planner-session";
   const stub = stubLists({
@@ -2076,7 +2157,16 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the root
       comment("comment-a", {
         body: "Run the checks.",
         created_at: "2026-09-20T00:00:00Z",
-        mentions: [{ delivery: "steer", session_id: "planner-session", target }],
+        send_key_form: "message",
+        mentions: [
+          { delivery: "steer", session_id: "planner-session", target },
+          {
+            added_at: "2026-10-12T00:30:00Z",
+            delivery: "steer",
+            session_id: "later",
+            target: "session:later",
+          },
+        ],
       }),
     ],
   });

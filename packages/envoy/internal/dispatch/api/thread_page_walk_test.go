@@ -432,6 +432,11 @@ func TestMessageThreadPagePersonSplitsThreadsAndLeavesOutTheDaemons(t *testing.T
 	for i := range 25 {
 		newer = append(newer, write(daemon, nil, nil, 12+i))
 	}
+	if _, err := db.Pool.Exec(t.Context(), `
+		insert into comment_mentions (comment_id, target, delivery, added_at)
+		select id, 'session:added', 'steer', now() from unnest($1::uuid[]) as edited(id)`, []string{agentRoot, roleRoot}); err != nil {
+		t.Fatalf("add a mention to two first messages by an edit: %v", err)
+	}
 	requirePageIDs(t, h, target, "messages", "&person=none", 2, roleRoot)
 	requirePageIDs(t, h, target, "messages", "&person=in", 2, personRoot, sessionRoot, agentRoot, otherRoot)
 	slices.Reverse(newer)

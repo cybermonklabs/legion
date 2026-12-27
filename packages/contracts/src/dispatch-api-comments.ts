@@ -96,7 +96,18 @@ export const commentFields = {
   reply_block: WrittenReplyBlockSchema.nullable().optional(),
 };
 
-export const CommentSchema = z.strictObject(commentFields).readonly();
+/**
+ * A comment as a read gives it. `added_at` of a mention is the time of the edit that added it,
+ * absent on one the comment was written with; no event and no frame carries it.
+ */
+export const CommentSchema = z
+  .strictObject({
+    ...commentFields,
+    mentions: z.array(
+      z.strictObject({ ...commentMentionFields, added_at: z.string().optional() }).readonly()
+    ),
+  })
+  .readonly();
 
 export const commentEventPayloadFields = {
   ...commentFields,

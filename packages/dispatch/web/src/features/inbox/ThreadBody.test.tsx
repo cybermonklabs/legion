@@ -136,7 +136,11 @@ function commentRow(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRow
   };
 }
 
-function comment(id: string, body: string, overrides: Partial<Comment> = {}): Comment {
+function comment(
+  id: string,
+  body: string,
+  overrides: Partial<CommentWithTrees> = {}
+): CommentWithTrees {
   return {
     anchor: null,
     answers: null,
@@ -1148,12 +1152,21 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(agent).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
 });
 
-test("a reply in an Inbox agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+test("a reply in an Inbox agent thread that begins with /btw goes as BTW to the mention the root was written with", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
     comment("comment-1", "The retry budget is too small.", {
-      mentions: [{ delivery: "steer", session_id: "planner", target: "session:planner" }],
+      send_key_form: "message",
+      mentions: [
+        { delivery: "steer", session_id: "planner", target: "session:planner" },
+        {
+          added_at: "2026-10-12T00:30:00Z",
+          delivery: "steer",
+          session_id: "later",
+          target: "session:later",
+        },
+      ],
     }),
     comment("comment-2", "Agreed.", {
       author: { id: "planner", kind: "session" },

@@ -22,6 +22,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  editComment,
   getComment,
   getIssue,
   listAgentComments,
@@ -34,6 +35,8 @@ import {
   setNewIssueSettings,
   takeDirectPost,
 } from "./api";
+import { openIssue } from "./issue-page-g";
+import { replyFromRow } from "./issue-page-l";
 import { rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -360,6 +363,73 @@ test("New thread in the Threads view is a comment that mentions its agent in the
       replyTo: comment.reply_to,
     }).toEqual({ answers: answerId, body: "Thanks.", mentions: [AGENT_TARGET], replyTo: root });
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): three surfaces load cold, one after the other, and each sends a reply.
+test("a reply in a message-form thread whose first post only an edit gave a mention names nobody, from a conversation card, the Threads view and the outline", async ({
+  browser,
+}) => {
+  await setLiveSessions([AGENT]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Whom a reply names" });
+  const root = await createMessage(
+    issue.key,
+    { body: "Is the rollout green?" },
+    { login: "alice" }
+  );
+  await editComment(
+    root.id,
+    { body: `Is the rollout green? [Kestrel](dispatch://agent/${AGENT.session_id})` },
+    { login: "alice" }
+  );
+  const commentsPath = `/api/v1/issues/${issue.key}/comments`;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const replies: { asked: unknown; mentions: readonly unknown[] | null | undefined }[] = [];
+    const sendReply = async (send: () => Promise<void>) => {
+      const sent = posted(page, commentsPath);
+      await send();
+      const response = await sent;
+      const { comment } = await getComment(await postedId(response));
+      replies.push({ asked: response.request().postDataJSON(), mentions: comment.mentions });
+    };
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await page
+      .locator(`[data-turn="comment:${root.id}"]`)
+      .getByRole("button", { exact: true, name: REPLY })
+      .click();
+    const form = page.getByRole("form", { name: "Comment composer" });
+    await sendReply(async () => {
+      await form.getByRole("textbox", { name: "Comment" }).pressSequentially("From the card.");
+      await form.getByRole("button", { exact: true, name: SEND }).click();
+    });
+
+    await withIssuePage(alice, "alice");
+    await loadThreads(page, issue.key, root.id);
+    await recordEntry(page, root.id).getByRole("button", { exact: true, name: REPLY }).click();
+    const box = recordBox(page, root.id);
+    await sendReply(async () => {
+      await box
+        .getByRole("textbox", { exact: true, name: REPLY_BOX })
+        .pressSequentially("From the Threads view.");
+      await box.getByRole("button", { exact: true, name: SEND }).click();
+    });
+
+    await openIssue(page, issue.key);
+    await sendReply(() => replyFromRow(page, root.id, "From the outline."));
+
+    expect(replies).toEqual(
+      ["From the card.", "From the Threads view.", "From the outline."].map((body) => ({
+        asked: { body, reply_to: root.id },
+        mentions: [],
+      }))
+    );
   } finally {
     await alice.close();
   }

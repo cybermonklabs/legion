@@ -56,9 +56,10 @@ func CommentDeliveryColumnsOf(row string) string {
 // with CommentDeliveryColumns. It must list the same columns in the same order and types as
 // CommentDeliveryColumns, a typed null where a mention has no value: a column it lacks fails the
 // union, and a column out of place is read as another. scanCommentSideTables reads a mention's
-// comment id, target, delivery and resolved session id by their places in this list.
+// comment id, target, delivery, resolved session id and the time an edit added it by their places in
+// this list.
 const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, ` +
-	`null::text, null::text, null::text, null::text, null::timestamptz, null::jsonb, null::timestamptz, null::text, ` +
+	`null::text, null::text, null::text, null::text, added_at, null::jsonb, null::timestamptz, null::text, ` +
 	`null::timestamptz, null::text, null::boolean, null::text, null::integer`
 
 // CommentMentionAtCut keeps a mention written with its comment or added by an edit at or

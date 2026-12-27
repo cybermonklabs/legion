@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -624,6 +625,11 @@ func (s *server) hydrateCommentDeliveriesAndReplies(
 	for index := range hydrated {
 		hydrated[index].Mentions = held[index]
 	}
+	if onMessageRoute(ctx) {
+		if err := markCarriedReplies(ctx, q, hydrated); err != nil {
+			return nil, err
+		}
+	}
 	return hydrated, nil
 }
 
@@ -636,7 +642,7 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 		return mentions, nil
 	}
 	rows, err := q.Query(ctx, `
-		select comment_id::text, target, delivery, resolved_session_id
+		select comment_id::text, target, delivery, resolved_session_id, added_at
 		from comment_mentions
 		where comment_id = any($1::uuid[]) and `+inboxsql.CommentMentionAtCut+`
 		order by comment_id, target
@@ -648,7 +654,7 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 	for rows.Next() {
 		var commentID string
 		var mention model.Mention
-		if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
+		if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID, &mention.AddedAt); err != nil {
 			return nil, err
 		}
 		mentions[commentID] = append(mentions[commentID], mention)
@@ -709,7 +715,43 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 		}
 		scopes[comment.ID] = side.scopes
 	}
+	if onMessageRoute(ctx) {
+		if err := markCarriedReplies(ctx, q, comments); err != nil {
+			return nil, err
+		}
+	}
 	return scopes, nil
+}
+
+// markCarriedReplies sets CarriedReply on the replies of comments whose one mention an edit gave,
+// and reads nothing where there is none. A post with a comment.created event of its own is no carried
+// one, as mirror_comment_mentions_to_message reads it.
+func markCarriedReplies(ctx context.Context, q queryer, comments []model.Comment) error {
+	edited := map[string]*model.Comment{}
+	for index := range comments {
+		comment := &comments[index]
+		if comment.ReplyTo != nil && len(comment.Mentions) == 1 && comment.Mentions[0].AddedAt != nil {
+			edited[comment.ID] = comment
+		}
+	}
+	if len(edited) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.moved and not exists (
+			select 1 from events e where e.payload->>'id' = c.id::text and e.type = 'comment.created')`, slices.Collect(maps.Keys(edited)))
+	if err != nil {
+		return err
+	}
+	carried, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, id := range carried {
+		edited[id].CarriedReply = true
+	}
+	return nil
 }
 
 func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment) (model.Comment, error) {
@@ -880,7 +922,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]com
 		var commentID string
 		var mention model.Mention
 		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			nil, nil, nil, nil, nil, nil, &mention.AddedAt, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 			return err
 		}
 		side := sides[commentID]

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -763,51 +764,24 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
+	mentions, err := s.loadCommentMentions(r.Context(), s.deps.Store.Pool, []string{comment.ID})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
+	comment.Mentions = mentions[comment.ID]
+	if onMessageRoute(r.Context()) {
+		read := []model.Comment{comment}
+		if err := markCarriedReplies(r.Context(), s.deps.Store.Pool, read); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		targets = append(targets, target)
+		comment = read[0]
 	}
-	if err := rows.Err(); err != nil {
+	target, err := retryTargetOf(r, comment, input.Target)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	rows.Close()
-	if len(targets) == 0 {
-		writeError(w, r, apicode.CommentNotFound, "comment has no mentions")
-		return
-	}
-	target := ""
-	if input.Target == nil {
-		if len(targets) != 1 {
-			writeError(w, r, apicode.MentionInput, "target is required when a comment has multiple mentions")
-			return
-		}
-		target = targets[0]
-	} else {
-		target = *input.Target
-		found := false
-		for _, candidate := range targets {
-			if candidate == target {
-				found = true
-				break
-			}
-		}
-		if !found {
-			writeError(w, r, apicode.MentionInput, "target must name one of the comment mentions")
-			return
-		}
 	}
 	key := retryKeyOfComment
 	created, err := s.loadCommentCreatedEvent(r.Context(), s.deps.Store.Pool, comment)
@@ -842,6 +816,29 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		return settled.State != model.DeliveryStatePending, nil
 	})
 	answerPost(w, r, http.StatusCreated, attempt)
+}
+
+// retryTargetOf is the mention of comment that a Retry naming target opens an attempt of. A message
+// route takes no target: its Retry is one at messageMentionOf, so a post to a role goes to the
+// role's holder also once a session owns the post (messageTargetOfComment), and a post with none has
+// nothing to retry there.
+func retryTargetOf(r *http.Request, comment model.Comment, target *string) (string, error) {
+	if onMessageRoute(r.Context()) {
+		if target = messageMentionOf(comment); target == nil {
+			return "", errorf(apicode.CommentNotFound, "the message names no target")
+		}
+	}
+	switch {
+	case len(comment.Mentions) == 0:
+		return "", errorf(apicode.CommentNotFound, "comment has no mentions")
+	case target == nil && len(comment.Mentions) == 1:
+		return comment.Mentions[0].Target, nil
+	case target == nil:
+		return "", errorf(apicode.MentionInput, "target is required when a comment has multiple mentions")
+	case !slices.ContainsFunc(comment.Mentions, func(mention model.Mention) bool { return mention.Target == *target }):
+		return "", errorf(apicode.MentionInput, "target must name one of the comment mentions")
+	}
+	return *target, nil
 }
 
 func intentsOfRetry(committed retriedIntent) []string {

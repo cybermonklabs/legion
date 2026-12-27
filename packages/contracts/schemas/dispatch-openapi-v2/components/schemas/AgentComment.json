@@ -113,7 +113,7 @@
     },
     "mentions": {
       "items": {
-        "$ref": "#/components/schemas/CommentMention"
+        "$ref": "#/components/schemas/CommentMentionRead"
       },
       "type": [
         "array",

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -255,6 +256,71 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the moved thread's sends")
 	requireReleaseOneKeysOnce(t, roll, reply, "release 1's reply in the moved thread")
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// ───── a reply in a moved thread goes to its recipient on both builds ───────
+
+// TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds: an edit by either build gives a moved
+// message to one session, and one to nobody, a mention of another session. Each build's message
+// read still gives the target the message was written with, and a person's reply that names nobody,
+// written through either build's message route, mentions that session alone, or nobody.
+//
+// Production change that fails it: a reader of release 1 that counts the mentions the thread's
+// first post holds now.
+func TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	dispatchSlots.reserve(t, 2)
+	base := roll.startBase(t)
+	head := roll.startHead(t)
+	issue := roll.makeIssue(t, base, "RTR")
+	written, added := "session:"+releaseOneSessionID(), releaseOneSessionID()
+	builds := []struct {
+		name    string
+		process *dispatchProcess
+	}{{"the base", base}, {"release 1", head}}
+	for _, editor := range builds {
+		for _, target := range []string{written, ""} {
+			what := "a message to " + cmp.Or(target, "nobody") + " edited on " + editor.name
+			root := releaseOneIssueMessage(t, base, issue, "Can this ship?", target, nil)
+			if !releaseOneMovedPost(t, roll.database, root) {
+				t.Fatalf("%s has no comment twin: the mirror carried nothing", what)
+			}
+			requireReleaseOneStatus(t, "the edit of "+what, releaseOneCall(t, editor.process, http.MethodPatch, "/api/v1/comments/"+root,
+				map[string]any{"body": "Can this ship? [another](dispatch://agent/" + added + ")"}, asReleaseOnePerson()), http.StatusOK)
+			for _, writer := range builds {
+				read := requireReleaseOneStatus(t, "the read of "+what, releaseOneCall(t, writer.process, http.MethodGet, "/api/v2/messages/"+root, nil, asReleaseOnePerson()), http.StatusOK)
+				if got := releaseOneTarget(t, read); got != target {
+					t.Errorf("%s reads %s with the target %q, want %q", writer.name, what, got, target)
+				}
+				reply := releaseOneIssueMessage(t, writer.process, issue, "It is green now.", "", &root)
+				var mentions []string
+				releaseOneScan(t, roll.database, "read whom the reply mentions",
+					`select coalesce(array_agg(target order by target), '{}') from comment_mentions where comment_id = $1`, []any{reply}, &mentions)
+				if want := strings.Fields(target); !slices.Equal(mentions, want) {
+					t.Errorf("a reply through %s to %s mentions %v, want %v", writer.name, what, mentions, want)
+				}
+			}
+			roll.markPhase(t, what)
+		}
+	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// releaseOneTarget is the target of the message answer holds, "" for none.
+func releaseOneTarget(t *testing.T, answer httpAnswer) string {
+	t.Helper()
+	var read struct {
+		Target *string `json:"target"`
+	}
+	if err := json.Unmarshal(answer.body, &read); err != nil {
+		t.Fatalf("decode the message: %v: %s", err, answer)
+	}
+	if read.Target == nil {
+		return ""
+	}
+	return *read.Target
 }
 
 // ───── (26) an intent past its bound is failed and never sent ───────────────
