@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -295,9 +296,14 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 					}
 					// The bytes that the route held have no server to go to.
 					release()
+					// None is ready alone, so they start side by side.
+					var starts sync.WaitGroup
 					for _, server := range r.cluster.Servers {
-						server.Start(t)
+						starts.Add(1)
+						go func() { defer starts.Done(); server.Start(t) }()
 					}
+					starts.Wait()
+					t.Logf("round %d: every server stopped and started", round)
 					r.cluster.AwaitReady(t)
 					leader = r.cluster.MetaLeader()
 					from, other = (leader+1)%3, (leader+2)%3
