@@ -272,6 +272,7 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedFullDetail: { key: issueQuery("CORE-9", true).queryKey },
   unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
@@ -755,7 +756,7 @@ const rules: Record<string, Rule> = {
       })
     ),
     refreshes: ["detail", "unrelatedReferencesTab", "unrelatedPanel"],
-    spares: ["parent", "grandparent", "summary", "unrelatedDetail"],
+    spares: ["parent", "grandparent", "summary", "unrelatedDetail", "unrelatedFullDetail"],
   },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
@@ -971,7 +972,7 @@ const rules: Record<string, Rule> = {
       references_changed: [{ id: "CORE-9", kind: "issue" }],
     }),
     refreshes: ["unrelatedReferencesTab", "unrelatedPanel"],
-    spares: ["unrelatedDetail", "issuePanel", "parentPanel", "inbox"],
+    spares: ["unrelatedDetail", "unrelatedFullDetail", "issuePanel", "parentPanel", "inbox"],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
@@ -1079,6 +1080,7 @@ const rules: Record<string, Rule> = {
       ],
       spares: [
         "unrelatedDetail",
+        "unrelatedFullDetail",
         "parent",
         "projects",
         "documentPanel",
@@ -1102,6 +1104,7 @@ const rules: Record<string, Rule> = {
     ],
     spares: [
       "unrelatedDetail",
+      "unrelatedFullDetail",
       "parent",
       "issuePanel",
       "inbox",
@@ -1126,6 +1129,7 @@ const rules: Record<string, Rule> = {
     ],
     spares: [
       "unrelatedDetail",
+      "unrelatedFullDetail",
       "parent",
       "grandparent",
       "inbox",

@@ -403,22 +403,18 @@ export function IssueHeader({
     {
       id: "referenced-by",
       label: "Referenced by",
-      value:
-        issue.referenced_by_count === 0 ? (
-          <span className={textMutedOnSurface}>0</span>
-        ) : (
-          <button
-            aria-controls={referencesPanelId}
-            aria-expanded={referencesOpen}
-            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-            onClick={() => setReferencesOpen((open) => !open)}
-            type="button"
-          >
-            {referencesListed === undefined
-              ? "Referenced by"
-              : `Referenced by (${referencesListed})`}
-          </button>
-        ),
+      value: (
+        // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
+        <button
+          aria-controls={referencesPanelId}
+          aria-expanded={referencesOpen}
+          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+          onClick={() => setReferencesOpen((open) => !open)}
+          type="button"
+        >
+          {referencesListed === undefined ? "Referenced by" : `Referenced by (${referencesListed})`}
+        </button>
+      ),
     },
     {
       id: "parent",
