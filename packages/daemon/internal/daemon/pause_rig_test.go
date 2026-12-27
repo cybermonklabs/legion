@@ -708,6 +708,7 @@ func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
 	r.awaitPodPass(trace, r.clock.Now())
+	testwait.Holds(2*pauseRigTick, testwait.Poll, func() bool { return false })
 }
 
 func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {

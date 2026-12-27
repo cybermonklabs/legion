@@ -296,10 +296,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		parked     = 93
 		launches   = roles + 1
 	)
-	r := newPauseDaemonRig(t, func(cfg *config.Config) {
-		cfg.AdmissionCap = roles + 10
-		cfg.ControllerWakeInterval = time.Hour
-	})
+	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
@@ -567,22 +564,32 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{G, H, S, T, R, controller} {
 		r.settled(token)
 	}
+	heldOver := func() string {
+		for _, launch := range r.rt.launches()[restarted:] {
+			if launch.claim != controller {
+				return fmt.Sprintf("the restarted daemon launched %s, want no role launched but the controller", launch.claim)
+			}
+		}
+		if starts := r.startRows(issues[2], claim.RoleImplementer); len(starts) != 1 {
+			return fmt.Sprintf("the restart queued the starts %v for S, want the one start of the boot's resume by rule", starts)
+		}
+		if s := r.claim(S); s.State != supervise.StateQueued {
+			return fmt.Sprintf("S after the restart is %s, want it still stopped by the pause", s.State)
+		}
+		return ""
+	}
+	var broken string
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		broken = heldOver()
+		return broken != ""
+	}) {
+		t.Fatal(broken)
+	}
 	bootLaunches := r.rt.launches()[restarted:]
 
 	state := r.state()
 	if p := state.Paused; p == nil || p.ID != pause.ID || !p.Since.Equal(pause.Since) || p.By != pause.By || p.Reason != pause.Reason {
 		t.Fatalf("the state's pause after the restart = %+v, want pause %+v", p, pause)
-	}
-	for _, launch := range bootLaunches {
-		if launch.claim != controller {
-			t.Fatalf("the restarted daemon launched %s, want no role launched but the controller", launch.claim)
-		}
-	}
-	if starts := r.startRows(issues[2], claim.RoleImplementer); len(starts) != 1 {
-		t.Fatalf("the restart queued the starts %v for S, want the one start of the boot's resume by rule", starts)
-	}
-	if s := r.claim(S); s.State != supervise.StateQueued {
-		t.Fatalf("S after the restart is %s, want it still stopped by the pause", s.State)
 	}
 	for _, token := range []claim.Token{S, T, R} {
 		if !slices.ContainsFunc(state.Paused.Held, func(row api.PauseHeldView) bool { return row.Claim == token }) {

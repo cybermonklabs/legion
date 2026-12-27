@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -65,16 +67,130 @@ func TestTheSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsRea
 		return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
 	})
 
-	after := rowsOf()
-	if _, kept := after[theirs]; !kept {
-		t.Errorf("the other project's daemon's catch-up row %d keyed %s is gone after the spawn's ready: this daemon deleted a row of another project's issue",
-			theirs, issue)
-	}
-	for id, what := range after {
-		if _, had := before[id]; !had {
-			t.Errorf("the spawn's ready queued outbox row %d (%s) keyed %s, want none: this daemon's outbox runs no row of another project's issue, and that project's daemon runs every one",
-				id, what, issue)
+	touched := func() []string {
+		var failures []string
+		after := rowsOf()
+		if _, kept := after[theirs]; !kept {
+			failures = append(failures, fmt.Sprintf("the other project's daemon's catch-up row %d keyed %s is gone after the spawn's ready: this daemon deleted a row of another project's issue",
+				theirs, issue))
 		}
+		for id, what := range after {
+			if _, had := before[id]; !had {
+				failures = append(failures, fmt.Sprintf("the spawn's ready queued outbox row %d (%s) keyed %s, want none: this daemon's outbox runs no row of another project's issue, and that project's daemon runs every one",
+					id, what, issue))
+			}
+		}
+		return failures
+	}
+	var failures []string
+	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
+		failures = touched()
+		return len(failures) != 0
+	}) {
+		for _, failure := range failures {
+			t.Error(failure)
+		}
+	}
+}
+
+func TestThePauseResumeAndListenerWakesOfAnotherProjectsClaimTouchNoOutboxRowOfThatProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+	}{
+		{name: "no record of the issue"},
+		{name: "another project's daemon records the issue", recorded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPauseDaemonRig(t, nil)
+			r.boot()
+			const issue = "OTHERPROJECT-7"
+			if tc.recorded {
+				seedOtherProjectIssue(t, r, issue)
+			}
+			r.board.place(issue, "todo", "", false)
+			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
+			testwait.Eventually(t, "the foreign spawn to launch", func() bool { return len(r.rt.launchesOf(token)) == 1 })
+			launched := r.claim(token)
+			const session = "ses-other-paused-architect"
+			r.handle(token, supervise.StreamHello{Claim: token, Generation: launched.Generation})
+			r.handle(token, supervise.RequestRegister{Claim: token, Generation: launched.Generation, Session: session,
+				SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
+			r.handle(token, supervise.RequestReady{Claim: token, Generation: launched.Generation, Session: session})
+			testwait.Eventually(t, "the foreign spawn's agent to be ready", func() bool {
+				state := r.claim(token).State
+				return state == supervise.StateReady || state == supervise.StateIdle
+			})
+			readyFact := terminalEventID(launched, supervise.StateReady)
+			testwait.Eventually(t, "the foreign spawn's ready fact applied", func() bool {
+				return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
+			})
+			if tc.recorded {
+				r.enqueue(issue, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "OTHERPROJECT's own catch-up of its root",
+					CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}})
+			}
+			before := r.outboxRows(issue)
+			launches := len(r.rt.launchesOf(token))
+			unchanged := func(when string) []string {
+				var failures []string
+				after := r.outboxRows(issue)
+				for id, what := range before {
+					if _, kept := after[id]; !kept {
+						failures = append(failures, fmt.Sprintf("%s deleted the other project's outbox row %d (%s) keyed %s, want it preserved",
+							when, id, what, issue))
+					}
+				}
+				for id, what := range after {
+					if _, had := before[id]; !had {
+						failures = append(failures, fmt.Sprintf("%s queued outbox row %d (%s) keyed %s, want none: this daemon's outbox runs no row of another project's issue",
+							when, id, what, issue))
+					}
+				}
+				if c := r.claim(token); c.State != supervise.StateQueued || c.Locator != nil || len(r.rt.launchesOf(token)) != launches {
+					failures = append(failures, fmt.Sprintf("%s left the foreign spawn %s with process %+v and %d new launches, want it queued with no process and no new launch",
+						when, c.State, c.Locator, len(r.rt.launchesOf(token))-launches))
+				}
+				for _, wake := range r.state().WakesWaiting {
+					if wake.Claim == token {
+						failures = append(failures, fmt.Sprintf("%s left the foreign spawn waiting for %+v, want no launch of it", when, wake))
+					}
+				}
+				return failures
+			}
+			watch := func(when string) {
+				t.Helper()
+				var failures []string
+				if testwait.Holds(time.Second, testwait.Poll, func() bool {
+					failures = unchanged(when)
+					return len(failures) != 0
+				}) {
+					for _, failure := range failures {
+						t.Error(failure)
+					}
+				}
+			}
+
+			pause := r.pauseProject()
+			r.awaitState(token, supervise.StateQueued, "the pause ends the foreign spawn's session")
+			testwait.Eventually(t, "the foreign spawn's pause stop to finish", func() bool {
+				return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'`,
+					pause.ID, string(token)) == 1
+			})
+			r.settled(token)
+			watch("the pause's stop of the foreign spawn")
+			r.resumeProject()
+			r.settled(token)
+			watch("the project's resume")
+			for n, wake := range []intake.ListenerWake{
+				{Kind: intake.ListenerWakeAgent, Session: session},
+				{Kind: intake.ListenerWakeRole, Role: string(token)},
+			} {
+				wake.At, wake.Report = r.clock.Now(), fmt.Sprintf("report-foreign-%d", n)
+				r.applyFact("listener", fmt.Sprintf("wake-foreign-%d", n), wake)
+				watch(fmt.Sprintf("the foreign spawn's %s listener wake", wake.Kind))
+			}
+		})
 	}
 }
 
@@ -197,17 +313,30 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	r.awaitState(token, supervise.StateQueued, "the pause stops the ready spawn")
 	r.settled(token)
 
-	if n, lease := holderRows(); n != 1 || lease != theirLease {
-		t.Errorf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",
-			issue, n, lease, theirLease)
+	touched := func() []string {
+		var failures []string
+		if n, lease := holderRows(); n != 1 || lease != theirLease {
+			failures = append(failures, fmt.Sprintf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",
+				issue, n, lease, theirLease))
+		}
+		after := r.outboxRows(issue)
+		if _, kept := after[theirs]; !kept {
+			failures = append(failures, fmt.Sprintf("the other project's daemon's role-holders row %d keyed %s is gone after the pause's stop", theirs, issue))
+		}
+		for id, what := range after {
+			if _, had := before[id]; !had {
+				failures = append(failures, fmt.Sprintf("the pause's stop of the spawn queued outbox row %d (%s) keyed %s, want none", id, what, issue))
+			}
+		}
+		return failures
 	}
-	after := r.outboxRows(issue)
-	if _, kept := after[theirs]; !kept {
-		t.Errorf("the other project's daemon's role-holders row %d keyed %s is gone after the pause's stop", theirs, issue)
-	}
-	for id, what := range after {
-		if _, had := before[id]; !had {
-			t.Errorf("the pause's stop of the spawn queued outbox row %d (%s) keyed %s, want none", id, what, issue)
+	var failures []string
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		failures = touched()
+		return len(failures) != 0
+	}) {
+		for _, failure := range failures {
+			t.Error(failure)
 		}
 	}
 }
