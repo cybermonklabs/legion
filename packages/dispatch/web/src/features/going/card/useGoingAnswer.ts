@@ -1,3 +1,4 @@
+import { sleep } from "@legion/contracts/dispatch-api-constants";
 import {
   type GOING_EVENT_BLOCK,
   GOING_EVENT_CHANGED,
@@ -10,7 +11,6 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts/going";
-import { sleep } from "@legion/contracts/dispatch-api-constants";
 
 import { readEventStream } from "../../../api/event-stream";
 import type { GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
