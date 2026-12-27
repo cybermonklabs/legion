@@ -281,3 +281,9 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		return value, err
 	})
 }
+
+func readDurable(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, name string) (*nats.ConsumerInfo, error) {
+	return readAgain(ctx, logger, name+" CONSUMER.INFO", readLimitOf(ctx), func() (*nats.ConsumerInfo, error) {
+		return js.ConsumerInfo(Stream, name, nats.Context(ctx))
+	})
+}

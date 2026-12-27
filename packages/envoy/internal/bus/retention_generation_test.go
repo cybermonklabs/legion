@@ -404,8 +404,22 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatal(err)
 	}
+	sniffer := testnats.Connect(t, cluster.URLs()[0])
+	creates, err := sniffer.SubscribeSync(jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	logs := captureLogs()
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _, err := creates.Pending(); err != nil || sent > 2 {
+		t.Fatalf("creates sent = %d (%v), want at most 2: one in each of the start's two steps, and none after the refusal", sent, err)
+	}
 	info, err := js.ConsumerInfo(Stream, durable.Durable)
 	if err != nil {
 		t.Fatal(err)

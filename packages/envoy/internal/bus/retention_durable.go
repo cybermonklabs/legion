@@ -51,12 +51,14 @@ func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamCo
 		r = c.readsOwnRefusals(c.Connection(), js)
 	}
 	if c.retention.confirmed.Load() {
-		_, err := r.ConsumerInfo(Stream, RetentionDurable, nats.Context(ctx))
+		_, err := readDurable(ctx, c.log(), r, RetentionDurable)
 		if !errors.Is(err, nats.ErrConsumerNotFound) {
 			return err
 		}
 	}
-	_, err := r.createConsumer(ctx, Stream, RetentionDurableConfig())
+	_, err := readAgain(ctx, c.log(), RetentionDurable+" CONSUMER.CREATE", readLimitOf(ctx), func() (*nats.ConsumerInfo, error) {
+		return r.createConsumer(ctx, Stream, RetentionDurableConfig())
+	})
 	var api *nats.APIError
 	if errors.As(err, &api) && api.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
 		return fmt.Errorf("the durable %s %w: %w", RetentionDurable, errRetentionDurableDiffers, err)
@@ -75,11 +77,11 @@ func consumerFilters(cfg nats.ConsumerConfig) []string {
 	return filters
 }
 
-func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
+func olderRetentionDurables(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
 	var older []*nats.ConsumerInfo
 	for generation := 1; generation < streamConfigGeneration; generation++ {
 		name := retentionDurableName(generation)
-		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
+		info, err := readDurable(ctx, logger, js, name)
 		if errors.Is(err, nats.ErrConsumerNotFound) {
 			continue
 		}
@@ -212,7 +214,7 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if !retire && !switching {
 		return nil
 	}
-	older, err := olderRetentionDurables(ctx, js)
+	older, err := olderRetentionDurables(ctx, logger, js)
 	if err != nil {
 		return err
 	}
