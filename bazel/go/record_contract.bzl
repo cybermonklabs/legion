@@ -99,8 +99,6 @@ _NOGO_ATTRS = {"want": attr.string(mandatory = True)}
 
 nogo_choice_test = analysistest.make(_nogo_impl, attrs = _NOGO_ATTRS)
 
-# Recording is the one configuration this repository leaves nogo out of. The row above it is what
-# keeps that from spreading: a change that switched nogo off in the ordinary build would fail here.
 nogo_choice_under_the_setting_test = analysistest.make(
     _nogo_impl,
     attrs = _NOGO_ATTRS,

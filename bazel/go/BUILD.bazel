@@ -61,23 +61,30 @@ tool_harness_test(
     tools = ["go"],
 )
 
-# Under //bazel/go:record a Go package compiles from the recorder's rewritten copies, and nogo
-# would judge those. It has judged the files a person wrote already, in the ordinary build of the
-# same commit, so in the recorded configuration it can only repeat itself or be wrong: at
-# cf33494c4fb it reported 227 lockwaits and 48 itemwriters findings that the ordinary build of the
-# same tree does not, because an analyser that reads a statement out of a body meets a body with a
-# mark in it. The recorded configuration therefore takes rules_go's own empty nogo. What that
-# gives up is a finding in the few lines the rewriter generates, which no analyser of this
-# repository is written for; nogo_test holds the other side, that the ordinary build keeps it.
+# A recorded build compiles generated copies of the sources, which the ordinary build of the same
+# commit has judged as they were written. An analyser that keys its lists by a source's path reports
+# findings in the copies that the sources do not have, so a recorded build takes the nogo that
+# checks nothing. nogo_in_the_ordinary_configuration_test keeps it on everywhere else.
+#
+# The choice by race is an alias of its own: a recorded race test matches both conditions, and one
+# select over the two is ambiguous.
 alias(
     name = "nogo",
     actual = select({
         ":recording": "@rules_go//:default_nogo",
+        "//conditions:default": ":nogo_by_race",
+    }),
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "nogo_by_race",
+    actual = select({
         ":race": ":nogo_race",
         "//conditions:default": ":nogo_full",
     }),
     tags = ["manual"],
-    visibility = ["//visibility:public"],
 )
 
 config_setting(
@@ -91,7 +98,7 @@ nogo_choice_test(
     name = "nogo_in_the_ordinary_configuration_test",
     size = "small",
     target_under_test = ":nogo_choice",
-    want = "@@//bazel/go:nogo_full",
+    want = "@@//bazel/go:nogo_full_actual",
 )
 
 nogo_choice_under_the_setting_test(
