@@ -109,7 +109,6 @@ type connectOpts struct {
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	unreadable                  unreadableSeries
-	subjectGuardRequests        jetStreamRequests
 	storeFullRefusals           *metrics.Counter
 }
 
@@ -462,7 +461,7 @@ type Client struct {
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
-	subjectGuardRequests    jetStreamRequests
+	subjectGuard            JetStreamAPI
 	storeFullRefusals       *metrics.Counter
 
 	recovering int32
@@ -651,9 +650,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
-		subjectGuardRequests:        opts.subjectGuardRequests,
 		storeFullRefusals:           opts.storeFullRefusals,
 	}
+	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
@@ -2303,7 +2302,7 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 	if err := c.refuseStoredRaw(subject, data, expectLastSubjectSequence(0)); err != nil {
 		return 0, err
 	}
-	ack, err := CreateIfAbsent(ctx, c.subjectGuard(), Stream, subject, keptRoleCursorWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+	ack, err := CreateIfAbsent(ctx, c.subjectGuard, Stream, subject, keptRoleCursorWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
 		return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
 	})
 	if errors.Is(err, ErrSubjectExists) {
