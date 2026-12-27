@@ -48,7 +48,7 @@ type keeperRig struct {
 	logs   *logtest.Buffer
 }
 
-func startKeeper(t *testing.T, ctx context.Context) *keeperRig {
+func startKeeper(t *testing.T, ctx context.Context, interval time.Duration) *keeperRig {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "run", "helper.sock")
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -72,7 +72,7 @@ func startKeeper(t *testing.T, ctx context.Context) *keeperRig {
 		served: make(chan error, 1),
 		logs:   logs,
 	}
-	r.keeper.interval = 10 * time.Millisecond
+	r.keeper.interval = interval
 	t.Cleanup(r.keeper.close)
 	go func() { r.served <- r.keeper.serve(ctx, answeringServer{}, ln) }()
 	return r
@@ -92,7 +92,7 @@ func (r *keeperRig) answers() bool {
 func TestTheHelperListensAgainAtAPathSweptOutFromUnderIt(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	r := startKeeper(t, ctx)
+	r := startKeeper(t, ctx, 10*time.Millisecond)
 
 	if !r.answers() {
 		t.Fatal("the helper does not answer before the sweep, so this test can prove nothing")
@@ -105,7 +105,20 @@ func TestTheHelperListensAgainAtAPathSweptOutFromUnderIt(t *testing.T) {
 	}
 
 	testwait.Eventually(t, "the helper to answer at its socket again", r.answers)
-	logtest.AwaitLogged(t, r.logs, "the helper to say it listens at that path again", r.sock)
+	logtest.AwaitLogged(t, r.logs, "the helper to say it listens at that path again", socketKeptAgain)
+
+	if err := os.RemoveAll(filepath.Dir(r.sock)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the helper to answer after a second sweep, which it can only do if it follows its new socket", r.answers)
+
+	if err := os.Remove(r.sock + lockSuffix); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the helper to make the lock beside its socket again", func() bool {
+		held, err := heldByAnother(r.sock + lockSuffix)
+		return err == nil && held
+	})
 	info, err := os.Lstat(r.sock)
 	if err != nil || info.Mode().Type() != os.ModeSocket || info.Mode().Perm() != 0o600 {
 		t.Fatalf("the socket it listens on again: %v %v; want a socket, mode 0600", info, err)
@@ -123,53 +136,42 @@ func TestTheHelperListensAgainAtAPathSweptOutFromUnderIt(t *testing.T) {
 	}
 }
 
-func TestTheHelperLeavesALiveHelperAtItsPathAlone(t *testing.T) {
+func TestTheHelperLeavesALiveHelperAtItsPathAloneAndTakesNoSocketOfItsOnStopping(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	r := startKeeper(t, ctx)
-	r.keeper.interval = time.Hour
+	r := startKeeper(t, ctx, 10*time.Millisecond)
 
 	other := relistenAt(t, r.sock)
 	defer other.Close()
+	logtest.AwaitLogged(t, r.logs, "the keeper to say it cannot listen at a path another helper answers at", r.sock, "already answers")
 
-	ln, _, err := r.keeper.retake()
-	if err == nil {
-		ln.Close()
-		t.Fatal("the keeper took a path another live helper answers at; want it to leave that helper alone")
+	if conn, err := net.DialTimeout("unix", r.sock, time.Second); err != nil {
+		t.Fatalf("the other helper stopped answering while the keeper looked at its path: %v", err)
+	} else {
+		conn.Close()
 	}
-	if !strings.Contains(err.Error(), r.sock) {
-		t.Fatalf("the keeper's refusal is %v; want it to name %s", err, r.sock)
+
+	stop()
+	if err := testwait.Receive(t, "the kept serve to return once its context ended", r.served); err != nil {
+		t.Fatalf("serve returned %v; want nil once its context ended", err)
 	}
-	conn, err := net.DialTimeout("unix", r.sock, time.Second)
-	if err != nil {
-		t.Fatalf("the other helper stopped answering: %v", err)
+	if conn, err := net.DialTimeout("unix", r.sock, time.Second); err != nil {
+		t.Fatalf("the other helper's socket after this helper stopped: %v; want it untouched", err)
+	} else {
+		conn.Close()
 	}
-	conn.Close()
 }
 
 func TestTheHelperTakesBackAPathHoldingASocketNobodyAnswersAt(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	r := startKeeper(t, ctx)
-	r.keeper.interval = time.Hour
+	r := startKeeper(t, ctx, 10*time.Millisecond)
 
 	dead := relistenAt(t, r.sock)
 	dead.SetUnlinkOnClose(false)
 	dead.Close()
 
-	ln, _, err := r.keeper.retake()
-	if err != nil {
-		t.Fatalf("the keeper left a socket nobody answers at in place: %v", err)
-	}
-	defer ln.Close()
-	if addr := ln.Addr().String(); addr != r.sock {
-		t.Fatalf("the keeper listens at %s; want %s, the path it kept", addr, r.sock)
-	}
-	conn, err := net.DialTimeout("unix", r.sock, time.Second)
-	if err != nil {
-		t.Fatalf("nothing answers at the socket the keeper made: %v", err)
-	}
-	conn.Close()
+	testwait.Eventually(t, "the helper to take back a path holding a socket nobody answers at", r.answers)
 }
 
 func relistenAt(t *testing.T, sock string) *net.UnixListener {
