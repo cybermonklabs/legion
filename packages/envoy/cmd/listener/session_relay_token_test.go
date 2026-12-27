@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base32"
 	"math/big"
@@ -19,9 +20,10 @@ type tokenRowAcker struct {
 	acks, progress, naks atomic.Int32
 }
 
-func (a *tokenRowAcker) Ack() error                       { a.acks.Add(1); return nil }
-func (a *tokenRowAcker) InProgress() error                { a.progress.Add(1); return nil }
-func (a *tokenRowAcker) NakWithDelay(time.Duration) error { a.naks.Add(1); return nil }
+func (a *tokenRowAcker) Ack() error                         { a.acks.Add(1); return nil }
+func (a *tokenRowAcker) AckConfirmed(context.Context) error { a.acks.Add(1); return nil }
+func (a *tokenRowAcker) InProgress() error                  { a.progress.Add(1); return nil }
+func (a *tokenRowAcker) NakWithDelay(time.Duration) error   { a.naks.Add(1); return nil }
 
 func (a *tokenRowAcker) answers() int32 { return a.acks.Load() + a.progress.Load() + a.naks.Load() }
 

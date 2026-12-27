@@ -52,7 +52,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Silence sends no consumer reset, ACK or NAK, and replies to a retained probe never invoke the old acker directly from the receipt callback.
   Before a full rewind at the acknowledgement floor, the relay honors any recorded NAK delay, retires the probe token, and acknowledges a recorded `done` only when the consumer incarnation, stream identity and exact stored message still match.
   If that reply owes a take receipt, the relay publishes the receipt before acknowledging the matching frame.
-  The probe's read and receipt share one call deadline under the session lock.
+  The relay waits for the server's answer that it applied that acknowledgement (`bus.SessionAcker.AckConfirmed`) before the rewind reads the consumer, since the server applies a plain acknowledgement on a goroutine of its own and the read could otherwise come first; a probe that takes its role message over acknowledges it the same way.
+  The probe's read, receipt and acknowledgement share one call deadline under the session lock.
   A retryable receipt failure asks the consumer to redeliver after a delay.
   The relay releases the session lock and waits from the end of that request before it rewinds.
   A takeover and the session's reply compete for the probe's reply token after the role-claim read, so only one settles the delivery.

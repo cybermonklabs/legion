@@ -1160,6 +1160,60 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	t.Logf("once the next pull has acked both, the consumer has NumWaiting %d (that pull's own request) and NumAckPending %d", released.NumWaiting, released.NumAckPending)
 }
 
+func pulledFrom(t *testing.T, owner *Client, consumers *SessionConsumers, session string) SessionMessage {
+	t.Helper()
+	ctx := testwait.Context(t)
+	agent := contracts.LegacyAgentSubject(session)
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	seq := publishStored(t, owner, agent, "acked")
+	msg := next(t, pullSession(t, consumers, session))
+	if msg.StreamSeq != seq {
+		t.Fatalf("the pull handed over %d, want %d", msg.StreamSeq, seq)
+	}
+	return msg
+}
+
+func TestAConsumerReadAfterAConfirmedAckCountsIt(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	const session = "ses_confirmed_ack"
+	msg := pulledFrom(t, owner, consumers, session)
+	if err := msg.AckConfirmed(testwait.Context(t)); err != nil {
+		t.Fatalf("confirmed ack of %d: %v", msg.StreamSeq, err)
+	}
+	info := consumerInfo(t, consumers, session)
+	if info.NumAckPending != 0 || info.AckFloor.Stream != msg.StreamSeq {
+		t.Fatalf("the read after the confirmed ack of %d found %d pending ack and ack floor %d, want none pending and the floor at %d",
+			msg.StreamSeq, info.NumAckPending, info.AckFloor.Stream, msg.StreamSeq)
+	}
+}
+
+func TestAConfirmedAckToADeletedConsumerAnswersNoResponders(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	const session = "ses_confirmed_ack_deleted"
+	msg := pulledFrom(t, owner, consumers, session)
+	if _, err := consumers.delete(testwait.Context(t), fixedName(t, session)); err != nil {
+		t.Fatalf("delete the consumer of %s: %v", session, err)
+	}
+	if err := msg.AckConfirmed(testwait.Context(t)); !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("the confirmed ack of %d after its consumer was deleted answered %v, want nats.ErrNoResponders", msg.StreamSeq, err)
+	}
+}
+
+func TestAConfirmedAckWithNoConnectionFailsAtOnce(t *testing.T) {
+	t.Parallel()
+	ack := sessionAck{msg: &nats.Msg{Reply: "$JS.ACK." + Stream + ".s-ses_forged.1.1.1.0.0"}}
+	if err := ack.AckConfirmed(testwait.Context(t)); !errors.Is(err, nats.ErrInvalidConnection) {
+		t.Fatalf("the confirmed ack with no connection answered %v, want nats.ErrInvalidConnection", err)
+	}
+}
+
 func waitForQueued(t *testing.T, pull *SessionPull, want int) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the pull of consumer %s to hold %d messages unread", pull.name, want), func() (bool, string) {

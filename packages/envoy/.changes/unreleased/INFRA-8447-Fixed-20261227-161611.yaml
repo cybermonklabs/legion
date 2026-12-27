@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A session relay that ends a pause probe on a recorded `done` now waits for the server's answer
+  that it applied the acknowledgement before the rewind reads the session's consumer, and so does
+  a probe that takes its role message over to the role's kept lane. Before, the acknowledgement
+  went out without waiting, the server applied it on a goroutine of its own, and the rewind's read
+  could come first: it found the message still pending, restarted the consumer at that message,
+  and the relay was handed it again. A role message whose claim read kept failing was then given
+  back to the server again and again, and never acknowledged.
+time: 2026-12-27T16:16:11Z
+custom:
+    Issue: INFRA-8447

@@ -64,6 +64,50 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	relay.RequireLostAtTheDrop(t, "a consumer info", conn, answers, ErrRequestLostWithConnection)
 }
 
+func TestAConfirmedAckLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	proxy := testnats.StartProxy(t, uri)
+	t.Cleanup(proxy.Restore)
+	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil)
+	if err != nil {
+		t.Fatalf("connect session consumers through the proxy: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	const session = "ses_confirmed_ack_lost"
+	msg := pulledFrom(t, owner, consumers, session)
+	arrived := jetStreamPlaceArrivals(t, "$JS.ACK."+Stream+"."+fixedName(t, session)+".>")
+	conn := consumers.client.Connection()
+	report := watchDropReport(t, conn)
+	ctx := testwait.Context(t)
+
+	proxy.FreezeServerReplies()
+	answered := make(chan jetStreamPlaceAnswer, 1)
+	go func() {
+		err := msg.AckConfirmed(ctx)
+		answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
+	}()
+	awaitJetStreamPlaceSend(t, answered, arrived, "the confirmed ack to reach the server while the server's replies are frozen")
+	cut := time.Now()
+	proxy.Cut()
+	got := testwait.Receive(t, "the confirmed ack's answer after the cut", answered)
+	t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), report.since(t, got.at), got.err)
+	if !errors.Is(got.err, ErrRequestLostWithConnection) {
+		t.Fatalf("the confirmed ack answered %v, want ErrRequestLostWithConnection", got.err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("the caller ended before it read the connection loss: %v", ctx.Err())
+	}
+	if conn.IsConnected() {
+		t.Error("the loss answered only after the connection was back, want it still down")
+	}
+}
+
 func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	client, err := Connect([]string{relay.URL()}, options...)

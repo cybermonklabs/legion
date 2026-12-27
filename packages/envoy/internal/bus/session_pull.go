@@ -18,6 +18,10 @@ import (
 
 type SessionAcker interface {
 	Ack() error
+	// AckConfirmed returns once the server answers that it applied the ack. The server applies a
+	// plain Ack on a goroutine of its own, so a read of the consumer made after Ack returns can
+	// still miss the ack; one made after AckConfirmed returns counts it.
+	AckConfirmed(ctx context.Context) error
 	InProgress() error
 	NakWithDelay(delay time.Duration) error
 }
@@ -310,7 +314,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		switch status, description := pullStatus(msg); {
 		case status == "":
 			p.remaining--
-			return sessionMessageOf(msg)
+			return sessionMessageOf(msg, p.watch.conn)
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			p.remaining = 0
 		case status == pullStatusNoResponders:
@@ -363,7 +367,7 @@ func (p *SessionPull) lostErr() error {
 	return ErrSessionPullReconnected
 }
 
-func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
+func sessionMessageOf(msg *nats.Msg, conn *nats.Conn) (SessionMessage, error) {
 	meta, err := msg.Metadata()
 	if err != nil {
 		return SessionMessage{}, err
@@ -375,16 +379,33 @@ func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
 		StreamSeq:    meta.Sequence.Stream,
 		Delivered:    meta.NumDelivered,
 		StoredAt:     meta.Timestamp,
-		SessionAcker: sessionAck{msg},
+		SessionAcker: sessionAck{msg: msg, conn: conn},
 	}, nil
 }
 
-type sessionAck struct{ msg *nats.Msg }
+type sessionAck struct {
+	msg  *nats.Msg
+	conn *nats.Conn
+}
 
 func (a sessionAck) Ack() error        { return Reconnecting(a.msg.Ack()) }
 func (a sessionAck) InProgress() error { return Reconnecting(a.msg.InProgress()) }
 func (a sessionAck) NakWithDelay(delay time.Duration) error {
 	return Reconnecting(a.msg.NakWithDelay(delay))
+}
+
+func (a sessionAck) AckConfirmed(ctx context.Context) error {
+	if a.conn == nil {
+		return fmt.Errorf("bus: the confirmed ack to %q has no connection to go out on: %w", a.msg.Reply, nats.ErrInvalidConnection)
+	}
+	answer, err := RequestConfirmedMsgOnConn(ctx, a.conn, &nats.Msg{Subject: a.msg.Reply, Data: []byte("+ACK")})
+	if err != nil {
+		return err
+	}
+	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+		return nats.ErrNoResponders
+	}
+	return nil
 }
 
 func (p *SessionPull) Stop() {
@@ -552,7 +573,7 @@ func (p *SessionPull) Release(ctx context.Context) (int, error) {
 		if status, _ := pullStatus(msg); status != "" {
 			continue
 		}
-		held = append(held, sessionAck{msg})
+		held = append(held, sessionAck{msg: msg, conn: p.watch.conn})
 	}
 	returned, nakErr := ReturnMessages(fmt.Sprintf("the pull of consumer %q", p.name), held)
 	return returned, errors.Join(detachErr, nakErr)

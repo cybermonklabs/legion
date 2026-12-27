@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -20,6 +23,11 @@ type probeTerminalAnswers struct {
 func (a *probeTerminalAnswers) Ack() error {
 	a.acks.Add(1)
 	return a.SessionAcker.Ack()
+}
+
+func (a *probeTerminalAnswers) AckConfirmed(ctx context.Context) error {
+	a.acks.Add(1)
+	return a.SessionAcker.AckConfirmed(ctx)
 }
 
 func (a *probeTerminalAnswers) NakWithDelay(delay time.Duration) error {
@@ -47,6 +55,9 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			t.Parallel()
 			const holder, role, key = "ses_probe_terminal", "probe-terminal", "legion-outbox:30"
 			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			if row.name == failed {
+				newNoticeAckWindow(t).configure(rig.relays)
+			}
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
 			rig.relays.setOwned(true)
@@ -61,6 +72,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			backoff := fake.Now().Add(relayPauseFirst)
 			fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
 			var answers probeTerminalAnswers
+			var claimReads atomic.Int32
 			withHeldRelayFrame(t, rig, original, func(frame *relayFrame) {
 				answers.SessionAcker = frame.acker
 				frame.acker = &answers
@@ -97,6 +109,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 					}
 				} else {
 					faults.relayClaimRead = func(string) error {
+						claimReads.Add(1)
 						block()
 						return errDelivererRefused
 					}
@@ -114,17 +127,26 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 				release()
 			}
 
-			testwait.Until(t, "the original delivery's terminal answer", func() (int32, bool) {
+			testwait.Until(t, "the original delivery's terminal answer", func() (string, bool) {
 				if answers.naks.Load() != 0 {
 					t.Fatal("the relay gave the retained frame back instead of acknowledging it")
 				}
-				n := answers.acks.Load()
-				return n, n != 0
+				info, err := rig.consumers.Info(testwait.Context(t), holder)
+				if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+					return "no consumer", false
+				}
+				if err != nil {
+					t.Fatalf("read the consumer of %s: %v", holder, err)
+				}
+				return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= seq
 			})
 			awaitAcked(t, rig.consumers, holder, seq)
 			marker := rig.noneThroughMarker(t, session, holder)
 			session.reply(marker, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, holder, marker.seq)
+			if n := claimReads.Load(); row.name == failed && n != 1 {
+				t.Fatalf("the relay read role %s's claim %d times, want once: sequence %d was delivered again after its done", role, n, seq)
+			}
 			if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 1 || naks != 0 {
 				t.Fatalf("sequence %d got %d acknowledgements and %d refusals, want one acknowledgement only", seq, acks, naks)
 			}

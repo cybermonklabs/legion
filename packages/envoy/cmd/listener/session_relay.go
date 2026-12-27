@@ -1985,12 +1985,14 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	}
 	unlock := m.delivery.locks.lock(run.sessionID)
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
+	locked := bus.WithLockHeld(callCtx)
+	_, _, incarnation := m.probeIncarnationMatches(locked, run, frame)
 	if incarnation == probeMatches {
+		ack := func() error { return frame.acker.AckConfirmed(locked) }
 		if frame.probeReceipt {
-			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
+			nakUntil = m.settleOwedReceipt(locked, frame, ack)
 		} else {
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+			m.answerConsumer(frame, bus.RelayReplyDone, ack())
 		}
 	}
 	cancel()
@@ -2103,7 +2105,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
 	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, func() bool {
 		return m.reserveProbeTakeover(run, frame)
-	})
+	}, true)
 	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2255,7 +2257,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
-		verdict, taken := m.judgeFrame(ctx, sessionID, msg, nil)
+		verdict, taken := m.judgeFrame(ctx, sessionID, msg, nil, false)
 		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2411,7 +2413,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
-func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) (frameVerdict, roleFrameResult) {
+func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool, confirmAck bool) (frameVerdict, roleFrameResult) {
 	afterTakeover := m.private != nil && strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
 	verdict := framePasses()
 	if !afterTakeover {
@@ -2419,7 +2421,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 			return verdict, roleFrameResult{}
 		}
 	}
-	if taken := m.takeOverFrame(ctx, sessionID, msg, reserve); taken.handled {
+	if taken := m.takeOverFrame(ctx, sessionID, msg, reserve, confirmAck); taken.handled {
 		return verdict, taken
 	}
 	if afterTakeover {
@@ -2852,7 +2854,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		if owesReceipt {
 			go func() {
 				defer m.lines.Done()
-				m.settleOwedReceipt(context.Background(), frame)
+				m.settleOwedReceipt(context.Background(), frame, frame.acker.Ack)
 			}()
 		} else {
 			err = frame.acker.Ack()

@@ -613,6 +613,18 @@
   },
   {
     "Package": "internal/bus",
+    "Function": "sessionAck.AckConfirmed",
+    "Helper": "RequestConfirmedMsgOnConn",
+    "Calls": 1,
+    "RecoversIn": "cmd/listener settleProbeBeforeRewind, where answerConsumer warns, and a probe's takeOverFrame, which warns; the restart then reads the floor, keeping the consumer where the ack landed and giving the message back where it did not",
+    "Kind": "write-twice-safe",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/bus.TestAConfirmedAckLostWithItsConnectionFailsAtTheDrop",
+    "Source": "INFRA-8447"
+  },
+  {
+    "Package": "internal/bus",
     "Function": "stopAside",
     "Helper": "KeyWatcher.Stop",
     "Calls": 1,

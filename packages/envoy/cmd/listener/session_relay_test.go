@@ -3178,8 +3178,9 @@ type nakLadderAcker struct {
 	delays []time.Duration
 }
 
-func (a *nakLadderAcker) Ack() error        { return nil }
-func (a *nakLadderAcker) InProgress() error { return nil }
+func (a *nakLadderAcker) Ack() error                         { return nil }
+func (a *nakLadderAcker) AckConfirmed(context.Context) error { return nil }
+func (a *nakLadderAcker) InProgress() error                  { return nil }
 
 func (a *nakLadderAcker) NakWithDelay(delay time.Duration) error {
 	a.mu.Lock()

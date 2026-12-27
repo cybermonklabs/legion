@@ -800,7 +800,7 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool, confirmAck bool) roleFrameResult {
 	if m.cfg.edge != nil {
 		return roleFrameResult{}
 	}
@@ -837,7 +837,12 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
 	ended := true
-	if err := msg.Ack(); err != nil {
+	ack := msg.Ack
+	if confirmAck {
+		// Only the probe confirms its ack, and it holds the session's lock across this call.
+		ack = func() error { return msg.AckConfirmed(bus.WithLockHeld(ctx)) }
+	}
+	if err := ack(); err != nil {
 		ended = false
 		m.logger.Warn("listener session relay could not acknowledge a role message it copied to the role's kept lane",
 			slog.String("session_id", sessionID),

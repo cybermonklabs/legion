@@ -850,6 +850,7 @@ func TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen(t *testing.T) {
 type nakAcker struct{ err error }
 
 func (nakAcker) Ack() error                         { return nil }
+func (nakAcker) AckConfirmed(context.Context) error { return nil }
 func (nakAcker) InProgress() error                  { return nil }
 func (a nakAcker) NakWithDelay(time.Duration) error { return a.err }
 

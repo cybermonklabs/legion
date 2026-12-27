@@ -269,9 +269,10 @@ type countingAcker struct {
 	acks, inProgress, naks atomic.Int32
 }
 
-func (a *countingAcker) Ack() error                       { a.acks.Add(1); return nil }
-func (a *countingAcker) InProgress() error                { a.inProgress.Add(1); return nil }
-func (a *countingAcker) NakWithDelay(time.Duration) error { a.naks.Add(1); return nil }
+func (a *countingAcker) Ack() error                         { a.acks.Add(1); return nil }
+func (a *countingAcker) AckConfirmed(context.Context) error { a.acks.Add(1); return nil }
+func (a *countingAcker) InProgress() error                  { a.inProgress.Add(1); return nil }
+func (a *countingAcker) NakWithDelay(time.Duration) error   { a.naks.Add(1); return nil }
 
 func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	t.Parallel()

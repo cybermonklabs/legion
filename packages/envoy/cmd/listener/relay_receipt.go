@@ -21,7 +21,7 @@ const (
 	roleReceiptAgainLine     = "listener receipt of a role message not stored; the session is sent the frame again"
 )
 
-func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
+func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame, ack func() error) time.Time {
 	sessionID := frame.run.sessionID
 	receipt, msgID, daemon := keptRoleReceipt(frame.receipt, frame.item, sessionID, frame.storedAt, m.clk().Now())
 	attrs := []slog.Attr{slog.String("role", frame.receipt.Role), slog.String("event_id", frame.item.EventID),
@@ -39,7 +39,7 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		case err == nil:
 			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
 			m.logger.Info(roleReceiptStoredLine, attrs...)
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+			m.answerConsumer(frame, bus.RelayReplyDone, ack())
 			return time.Time{}
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
@@ -49,13 +49,13 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		case !forwardRefused(err):
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
 			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+			m.answerConsumer(frame, bus.RelayReplyDone, ack())
 			return time.Time{}
 		}
 	}
 	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
 	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	m.answerConsumer(frame, bus.RelayReplyDone, ack())
 	return time.Time{}
 }
 
