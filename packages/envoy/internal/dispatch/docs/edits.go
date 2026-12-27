@@ -16,12 +16,9 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -1792,48 +1789,18 @@ func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID str
 	if err != nil || !table {
 		return snapshot, table, err
 	}
-	markIDs := tableAnchorMarkIDs(marks)
-	if len(markIDs) == 0 {
-		return snapshot, true, nil
-	}
-	q := s.queryFrom(ctx)
-	rowIDs, err := markedRowIDs(ctx, q, artifactID, markIDs)
-	if err != nil {
+	if err := s.rejectLiveTableAnchors(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
 		return snapshot, true, err
 	}
-	if err := rejectLiveTableAnchors(ctx, q, snapshot.axis, snapshot.index, rowIDs); err != nil {
-		return snapshot, true, err
-	}
-	return snapshot, true, rejectUnindexedTableMarks(ctx, q, snapshot.axis, snapshot.index, markIDs, rowIDs)
+	return snapshot, true, s.rejectUnindexedTableMarks(ctx, artifactID, snapshot.axis, snapshot.index, marks)
 }
 
-var markedRowIDsQuery = `
-		select id::text from asks
+var tableAnchorRecordsQuery = `
+		select anchor->>'mark_id' from asks
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
-		union all
-		select id::text from comments
-		where ` + commentsAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
-	`
-
-func markedRowIDs(ctx context.Context, q store.Queryer, artifactID string, markIDs []string) ([]string, error) {
-	var ids []string
-	if err := store.AsOwnerIn(ctx, q, store.OwnerMaintainsDocumentAnchors, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, markedRowIDsQuery, artifactID, markIDs)
-		if err != nil {
-			return err
-		}
-		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("list the rows of table marks: %w", err)
-	}
-	return ids, nil
-}
-
-const tableAnchorRecordsQuery = `
-		select anchor->>'mark_id' from asks where id = any($1::uuid[])
 		union
-		select anchor->>'mark_id' from comments where id = any($1::uuid[])
+		select anchor->>'mark_id' from comments
+		where ` + commentsAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 	`
 
 func tableAnchorMarkIDs(marks []pmdoc.MarkRef) []string {
@@ -1847,8 +1814,12 @@ func tableAnchorMarkIDs(marks []pmdoc.MarkRef) []string {
 	return markIDs
 }
 
-func rejectUnindexedTableMarks(ctx context.Context, q store.Queryer, axis string, index int, markIDs, rowIDs []string) error {
-	rows, err := q.Query(ctx, tableAnchorRecordsQuery, rowIDs)
+func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axis string, index int, marks []pmdoc.MarkRef) error {
+	markIDs := tableAnchorMarkIDs(marks)
+	if len(markIDs) == 0 {
+		return nil
+	}
+	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), tableAnchorRecordsQuery, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("list table anchor records: %w", err)
 	}
@@ -1937,31 +1908,26 @@ func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID strin
 	if err != nil {
 		return invalidTableIndexOp(err)
 	}
-	markIDs := tableAnchorMarkIDs(marks)
-	if len(markIDs) == 0 {
-		return nil
-	}
-	q := s.queryFrom(ctx)
-	rowIDs, err := markedRowIDs(ctx, q, artifactID, markIDs)
-	if err != nil {
-		return err
-	}
-	return rejectLiveTableAnchors(ctx, q, axis, index, rowIDs)
+	return s.rejectLiveTableAnchors(ctx, artifactID, axis, index, marks)
 }
 
 var activeTableAnchorsQuery = `
 		select 'ask', id::text, anchor->>'mark_id'
 		from asks
-		where id = any($1::uuid[]) and ` + asksAnchorTarget.open + `
+		where ` + asksAnchorTarget.anchoredOn() + ` and ` + asksAnchorTarget.open + ` and anchor->>'mark_id' = any($2::text[])
 		union all
 		select 'comment', id::text, anchor->>'mark_id'
 		from comments
-		where id = any($1::uuid[]) and ` + commentsAnchorTarget.open + `
+		where ` + commentsAnchorTarget.anchoredOn() + ` and ` + commentsAnchorTarget.open + ` and anchor->>'mark_id' = any($2::text[])
 		order by 1, 2
 	`
 
-func rejectLiveTableAnchors(ctx context.Context, q store.Queryer, axis string, index int, rowIDs []string) error {
-	rows, err := q.Query(ctx, activeTableAnchorsQuery, rowIDs)
+func (s *Service) rejectLiveTableAnchors(ctx context.Context, artifactID, axis string, index int, marks []pmdoc.MarkRef) error {
+	markIDs := tableAnchorMarkIDs(marks)
+	if len(markIDs) == 0 {
+		return nil
+	}
+	rows, err := queryAnchoredRows(ctx, s.queryFrom(ctx), activeTableAnchorsQuery, artifactID, markIDs)
 	if err != nil {
 		return fmt.Errorf("list active table anchors: %w", err)
 	}

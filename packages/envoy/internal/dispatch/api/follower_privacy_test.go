@@ -34,15 +34,28 @@ type followerReader struct {
 	seesUnknown          bool
 }
 
+// followerReaders are the readers who may not see privateTestProject. The last one may see another
+// private project, so a rule that asks only whether a reader sees some private project fails.
 var followerReaders = []followerReader{
 	{login: "bob@example.com", kind: "full", seesUnknown: true},
 	{login: "carol@example.com", kind: "restricted", project: brokerTestProject},
+	{login: "erin@example.com", kind: "full", project: secondPrivateProject, seesUnknown: true},
+}
+
+func (rig *privateProjectRig) seedReader(t *testing.T, reader followerReader) {
+	t.Helper()
+	if reader.project == secondPrivateProject {
+		requireTaken(t, "create "+secondPrivateProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+			map[string]any{"key": secondPrivateProject, "name": secondPrivateProject}), http.StatusCreated)
+		rig.alsoPrivate = append(rig.alsoPrivate, secondPrivateProject)
+	}
+	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
 }
 
 func newFollowerRig(t *testing.T, reader followerReader) *privateProjectRig {
 	t.Helper()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
-	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
+	rig.seedReader(t, reader)
 	seedExec(t, rig.database, "the sessions of both projects", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, $5), ($3, $4, true, $5), ($6, $4, true, $5)`,
 		hiddenFollower, privateTestProject, shownFollower, brokerTestProject, brokerTestPerson, brokerTestSession)
@@ -866,10 +879,12 @@ func TestFollowerBodyActorDoesNotProveAnUnseenSession(t *testing.T) {
 			rig := newFollowerRig(t, member)
 			seedStoredSessions(t, rig.database, seenUnplaced)
 			refused := []string{hiddenFollower}
+			var lists []string
 			if member.kind == "restricted" {
 				refused = append(refused, seenUnplaced)
+				lists = []string{member.project}
 			}
-			token := mintPersonalToken(t, rig.handler, member.login, "body-named follower", nil).Token
+			token := mintPersonalToken(t, rig.handler, member.login, "body-named follower", nil, lists...).Token
 			issue := rig.issue(t, brokerTestProject, "Body-only follower identity", nil)
 			ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 			root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
@@ -919,15 +934,19 @@ func TestFollowerBodyActorDoesNotProveAnUnseenSession(t *testing.T) {
 
 // TestANewAgentFollowsItself holds that an agent which only the request's body names, and which has
 // no stored row, is taken for each kind of member and without the listener. Its first use makes its
-// row. From then on it is a limited member's own only where its history is complete.
+// row. A limited member's token that lists one project places the agent there. One that lists more
+// places it nowhere, and then the agent stays the member's own only where its history is complete.
 func TestANewAgentFollowsItself(t *testing.T) {
 	t.Parallel()
+	full, limited := followerReaders[0], followerReaders[1]
+	one, more := []string{brokerTestProject}, []string{brokerTestProject, secondPrivateProject}
 	for _, private := range []bool{false, true} {
 		for _, row := range []struct {
 			member   followerReader
+			lists    []string
 			complete bool
-		}{{followerReaders[0], false}, {followerReaders[1], false}, {followerReaders[1], true}} {
-			t.Run(fmt.Sprintf("private=%t/%s/complete=%t", private, row.member.login, row.complete), func(t *testing.T) {
+		}{{full, nil, false}, {limited, one, false}, {limited, more, false}, {limited, more, true}} {
+			t.Run(fmt.Sprintf("private=%t/%s/lists=%d/complete=%t", private, row.member.login, len(row.lists), row.complete), func(t *testing.T) {
 				t.Parallel()
 				rig := newSeenSessionsRig(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
 					if r.URL.Path != "/v1/sessions" {
@@ -936,13 +955,14 @@ func TestANewAgentFollowsItself(t *testing.T) {
 					http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 					return true
 				})
+				seedMember(t, rig.database, rig.deps, limited.login, limited.kind, secondPrivateProject)
 				if private {
 					rig.makePrivate(t)
 				}
 				if row.complete {
 					storetest.CompleteSessionHistory(t, rig.database)
 				}
-				token := mintPersonalToken(t, rig.handler, row.member.login, "new agent", nil).Token
+				token := mintPersonalToken(t, rig.handler, row.member.login, "new agent", nil, row.lists...).Token
 				issue := rig.issue(t, brokerTestProject, "A new agent's follows", nil)
 				ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 				root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
@@ -960,7 +980,7 @@ func TestANewAgentFollowsItself(t *testing.T) {
 					}
 					body := map[string]any{"actor": model.Actor{Kind: "session", ID: agent}}
 					unfollowed, followedAgain := http.StatusNoContent, surface.put
-					if row.member.kind == "restricted" && !row.complete {
+					if row.member.kind == "restricted" && len(row.lists) > 1 && !row.complete {
 						unfollowed, followedAgain = http.StatusNotFound, http.StatusBadRequest
 					}
 					for _, step := range []struct {

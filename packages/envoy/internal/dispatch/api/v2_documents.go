@@ -373,8 +373,13 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	shown, err := conversationFilesSQL(r.Context(), s.deps.Store.Pool, session, "artifacts.id")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var list artifactList
-	list.where("session_id = " + list.argument(session))
+	list.where("session_id = " + list.argument(session) + shown)
 	if query.Slug != "" {
 		list.where("slug = " + list.argument(query.Slug))
 	}

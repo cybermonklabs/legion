@@ -8,10 +8,6 @@ const OwnerCreatesProject OwnerRule = "create a project before its viewer sees i
 // changes authorized access records. An administrator may manage a private project without seeing its content.
 const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its owner or administrator"
 
-// OwnerReadsSearchRecords applies the search records' reader rule to every project.
-// A hidden project must still refuse a record whose filters or omitted projects require it.
-const OwnerReadsSearchRecords OwnerRule = "judge search records against every project"
-
 // OwnerReadsSearchCandidates ranks the BM25 candidates of a search. pg_textsearch scores a text only for a role that
 // may read the column its index covers, and no request may read search_items. Each candidate comes from a function that
 // applies the caller's policy, and the statement answers no score and no weight of a word.

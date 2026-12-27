@@ -13,14 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const receivedMessageStatement = `select exists (select from messages where id = $1 and target = 'session:' || $2::text)`
+const receivedMessageStatement = `select exists (select from messages where id = $1 and target = 'session:' || $2::text
+	and (issue_key is null or not $3))`
 
 type receivedMessageKey struct{}
 
 // admitReceiver admits, on a route that declares OwnerAnswersReceivedMessage, a caller who may not read
 // the message that the path names, where the caller's credential proves the session that the message was
 // sent to. Each recipient of a broadcast has a message of its own, so a session is admitted to its own
-// alone. A session that only the body names is not admitted.
+// alone. A session that only the body names is not admitted. Neither is a delegated credential to a
+// message on an issue: its write would be refused as outside its project, which tells that the message
+// exists.
 func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, bool, error) {
 	if !slices.Contains(route.OwnerRules, store.OwnerAnswersReceivedMessage) {
 		return r, false, nil
@@ -32,7 +35,7 @@ func (s *server) admitReceiver(r *http.Request, route apiRoute) (*http.Request, 
 	var received bool
 	ctx := asof.WithoutCut(r.Context())
 	err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerAnswersReceivedMessage, func(q store.Queryer) error {
-		return q.QueryRow(ctx, receivedMessageStatement, r.PathValue("id"), caller.ID).Scan(&received)
+		return q.QueryRow(ctx, receivedMessageStatement, r.PathValue("id"), caller.ID, delegatedRequest(r)).Scan(&received)
 	})
 	if unaddressed(err) {
 		return r, false, nil

@@ -351,8 +351,8 @@ const (
 	catalogueIssues  = `insert into public.issues (key, project_key, number, title, created_by, rank, parent_key) values
 		('CAT-1', 'CAT', 1, 'catalogue parent', '{"kind":"user","id":"a"}', 'r000001', null),
 		('CAT-2', 'CAT', 2, 'catalogue child', '{"kind":"user","id":"a"}', 'r000002', 'CAT-1') on conflict do nothing`
-	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank) values
-		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003') on conflict do nothing`
+	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
+		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
 	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
 	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
@@ -413,11 +413,9 @@ const (
 			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}', '{}')
 		) event(issue_key, seq, type, actor_kind, actor, payload, sent) on conflict do nothing`
 
-	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
-	catalogueReservedAsk     = `update public.asks set reader_person = 'b' where id = '` + catalogueAskID + `'`
-	catalogueReservedComment = `update public.comments set reader_person = 'b' where id = '` + catalogueCommentID + `'`
-	catalogueHiddenMessage   = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
-	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
+	cataloguePrivateProject = `update public.projects set visibility = 'private' where key = 'CAT'`
+	catalogueHiddenMessage  = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
+	catalogueLimitedViewer  = `select set_config('dispatch.viewer_open', 'false', true)`
 
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 )
@@ -537,11 +535,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_embedding_window_keys('document_block', array['cat-window'])`),
 	},
 	"dispatch_every_search_item_readable": {
-		Rows: []string{catalogueProject, catalogueAsk, catalogueComments},
+		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
 			{Setup: []string{cataloguePrivateProject}, SQL: `select public.dispatch_every_search_item_readable()`},
-			{Setup: []string{catalogueReservedAsk}, SQL: `select public.dispatch_every_search_item_readable()`},
-			{Setup: []string{catalogueReservedComment}, SQL: `select public.dispatch_every_search_item_readable()`},
 		},
 	},
 	"dispatch_external_link_keys": {
@@ -602,26 +598,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Tables: catalogueSearchedTables,
 	},
 	"dispatch_search_coverage": {
-		Rows: []string{catalogueProject, catalogueAsk, catalogueComments, catalogueEmbedding, catalogueCoverageIssue},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select * from public.dispatch_search_coverage('cat-model')`},
-			{Setup: []string{catalogueReservedAsk}, SQL: `select * from public.dispatch_search_coverage('cat-model')`},
-			{Setup: []string{catalogueReservedComment}, SQL: `select * from public.dispatch_search_coverage('cat-model')`},
-		},
-	},
-	"dispatch_search_coverage_author_visible": {
-		Rows: []string{catalogueAsk, catalogueComments, catalogueReservedAsk, catalogueReservedComment},
-		Calls: ownerCalls(
-			`select public.dispatch_search_coverage_author_visible('ask_part', 'ask/`+catalogueAskID+`#0')`,
-			`select public.dispatch_search_coverage_author_visible('comment_block', 'comment/`+catalogueCommentID+`#0')`,
-		),
+		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue},
+		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
 	},
 	"dispatch_search_coverage_facts": {
-		Rows: []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster, catalogueAsk, catalogueComments},
-		Calls: []OwnerFunctionCall{
-			{Setup: []string{catalogueReservedAsk}, SQL: `select * from public.dispatch_search_coverage_facts()`},
-			{Setup: []string{catalogueReservedComment}, SQL: `select * from public.dispatch_search_coverage_facts()`},
-		},
+		Rows:  []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster},
+		Calls: ownerCalls(`select * from public.dispatch_search_coverage_facts()`),
 	},
 	"dispatch_search_items": {
 		Rows:   catalogueSearched,
@@ -639,8 +621,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_search_term_counts": {
 		Rows: []string{
-			catalogueProject, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueReservedAsk,
-			catalogueReservedComment, catalogueHiddenMessage, catalogueTermCounts, catalogueTermTotals, catalogueKeyFills, catalogueQueuedComment,
+			catalogueProject, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			catalogueHiddenMessage, catalogueTermCounts, catalogueTermTotals, catalogueKeyFills, catalogueQueuedComment,
 		},
 		Calls: []OwnerFunctionCall{
 			{Setup: []string{catalogueLimitedViewer}, SQL: `select * from public.dispatch_search_term_counts('CAT', array['catalogueword'])`},

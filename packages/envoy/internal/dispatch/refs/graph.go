@@ -1417,11 +1417,14 @@ var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions. Its status is read in the same statement, for TargetNames.
+// issue, which has no versions. That parent can stand in a project the reader may not see, so its
+// key is read from its own row, whose policy decides. Its status is read in the same statement, for
+// TargetNames.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
 	rows, err := q.Query(ctx, `
-		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
+		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at,
+		       (select p.key from issues p where p.key = i.parent_key), change.actor, change.created_at,
 		       `+storedColumns+`
 		from issues i
 		left join lateral (
@@ -1817,9 +1820,12 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 			limit 1
 		) doc on true
 		left join lateral (
-			select e.payload->'edited_by' as edited_by from events e
-			where k.edited_at is not null and e.type = 'ask.edited'
-			  and e.id = any(array(select found.id from public.dispatch_ask_event_keys(array[k.id::text]) found))
+			select e.payload->'edited_by' as edited_by
+			from (select e.id, e.type, e.payload from events e
+			      where k.edited_at is not null
+			        and e.id = any(array(select found.id from public.dispatch_ask_event_keys(array[k.id::text]) found))
+			      offset 0) e
+			where e.type = 'ask.edited'
 			order by e.id desc limit 1
 		) edit on true
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
@@ -1925,11 +1931,13 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 
 var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
 
+// loadMessageNodes resolves message nodes. A reader can see a reply without the message it answers,
+// so the id of that message is read from its own row, whose policy decides.
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("message", "m.id::text")
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
-		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
+		       m.deleted_at, m.deleted_by, (select p.id::text from messages p where p.id = m.in_reply_to), m.replies_to_block,
 		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true

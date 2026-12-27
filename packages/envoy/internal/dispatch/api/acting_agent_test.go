@@ -23,11 +23,15 @@ const (
 	actingTokenName = "architect"
 )
 
-func mintPersonalToken(t *testing.T, handler http.Handler, login, name string, scopes []string) agentTokenResponse {
+// mintPersonalToken lists projects in the token, which a limited member's token has to do.
+func mintPersonalToken(t *testing.T, handler http.Handler, login, name string, scopes []string, projects ...string) agentTokenResponse {
 	t.Helper()
 	body := map[string]any{"name": name}
 	if scopes != nil {
 		body["scopes"] = scopes
+	}
+	if len(projects) > 0 {
+		body["projects"] = projects
 	}
 	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", body, login)
 	if minted.Code != http.StatusCreated {

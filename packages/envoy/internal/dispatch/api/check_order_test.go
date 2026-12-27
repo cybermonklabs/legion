@@ -20,13 +20,11 @@ func TestACallerWhoSeesEveryRowGetsTheChecksInTheirOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	const project = "ORDER"
-	createTestProject(t, handler, project)
-	removable := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]string{"name": "Removable"}, "alice")
-	requireTaken(t, "create the document to remove", removable, http.StatusCreated)
+	holder := createTestIssue(t, handler, project, "Holds the document to remove")
 	cases := apitest.CheckOrderCases(apitest.CheckOrderFixture{
 		Person: "alice", Other: "bob",
 		Document:  createProjectDocument(t, handler, project, "Marked", "# Marked\n").ID,
-		Removable: decodeBody[uploadedArtifact](t, removable).Artifact.ID,
+		Removable: emptyDocument(t, handler, holder, "Removable").ID,
 		Search: seedSearchRecords(t, database, seededSearchRecord{
 			callerKind: "user", callerID: "alice", filters: `{"projects":["ORDER"],"project_count":1}`,
 		})[0],

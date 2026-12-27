@@ -561,7 +561,12 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
-		read.where("a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[" + read.argument(query.AuthorSession) + "::text]) found))")
+		author, err := s.sessionToRead(r.Context(), query.AuthorSession)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		read.where("a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[" + read.argument(author) + "::text]) found))")
 	}
 	if query.From != nil {
 		read.where("a.created_at >= " + read.argument(*query.From))

@@ -985,7 +985,6 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 	t.Parallel()
 	for _, state := range []struct{ name, statement string }{
 		{"a trigger missing", `drop trigger comment_list_marks_guard on comment_list_marks`},
-		{"a retained source trigger missing", `drop trigger comment_list_mark_source_before on comments`},
 		{"a trigger firing in ordinary sessions only", `alter table comments enable trigger comments_watermark`},
 	} {
 		t.Run(state.name, func(t *testing.T) {

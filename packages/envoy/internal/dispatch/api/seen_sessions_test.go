@@ -53,7 +53,7 @@ func newSeenSessionsRig(t *testing.T, tracer pgx.QueryTracer, intercepts ...func
 	listener, _ := newBroadcastListener(t, `[{"session_id":"`+seenLiveOnly+`"},{"session_id":"`+seenHiddenLive+`"}]`, intercepts...)
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), envoyURL: listener.URL, tracer: tracer})
 	for _, reader := range followerReaders {
-		seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
+		rig.seedReader(t, reader)
 	}
 	seedExec(t, rig.database, "the sessions of both projects", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, $5), ($3, $4, true, $5), ($6, $4, true, $5)`,
@@ -190,6 +190,43 @@ func TestSeenSessionsReadAHiddenAndAnUnknownSessionAlike(t *testing.T) {
 	}
 }
 
+// TestAListAsksForTheLiveAgentsOnlyWhereAnIDHasNoRow holds which ids sessionsInList shows, and the cost that it states.
+func TestAListAsksForTheLiveAgentsOnlyWhereAnIDHasNoRow(t *testing.T) {
+	t.Parallel()
+	reads := &seenSessionReads{}
+	rig := newSeenSessionsRig(t, reads)
+	require := func(name string, caller model.Actor, ids, want []string, cost ...string) {
+		t.Helper()
+		ctx := rig.asCaller(t, caller)
+		viewer, err := rig.served.requestViewer(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		reads.take()
+		seen, err := rig.served.sessionsInList(ctx, ids, viewer)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if sent := reads.take(); !slices.Equal(sent, cost) {
+			t.Errorf("%s reads %q, want %q", name, sent, cost)
+		}
+		slices.Sort(want)
+		if got := slices.Sorted(maps.Keys(seen)); !slices.Equal(got, want) {
+			t.Errorf("%s shows %q, want %q", name, got, want)
+		}
+	}
+	full, limited := model.BrowserActor(followerReaders[0].login), model.BrowserActor(followerReaders[1].login)
+	require("a list while nothing is private", full, everySeenSession, slices.Clone(everySeenSession))
+	rig.makePrivate(t)
+	require("a list for a member of the hidden project", model.BrowserActor(brokerTestPerson), everySeenSession, slices.Clone(everySeenSession))
+	require("a list of stored sessions", full, []string{seenPlaced, seenUnplaced, seenHidden}, []string{seenPlaced, seenUnplaced}, "listed sessions")
+	require("a list with ids without a row", full, everySeenSession, []string{seenPlaced, seenUnplaced, seenLiveOnly}, "listed sessions", "live list")
+	require("a list for a limited member", limited, everySeenSession, []string{seenPlaced}, "listed sessions")
+	unrecorded := model.Actor{Kind: "session", ID: seenNever, Owner: &followerReaders[0].login,
+		Credential: &model.Credential{Session: seenNever, Projects: []string{brokerTestProject}}}
+	require("a list for an agent without a row that is in it", unrecorded, []string{seenNever, seenHidden}, []string{seenNever}, "listed sessions")
+}
+
 // TestALimitedMembersOwnSessionIsJudgedOneWay holds the session list, the stored row, the content and
 // the follower rule to one answer about a limited member's session of no project: it is theirs only
 // where its complete history names them alone. Otherwise it answers as a colleague's session and an
@@ -261,7 +298,7 @@ func TestALimitedMembersOwnSessionIsJudgedOneWay(t *testing.T) {
 				t.Errorf("the proven session's list shows %q, want itself alone", got)
 			}
 
-			token := mintPersonalToken(t, rig.handler, member, "a limited member's own", []string{model.ScopePerson}).Token
+			token := mintPersonalToken(t, rig.handler, member, "a limited member's own", []string{model.ScopePerson}, brokerTestProject).Token
 			issue := rig.issue(t, brokerTestProject, "A limited member's agent", nil)
 			ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 			root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
@@ -331,13 +368,18 @@ func TestASelfNamedSessionReadsItsStoredRowOnlyWhereItIsNotSeen(t *testing.T) {
 	}
 	full, limited := followerReaders[0].login, followerReaders[1].login
 	require(rig.asCaller(t, model.BrowserActor(full)), "a new agent while nothing is private", seenNever, true, true)
+	require(rig.asCaller(t, model.BrowserActor(full)), "the remove of an id without a row while nothing is private", seenNever, false, true)
 	rig.makePrivate(t)
 	outside, listed := rig.asCaller(t, model.BrowserActor(full)), rig.asCaller(t, model.BrowserActor(limited))
 	require(outside, "a visible session", seenPlaced, true, true, "listed sessions")
 	require(outside, "a full member's new agent", seenNever, true, true, "listed sessions")
 	require(listed, "a limited member's new agent", seenNever, true, true, "listed sessions", "stored row")
 	require(outside, "a hidden session", seenHidden, true, false, "listed sessions", "stored row")
-	require(outside, "the remove of a hidden session", seenHidden, false, false, "listed sessions")
+	unseen := []string{"stored sessions", "listed sessions", "live list"}
+	require(outside, "the remove of a visible session", seenPlaced, false, true, "stored sessions")
+	require(outside, "the remove of a hidden session", seenHidden, false, false, unseen...)
+	require(outside, "the remove of an id without a row", seenNever, false, false, unseen...)
+	require(outside, "the remove of a live agent without a row", seenLiveOnly, false, true, unseen...)
 }
 
 // TestSeenSessionsFailWhileTheListenerDoesNotAnswer holds that a session with no stored row is not

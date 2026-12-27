@@ -33,7 +33,8 @@ func requireConversationFileWriter(t *testing.T, database *Store, project, perso
 	t.Helper()
 	t.Run("version", func(t *testing.T) {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(v) from artifact_versions v where id = $1`, fileStorageVersion),
-			fmt.Sprintf(`{"project_key":%q,"owner":null,"parties":null,"writer_project":%[1]q,"writer_person":%[2]q,"writer_recorded":true,"writer_decides":true,"writer_origin":"credential"}`, project, person))
+			fmt.Sprintf(`{"project_key":%q,"owner":null,"parties":null,"writer_project":%[1]q,"writer_person":%[2]q,"writer_recorded":true,"writer_decides":true,"writer_origin":%[3]q}`,
+				project, person, AbsentSessionOrigin+"-credential"))
 	})
 	t.Run("file", func(t *testing.T) {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(a) from artifacts a where id = $1`, fileStorageArtifact),

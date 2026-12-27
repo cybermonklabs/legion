@@ -124,7 +124,7 @@ func (rig goingRoutesRig) awaitTerminal(t *testing.T, id string) []string {
 	var stored []goingEvent
 	testwait.Until(t, "the run to store its ending (the frames it holds)", func() (int, bool) {
 		var err error
-		stored, _, err = rig.server.readGoingStream(context.Background(), id, 0)
+		stored, _, err = rig.server.readGoingStream(store.WithSystemWork(context.Background()), id, 0)
 		if err != nil {
 			t.Fatalf("read the run's frames: %v", err)
 		}

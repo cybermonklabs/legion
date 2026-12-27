@@ -29,14 +29,16 @@ type keyFill struct {
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
 
-func rowSecurityKeyFills() []keyFill {
+func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
+
+func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents})
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)
 	add = func(name string) {
-		table, found := RowSecurityClasses[name]
+		table, found := l[name]
 		if !found || seen[name] || !table.installed() {
 			return
 		}
@@ -60,18 +62,22 @@ func rowSecurityKeyFills() []keyFill {
 			) select count(*) from changed`
 		}
 		fills = append(fills, fill)
-		if name == "comments" {
-			fills = append(fills, keyFill{table: "comment_list_mark_sources", over: "comments", progress: "comment_list_mark_sources", statement: RowSecurityRetainedCommentFillSQL()})
-		}
 	}
 	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
 	}
-	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
-		add(name)
+	for _, name := range slices.Sorted(maps.Keys(l)) {
+		if name != filledLast {
+			add(name)
+		}
 	}
+	add(filledLast)
 	return fills
 }
+
+// filledLast is the largest table, and no other table takes its keys from it. The fill has one pause for all tables, so
+// an operator who wants to leave this one for later can only do so while it comes after every other one.
+const filledLast = "graph_tuples"
 
 const (
 	keyFillBlocks             = int64(64)

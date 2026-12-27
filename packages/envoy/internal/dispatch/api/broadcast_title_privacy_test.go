@@ -254,6 +254,7 @@ func TestARepeatedBroadcastAnswersASessionHiddenSinceAsAMissingOne(t *testing.T)
 		hidden  = "broadcast-since-hidden"
 		missing = "broadcast-since-missing"
 		title   = "Broadcast session hidden since"
+		reader  = "bob@example.com"
 	)
 	const sessions = `[
 		{"session_id":"broadcast-since-visible","title":"Visible broadcast session","capabilities":["steer"]},
@@ -268,23 +269,23 @@ func TestARepeatedBroadcastAnswersASessionHiddenSinceAsAMissingOne(t *testing.T)
 			seedBroadcastSession(t, rig, hidden, privateTestProject)
 			writeBroadcastSessionTitles(t, rig, privateTestProject, map[string]string{hidden: title})
 			rig.makePrivate(t)
-			seedMember(t, rig.database, rig.deps, "bob", kind, brokerTestProject)
+			seedMember(t, rig.database, rig.deps, reader, kind, brokerTestProject)
 			for _, version := range []string{"v1", "v2"} {
 				t.Run(version, func(t *testing.T) {
 					send := func() *httptest.ResponseRecorder {
 						t.Helper()
 						return keyedRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/broadcasts", map[string]any{
 							"body": "Report status.", "delivery": "steer", "session_ids": []string{visible, hidden, missing},
-						}, "bob", "broadcast-since-"+version)
+						}, reader, "broadcast-since-"+version)
 					}
-					seedMember(t, rig.database, rig.deps, "bob", kind, privateTestProject)
+					seedMember(t, rig.database, rig.deps, reader, kind, privateTestProject)
 					first := requireBroadcastExcluding(t, "send while the session is visible", send(), visible, []broadcastExclusion{
 						{SessionID: hidden, Title: title, Reason: "does not advertise steer"},
 						{SessionID: missing, Reason: contracts.NoLiveSession},
 					})
-					accessWrite(t, rig.database, "take bob off the private project", func(tx pgx.Tx) error {
+					accessWrite(t, rig.database, "take the reader off the private project", func(tx pgx.Tx) error {
 						_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject,
-							access.PrincipalPerson, "bob", model.Actor{Kind: "user", ID: brokerTestPerson})
+							access.PrincipalPerson, reader, model.Actor{Kind: "user", ID: brokerTestPerson})
 						return err
 					})
 					response := send()

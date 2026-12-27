@@ -1044,20 +1044,27 @@ content_cutover_builds(
 )
 
 # keep
-content_cutover_test(
-    name = "dispatch_content_cutover_test",
-    builds = ":content_cutover_builds",
-    data = [
-        ":all_files",
-        ":content_cutover_basebuild_test.go",
-        "//packages/envoy/internal/dispatch/api:content_cutover_fixture_test.go",
-        "//packages/envoy/internal/dispatch/api:go_files",
-        "//packages/envoy/internal/dispatch/api:test_files",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
-    ],
-    fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
-    inner = ":dispatch_basebuild_inner",
-)
+[
+    content_cutover_test(
+        name = name,
+        builds = ":content_cutover_builds",
+        data = [
+            ":all_files",
+            ":content_cutover_basebuild_test.go",
+            "//packages/envoy/internal/dispatch/api:content_cutover_fixture_test.go",
+            "//packages/envoy/internal/dispatch/api:go_files",
+            "//packages/envoy/internal/dispatch/api:test_files",
+            "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        ],
+        fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
+        inner = ":dispatch_basebuild_inner",
+        test = test,
+    )
+    for name, test in {
+        "dispatch_content_cutover_release_day_test": "TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease",
+        "dispatch_content_cutover_test": "TestTheContentCutoverMatchesTheMainBuild",
+    }.items()
+]
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 

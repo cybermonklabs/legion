@@ -506,9 +506,9 @@ func fillEventLog(t *testing.T, database *store.Store, count int) {
 		_, err := tx.Exec(t.Context(), `
 			insert into events (seq, type, actor, payload, notify, published_at,
 				owner, parties, target_project_keys, target_owner_required, target_parties,
-				copied_project_keys, copied_owner_required, copied_parties, copied_reader_people)
+				copied_project_keys, copied_owner_required, copied_parties)
 			select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now(),
-				'deployment', '{}', '{}', false, '{}', '{}', false, '{}', '{}'
+				'deployment', '{}', '{}', false, '{}', '{}', false, '{}'
 			from generate_series(1, $1)
 		`, count)
 		return err

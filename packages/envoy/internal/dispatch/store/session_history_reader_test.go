@@ -147,6 +147,35 @@ func TestASessionsPersonIsAStoredReaderOnlyOnceItsHistoryIsComplete(t *testing.T
 	}
 }
 
+func TestASessionGivesAMessageItsProjectOnlyWhereABrokerOrItsOneUserPlacedIt(t *testing.T) {
+	t.Parallel()
+	database, request := openSessionHistoryStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PLACED', 'Placed', 'carol')`)
+	const sendersOwn = `{"project_key":null,"owner":"person:frank","parties":["person:frank"],"recipient_project":null,"recipient_person":null}`
+	for _, row := range []struct {
+		name, completeFrom   string
+		seenBefore, byBroker bool
+		want                 string
+	}{
+		{name: "its person's token, no history", want: sendersOwn},
+		{name: "its person's token, used before its row", completeFrom: "-infinity", seenBefore: true, want: sendersOwn},
+		{name: "its person's token, a whole history", completeFrom: "-infinity",
+			want: `{"project_key":"PLACED","owner":null,"parties":null,"recipient_project":"PLACED","recipient_person":"carol"}`},
+		{name: "a broker's token, no history", byBroker: true,
+			want: `{"project_key":"PLACED","owner":null,"parties":null,"recipient_project":"PLACED","recipient_person":null}`},
+		{name: "a broker's token, a whole history", completeFrom: "-infinity", byBroker: true,
+			want: `{"project_key":"PLACED","owner":null,"parties":null,"recipient_project":"PLACED","recipient_person":"carol"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			setSessionHistory(t, database, row.completeFrom)
+			changeRow(t, database, `insert into agent_sessions (id, person, project_key, placed_by_broker, seen_before) values ($1, 'carol', 'PLACED', $2, $3)`,
+				row.name, row.byBroker, row.seenBefore)
+			message := sendMessage(t, request, Viewer{Person: "frank", Open: true, Sees: []string{"PLACED"}}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
+			requireRecipientMessage(t, database, message, row.want)
+		})
+	}
+}
+
 func TestALaterMarkOrAnEarlierTimeTakesTheSessionsPersonOut(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)

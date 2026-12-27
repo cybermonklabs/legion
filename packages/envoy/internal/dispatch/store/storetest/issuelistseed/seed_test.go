@@ -553,8 +553,8 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 		t.Fatalf("the corpus names the reader %q of %s, want %s of PA", corpus.LargestProjectReader, corpus.LargestProject, LargestProjectReader)
 	}
 	var sees []string
-	var restricted, private, listed bool
-	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
+	var restricted, private, listed, proven bool
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), "").Scan(&sees, &restricted, &private, &listed, &proven); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(sees, []string{corpus.LargestProject}) {

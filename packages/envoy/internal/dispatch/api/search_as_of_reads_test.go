@@ -511,10 +511,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
-	// The derivation writes with the tables' triggers off, so its rows hold no keys for a window's stamp to copy.
-	if err := database.FillKeys(ctx, testServerLogger(t)); err != nil {
-		t.Fatalf("fill the derived rows' keys: %v", err)
-	}
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)

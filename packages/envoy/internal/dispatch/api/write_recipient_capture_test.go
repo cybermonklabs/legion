@@ -38,34 +38,40 @@ func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
 func TestWriteRecipientsReadCommittedEventsWithTheCurrentViewer(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
+	create := func(t *testing.T, version, project string, resolves int) {
+		t.Helper()
+		census := &routeViewerCensus{}
+		request := newDispatchRequest(t, http.MethodPost, "/api/"+version+"/projects",
+			map[string]string{"key": project, "name": "Committed receipt"}, "alice")
+		request = request.WithContext(context.WithValue(request.Context(), routeViewerCensusKey{}, census))
+		response := serveAnswer(t, handler, request)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create project: %d %s", response.Code, response.Body)
+		}
+		var answer writeRecipientFields
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		var eventID int64
+		if err := database.Pool.QueryRow(t.Context(), `select id from events where project_key = $1 and type = 'project.created'`, project).Scan(&eventID); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Recipients == nil || !slices.Equal(answer.Recipients.EventIDs, []int64{eventID}) {
+			t.Fatalf("created project lost its committed event %d: %s", eventID, response.Body)
+		}
+		ordinary, snapshots := census.resolutions()
+		if ordinary != resolves || len(snapshots) != 0 {
+			t.Fatalf("create resolved its viewer %d ordinary times and %v times in snapshots, want %d and none",
+				ordinary, snapshots, resolves)
+		}
+	}
 	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			project := "RECEIPT" + strings.TrimPrefix(version, "v")
-			census := &routeViewerCensus{}
-			request := newDispatchRequest(t, http.MethodPost, "/api/"+version+"/projects",
-				map[string]string{"key": project, "name": "Committed receipt"}, "alice")
-			request = request.WithContext(context.WithValue(request.Context(), routeViewerCensusKey{}, census))
-			response := serveAnswer(t, handler, request)
-			if response.Code != http.StatusCreated {
-				t.Fatalf("create project: %d %s", response.Code, response.Body)
-			}
-			var answer writeRecipientFields
-			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-				t.Fatal(err)
-			}
-			var eventID int64
-			if err := database.Pool.QueryRow(t.Context(), `select id from events where project_key = $1 and type = 'project.created'`, project).Scan(&eventID); err != nil {
-				t.Fatal(err)
-			}
-			if answer.Recipients == nil || !slices.Equal(answer.Recipients.EventIDs, []int64{eventID}) {
-				t.Fatalf("created project lost its committed event %d: %s", eventID, response.Body)
-			}
-			ordinary, snapshots := census.resolutions()
-			if ordinary != 2 || len(snapshots) != 0 {
-				t.Fatalf("create resolved its viewer %d ordinary times and %v times in snapshots, want once for the request and once for its receipt",
-					ordinary, snapshots)
-			}
-		})
+		t.Run(version+", every project public", func(t *testing.T) { create(t, version, "OPEN"+strings.TrimPrefix(version, "v"), 1) })
+	}
+	seedExec(t, database, "seed a private project",
+		`insert into projects (key, name, default_assignee, visibility, owner) values ('CLOSED', 'Closed', 'alice', 'private', 'alice')`)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+", a private project", func(t *testing.T) { create(t, version, "RECEIPT"+strings.TrimPrefix(version, "v"), 2) })
 	}
 	ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("bob"))
 	before, err := served.requestViewer(ctx)

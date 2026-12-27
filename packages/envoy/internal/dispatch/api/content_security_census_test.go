@@ -90,7 +90,7 @@ func contentRouteOwners(route apiRoute) []string {
 		switch parts[2] {
 		case "claim", "status-writes", "parent-approvals":
 			return []string{"sibling-issue-access"}
-		case "attestations", "pull-request-attestations", "constraints", "coverage", "lenses", "nodes", "plans", "proposed", "pull-requests", "references", "risks", "step-tasks", "steps":
+		case "attestations", "pull-request-attestations", "constraints", "coverage", "lenses", "nodes", "plans", "proposed", "pull-requests", "references", "risks", "runs", "step-tasks", "steps":
 			return []string{"sibling-repositories-graph-workflow"}
 		case "subscribers":
 			return []string{"live-transport"}

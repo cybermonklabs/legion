@@ -260,9 +260,11 @@ func SessionClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
-// RosterSessionsSQL applies SessionClause to session IDs in $1 and the viewer in $2.
+// RosterSessionsSQL applies SessionClause to session IDs in $1 and the viewer in $2, and says which of the sessions it
+// passes have a stored row.
 const RosterSessionsSQL = Marker + "SessionClause */ " + `
-	select listed.id from unnest($1::text[]) as listed(id)
+	select listed.id, exists (select from public.agent_sessions stored where stored.id = listed.id) as recorded
+	from unnest($1::text[]) as listed(id)
 	where coalesce(($2::jsonb->>'all')::boolean, false)
 		or (coalesce(($2::jsonb->>'open')::boolean, false)
 			and not coalesce(($2::jsonb->>'private')::boolean, false))

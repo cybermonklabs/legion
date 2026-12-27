@@ -88,19 +88,10 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	} else {
 		home += " or (" + key + " is null and (" + viewer.Open + "))"
 	}
-	if table.Reader {
-		home = "(" + home + ") and (" + column("reader_person") + " is null or ('person:' || " + column("reader_person") + ") = any((" + viewer.Parties + ")::text[]))"
-	}
 	if !table.HasTargets() {
 		return "(" + home + ")", nil
 	}
-	target := column(table.TargetColumn())
-	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
-		home = "(" + home + ") and ((" + key + " is not null or " + column("owner") + " is not null) and " +
-			target + " is not null and " + column("target_owner_required") + " is not null and " + column("target_parties") + " is not null or " +
-			fullMemberOfEveryProject + ")"
-	}
-	return "(" + home + ") and " + rowSecurityTargetPredicate(target, table.EachTarget, column, viewer), nil
+	return "(" + home + ") and " + rowSecurityTargetPredicate(column(table.TargetColumn()), table.EachTarget, column, viewer), nil
 }
 
 // RowSecurityTargetPredicate renders only installed stored-target protection, without home or reader checks.
@@ -227,23 +218,6 @@ func RowSecurityExpectedKeys(classes RowSecurityList, table string) (string, err
 	return classes.keysOfRow(table, false)
 }
 
-// RowSecurityWriterSource returns whether no parent places t and its recorded writer's project expression.
-func RowSecurityWriterSource(classes RowSecurityList, name string) (writerDecides, authorProject string, err error) {
-	table, found := classes[name]
-	if !found || !table.Writer {
-		return "", "", fmt.Errorf("row security: %q has no writing credential", name)
-	}
-	var parents []string
-	for _, parent := range table.Parents {
-		parents = append(parents, "not exists (select from public."+parent.Table+" p where "+parent.On+")")
-	}
-	writerDecides = "true"
-	if len(parents) != 0 {
-		writerDecides = strings.Join(parents, " and ")
-	}
-	return writerDecides, "(select writer.project_key from " + classes.writerKeys(name) + " writer)", nil
-}
-
 type rowSecurityStatements struct {
 	Columns  map[string]string
 	Stamps   string
@@ -283,7 +257,7 @@ func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatem
 			}
 			result.Columns[name] = fmt.Sprintf("alter table %s %s;\n", relation, strings.Join(additions, ", "))
 			fmt.Fprintf(&grants, "    grant select (%s) on %s to dispatch_reader;\n", strings.Join(readable, ", "), relation)
-			if len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets() || table.Reader {
+			if len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets() {
 				stamp, err := classes.stampSQL(name)
 				if err != nil {
 					return result, err
@@ -298,12 +272,7 @@ func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatem
 		result.Policies[name] = policy
 	}
 	stamps.WriteString(classes.commentWatermarkSQL(names))
-	var active []string
-	for name, table := range classes {
-		if table.installed() && len(table.CustomKeyColumns) == 0 {
-			active = append(active, name)
-		}
-	}
+	active := activePropagationTables(classes)
 	for _, parent := range slices.Sorted(maps.Keys(classes)) {
 		propagate, err := classes.propagateSQL(parent, active)
 		if err != nil {
@@ -331,9 +300,6 @@ func rowSecurityStoredColumns(classes RowSecurityList, name string) []RowSecurit
 		if table.Recipient != "" {
 			columns = append(columns, recipientDecisionColumns...)
 		}
-	}
-	if table.Reader {
-		columns = append(columns, RowSecurityColumn{"copied_reader_people", "text[]"})
 	}
 	return columns
 }
@@ -421,11 +387,8 @@ var contentIsolatedTables = []string{
 }
 
 var contentWriterColumns = map[string][]RowSecurityColumn{
-	"asks":               {{"previous_project_key", "text"}, {"previous_parties", "text[]"}},
 	"comment_deliveries": {{"error_author", "jsonb"}},
-	"comments":           {{"previous_project_key", "text"}, {"previous_parties", "text[]"}},
 	"message_deliveries": {{"error_author", "jsonb"}},
-	"messages":           {{"previous_project_key", "text"}, {"previous_parties", "text[]"}},
 	"request_keys":       {{"source_relation", "text"}, {"source_id", "text"}},
 	"session_titles":     {{"writer_actor", "jsonb"}},
 	"write_suggestions":  {{"suggested_project_key", "text"}},

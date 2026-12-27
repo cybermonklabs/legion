@@ -1254,7 +1254,6 @@
 ["TestASearchOfThePresentReadsOneSnapshot"]	300
 ["TestASearchOfThePresentRefusesWhenTheFillHasNoRecord"]	300
 ["TestASearchOfThePresentWaitsForTheSearchItemsFill"]	300
-["TestASearchReadsARowOfNoProjectByItsOwnersRule"]	300
 ["TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing"]	300
 ["TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes"]	300
 ["TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers"]	300
@@ -1807,7 +1806,6 @@
 ["TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault"]	300
 ["TestAnAttemptNumberAboveTheColumnsRangeIsNotFoundNotAFault"]	300
 ["TestAnAttemptNumberAboveTheColumnsRangeIsNotFoundNotAFaultUnderV2"]	300
-["TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse"]	300
 ["TestAnAuthorWritesACheckSubjectAndProgram"]	300
 ["TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles"]	300
 ["TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit"]	300
@@ -2099,7 +2097,6 @@
 ["TestAskWithoutOptionsEmitsEmptyOptionsArray"]	300
 ["TestAskWritesNameChangedTargets"]	300
 ["TestAssigningAnIssueNobodyHeldNamesTheProjectDefault"]	300
-["TestBM25CountsOnlyConversationFilesTheViewerMayRead"]	300
 ["TestBM25NamedKeyChecksAccess"]	300
 ["TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing"]	300
 ["TestBM25PlanSettingsRestoreConnectionDefaults"]	300
@@ -3315,7 +3312,6 @@
 ["TestParentCrossesAProjectAndStillRefusesACycle"]	300
 ["TestPassStandsNamesTheRolesWhosePassesStand"]	300
 ["TestPastTimeResultsWriteNothingAndAskGitHubNothing"]	300
-["TestPastTimeSearchAppliesTheConversationFilesOwnerRule"]	300
 ["TestPastTimeSearchUsesCurrentProjectAccess"]	300
 ["TestPatchIssueRankAllocatesDistinctRanksForSequentialMovesIntoSameGap"]	300
 ["TestPatchIssueRankPlacesCardBetweenProjectNeighbors"]	300
@@ -4103,6 +4099,7 @@
 ["TestTheLensReadAnswersEveryLensInInvocationOrder"]	300
 ["TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheLensRouteInvokesOnAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
+["TestTheListAnswerKeyNamesTheViewersSight"]	300
 ["TestTheListCountsOnlyApprovedVersions"]	300
 ["TestTheListHoldsTheDefinitionThatJoinedFirst"]	300
 ["TestTheListIsTheSameWhicheverBuildMadeTheMoves"]	300

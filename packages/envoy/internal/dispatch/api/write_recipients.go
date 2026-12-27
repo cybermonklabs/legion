@@ -337,7 +337,8 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 }
 
 // visibleWriteRecipientEvents answers which of the events that a write committed its caller sees now. The write can
-// change what its own caller sees, as the creation of a project does, so the request's first viewer cannot decide it.
+// change what its own caller sees, as the creation of a project does, so where a row can be hidden from the caller the
+// request's first viewer cannot decide it.
 func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
 	if len(ids) == 0 {
 		return ctx, &model.WriteRecipients{Known: true}
@@ -346,6 +347,9 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || lazy.read.Load() && lazy.err != nil {
 		return ctx, unread
+	}
+	if lazy.read.Load() && viewerSeesEveryRow(lazy.viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
 	}
 	var viewer model.Viewer
 	if lazy.held {

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,69 +121,6 @@ func crowdNearerWindows(t *testing.T, database *store.Store, embedder *fakeEmbed
 	}
 }
 
-func TestIndexedMeaningCandidatesKeepCanonicalPersonParties(t *testing.T) {
-	t.Parallel()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{vectorProtectionQuery: queryVector()}}
-	f := newAccessFixture(t, testServerOptions{embedder: embedder})
-	seedMember(t, f.database, f.deps, "vector-stranger@example.com", "restricted", "")
-	const session = "vector-owned-conversation"
-	seedExec(t, f.database, "an unplaced conversation", `insert into agent_sessions (id) values ($1)`, session)
-	var file string
-	if err := f.database.Pool.QueryRow(t.Context(), `
-		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'vector-notes', 'vector-notes.txt', 'doc', jsonb_build_object('kind', 'user', 'id', $2::text)) returning id::text`, session, accessRestricted).Scan(&file); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, f.database, "the person's version of their conversation file", `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		values ($1::uuid, 1, 'A personal field notebook.', jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $2::text)))`, file, accessRestricted)
-	own, other := uuid.NewString(), uuid.NewString()
-	seedExec(t, f.database, "a person's words and another credential's words on the same conversation file", `
-		insert into asks (id, artifact_id, author, question) values
-		($1::uuid, $3::uuid, jsonb_build_object('kind', 'user', 'id', $4::text), 'Where is the spare key kept?'),
-		($2::uuid, $3::uuid, jsonb_build_object('kind', 'session', 'id', $5::text), 'When does the other watch begin?')`, own, other, file, accessRestricted, session)
-	var project *string
-	var owner string
-	var parties []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, owner, parties from asks where id = $1::uuid`, own).Scan(&project, &owner, &parties); err != nil ||
-		project != nil || owner != "person:"+accessRestricted || !slices.Equal(parties, []string{"person:" + accessRestricted}) {
-		t.Fatalf("person's ask project %v, owner %q, parties %v: %v; want no project and the canonical person party", project, owner, parties, err)
-	}
-	crowdNearerWindows(t, f.database, embedder, "ask", "ask/"+other, "")
-	seedExec(t, f.database, "the person's meaning-only window", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ('ask_part', 'ask/' || $1 || '#b1', 'Where is the spare key kept?', 'own-vector', 'own-vector', $2, $3::vector, now(), array['b1'])`, own, embedder.Identity(), embed.Literal(angledVector(0.5, 2)))
-	drainThenAnalyze(t, t.Context(), f.database, "analyze")
-	requests := storetest.Request(t, f.database)
-	all := []string{own, other}
-	slices.Sort(all)
-	for _, tc := range []struct {
-		name   string
-		viewer store.Viewer
-		want   []string
-	}{
-		{"person party", store.Viewer{Person: accessRestricted}, []string{own}},
-		{"unrelated person", store.Viewer{Person: "vector-stranger@example.com"}, nil},
-		{"session name alone", store.Viewer{Session: session}, nil},
-		{"full member", store.Viewer{Person: accessFull, Open: true}, all},
-		{"no viewer", store.Viewer{}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) { requireVectorProtectionRows(t, requests, tc.viewer, "ask", all, tc.want) })
-	}
-	t.Run("indexed person candidate", func(t *testing.T) {
-		requireProtectedMeaningIndex(t, f, requests, accessRestricted, "ask", embedder)
-	})
-	t.Run("person opens own meaning hit", func(t *testing.T) {
-		requireVectorProtectionSearch(t, f, accessRestricted, []string{"ask/" + own})
-	})
-	t.Run("unrelated person sees no hit or count", func(t *testing.T) {
-		requireVectorProtectionSearch(t, f, "vector-stranger@example.com", nil)
-	})
-	t.Run("full member sees the nearer credential's words", func(t *testing.T) {
-		requireVectorProtectionSearch(t, f, accessFull, []string{"ask/" + other})
-	})
-}
-
 const (
 	vectorHomeReader   = "vector-home@example.com"
 	vectorSourceReader = "vector-source@example.com"
@@ -259,84 +195,6 @@ func TestIndexedMeaningCandidatesKeepCopiedTargetProjects(t *testing.T) {
 		{vectorBothReader, []string{"message/" + reply}},
 		{accessFull, nil},
 		{accessOwner, []string{"message/" + reply}},
-	} {
-		t.Run(fmt.Sprintf("mounted search as %s", tc.login), func(t *testing.T) { requireVectorProtectionSearch(t, f, tc.login, tc.want) })
-	}
-}
-
-func TestMeaningWindowsFollowAnAsksProjectWhileItsQuotationKeepsTheOldOne(t *testing.T) {
-	t.Parallel()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{vectorProtectionQuery: queryVector()}}
-	f := newAccessFixture(t, testServerOptions{embedder: embedder, files: filestest.NewMemory()})
-	f.project(t, "VECHOME")
-	f.project(t, "VECSOURCE")
-	conversation := newQuotedConversation(t, f, "VECHOME", "VECSOURCE")
-	source := conversation.post(t, conversation.sourceToken, "asks", map[string]any{"question": "Where is the violet instrument kept?"})
-	reply := conversation.post(t, "agent-token", "comments", map[string]any{
-		"body": "The copied passage is acknowledged.", "ask_id": source, "reply_to_block": "b1", "quote": "violet",
-	})
-	embedWindowsAs(t, f.database, embedder, "ask_part", "ask/"+source, angledVector(0.5, 2))
-	embedWindowsAs(t, f.database, embedder, "comment_block", "comment/"+reply, angledVector(0.95, 3))
-	processAllPending(t, f.database, embedder)
-	requireProjects := func(want string) (embedded string) {
-		t.Helper()
-		var written, window, home, copied string
-		var targets, copiedTargets []string
-		if err := f.database.Pool.QueryRow(t.Context(), `
-			select source.project_key, live.project_key, live.text_snapshot,
-			       reply.project_key, reply.target_project_keys, copied.project_key, copied.target_project_keys
-			from asks source
-			join embeddings live on live.kind = 'ask_part' and split_part(live.id, '#', 1) = 'ask/' || source.id::text
-			join comments reply on reply.id = $2::uuid
-			join embeddings copied on copied.kind = 'comment_block' and split_part(copied.id, '#', 1) = 'comment/' || reply.id::text
-			where source.id = $1::uuid`, source, reply).Scan(&written, &window, &embedded, &home, &targets, &copied, &copiedTargets); err != nil ||
-			written != want || window != want || home != "VECHOME" || !slices.Equal(targets, []string{"VECSOURCE"}) ||
-			copied != "VECHOME" || !slices.Equal(copiedTargets, []string{"VECSOURCE"}) {
-			t.Fatalf("source project %q, its window %q, copied reply home %q, targets %v, its window home %q, targets %v: %v; want the source and its window in %s, and the reply and its window in VECHOME with VECSOURCE",
-				written, window, home, targets, copied, copiedTargets, err, want)
-		}
-		return embedded
-	}
-	before := requireProjects("VECSOURCE")
-	conversation.replace(t, "asks/"+source, map[string]any{"question": "Where is the violet instrument kept today?"})
-	if after := requireProjects("VECHOME"); after != before {
-		t.Fatalf("the source's window was rebuilt from %q to %q, so its project does not show propagation", before, after)
-	}
-	embedWindowsAs(t, f.database, embedder, "ask_part", "ask/"+source, angledVector(0.5, 2))
-	processAllPending(t, f.database, embedder)
-	conversation.placeFile(t)
-	seedVectorReaders(t, f)
-	drainThenAnalyze(t, t.Context(), f.database, "analyze")
-	requests := storetest.Request(t, f.database)
-	for _, tc := range []struct {
-		name          string
-		viewer        store.Viewer
-		asks, replies []string
-	}{
-		{"home alone", store.Viewer{Person: vectorHomeReader, Sees: []string{"VECHOME"}}, []string{source}, nil},
-		{"source alone", store.Viewer{Person: vectorSourceReader, Sees: []string{"VECSOURCE"}}, nil, nil},
-		{"both projects", store.Viewer{Person: vectorBothReader, Sees: []string{"VECHOME", "VECSOURCE"}}, []string{source}, []string{reply}},
-		{"full member missing both", store.Viewer{Person: accessFull, Open: true}, nil, nil},
-		{"owner of every project", store.Viewer{Person: accessOwner, Sees: []string{"VECHOME", "VECSOURCE"}, Open: true}, []string{source}, []string{reply}},
-		{"no viewer", store.Viewer{}, nil, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			requireVectorProtectionRows(t, requests, tc.viewer, "ask", []string{source}, tc.asks)
-			requireVectorProtectionRows(t, requests, tc.viewer, "comment", []string{reply}, tc.replies)
-		})
-	}
-	t.Run("indexed home candidate", func(t *testing.T) {
-		requireProtectedMeaningIndex(t, f, requests, vectorHomeReader, "ask", embedder)
-	})
-	for _, tc := range []struct {
-		login string
-		want  []string
-	}{
-		{vectorHomeReader, []string{"ask/" + source}},
-		{vectorSourceReader, nil},
-		{vectorBothReader, []string{"ask/" + source}},
-		{accessFull, nil},
-		{accessOwner, []string{"ask/" + source}},
 	} {
 		t.Run(fmt.Sprintf("mounted search as %s", tc.login), func(t *testing.T) { requireVectorProtectionSearch(t, f, tc.login, tc.want) })
 	}

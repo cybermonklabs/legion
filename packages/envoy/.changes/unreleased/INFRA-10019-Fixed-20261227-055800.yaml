@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Moving the bytes of a conversation file to the bucket with `backfill-files`, or back with `--restore`, no longer changes whose file it is. The version and the file keep the project and person of the credential that wrote them. A version whose `sha256` changes takes the project and person of the credential that changed it.
-time: 2026-12-27T05:58:00Z
-custom:
-  Issue: INFRA-10019

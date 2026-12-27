@@ -765,7 +765,7 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 		return nil, false
 	}
 	ownEvery := mapMeta.OwnsEveryQuestion()
-	if !ownEvery && (!mapMeta.SeesEveryProject || !mapMeta.AnswersEveryQuestion()) {
+	if !ownEvery && !mapMeta.SeesEveryProject {
 		return nil, true
 	}
 	state := &questionMapTagState{
@@ -1158,12 +1158,6 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
-		if viewerHidesRows(ctx) {
-			list.edges, err = s.visibleFollowerEdges(ctx, tx, query, list.edges)
-			if err != nil {
-				return err
-			}
-		}
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
@@ -1179,6 +1173,11 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		}
 		return err
 	})
+	if err != nil || !viewerHidesRows(ctx) {
+		return list, err
+	}
+	// Which followers the reader sees can turn on the listener, which no transaction waits for.
+	list.edges, err = s.visibleFollowerEdges(ctx, s.deps.Store.Pool, query, list.edges)
 	return list, err
 }
 
@@ -1214,7 +1213,7 @@ func (s *server) visibleFollowerEdges(ctx context.Context, q queryer, query refs
 		listed := followers[id]
 		lists[index] = askFollowerList{ask: ask, followers: &listed}
 	}
-	if err := projectAskFollowers(ctx, q, projectionViewer(ctx), lists); err != nil {
+	if err := s.projectAskFollowers(ctx, projectionViewer(ctx), lists); err != nil {
 		return nil, err
 	}
 	visible := make(map[membership]bool)

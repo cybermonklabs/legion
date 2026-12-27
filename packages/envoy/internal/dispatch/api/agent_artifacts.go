@@ -19,23 +19,18 @@ import (
 
 const agentOwnsFilesOnly = "an agent's conversation holds files and images; a document belongs to an issue or a project"
 
-// inConversationSQL leaves out a file that its writer sent to the session without seeing it, for a reader who sees it.
-func inConversationSQL(file, session string) string {
-	return ` and not (exists (select from agent_sessions seen where seen.id = ` + session + `)
-			and exists (select from artifact_versions first where first.artifact_id = ` + file + `.id and first.number = 1
-				and first.writer_origin = '` + store.UnseenSessionOrigin + `'))`
-}
-
 const agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
 
-var (
-	agentArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)` +
-		inConversationSQL("artifacts", "$1") + `
+// shown, in both, is what conversationFilesSQL adds for the caller.
+func agentArtifactByNameOrSlugSQL(shown string) string {
+	return `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)` + shown + `
 		order by slug = $2 desc, created_at, id limit 1`
-	agentArtifactsSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1` +
-		inConversationSQL("artifacts", "$1") + `
+}
+
+func agentArtifactsSQL(shown string) string {
+	return `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1` + shown + `
 		order by created_at desc, id desc limit $2`
-)
+}
 
 const agentArtifactsListMax = 100
 
@@ -125,7 +120,12 @@ func (s *server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeArtifactList(w, r, agentArtifactsSQL, session, agentArtifactsListMax)
+	shown, err := conversationFilesSQL(r.Context(), s.deps.Store.Pool, session, "artifacts.id")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeArtifactList(w, r, agentArtifactsSQL(shown), session, agentArtifactsListMax)
 }
 
 func (s *server) artifactVersionAddress(ctx context.Context, q queryer, r *http.Request, number int) (model.Artifact, error) {
@@ -133,7 +133,7 @@ func (s *server) artifactVersionAddress(ctx context.Context, q queryer, r *http.
 	if err == nil || !isArtifactNotFound(err) || r.PathValue("key") != "" || number == 0 {
 		return artifact, err
 	}
-	id := r.PathValue("id")
+	id, shown := r.PathValue("id"), ""
 	if session := r.PathValue("session_id"); session != "" {
 		if _, err := requestSessionID(r); err != nil {
 			return model.Artifact{}, err
@@ -147,13 +147,16 @@ func (s *server) artifactVersionAddress(ctx context.Context, q queryer, r *http.
 			}
 			return model.Artifact{}, err
 		}
+		if shown, err = conversationFilesSQL(ctx, q, session, "artifact_versions.artifact_id"); err != nil {
+			return model.Artifact{}, err
+		}
 	}
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
 	var visible string
-	versionErr := q.QueryRow(ctx, `select artifact_id::text from artifact_versions where artifact_id = $1 and number = $2`,
+	versionErr := q.QueryRow(ctx, `select artifact_id::text from artifact_versions where artifact_id = $1 and number = $2`+shown,
 		parsed, number).Scan(&visible)
 	if versionErr != nil && !errors.Is(versionErr, pgx.ErrNoRows) {
 		return model.Artifact{}, versionErr

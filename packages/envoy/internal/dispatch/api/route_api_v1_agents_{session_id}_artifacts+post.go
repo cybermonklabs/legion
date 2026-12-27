@@ -29,7 +29,8 @@ var _ = declareRoute(routeDecl{
 		"Agent conversation artifacts have no document comments, asks, events or subscribers. Their document " +
 		"item routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. A session_id that is empty " +
 		"or holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
-		"(<>\"'`[]|) is 400 INVALID_SESSION_ID. Each version belongs to its own writer, and the current file " +
+		"(<>\"'`[]|) is 400 INVALID_SESSION_ID. A limited member who names a session that they may not see gets " +
+		"404 NOT_FOUND, as for one that does not exist, before the file is read. Each version belongs to its own writer, and the current file " +
 		"belongs to its latest version's writer. An upload under a hidden file's name creates the caller's " +
 		"own file at the next free slug and returns none of the hidden file's versions.",
 	Handler:    (*server).uploadAgentArtifact,

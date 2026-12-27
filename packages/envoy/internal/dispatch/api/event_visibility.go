@@ -81,7 +81,7 @@ func (s *server) projectAskThreads(ctx context.Context, viewer model.Viewer, thr
 			thread.Edits[i].EditedBy = visibleArtifactActor(projection, source, thread.Edits[i].EditedBy)
 		}
 	}
-	return projectAskFollowers(ctx, s.deps.Store.Pool, viewer, lists)
+	return s.projectAskFollowers(ctx, viewer, lists)
 }
 
 func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
@@ -207,7 +207,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	if len(sessions) == 0 {
 		return reader, nil
 	}
-	if reader.sessions, err = s.projectVisibleSessions(ctx, sessions, viewer); err != nil {
+	if reader.sessions, err = s.sessionsInList(ctx, sessions, viewer); err != nil {
 		return eventReader{}, err
 	}
 	return reader, nil

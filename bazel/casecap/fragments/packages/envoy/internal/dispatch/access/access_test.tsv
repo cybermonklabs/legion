@@ -5,6 +5,7 @@
 ["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900
 ["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900
 ["TestAccessWritesRefuseWhatTheRuleCannotHold"]	900
+["TestAnExpiredListenerRecordStillRecordsTheProjectsItReached"]	900
 ["TestCredentialCoversDecidesOnlyPrivateProjects"]	900
 ["TestCredentialSeesAgreesWithTheSQLRule"]	900
 ["TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument"]	900

@@ -292,11 +292,11 @@ func TestTheShadowsKeepPresentProtectionAtAPastCut(t *testing.T) {
 	ctx := atCut(t, "2026-11-10T09:00:00Z")
 	protection := []string{
 		"project_key", "subject_project", "owner", "parties", "target_project_key", "target_project_keys",
-		"target_owner_required", "target_parties", "reader_person", "copied_project_keys",
-		"copied_owner_required", "copied_parties", "copied_reader_people",
+		"target_owner_required", "target_parties", "copied_project_keys",
+		"copied_owner_required", "copied_parties",
 		"writer_project", "writer_person", "writer_recorded", "writer_decides",
 		"writer_project_known", "writer_origin", "recipient_project", "recipient_person", "recipient_decided",
-		"previous_project_key", "previous_parties", "error_author",
+		"error_author",
 	}
 	for _, row := range []struct{ table, key string }{
 		{"asks", "id"},

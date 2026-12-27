@@ -9,8 +9,8 @@ import (
 // sets no model for Rewrite and Define.
 type CheckOrderFixture struct {
 	Person, Other string // two people who see every row
-	Document      string // the id of a document with one version
-	Removable     string // the id of a document that nobody has used, which a delete removes
+	Document      string // the id of a project's document with one version
+	Removable     string // the id of an issue's document that nobody has used, which a delete removes
 	Search        string // the id of a search that Person made
 }
 
@@ -99,6 +99,11 @@ func CheckOrderCases(rows CheckOrderFixture) []CheckOrderCase {
 	add("a repeated delete of a removed document", removal, removal.repeated())
 
 	for _, version := range []string{"v1", "v2"} {
+		kept := send(http.MethodDelete, "/api/"+version+"/artifacts/"+rows.Document, "")
+		add(version+": a delete of a project's document under a malformed key", kept.underAMalformedKey())
+		refusal := kept.under("check-order-project-document-"+version).answers(http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT")
+		add(version+": a repeated delete of a project's document that a person has read", refusal, refusal.repeated())
+
 		opened := func(search string) CheckOrderRequest {
 			return send(http.MethodPost, "/api/"+version+"/search-records/"+search+"/opened-hits", `{"kind":"issue","id":"NONE-1","rank":1}`)
 		}

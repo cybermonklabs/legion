@@ -75,7 +75,7 @@ func (s *server) projectKeyedRoleHolders(ctx context.Context, body []byte) ([]by
 		}
 		sessions[index] = holder.Session
 	}
-	seen, err := s.projectVisibleSessions(ctx, sessions, viewer)
+	seen, err := s.sessionsInList(ctx, sessions, viewer)
 	if err != nil {
 		return nil, false, err
 	}

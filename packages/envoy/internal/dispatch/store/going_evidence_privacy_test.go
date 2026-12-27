@@ -16,7 +16,7 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	}
 	plant(t, database, "issues", map[string]any{"key": "OTHER-1", "project_key": "OTHER"})
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('source-writer', 'MOVED', true)`)
-	const file, source = "71000000-0000-4000-8000-000000000001", "71000000-0000-4000-8000-000000000002"
+	const file = "71000000-0000-4000-8000-000000000001"
 	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, 'source-conversation', 'notes-txt', 'notes.txt', 'file', '{"kind":"user","id":"carol"}')`, file)
 	writeAs := func(viewer Viewer, statement string, args ...any) {
@@ -31,20 +31,20 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeAs(Viewer{Person: "dave", Sees: []string{"SOURCE"}, HeldTo: "SOURCE"}, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"session","id":"source-writer","owner":"dave"}', 'old source words')`, source, file)
+	const newVersion = `insert into artifact_versions (artifact_id, number, authors) values ($1, $2, '[{"kind":"session","id":"source-writer","owner":"dave"}]')`
+	writeAs(Viewer{Person: "dave", Sees: []string{"SOURCE"}, HeldTo: "SOURCE"}, newVersion, file, 1)
 	var run string
 	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
 		values ('{"kind":"user","id":"carol"}', 'HOME', 'source protection', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'comment', $2)`, run, source)
+	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'document', $2)`, run, file)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', jsonb_build_object('kind', 'comment', 'id', $2::text, 'title', 'old source words'))`, run, source)
+		values ($1, 1, 'item', jsonb_build_object('kind', 'document', 'id', $2::text, 'title', 'old source words'))`, run, file)
 	assert := func(project string, want []string) {
 		t.Helper()
 		var current string
-		if err := database.Pool.QueryRow(ctx, `select project_key from comments where id=$1`, source).Scan(&current); err != nil || current != project {
+		if err := database.Pool.QueryRow(ctx, `select subject_project from artifacts where id=$1`, file).Scan(&current); err != nil || current != project {
 			t.Fatalf("source project=%q (%v), want %s", current, err, project)
 		}
 		for _, table := range []string{"going_request_sources", "going_events"} {
@@ -58,8 +58,7 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 		}
 	}
 	assert("SOURCE", []string{"SOURCE"})
-	writeAs(Viewer{Person: "carol", Sees: []string{"HOME", "SOURCE", "MOVED", "OTHER"}, Open: true},
-		`update comments set body='current source words', edited_at=now() where id=$1`, source)
+	writeAs(Viewer{Person: "carol", Sees: []string{"HOME", "SOURCE", "MOVED", "OTHER"}, Open: true}, newVersion, file, 2)
 	assert("MOVED", []string{"MOVED", "SOURCE"})
 	changeRow(t, database, `update going_events set data = data || '{"writer_update":true}' where request_id=$1`, run)
 	assert("MOVED", []string{"MOVED", "SOURCE"})

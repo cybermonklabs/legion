@@ -19,8 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"many lack one, how many failed for good, and how many seconds the oldest lacking item has waited (null " +
 			"when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, " +
 			"session, document_version, result and handoff - items being how many of it the " +
-			"database holds. While no project is private, the caller is not a restricted member and no comment or " +
-			"ask is reserved for its author, every number comes from counts the writes keep; in every other case " +
+			"database holds. While no project is private and the caller is not a restricted member, " +
+			"every number comes from counts the writes keep; in every other case " +
 			"the report counts the rows that the caller may read, so a row hidden from the caller changes no count " +
 			"and no age. One statement reads every number, so they all read " +
 			"one snapshot, under a 10 s statement_timeout. A statement that runs past it does not finish, so its " +

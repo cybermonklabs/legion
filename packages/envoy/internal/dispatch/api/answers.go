@@ -86,7 +86,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+inboxsql.ItemRef(inboxsql.AskItemRefExpression)+` as ref,
+		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
 		       count(*) over () as total, i.project_key, `+historyRoot(store.FallbackKey("a.issue_key", "ar.issue_key"))+`,
@@ -162,7 +162,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			if issueProject != nil {
 				row.Project = *issueProject
 			}
-		} else if project != nil {
+		} else {
 			row.Owner.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}
 		if root != nil {

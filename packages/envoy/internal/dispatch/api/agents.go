@@ -302,33 +302,40 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	return visibleSessions(ctx, s.deps.Store.Pool, ids, viewer)
+	seen, _, err := s.sessionRows(ctx, ids, viewer)
+	return seen, err
 }
 
-func visibleSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
+// sessionRows holds ids to the rule of GET /agents: seen is each that viewer may see, and unrecorded those of them that
+// have no stored row. For a viewer who sees every row it reads nothing and names none unrecorded.
+func (s *server) sessionRows(ctx context.Context, ids []string, viewer model.Viewer) (seen map[string]bool, unrecorded []string, err error) {
+	seen = make(map[string]bool, len(ids))
 	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
 			seen[id] = true
 		}
-		return seen, nil
+		return seen, nil, nil
 	}
-	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
-		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
+		return nil, nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan a session the caller sees: %w", err)
+		var recorded bool
+		if err := rows.Scan(&id, &recorded); err != nil {
+			return nil, nil, fmt.Errorf("scan a session the caller sees: %w", err)
 		}
 		seen[id] = true
+		if !recorded {
+			unrecorded = append(unrecorded, id)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
+		return nil, nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
 	}
-	return seen, nil
+	return seen, unrecorded, nil
 }
 
 type agentStateRow struct {

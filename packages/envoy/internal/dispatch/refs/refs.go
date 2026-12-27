@@ -518,10 +518,11 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text,
-		       case when reader_person is not null then '' else coalesce(project_key, '') end
-		from asks
-		where id = any($1)
+		select a.id::text, a.issue_key, a.artifact_id::text,
+		       coalesce(a.project_key, (select i.project_key from issues i where i.key = a.issue_key),
+		                (select d.project_key from artifacts d where d.id = a.artifact_id), '')
+		from asks a
+		where a.id = any($1)
 	`, addressable)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed ask references: %w", err)
@@ -579,10 +580,10 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary,
-		       coalesce(subject_project, '')
-		from artifacts
-		where ref_key = any($1)
+		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
+		       coalesce(a.subject_project, a.project_key, (select i.project_key from issues i where i.key = a.issue_key), '')
+		from artifacts a
+		where a.ref_key = any($1)
 	`, refKeys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed artifact references: %w", err)

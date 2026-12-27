@@ -541,8 +541,8 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 	}
 	var ask goingPlanAsk
 	var source displaymodel.SearchProtection
-	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key, a.owner, a.parties from asks a where a.id = $1::uuid and `+
-		access.OwnedRowClause("a.project_key", "a.parties", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project, &source.Owner, &source.Parties)
+	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key from asks a where a.id = $1::uuid and `+
+		access.StoredProjectClause("a.project_key", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, planTargetRefusal()
 	}
