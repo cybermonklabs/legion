@@ -27,16 +27,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseOneArmMigration is the mirror's arm (f-migrations (M6)): a database migrated through it
-// holds every trigger and function of release 1 and none of the copy's migrations.
-const releaseOneArmMigration = 20261227170109
+// releaseOneBridgeMigration is the bridge's: a database migrated through it holds every trigger and
+// function of release 1 and none of the copy's migrations.
+const releaseOneBridgeMigration = 20261227170104
 
 // openReleaseOneBaseBuild reads the base build DISPATCH_RELEASE_ONE_BASE_BUILD names, and fails the
 // test before any server starts when its COMMIT is another commit than RELEASE_ONE_BASE_COMMIT
@@ -416,20 +415,6 @@ func releaseOneScan(t *testing.T, database *store.Store, what, sql string, args 
 	}
 }
 
-func releaseOneExecAttempts(t *testing.T, database *store.Store, what, sql string, args ...any) {
-	t.Helper()
-	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, sql, args...); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-}
-
-func releaseOneScanAttempts(t *testing.T, database *store.Store, what, sql string, args []any, into ...any) {
-	t.Helper()
-	if err := storetest.QueryAttempts(context.Background(), database.Pool, sql, args...).Scan(into...); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-}
-
 // releaseOneStrings is every row of sql, one text column each.
 func releaseOneStrings(t *testing.T, database *store.Store, what, sql string, args ...any) []string {
 	t.Helper()
@@ -553,18 +538,6 @@ func runReleaseOneCensusTick(t *testing.T, database *store.Store) {
 	}
 }
 
-// copyReleaseOneMovedPosts runs release 1's copy of the moved posts to its end, as the release pass
-// moved-posts-copy does after the migrations, and leaves it unmarked done: the migrate step of the
-// row's first release-1 process then runs the rest of that pass, the drain of the block texts the
-// copy queued and the done mark (cmd/dispatch's copyMovedPosts). storetest.CopyMovedPosts marks it
-// done with no drain, for a row that starts no release-1 process after it.
-func copyReleaseOneMovedPosts(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := store.CopyMovedPosts(testwait.Context(t), database.Pool, store.MovedPostsCopy{}); err != nil {
-		t.Fatalf("copy the moved posts: %v", err)
-	}
-}
-
 // forgetReleaseOnePasses deletes every period a leased loop recorded as served (duty_passes): a
 // process of either build started next makes each loop's first pass at its start, where a period a
 // pass already served would have it skip that pass and wait a full interval (30 s for the block
@@ -661,101 +634,6 @@ func releaseOneShapes(t *testing.T, database *store.Store, issue string, session
 	return storetest.SeedMessageShapes(t, database, storetest.MessageShapesOn{
 		IssueKey: issue, Login: dispatchTestLogin, Sessions: sessions, Role: role,
 	})
-}
-
-// releaseOneMovedDiffs compares every pair the mirror keeps equal (storetest.MovedPairs) on
-// database, as the store's carry test compares them: each message-side row with its comment-side
-// twin, each twin with no message-side row, and each compared column by its rule. It answers one
-// line for each difference, naming the pair, the key and the column.
-func releaseOneMovedDiffs(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	var diffs []string
-	for _, pair := range storetest.MovedPairs {
-		type check struct {
-			column storetest.MovedColumn
-			holds  string
-		}
-		var checks []check
-		for _, column := range pair.Columns {
-			if column.Rule.IsExcluded() {
-				continue
-			}
-			holds := column.Rule.Holds
-			if column.Rule.IsSame() {
-				message, comment := "m."+column.MessageColumn, "c."+column.CommentColumn
-				if value, ok := pair.Defaults[pair.MessageTable+"."+column.MessageColumn]; ok {
-					comment = "coalesce(" + comment + ", " + value + ")"
-				}
-				if value, ok := pair.Defaults[pair.CommentTable+"."+column.CommentColumn]; ok {
-					message = "coalesce(" + message + ", " + value + ")"
-				}
-				holds = message + " is not distinct from " + comment
-			}
-			checks = append(checks, check{column: column, holds: holds})
-		}
-		keyText := func(keys []string) string {
-			texts := make([]string, len(keys))
-			for index, key := range keys {
-				texts[index] = "(" + key + ")::text"
-			}
-			return strings.Join(texts, ", ")
-		}
-		selected := []string{"coalesce(m.moved_key, c.moved_key)", "m.moved_key is not null", "c.moved_key is not null"}
-		for _, one := range checks {
-			selected = append(selected, "case when m.moved_key is null or c.moved_key is null then true else coalesce(("+one.holds+"), false) end")
-		}
-		query := fmt.Sprintf(`
-			select %s
-			from (select %s.*, array[%s]::text[] as moved_key from %[2]s where %[4]s) m
-			full join (select %[5]s.*, array[%[6]s]::text[] as moved_key from %[5]s where %[7]s) c on c.moved_key = m.moved_key
-			order by 1`,
-			strings.Join(selected, ", "),
-			pair.MessageTable, keyText(pair.MessageKey), pair.Rows.Message,
-			pair.CommentTable, keyText(pair.CommentKey), pair.Rows.Comment)
-		rows, err := database.Pool.Query(context.Background(), query)
-		if err != nil {
-			diffs = append(diffs, fmt.Sprintf("%s: compare the pair's rows: %v", pair.Name(), err))
-			continue
-		}
-		for rows.Next() {
-			var rawKey []*string
-			var message, comment bool
-			equal := make([]bool, len(checks))
-			destinations := []any{&rawKey, &message, &comment}
-			for index := range checks {
-				destinations = append(destinations, &equal[index])
-			}
-			if err := rows.Scan(destinations...); err != nil {
-				diffs = append(diffs, fmt.Sprintf("%s: read a compared row: %v", pair.Name(), err))
-				break
-			}
-			key := make([]string, len(rawKey))
-			for index, value := range rawKey {
-				key[index] = "<null>"
-				if value != nil {
-					key[index] = *value
-				}
-			}
-			switch {
-			case !comment:
-				diffs = append(diffs, fmt.Sprintf("%s: %s has no twin of the row keyed %v", pair.Name(), pair.CommentTable, key))
-				continue
-			case !message:
-				diffs = append(diffs, fmt.Sprintf("%s: %s holds a row keyed %v that no %s row is the twin of", pair.Name(), pair.CommentTable, key, pair.MessageTable))
-				continue
-			}
-			for index, one := range checks {
-				if !equal[index] {
-					diffs = append(diffs, fmt.Sprintf("%s: %s.%s of the row keyed %v breaks its rule", pair.Name(), pair.CommentTable, one.column.CommentColumn, key))
-				}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			diffs = append(diffs, fmt.Sprintf("%s: compare the pair's rows: %v", pair.Name(), err))
-		}
-		rows.Close()
-	}
-	return diffs
 }
 
 // releaseOneOnTime is how soon a delivery a row calls on time reaches the listener after its write
@@ -902,16 +780,6 @@ func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) 
 	return carried
 }
 
-// lapseReleaseOneRegistrations puts the heartbeat of each registration of a process of commit a
-// live window (processes.LiveWindow) back, as the registry reads a process killed that long ago, so
-// release 1 counts none of them live. A row calls it only once no process of that build serves.
-func lapseReleaseOneRegistrations(t *testing.T, database *store.Store, commit string) {
-	t.Helper()
-	releaseOneExec(t, database, "lapse the registrations of "+commit, `
-		update server_processes set heartbeat_at = now() - make_interval(secs => $2) where commit = $1`,
-		commit, (processes.LiveWindow + time.Second).Seconds())
-}
-
 // lapseReleaseOneHolds ends every duty hold now and wakes each standby, as duty's lapseHold does:
 // the state a killed holder's holds reach once their TTL runs out (6 s for the outbox's
 // publisher), so the next process takes the publisher and each leased duty at its start. A row
@@ -932,9 +800,6 @@ func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLiv
 		readings.readRoll(t, roll.database)
 		dispatchSlots.reserve(t, 2)
 		carried := strandReleaseOneCarried(t, roll, "RCP")
-		if !baseLive {
-			lapseReleaseOneRegistrations(t, roll.database, roll.build.commit)
-		}
 		want := map[string]string{carried.pending: carried.sessions[0], carried.stranded: carried.strandedTo}
 		sender := releaseOneHeadSender
 		var base *dispatchProcess

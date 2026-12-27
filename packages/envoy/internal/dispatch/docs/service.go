@@ -183,8 +183,6 @@ type Service struct {
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
 	taskProgressTest            *taskProgressTest
-	afterTextsQueueCheck        func()
-	movedTextsPosts             int
 	beforeSettleCommit          func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)

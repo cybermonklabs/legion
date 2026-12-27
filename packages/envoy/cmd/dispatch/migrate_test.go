@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -27,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -490,28 +487,19 @@ func copiedSecondSection(t *testing.T, db *store.Store, post string, revision in
 		        where b.comment_id = $1 and b.position = 3 and t.revision = $2)`, post, revision)
 }
 
-// copiedTextsDrainFailed is the start of the line the copy's release pass logs where its drain of
-// the copied block texts fails or runs out of its budget (copyMovedPosts).
-const copiedTextsDrainFailed = "dispatch: record the block texts the copy queued"
-
 // TestTheMigrateStepDrainsTheCopiedBlockTexts applies this release's migrations over a base
 // database holding moved posts the base indexed, so the copy's record starts not done, and runs
 // every step of the copy (store.CopyMovedPosts), which queues revision 1 of each post with no text
 // recorded and leaves the record not done. Drained: with a base edit of one post after the copy,
-// which queues its revision 2, envoy-dispatch migrate exits 0 and logs no failure of the drain,
-// each post's revision 1 holds a text for each of its blocks, the edited one's from the body its
-// edit kept, the edit's revision 2 stays queued with no text, for release 1's texts arm, and the
-// copy is done. The drain's context ended: the copy's release pass (copyMovedPosts) with a budget
-// already past returns no error, logs the context's error, leaves revision 1 queued with no text
-// for the arm, and marks the copy done. Done with the queue dropped: migrate exits 0, and the test
-// server's Postgres log gains no line of a read of the dropped queue.
+// envoy-dispatch migrate exits 0, each post's revision 1 holds a text for each of its blocks, the
+// edited one's from the body its edit kept, and the copy is done. The drain failed: the copy's
+// release pass (copyMovedPosts) returns the error and leaves the copy not done, and its next run
+// drains the posts and marks it. Done with the queue dropped: migrate exits 0, and the test server's
+// Postgres log gains no line of a read of the dropped queue.
 //
-// Production change that fails it: no drain in the pass (no text at revision 1); a drain of every
-// queued revision of a post, as the arm drains (the edit's revision 2 is drained); a drain whose
-// error fails the pass (the ended context's pass fails); or a pass that drains when the copy is
-// already done (the dropped queue's read is logged).
-//
-//nolint:paralleltest // its second row replaces the process's default logger (logtest.SetDefault).
+// Production change that fails it: no drain in the pass (no text at revision 1); a pass that marks
+// the copy done after a drain that failed (a post's texts are never recorded); or a pass that drains
+// when the copy is already done (the dropped queue's read is logged).
 func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
 	const kept, edited = "00000000-0000-4000-8000-000000000081", "00000000-0000-4000-8000-000000000082"
@@ -553,14 +541,11 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 			)
 			update messages set body = $2, edited_at = now() where id = $1`, edited, strings.Replace(body, "The second section.", edit, 1))
 		indexBasePost(t, db, edited)
-		if queued := copiedQueue(t, db, edited); !slices.Equal(queued, []int32{1, 2}) {
-			t.Fatalf("the base edit after the copy left the revisions %v of its post queued, want 1 and 2", queued)
+		if queued := copiedQueue(t, db, edited); !slices.Equal(queued, []int32{1}) {
+			t.Fatalf("the base edit after the copy left the revisions %v of its post queued, want 1 alone", queued)
 		}
 
-		output := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
-		if strings.Contains(output, copiedTextsDrainFailed) {
-			t.Errorf("migrate logged a failure of the copied texts' drain:\n%s", output)
-		}
+		releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
 		for _, id := range []string{kept, edited} {
 			live := migrateRead[int](t, db, `select count(*) from comment_blocks where comment_id = $1 and removed_at is null`, id)
 			if recorded := copiedTexts(t, db, id, 1); recorded != live {
@@ -570,46 +555,30 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 				t.Errorf("the second section of %s reads %v at revision 1, want the copied body's text", id, got)
 			}
 		}
-		if queued := copiedQueue(t, db, kept); len(queued) != 0 {
-			t.Errorf("after migrate the revisions %v of the unedited post stay queued, want none", queued)
-		}
-		if queued, recorded := copiedQueue(t, db, edited), copiedTexts(t, db, edited, 2); !slices.Equal(queued, []int32{2}) || recorded != 0 {
-			t.Errorf("after migrate the edited post queues the revisions %v and records %d texts at revision 2, want revision 2 left for the arm with no text", queued, recorded)
+		for _, id := range []string{kept, edited} {
+			if queued := copiedQueue(t, db, id); len(queued) != 0 {
+				t.Errorf("after migrate the revisions %v of %s stay queued, want none", queued, id)
+			}
 		}
 		if !copyDone(t, db) {
 			t.Error("after migrate the copy is not done")
 		}
 	})
-	t.Run("the drain's context ended", func(t *testing.T) {
+	t.Run("the drain failed", func(t *testing.T) {
 		db := copied(t, kept)
-		logs := &logtest.Recorder{}
-		logtest.SetDefault(t, logs)
-		if err := copyMovedPosts(testwait.Context(t), db, 0); err != nil {
-			t.Fatalf("the copy's release pass with its drain's budget already past: %v, want no error", err)
+		migrateSQL(t, db, `alter table comment_block_texts rename to comment_block_texts_away`)
+		if err := copyMovedPosts(testwait.Context(t), db); err == nil {
+			t.Error("the copy's release pass answered no error for a drain that failed")
 		}
-		var failed []slog.Record
-		for _, record := range logs.Records() {
-			if record.Level == slog.LevelError && strings.HasPrefix(record.Message, copiedTextsDrainFailed) {
-				failed = append(failed, record)
-			}
+		migrateSQL(t, db, `alter table comment_block_texts_away rename to comment_block_texts`)
+		if queued := copiedQueue(t, db, kept); !slices.Equal(queued, []int32{1}) || copyDone(t, db) {
+			t.Errorf("after a drain that failed the post queues the revisions %v and the copy is done %t, want revision 1 queued and not done", queued, copyDone(t, db))
 		}
-		var cause error
-		if len(failed) == 1 {
-			failed[0].Attrs(func(attribute slog.Attr) bool {
-				if attribute.Key == "error" {
-					cause, _ = attribute.Value.Any().(error)
-				}
-				return cause == nil
-			})
+		if err := copyMovedPosts(testwait.Context(t), db); err != nil {
+			t.Errorf("the pass's next run: %v", err)
 		}
-		if !errors.Is(cause, context.DeadlineExceeded) {
-			t.Errorf("the drain under an ended context logged %d failure lines with the error %v, want one with the context's error", len(failed), cause)
-		}
-		if queued, recorded := copiedQueue(t, db, kept), copiedTexts(t, db, kept, 1); !slices.Equal(queued, []int32{1}) || recorded != 0 {
-			t.Errorf("after the drain under an ended context the post queues the revisions %v and records %d texts, want revision 1 left with no text", queued, recorded)
-		}
-		if !copyDone(t, db) {
-			t.Error("after the pass whose drain gave up the copy is not done")
+		if queued, recorded := copiedQueue(t, db, kept), copiedTexts(t, db, kept, 1); len(queued) != 0 || recorded == 0 || !copyDone(t, db) {
+			t.Errorf("after the next run the post queues %v and records %d texts, and the copy is done %t; want its texts recorded and the copy done", queued, recorded, copyDone(t, db))
 		}
 	})
 	t.Run("done with the queue dropped", func(t *testing.T) {

@@ -176,27 +176,6 @@ func awaitReleaseOneDrained(t *testing.T, database *store.Store, what, side stri
 	}
 }
 
-// requireReleaseOneEmbeddedOnce fails the test naming each window text of posts the fixture
-// embedded, across both builds' keys, other than once for each window that holds it: each side of a
-// moved post has windows of its own.
-func requireReleaseOneEmbeddedOnce(t *testing.T, roll *releaseOneIndexRoll, what string, posts ...string) {
-	t.Helper()
-	calls := roll.fake.textCalls("")
-	for _, post := range posts {
-		windows := map[string]int{}
-		for _, side := range []string{"comment", "message"} {
-			for _, window := range releaseOneWindows(t, roll.database, side, post) {
-				windows[window.Text]++
-			}
-		}
-		for text, held := range windows {
-			if calls[text] != held {
-				t.Errorf("%s: a text of %d windows of %s was embedded %d times, want once for each: %q", what, held, post, calls[text], text)
-			}
-		}
-	}
-}
-
 // requireReleaseOneIndexedOnce fails the test naming each of posts not indexed exactly once in
 // effect.
 func requireReleaseOneIndexedOnce(t *testing.T, database *store.Store, what string, posts ...string) {
@@ -225,13 +204,4 @@ func releaseOneEmbeddedBefore(t *testing.T, database *store.Store, side, post st
 		windows := releaseOneWindows(t, database, side, post)
 		return windows, len(windows) > 0 && !slices.ContainsFunc(windows, func(window releaseOneWindow) bool { return !window.Vector })
 	})
-}
-
-// releaseOneMovedOwedNotOf counts the owed records of moved posts other than posts on the comment
-// side: block states that owe an index or windows.
-func releaseOneMovedOwedNotOf(t *testing.T, database *store.Store, posts ...string) int {
-	t.Helper()
-	return releaseOneCount(t, database, "count the other moved posts' owed records", `
-		select count(*) from comment_block_state s join comments c on c.id = s.comment_id
-		where c.moved and not (s.comment_id = any($1::uuid[])) and (s.owed_at is not null or s.windows_owed_at is not null)`, posts)
 }

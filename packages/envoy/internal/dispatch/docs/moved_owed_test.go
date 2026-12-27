@@ -33,7 +33,7 @@ func (e *countedEmbedder) Embed(_ context.Context, texts []string, _ embed.Input
 
 // auditIndexes installs on database a trigger only this test holds, which records each write that
 // sets body_sha256 on a comment's or a message's block state with the mirroring guard off: an index
-// a build's drain or route makes, since the mirror writes the other side under the guard.
+// a build's drain or route makes, since the bridge makes a comment's state under the guard.
 func auditIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	movedExec(t, database.Pool, `
@@ -68,15 +68,12 @@ func indexesOf(t *testing.T, database *store.Store, post string) (comment, messa
 // the block grammar's and the forms' re-index, and windows - and has this build's block-index tick
 // and forms drain run until nothing is owed, beside a base that indexes one moved post's message
 // itself and edits another after the migration, each by its own writes, and beside a reply this
-// release writes in a moved thread, which the mirror carries to the message side. Each post is
-// indexed once, on whichever side drained it first, counted by a trigger only the test installs of
-// the writes that set body_sha256 with the mirroring guard off: this build's drain of each comment
-// settles its message twin, and the base's index of a message leaves this build's drain nothing
-// to write; and the embedder is asked for each window's text once.
+// release writes in a moved thread. This build indexes each comment once and no message, counted by
+// a trigger only the test installs of the writes that set body_sha256 with the mirroring guard off,
+// and the embedder is asked for each window's text once.
 //
-// Production change that fails it: a drain that lists the message rows of a queue or a state
-// table (the message twin is indexed too, by this build, with the guard off), or a mirror that
-// carries an edit but not its settle (the twin is owed again, and indexed a second time).
+// Production change that fails it: a drain that lists the message rows of a queue or a state table,
+// or a bridge that owes a comment its index again for the base's index of its message.
 func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 	t.Parallel()
 	database := openMovedPostsBase(t)
@@ -115,7 +112,7 @@ func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 		comment, message int
 	}{
 		{"the moved post the base left owed", owed, 1, 0},
-		{"the moved post the base indexed after the migration", baseIndexed, 0, 1},
+		{"the moved post the base indexed after the migration", baseIndexed, 1, 1},
 		{"the moved post the base edited after the migration", baseEdited, 1, 0},
 		{"the reply this release wrote in the moved thread", reply, 1, 0},
 	} {

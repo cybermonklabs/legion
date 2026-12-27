@@ -1178,14 +1178,9 @@ _RELEASE_ONE_MOVED = [
     "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
     "TestAKeptRoleCopysEndIsSettledByReleaseOne",
     "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
-    "TestAPairToAnUnheldRoleIsPublishedOnceUnderTheMessageKey",
-    "TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt",
-    "TestEachWindowOfAMovedPostIsEmbeddedOnce",
-    "TestReleaseOneHoldsABaseMessageUntilTheBaseEnds",
-    "TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes",
+    "TestReleaseOneSendsWhatABaseProcessOpenedAtOnce",
     "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
     "TestTheCarriedHistoryReadsOnTheHeadAlone",
-    "TestTheMigrationCarriesTheIndexDebtOfEachMovedPost",
 ]
 
 # keep
@@ -1329,8 +1324,6 @@ RELEASE_ONE_TWOBUILD = [
     "TestTheHeadsDirectReplyAnswersAreTheFixture",
     "TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable",
     "TestTheHeadsDirectPostFramesAreTheFixtures",
-    "TestAHeadAnswerToACarriedAttemptShowsOnTheBase",
-    "TestABaseTakesTheRoleHoldersAnswerToAMovedReplyAfterARollback",
     "TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored",
     "TestABaseWrittenRoleMessageTakesItsOwnerOnReachFromTheBase",
     "TestABaseWrittenRoleMessageTakesItsOwnerOnReachAfterTheBaseStops",
@@ -1339,19 +1332,11 @@ RELEASE_ONE_TWOBUILD = [
     "TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus",
     "TestTheBaseSearchAndReadsGiveNoTextOfADirectPost",
     "TestTheKeywordFillPausesAtADirectPostOnTheBase",
-    "TestABaseSettleSettlesTheComment",
     "TestTheBaseAloneWindowsBothSidesAfterARollback",
     "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
     "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",
-    "TestAMovedPostsPersonMentionsAreCarriedToItsComment",
     "TestABaseProcessCountsNoDirectPostReference",
     "TestAMovedPostDeletedOnTheBaseGivesNoBlockText",
-    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsEdit",
-    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnAReplyToItsBlock",
-    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsMessagesPass",
-    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsTwinsPass",
-    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsMessagesReindex",
-    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsTwinsReindex",
 ]
 
 _RELEASE_ONE_TWOBUILD_PARTS = {

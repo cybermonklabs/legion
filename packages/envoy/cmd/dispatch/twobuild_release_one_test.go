@@ -129,8 +129,8 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 	issue := roll.makeIssue(t, base, "RBW")
 	s := releaseOneSessionID()
 	early := releaseOneIssueMessage(t, base, issue, "A message the copy has not reached yet.", "", nil)
-	if err := roll.database.MigrateThrough(testwait.Context(t), releaseOneArmMigration); err != nil {
-		t.Fatalf("migrate through the mirror's arm: %v", err)
+	if err := roll.database.MigrateThrough(testwait.Context(t), releaseOneBridgeMigration); err != nil {
+		t.Fatalf("migrate through the bridge: %v", err)
 	}
 	requireReleaseOneStatus(t, "the base's edit between the triggers and the copy",
 		releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+early, map[string]any{"body": "Edited between the triggers and the copy."}, asReleaseOnePerson()),
@@ -349,7 +349,7 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	ageReleaseOneAttempts(t, roll.database, post)
 
 	var message string
-	releaseOneScanAttempts(t, roll.database, "write a base message whose intent is past its bound", `
+	releaseOneScan(t, roll.database, "write a base message whose intent is past its bound", `
 		with written as (
 			insert into messages (author, body, target, created_at)
 			values ('{"kind":"user","id":"alice"}', 'A base message past its intent''s bound.', 'session:' || $1, now() - make_interval(secs => $2) - interval '1 hour')
@@ -1196,83 +1196,6 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	}
 }
 
-// ───── (21) release 1's answer to a carried attempt shows on the base ───────
-
-// TestAHeadAnswerToACarriedAttemptShowsOnTheBase: release 1 answers a carried attempt; the answer
-// is carried to the message side; after release 1 stops, the base shows the answer in the thread
-// and stores no second answer to that attempt.
-func TestAHeadAnswerToACarriedAttemptShowsOnTheBase(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, false)
-	defer roll.logActions(t)
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	s := releaseOneSessionID()
-	message := releaseOneDirectMessage(t, base, s, "A carried message S answers on release 1.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, message, s, releaseOneOnTime, "the carried message")
-	stop(t, base)
-	head := roll.startHead(t)
-	answer := releaseOneSessionAnswer(s, "S answers the carried attempt on release 1.", 1)
-	requireReleaseOneStatus(t, "S's answer on release 1", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+message+"/direct-replies", answer, agentBearer()), http.StatusCreated)
-	stop(t, head)
-	base = roll.startBase(t)
-	thread := requireReleaseOneStatus(t, "the base's read of the thread", releaseOneCall(t, base, http.MethodGet, "/api/v1/messages/"+message, nil, asReleaseOnePerson()), http.StatusOK)
-	if !strings.Contains(string(thread.body), "S answers the carried attempt on release 1.") {
-		t.Errorf("the base's thread does not show release 1's answer: %s", thread)
-	}
-	repeat := releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+message+"/reply", answer, agentBearer())
-	if repeat.status == http.StatusCreated {
-		t.Errorf("the base stored a second answer to the answered attempt: %s", repeat)
-	}
-	if replies := releaseOneCount(t, roll.database, "count the answers",
-		`select count(*) from comments where reply_to = $1::uuid and author->>'id' = $2`, message, s); replies != 1 {
-		t.Errorf("the thread holds %d answers of S, want one", replies)
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
-// ───── (24) the base takes the role holder's answer to a moved reply ────────
-
-// TestABaseTakesTheRoleHoldersAnswerToAMovedReplyAfterARollback: release 1 writes a reply in a moved
-// issue thread with one role mention R and sends the attempt to R's holder H0; R moves to H; after a
-// rollback to the base alone, H answers on the base, whose check reads the carried message's target
-// (lookUpRoleHolderReply), and the answer is stored once as the attempt's reply.
-func TestABaseTakesTheRoleHoldersAnswerToAMovedReplyAfterARollback(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, true)
-	defer roll.logActions(t)
-	base := roll.startBase(t)
-	issue := roll.makeIssue(t, base, "RRH")
-	root := releaseOneIssueMessage(t, base, issue, "The moved thread's root.", "", nil)
-	stop(t, base)
-	role, first, holder := "r-rh-"+strings.ToLower(uniqueProjectKey(t, "R")), releaseOneSessionID(), releaseOneSessionID()
-	roll.listener.setRole(role, first)
-	head := roll.startHead(t)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	reply := releaseOneID(t, "release 1's reply mentioning the role", releaseOneCall(t, head, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-		map[string]any{"body": "Release 1's reply for the role.", "reply_to": root, "mentions": []map[string]string{{"target": "role:" + role}}},
-		asReleaseOnePerson()), http.StatusCreated)
-	requireReleaseOneDeliveredOnce(t, roll, reply, first, releaseOneRelayWait, "the reply's attempt to H0")
-	roll.listener.setRole(role, holder)
-	stop(t, head)
-	base = roll.startBase(t)
-	answer := map[string]any{"actor": releaseOneSessionActor(holder), "attempt": 1, "body": "H answers the moved reply on the base.", "target": "role:" + role}
-	requireReleaseOneStatus(t, "H's answer on the base", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+reply+"/reply", answer, agentBearer()), http.StatusCreated)
-	if repeat := releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+reply+"/reply", answer, agentBearer()); repeat.status == http.StatusCreated {
-		t.Errorf("the base stored H's answer twice: %s", repeat)
-	}
-	if attempts := releaseOneAttempts(t, roll.database, reply); len(attempts) == 0 || attempts[0].Reply == nil {
-		t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
-	}
-	// An answer's comment names the post it answers in answers and its thread's head, the root, in
-	// reply_to (20261227170023_messages_mirror's rules).
-	if replies := releaseOneCount(t, roll.database, "count H's answers",
-		`select count(*) from comments where answers = $1::uuid and author->>'id' = $2`, reply, holder); replies != 1 {
-		t.Errorf("the thread holds %d answers of H, want one", replies)
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
 // ───── (27) a base plugin holder's answer to an ownerless role post is stored ─
 
 // TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored: release 1 keeps an attempt of an
@@ -1655,77 +1578,6 @@ func TestTheKeywordFillPausesAtADirectPostOnTheBase(t *testing.T) {
 	if rows := releaseOneCount(t, roll.database, "count the direct post's versions",
 		`select count(*) from search_text_versions where id = $1`, post); rows != 0 {
 		t.Errorf("the direct post has %d keyword versions, want none", rows)
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
-// ───── (32) a base settle settles the comment ───────────────────────────────
-
-// TestABaseSettleSettlesTheComment: with release 1's migrations applied and no release-1 process
-// yet, the base alone holds both leases; post A holds a block reference and a decisions-page link,
-// and the base's edit of A removes one, so the side tables' owed-record triggers fire; the base
-// writes a reply that names a block of moved post B; the base drains A, B and the reply whole and
-// embeds their windows. Then the base ends and release 1 takes both leases: both sides of A and B
-// are equal, A and B are in no owed record on either side, release 1 writes no body_sha256 for them
-// and makes no embed call.
-func TestABaseSettleSettlesTheComment(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneIndexRoll(t, true)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	var issue, a, b string
-	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
-		issue = roll.makeIssue(t, base, "RBS")
-		b = releaseOneIssueMessage(t, base, issue, "Post B holds a block another post cites: mikerelease.", "", nil)
-		a = releaseOneIssueMessage(t, base, issue, "Post A cites "+issue+" and the decisions page dispatch://"+issue+"/decisions.", "", nil)
-		requireReleaseOneStatus(t, "the base's edit of A", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+a,
-			map[string]any{"body": "Post A cites " + issue + " alone now."}, asReleaseOnePerson()), http.StatusOK)
-	})
-	awaitReleaseOneDrained(t, roll.database, "the base to index B", "comment", b)
-	var block string
-	releaseOneScan(t, roll.database, "read a block of B", `select block_id from comment_blocks where comment_id = $1::uuid order by block_id limit 1`, []any{b}, &block)
-	reply := releaseOneIssueMessage(t, base, issue, "A reply naming dispatch://"+issue+"/message/"+b+"#b-"+block+".", "", &b)
-	// The reply is drained at a base process's first pass, as are the first writes: the processes
-	// that served end, and the next base process starts on no served period, which no step needs.
-	stop(t, base, indexer)
-	forgetReleaseOnePasses(t, roll.database)
-	base = roll.startIndexedBase(t)
-	// The drain writes the reply's windows and the base's embed scan embeds them after it, so the base
-	// ends only once each of the three posts owes nothing on either side.
-	for _, side := range []string{"comment", "message"} {
-		awaitReleaseOneDrained(t, roll.database, "the base to drain and embed A, B and the reply whole", side, a, b, reply)
-	}
-	writes := map[string]int{a: releaseOneIndexWrites(t, roll.database, a), b: releaseOneIndexWrites(t, roll.database, b)}
-	headCalls := len(roll.fake.callsOf("release-one-" + releaseOneHeadSender))
-	stop(t, base)
-	// Release 1's first pass, after the base's served period is forgotten, is the tick the row
-	// reads; no step needs a served period.
-	forgetReleaseOnePasses(t, roll.database)
-	head := roll.startIndexedHead(t)
-	awaitReleaseOnePassRecorded(t, roll.database, docs.BlockIndexLease, "release 1's index tick once it took the leases")
-	awaitReleaseOnePassRecorded(t, roll.database, docs.MovedPostsLease, "release 1's moved posts' tick once it took the leases")
-	testwait.Span(t, 3*releaseOneSweep, "an embed scan that finds nothing owed claims no row and calls no embedder, so it leaves no state to wait on, and it runs in release 1's process on its own timer, which synctest does not reach; so only a span of its scans shows it made no call")
-	stop(t, head)
-	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
-		t.Error(diff)
-	}
-	if owed := releaseOneCount(t, roll.database, "count A's and B's owed records", `
-		select (select count(*) from comment_block_state where comment_id = any($1::uuid[]) and (owed_at is not null or windows_owed_at is not null))
-		     + (select count(*) from message_block_state where message_id = any($1::uuid[]) and (owed_at is not null or windows_owed_at is not null))`,
-		[]string{a, b}); owed != 0 {
-		t.Errorf("A and B are in %d owed records after the base drained them", owed)
-	}
-	for post, before := range writes {
-		if after := releaseOneIndexWrites(t, roll.database, post); after != before {
-			t.Errorf("release 1 indexed %s again: %d writes, %d before it took the leases", post, after, before)
-		}
-	}
-	if calls := roll.fake.callsOf("release-one-" + releaseOneHeadSender); len(calls) != headCalls {
-		var texts [][]string
-		for _, call := range calls[headCalls:] {
-			texts = append(texts, call.texts)
-		}
-		t.Errorf("release 1 made %d embed calls once it took the leases, want none: %q", len(calls)-headCalls, texts)
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }

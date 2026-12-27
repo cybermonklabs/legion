@@ -41,7 +41,7 @@ func (p movedWindowsProcess) settle(t *testing.T) {
 		}
 		moved := reconcileMovedPosts(t, p.service)
 		index := reconcileBlockIndex(t, p.service, "")
-		if embedded == 0 && moved.Windows == 0 && index.Windows == 0 && index.ItemBlocks == 0 && index.Items == 0 {
+		if embedded == 0 && moved == 0 && index.Windows == 0 && index.ItemBlocks == 0 && index.Items == 0 {
 			return
 		}
 	}
@@ -84,12 +84,13 @@ func (p movedWindowsProcess) owesWindows(t *testing.T, kind, id string) bool {
 // own. A post the base indexed, windowed and embedded gives its comment no window and no mark, also
 // where a tick runs between two steps of the copy; the ticks and the queue then window and embed
 // the comment under the message's block ids. An edit by the base, which windows its own side at
-// once, leaves the comment owed and its windows renewed; an edit by this release leaves the message
-// owed for the base; and a reply this release writes in the moved thread owes windows on both.
+// once, leaves the comment owed and its windows renewed; an edit by this release renews the
+// comment's and leaves the message's; and a reply this release writes in the moved thread owes its
+// own.
 //
-// Production changes that fail it: the moved posts' tick marking no post; the mirror carrying the
-// mark, so the base's settle of its own windows leaves the comment's old ones standing; the copy
-// marking a post before its blocks are copied, which a tick then indexes under other ids.
+// Production changes that fail it: the moved posts' tick marking no post; the bridge carrying the
+// base's settle of its own windows, which leaves the comment's old ones standing; the copy marking a
+// post it made, which a tick then windows before any text written now.
 func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -100,7 +101,7 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
 	process := newMovedWindowsProcess(t, database)
-	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyBlockStates, 0, 0)
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 1, 0)
 	if tick := reconcileBlockIndex(t, process.service, ""); tick.Windows != 0 || tick.ItemBlocks != 0 {
 		t.Errorf("a tick between the copy's steps windowed %d owners and indexed %d, want none", tick.Windows, tick.ItemBlocks)
 	}
@@ -124,8 +125,8 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 	movedExec(t, database.Pool, `update comments set body = $2, edited_at = now() where id = $1`, moved, "# One\n\nThis release rewrites it.")
 	process.settle(t)
 	process.requireWindows(t, "after this release's edit", "comment", moved, "rewrites", "b1")
-	if !process.owesWindows(t, "message", moved) {
-		t.Error("this release's edit leaves the message owed no window, so the base finds it by its old text")
+	if process.owesWindows(t, "message", moved) {
+		t.Error("this release's edit leaves the message owed its windows, want the message as the base wrote it")
 	}
 
 	var reply string
@@ -134,10 +135,8 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 		returning id::text`, movedIssue, moved).Scan(&reply); err != nil {
 		t.Fatalf("write a reply in the moved thread: %v", err)
 	}
-	for _, side := range []string{"comment", "message"} {
-		if !process.owesWindows(t, side, reply) {
-			t.Errorf("a reply in the moved thread owes no window on its %s side", side)
-		}
+	if !process.owesWindows(t, "comment", reply) {
+		t.Error("a reply in the moved thread owes no window")
 	}
 }
 
@@ -162,8 +161,8 @@ func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 		indexBaseMessage(t, database, movedID(n+1), false)
 	}
 	migrateMovedPosts(t, database)
-	if tick := reconcileMovedPosts(t, process.service); tick.Windows != 0 {
-		t.Errorf("a tick marked %d old posts while issue %s waits for its vector, want none", tick.Windows, movedIssue)
+	if owed := reconcileMovedPosts(t, process.service); owed != 0 {
+		t.Errorf("a tick marked %d old posts while issue %s waits for its vector, want none", owed, movedIssue)
 	}
 	embedPendingBatch(t, database, process.embedder)
 	for range 3 {
@@ -277,7 +276,7 @@ func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 // window or owes one, and the side the delete was carried to holds no stamp of them either. A post
 // the base deleted before the copy gets no window from the ticks.
 //
-// Production change that fails it: the mirror carrying a delete and leaving the other side's
+// Production change that fails it: the bridge carrying a delete and leaving the other side's
 // windows, or marking a carried index of a deleted post; the moved posts' tick taking a deleted post.
 func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
 	t.Parallel()

@@ -56,7 +56,7 @@ var releasePasses = [...]releasePass{
 	movedPostsCopyReleasePass: {
 		Name: readiness.PassMovedPostsCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			return copyMovedPosts(ctx, env.Database, copiedBlockTextsBudget)
+			return copyMovedPosts(ctx, env.Database)
 		},
 	},
 	documentSearchReleasePass: {
