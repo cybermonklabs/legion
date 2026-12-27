@@ -1320,13 +1320,12 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 
 func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int) {
 	t.Helper()
-	if err := applyAboveWith(t, context.Background(), store, migrations, after, maxVersion, (*Store).applyMigration); err != nil {
+	if err := applyAboveWith(context.Background(), store, migrations, after, maxVersion, (*Store).applyMigration); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func applyAboveWith(t *testing.T, ctx context.Context, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, apply func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error) error {
-	t.Helper()
+func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, apply func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error) error {
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
@@ -1530,16 +1529,20 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if base != nil {
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
 		if base.failed {
-			t.Fatalf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
+			return fmt.Errorf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
 		}
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
-	adminExec(t, admin, statement)
+	if err := execOnAdmin(context.Background(), admin, statement); err != nil {
+		return fmt.Errorf("%s: %w", statement, err)
+	}
 	l.mu.Lock()
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
-	adminExec(t, admin, testdb.WithoutJIT(rung.name))
+	if err := execOnAdmin(context.Background(), admin, testdb.WithoutJIT(rung.name)); err != nil {
+		return fmt.Errorf("%s: %w", testdb.WithoutJIT(rung.name), err)
+	}
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1575,14 +1578,17 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			return fmt.Errorf("record applied checksums for the template through version %d: %w", rung.version, err)
 		}
 	} else {
-		if err := applyAboveWith(t, migrationCtx, database, l.migrations(t), from, rung.version, l.apply); err != nil {
+		if err := applyAboveWith(migrationCtx, database, l.migrations(t), from, rung.version, l.apply); err != nil {
 			return err
 		}
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
-	adminExec(t, admin, "alter database "+rung.name+" with allow_connections false")
+	disallow := "alter database " + rung.name + " with allow_connections false"
+	if err := execOnAdmin(context.Background(), admin, disallow); err != nil {
+		return fmt.Errorf("%s: %w", disallow, err)
+	}
 	published = true
 	return nil
 }
