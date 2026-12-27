@@ -117,20 +117,27 @@ build_tree() {
   fi
 }
 migration_fingerprint() {
-  local dir=$1/packages/daemon/internal/store/migrations
+  local dir=$1/packages/daemon/internal/store/migrations hashes name
   local -a names=()
   [ -n "$1" ] && [ -d "$dir" ] || { echo null; return 0; }
+  dir=$(cd "$dir" && pwd)
   mapfile -t names < <(find "$dir" -maxdepth 1 -type f -name '*.up.sql' -printf '%f\n' | LC_ALL=C sort)
-  [ "${#names[@]}" -gt 0 ] || { echo null; return 0; }
+  [ "${#names[@]}" -gt 0 ] || { echo "migration_fingerprint: $dir holds no *.up.sql file" >&2; return 1; }
+  hashes=$(for name in "${names[@]}"; do printf '%s\n' "$dir/$name"; done | git hash-object --no-filters --stdin-paths) || return 1
+  [ "$(grep -cxE '[0-9a-f]{40}' <<<"$hashes")" = "${#names[@]}" ] || {
+    echo "migration_fingerprint: git hash-object named $(grep -cxE '[0-9a-f]{40}' <<<"$hashes") blob ids for the ${#names[@]} files of $dir" >&2
+    return 1
+  }
   jq -n --argjson files "${#names[@]}" \
-    --arg sha "$(cd "$dir" && paste -d' ' <(printf '%s\n' "${names[@]}" | git hash-object --stdin-paths) <(printf '%s\n' "${names[@]}") | sha256sum | cut -d' ' -f1)" \
+    --arg sha "$(paste -d' ' <(printf '%s\n' "$hashes") <(printf '%s\n' "${names[@]}") | sha256sum | cut -d' ' -f1)" \
     '{files: $files, sha256: $sha}'
 }
 binary_record() {
-  local label=$1 commit=$2 dir=$3 tree_state=$4 tree_dir=$5 legiond=''
+  local label=$1 commit=$2 dir=$3 tree_state=$4 tree_dir=$5 legiond='' migrations
   [ ! -f "$dir/legiond" ] || legiond=$(sha256 "$dir/legiond")
+  migrations=$(migration_fingerprint "$tree_dir") || fail "the migration fingerprint of ${tree_dir:-no tree} could not be read"
   jq -n --arg label "$label" --arg commit "$commit" --arg legion "$(sha256 "$dir/legion")" --arg legiond "$legiond" \
-    --argjson tree "$tree_state" --argjson migrations "$(migration_fingerprint "$tree_dir")" \
+    --argjson tree "$tree_state" --argjson migrations "$migrations" \
     '{($label): {commit: $commit, legion_sha256: $legion, legiond_sha256: (if $legiond == "" then null else $legiond end), split: ($legiond != ""), tree: $tree, migrations: $migrations}}'
 }
 
@@ -634,8 +641,15 @@ expect_contract() {
     'all(.result.reported[]; (keys | sort) == (["migration", "condition", "rows", "issues", "out_of_workflow"] | sort)
        and (.out_of_workflow | type) == "boolean" and (.rows | type) == "number" and .rows >= 0 and .issues == (.issues | unique))'
 }
+server_error_filter='(.session.errors == [])
+  or ($older
+    and (.session.errors | all(. == "42703" or . == "42P01" or . == "42883" or . == "3F000"))
+    and ([.result.checks[]? | select(.status == "unknown" or .status == "uninitialized")] | length) >= 1
+    and (([.result.checks[]? | select(.status == "unknown" or .status == "uninitialized")] | length) >= (.session.errors | length))
+    and (.result.error == null or .result.error == "schema"))'
+server_error_ok() { jq -e --argjson older "$2" "$server_error_filter" "$case_dir/steps/$1/step.json" >/dev/null 2>&1; }
 expect_reached() {
-  local step=$1
+  local step=$1 older=${2:-false}
   expect_step "$step" "the forwarder on 127.0.0.1:5432 carried the command's connection" '.proxy.forwarder.accepted >= 1'
   expect_step "$step" "the decoy the file names took no connection" '.proxy.decoy.accepted == 0'
   expect_step "$step" "no connection asked for TLS" '[.proxy.forwarder.connections[].requests[]] == []'
@@ -650,14 +664,18 @@ expect_reached() {
   expect_step "$step" "the server logged the command's session" '(.session.backend_pids | length) >= 1 and .session.disconnections == (.session.backend_pids | length)'
   expect_step "$step" "the session ran exactly one BEGIN ... REPEATABLE READ READ ONLY" '.session.begin_count == 1 and .session.repeatable_read_read_only'
   expect_step "$step" "the session ran no write" '.session.writes == []'
-  expect_step "$step" "the session met no server error but a schema error that a check reports as unknown" \
-    '.session.errors == [] or (all(.session.errors[]; . == "42703" or . == "42P01" or . == "42883" or . == "3F000")
-       and any(.result.checks[]; .status == "unknown" or .status == "uninitialized"))'
+  if [ "$older" = true ]; then
+    check "$step: the session met no server error but a schema error of this store older than the old commit, each one a check that reports unknown or uninitialized and an error of null or schema" \
+      server_error_ok "$step" true
+  else
+    check "$step: the session met no server error" server_error_ok "$step" false
+  fi
 }
 expect_read() {
-  local step=$1 code=$2 database=${3:-}
+  local step=$1 code=$2 database=${3:-} older=false
   expect_contract "$step" "$code"
-  expect_reached "$step"
+  if [ -n "$database" ] && [ "$(store_level "$database")" = older ]; then older=true; fi
+  expect_reached "$step" "$older"
   [ -n "$database" ] || return 0
   if step_is "$step" '.result.status != "unknown" or (.result.suspension_versions | length) > 0'; then
     expect_versions "$step" "$database"
@@ -1157,14 +1175,19 @@ expect_names() {
       --argjson population "$fixture_legacy"
   fi
 }
-case_fixture() {
-  local dump=$1 db project old_versions missing expected state_before state_after
-  new_database db restored
+restore_dump() {
+  local dump=$1 var=$2 restored
+  new_database restored restored
   pg_restore -l "$dump" | awk '!/^[0-9]+; [0-9]+ [0-9]+ (EXTENSION|COMMENT - EXTENSION) /' >"$case_work/restore.list"
   PGPASSWORD=$pg_password pg_restore --exit-on-error --no-owner --no-privileges -L "$case_work/restore.list" \
-    -h "$pg_sock" -p 5432 -U "$pg_user" -d "$db" "$dump" >"$case_dir/restore.log" 2>&1 ||
+    -h "$pg_sock" -p 5432 -U "$pg_user" -d "$restored" "$dump" >"$case_dir/restore.log" 2>&1 ||
     fail "pg_restore --exit-on-error of $dump failed; see $case_dir/restore.log"
   case_note "restored $(basename "$dump") ($(sha256 "$dump"))"
+  printf -v "$var" '%s' "$restored"
+}
+case_fixture() {
+  local dump=$1 db project old_versions missing expected state_before state_after
+  restore_dump "$dump" db
   readback "schema_version of the restored store" "$db" "$q_schema_state" >/dev/null
   readback "the boots of the restored store" "$db" "$q_boots" >/dev/null
   project=$(readback "the projects of the restored store's boots" "$db" "select coalesce(string_agg(distinct project, ','), '') from daemon_boot")
@@ -1206,6 +1229,48 @@ case_fixture() {
 }
 case_no_fixtures() {
   fail "no workflow-produced dump was given (--fixtures names a directory of <case>.dump files)"
+}
+server_error_fails() { ! server_error_ok "$@"; }
+case_server_error_filter() {
+  local name older want body
+  while IFS='|' read -r name older want body; do
+    mkdir -p "$case_dir/steps/$name"
+    printf '%s\n' "$body" >"$case_dir/steps/$name/step.json"
+    if [ "$want" = pass ]; then
+      check "the server-error check accepts $name (store older than the old commit: $older)" server_error_ok "$name" "$older"
+    else
+      check "the server-error check refuses $name (store older than the old commit: $older)" server_error_fails "$name" "$older"
+    fi
+  done <<'ROWS'
+no-error|false|pass|{"session":{"errors":[]},"result":{"status":"clean","error":null,"checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"already_applied"},{"name":"obsolete_holds","status":"clean"},{"name":"suspension_preservation","status":"clean"}]}}
+legacy-store-schema-error|true|pass|{"session":{"errors":["42703"]},"result":{"status":"refused","error":null,"checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"refused"},{"name":"obsolete_holds","status":"unknown"},{"name":"suspension_preservation","status":"clean"}]}}
+schema-error-no-unknown-check|true|fail|{"session":{"errors":["42703"]},"result":{"status":"refused","error":null,"checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"refused"},{"name":"obsolete_holds","status":"clean"},{"name":"suspension_preservation","status":"clean"}]}}
+refused-write|true|fail|{"session":{"errors":["25006"]},"result":{"status":"refused","error":null,"checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"refused"},{"name":"obsolete_holds","status":"unknown"},{"name":"suspension_preservation","status":"clean"}]}}
+other-sqlstate|true|fail|{"session":{"errors":["XX000"]},"result":{"status":"refused","error":null,"checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"refused"},{"name":"obsolete_holds","status":"unknown"},{"name":"suspension_preservation","status":"clean"}]}}
+schema-error-on-a-store-not-older|false|fail|{"session":{"errors":["42703"]},"result":{"status":"unknown","error":"schema","checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"already_applied"},{"name":"obsolete_holds","status":"unknown"},{"name":"suspension_preservation","status":"clean"}]}}
+more-errors-than-unknown-checks|true|fail|{"session":{"errors":["42703","42P01"]},"result":{"status":"refused","error":null,"checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"refused"},{"name":"obsolete_holds","status":"unknown"},{"name":"suspension_preservation","status":"clean"}]}}
+schema-error-with-another-error-code|true|fail|{"session":{"errors":["42703"]},"result":{"status":"unknown","error":"query","checks":[{"name":"writer_census","status":"clean"},{"name":"legacy_agent_waits","status":"clean"},{"name":"obsolete_holds","status":"unknown"},{"name":"suspension_preservation","status":"clean"}]}}
+ROWS
+  case_note "each synthetic receipt is steps/<name>/step.json; the filter is server_error_filter, the one the cases use"
+}
+case_server_error_control() {
+  local dump=$fixtures/suspended-claims.dump db project
+  [ -n "$fixtures" ] && [ -f "$dump" ] || fail "the control restores suspended-claims.dump, which --fixtures does not hold"
+  restore_dump "$dump" db
+  project=$(readback "the projects of the restored store's boots" "$db" "select coalesce(string_agg(distinct project, ','), '') from daemon_boot")
+  [[ $project =~ ^[A-Z][A-Z0-9]*$ ]] || fail "the restored store's boots name '$project', not one project"
+  [ "$(store_level "$db")" = old ] || fail "the restored store is not a store of the old commit, so it cannot show a schema error where the column should exist"
+  grep -q 'held_from' "$cand_root/packages/daemon/internal/store/obsolete_holds_precheck.sql" ||
+    fail "the candidate's obsolete_holds_precheck.sql reads no held_from, so renaming it plants nothing"
+  [ "$(sql "$db" "select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'issues' and column_name = 'held_from'")" = 1 ] ||
+    fail "the restored store has no issues.held_from to rename"
+  sql "$db" "alter table issues rename column held_from to held_from_renamed_by_the_rig" >/dev/null
+  case_note "planted fault: issues.held_from, which obsolete_holds_precheck.sql reads, renamed to held_from_renamed_by_the_rig in this copy of a store of the old commit"
+  precheck post-stop "$db" "$project"
+  check "the planted rename made the command's session meet a schema error (42703)" step_is post-stop '.session.errors | index("42703") != null'
+  check "the command reported a check unknown or uninitialized for it" step_is post-stop 'any(.result.checks[]; .status == "unknown" or .status == "uninitialized")'
+  check "the rig's server-error check fails here, on a store of the old commit whose column should exist" server_error_fails post-stop false
+  check "the same session would pass if the store were older than the old commit, so only the store's age decides" server_error_ok post-stop true
 }
 
 case_leak_scan() {
@@ -1270,6 +1335,10 @@ run_case invocation case_invocation
 run_case loopback-proxy case_loopback_proxy
 run_case iam-proxy case_iam_proxy
 run_case boot-late-finding case_boot_late_finding
+run_case server-error-filter case_server_error_filter
+if [[ ",$only," == *",server-error-control,"* ]]; then
+  run_case server-error-control case_server_error_control
+fi
 dumps=()
 [ -z "$fixtures" ] || mapfile -t dumps < <(find "$fixtures" -maxdepth 1 -name '*.dump' | sort)
 if [ "${#dumps[@]}" = 0 ]; then

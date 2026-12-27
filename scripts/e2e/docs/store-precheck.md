@@ -15,7 +15,7 @@ TMPDIR=<short scratch directory> bash scripts/e2e/store-precheck.sh \
 ```
 
 Tools: `go`, `git`, `tar`, `jq`, `psql`, `pg_restore`, `curl`, `python3`, `unshare`, `ip`, `sha256sum`, `od`, `rev`, `tmux`.
-Cases: `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `iam-proxy`, `boot-late-finding`, `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
+Cases: `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `iam-proxy`, `boot-late-finding`, `server-error-filter`, `server-error-control` (only when `--cases` names it), `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
 It runs no container: the PostgreSQL server, the daemons and the proxy are processes of the run.
 It needs a kernel that lets an unprivileged user make a user and network namespace (`unshare -rn`).
 The run exits 0 only when every case passed.
@@ -55,7 +55,10 @@ The run exits 0 only when every case passed.
 
 Every build keeps its `legion` and `legiond` together, as `legion start` runs the daemon beside itself; a commit with no `packages/daemon/cmd/legiond` builds `legion` alone.
 Each build uses `-trimpath`, so a binary's digest does not depend on the run's directory.
-`binaries.json`, and every receipt, names each build's commit, the SHA-256 of each binary, and the migration fingerprint of the tree it came from: the number of `packages/daemon/internal/store/migrations/*.up.sql` files and the SHA-256 of the lines `<blob id> <file name>`, one for each file in name order, each blob id from `git hash-object` of the file as it stands.
+`binaries.json`, and every receipt, names each build's commit, the SHA-256 of each binary, and the migration fingerprint of the tree it came from: the number of `packages/daemon/internal/store/migrations/*.up.sql` files and the SHA-256 of the lines `<blob id> <file name>`, one for each file in name order and each ending in a line feed.
+Each blob id is `git hash-object --no-filters` of the file as it stands, given by its absolute path, for every tree alike: an archive of a commit and a checkout.
+For a checkout whose migrations hold no uncommitted change this equals the SHA-256 of the same lines from `git ls-tree <commit> packages/daemon/internal/store/migrations/`, so receipts compare across trees (`6ca8f1c4` gives 371 files `038977a1…`, `legion-v36.0.0` 396 `82b61825…`, `legion-v37.0.0` 397 `b3fc1965…`).
+The run stops if `git hash-object` names fewer blob ids than there are files.
 Given binaries carry no tree, so their fingerprint is `null`.
 
 ## The private server
@@ -102,7 +105,10 @@ A command run with `--through-local-proxy` that reached the server must show:
 
 - `default_transaction_read_only=on` in every startup message, as a parameter or in `options`, and no other value
 
-- in the server's log of its sessions, exactly one `BEGIN` (or `START TRANSACTION`) that is `REPEATABLE READ` and `READ ONLY`, no statement that writes (a data or schema change, a sequence step, an advisory lock, a signal to a backend), and no error
+- in the server's log of its sessions, exactly one `BEGIN` (or `START TRANSACTION`) that is `REPEATABLE READ` and `READ ONLY`, no statement that writes (a data or schema change, a sequence step, an advisory lock, a signal to a backend), and no server error, with one allowance:
+  on a store older than the old commit (one that lacks the old commit's newest migration), a schema error (`42703`, `42P01`, `42883` or `3F000`) is allowed when the result has at least as many checks `unknown` or `uninitialized` as the session has errors, and its `error` is `null` or `schema`.
+  A store of the old commit or newer allows no error, and a refused write (`25006`) or any other SQLSTATE fails on every store.
+  The command contains a check's schema error in a savepoint and reports the check unknown, which an older store needs, since some columns a check reads do not exist there yet
 
 ## The output contract
 
@@ -183,6 +189,14 @@ Each item below names a case, then what it runs and what must hold.
   A store with only classes that report must make the command exit 0, with those classes in `reported`, and the candidate's boot pass the backstop and migrate.
   A store that shows neither makes the case UNKNOWN.
   Where the store holds every migration of the old commit, an old daemon serves it while the command runs and must still answer health after it; otherwise the old daemon would migrate it first, and the receipt says so
+
+- `server-error-filter` — the server-error check's filter (`server_error_filter`), the same expression the cases use, on synthetic receipts under `steps/<name>/step.json`
+
+  it accepts a receipt with no error, and a schema error on an older store with an unknown check and no error code; it refuses a schema error with no unknown check, a refused write (`25006`), another SQLSTATE, a schema error on a store that is not older, more errors than unknown checks, and a schema error whose result names another error code
+
+- `server-error-control` — a planted fault, run only when `--cases` names it: `suspended-claims.dump` restored, a store of the old commit, with `issues.held_from`, which `obsolete_holds_precheck.sql` reads, renamed in that copy
+
+  the command's session must meet the `42703` it plants and report a check unknown or uninitialized, and the server-error check must fail there; the same receipt must pass when read as a store older than the old commit, which shows that the store's age alone decides
 
 - `leak-scan` — the fixture's user and the IAM-style login, the password, the wrong password, the socket directory, the decoy host, `fixture-host.example`, every database name and every DSN
 
