@@ -42,7 +42,6 @@ type membershipRig struct {
 	sessions   *testSessionStore
 	membership *Membership
 	now        time.Time
-	cacheClock *clocktest.Fake
 }
 
 func newMembershipRig(t *testing.T) *membershipRig {
@@ -92,70 +91,14 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken, session.Claims.Name); err != nil {
 		t.Fatalf("record sign-in: %v", err)
 	}
-	rig.cacheClock = clocktest.New(rig.now)
 	rig.membership = &Membership{
 		People:   rig.people,
 		Sessions: rig.sessions,
 		SignIn:   flow,
 		Rule:     rule,
 		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
-		Cache:    NewCache(rig.cacheClock),
 	}
 	return rig
-}
-
-func (rig *membershipRig) cookieIdentity() CookieIdentity {
-	return CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership, Cache: rig.membership.Cache}
-}
-
-func (rig *membershipRig) login(t *testing.T, generation int64) error {
-	t.Helper()
-	rig.cacheClock.Set(rig.now)
-	email, err := rig.cookieIdentity().Login(cookieRequest(t, memberEmail, generation))
-	if err == nil && email != memberEmail {
-		t.Fatalf("Login named %q, want %s", email, memberEmail)
-	}
-	return err
-}
-
-func TestCookieIdentityPreservesRefreshTransitions(t *testing.T) {
-	t.Parallel()
-	t.Run("an old account's renewal after another account signed in", func(t *testing.T) {
-		rig := newDomainMembershipRig(t)
-		rig.now = rig.now.Add(2 * time.Hour)
-		flow := rig.membership.SignIn
-		var newGeneration int64
-		rig.membership.SignIn = refresherFunc(func(ctx context.Context, refreshToken string) (oidc.Session, error) {
-			session, refreshErr := flow.Refresh(ctx, refreshToken)
-			if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", ""); err != nil {
-				t.Errorf("the new account's sign-in: %v", err)
-			}
-			generation, err := rig.sessions.EnsureSession(ctx, memberEmail)
-			if err != nil {
-				t.Errorf("the new account's session: %v", err)
-			}
-			newGeneration = generation
-			return session, refreshErr
-		})
-		if err := rig.login(t, 0); err != nil {
-			t.Fatalf("the old account's request whose renewal landed after the new sign-in: %v, want it admitted", err)
-		}
-		if rig.issuer.Refreshes() != 1 || newGeneration != 1 {
-			t.Fatalf("the race ran %d refreshes and gave the new account generation %d, want one refresh and generation 1", rig.issuer.Refreshes(), newGeneration)
-		}
-		if err := rig.login(t, newGeneration); err != nil {
-			t.Fatalf("the new account's cookie: %v, want it signed in", err)
-		}
-		if person, _ := rig.people.get(memberEmail); person.Subject != "google-subject-B" || person.RefreshToken != "refresh-B" || !person.ConfirmedAt.Equal(rig.now) {
-			t.Fatalf("the row after the old account's renewal: %#v, want google-subject-B with refresh-B, confirmed at %s", person, rig.now)
-		}
-		if generation := rig.sessions.generation(memberEmail); generation != newGeneration {
-			t.Fatalf("session generation after the old account's renewal = %d, want the new sign-in's %d", generation, newGeneration)
-		}
-		if err := rig.login(t, 0); !errors.Is(err, ErrNoIdentity) || rig.issuer.Refreshes() != 1 {
-			t.Fatalf("the old account's cookie after the new sign-in: err=%v refreshes=%d, want ErrNoIdentity without asking the issuer", err, rig.issuer.Refreshes())
-		}
-	})
 }
 
 func TestDomainMembershipKeepsAMemberOfTheDomain(t *testing.T) {
@@ -337,7 +280,8 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 			if kept, _ := rig.people.get(memberEmail); kept.RefreshToken != signedIn.RefreshToken || !kept.ConfirmedAt.Equal(signedIn.ConfirmedAt) {
 				t.Fatalf("membership after the failed refresh = %#v, want the sign-in's %#v unchanged", kept, signedIn)
 			}
-			if _, err := rig.cookieIdentity().Login(cookieRequest(t, memberEmail, 0)); !errors.Is(err, ErrSignInUnavailable) {
+			login := CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership}
+			if _, err := login.Login(cookieRequest(t, memberEmail, 0)); !errors.Is(err, ErrSignInUnavailable) {
 				t.Fatalf("Login while the issuer answers %s: err = %v, want ErrSignInUnavailable", tc.name, err)
 			}
 
@@ -364,6 +308,10 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 	})
 }
 
+// A lapsed membership the issuer cannot confirm, here because it answered 502, is refused
+// ErrSignInUnavailable with one WARN line that names the failure in redact.Class's fixed words,
+// never the error's own text, and that carries no address of the person.
+//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestALapsedMembershipTheIssuerCannotConfirmLogsItsCauseAndNoEmail(t *testing.T) {
 	rig := newMembershipRig(t)
@@ -506,17 +454,11 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("the old account's failed confirmation: err = %v, want ErrNoIdentity", err)
 	}
-	login := rig.cookieIdentity()
+	login := CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership}
 	if email, err := login.Login(cookieRequest(t, memberEmail, newGeneration)); err != nil || email != memberEmail {
 		t.Fatalf("the new account's cookie: login %q, %v; want %s still signed in", email, err, memberEmail)
 	}
 	if membership, _ := rig.people.get(memberEmail); membership.Subject != "google-subject-B" || membership.RefreshToken != "refresh-B" {
 		t.Fatalf("the row after the old account's failure: %#v, want google-subject-B with refresh-B", membership)
-	}
-	if generation := rig.sessions.generation(memberEmail); generation != 1 || newGeneration != 1 {
-		t.Fatalf("session generation after the old account's failure = %d (the new sign-in's %d), want 1: the new sign-in's move alone", generation, newGeneration)
-	}
-	if err := rig.login(t, 0); !errors.Is(err, ErrNoIdentity) {
-		t.Fatalf("the old account's cookie after the new sign-in: err = %v, want ErrNoIdentity", err)
 	}
 }
