@@ -244,7 +244,7 @@ func endedReason(t *testing.T, ctx context.Context, pool *store.Pool, issue, hea
 // can take more than one request, so the pair is what bounds the cost, not the request count.
 type comparedPairs struct {
 	mu    sync.Mutex
-	pairs map[string]bool
+	pairs map[string]int
 }
 
 func (c *comparedPairs) saw(path string) {
@@ -255,9 +255,9 @@ func (c *comparedPairs) saw(path string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pairs == nil {
-		c.pairs = map[string]bool{}
+		c.pairs = map[string]int{}
 	}
-	c.pairs[path[at+len("/compare/"):]] = true
+	c.pairs[path[at+len("/compare/"):]]++
 }
 
 func (c *comparedPairs) count() int {
@@ -266,12 +266,14 @@ func (c *comparedPairs) count() int {
 	return len(c.pairs)
 }
 
-func (c *comparedPairs) pairSet() map[string]bool {
+// calls answers how many requests each base...head comparison took, so a repeated comparison of one
+// pair cannot hide behind a set.
+func (c *comparedPairs) calls() map[string]int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	seen := make(map[string]bool, len(c.pairs))
-	for pair := range c.pairs {
-		seen[pair] = true
+	seen := make(map[string]int, len(c.pairs))
+	for pair, count := range c.pairs {
+		seen[pair] = count
 	}
 	return seen
 }
@@ -427,10 +429,24 @@ func TestTheReadComparesEachLiveHeadAgainstEachMergedHeadOnce(t *testing.T) {
 	// One comparison per live reason per merged head, and nothing else: every pair names one live
 	// head and one merged head, and there are as many pairs as there are of those.
 	merges := []string{mergedA, mergedB}
-	got := compares.pairSet()
+	got := compares.calls()
 	if len(got) != len(live)*len(merges) {
 		t.Fatalf("the read compared %d pairs for %d live heads and %d merged heads, want %d: %v",
 			len(got), len(live), len(merges), len(live)*len(merges), got)
+	}
+	// A comparison takes a fixed number of requests of GitHub; what must not happen is a pair asked
+	// for twice. The first pair sets the figure and every other pair matches it.
+	var each int
+	for pair, calls := range got {
+		if each == 0 {
+			each = calls
+		}
+		if calls != each {
+			t.Fatalf("the read asked for %q %d times and another pair %d times: no pair is compared twice", pair, calls, each)
+		}
+	}
+	if each == 0 {
+		t.Fatal("the read compared nothing, so this measures nothing")
 	}
 	for pair := range got {
 		base, head, split := strings.Cut(pair, "...")
@@ -595,4 +611,71 @@ func capturedInFlightHeads(t *testing.T, handler *outboxFactHandler) []unmergedH
 		t.Fatal(err)
 	}
 	return answer.InFlight
+}
+
+// TestARepeatedCandidateHeadIsComparedOnce is the other half of the cost: the plan's passed head and
+// a live reason can name the same commit, which is INFRA-9633's own shape, and the read must ask
+// GitHub about it once.
+func TestARepeatedCandidateHeadIsComparedOnce(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	merged := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "A merged head that does not hold it")
+	compares := &comparedPairs{}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		compares.saw(req.URL.Path)
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
+		Source: record.PlanSourceOwner, GivenAt: since}
+	tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "t", PlanVersion: 1,
+		BlockText: "Task t.", State: record.TaskWaiting}}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, "t", passed)
+	}); err != nil {
+		t.Fatalf("store the plan of %s: %v", issue.Key, err)
+	}
+	// The same commit reaches the read twice: once as the task's passed head and once as the head of
+	// a reason already recorded for it.
+	seedLiveReason(t, ctx, pool, records, issue, "t", passed, since)
+	seedMergedHead(t, ctx, pool, records, issue, 12, merged, now)
+	handler := &outboxFactHandler{}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+		handlers: []intake.Handler{handler}, now: func() time.Time { return now }}
+	row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	got := compares.calls()
+	if len(got) != 1 {
+		t.Fatalf("the read compared %d pairs for one repeated head and one merged head, want one: %v", len(got), got)
+	}
+	for pair, calls := range got {
+		if calls < 1 {
+			t.Fatalf("the read recorded %q with %d calls: a measurement of nothing", pair, calls)
+		}
+	}
+	// The head reaches the answer once as well.
+	named := 0
+	for _, head := range capturedUnmergedHeads(t, handler) {
+		if head.Head == passed {
+			named++
+		}
+	}
+	if named != 1 {
+		t.Fatalf("the read named %s %d times among the unmerged heads, want once", passed, named)
+	}
 }
