@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Bus and listener test request helpers report when the test's give-up has already passed instead of passing a nonpositive wait to nats.go. Callers build those options on the test's goroutine before starting background work.
+custom:
+  Issue: test-request-spent-budget
