@@ -234,7 +234,7 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	}) {
 		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, withPlanColumns(slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+	cohort := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		if migration.Version > bootFixtureLastMigration {
 			return true
 		}
@@ -244,7 +244,8 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 		default:
 			return slices.Contains(versions, migration.Version)
 		}
-	}), all))
+	})
+	applyMigrationsByHand(t, st, withPlanColumns(cohort, all))
 }
 
 func withPlanColumns(set, all []migrations.Migration) []migrations.Migration {
