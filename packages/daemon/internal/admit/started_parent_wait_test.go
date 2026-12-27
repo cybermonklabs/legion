@@ -503,14 +503,11 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	spMirror(t, pool, spChild, "todo", spParent, 4)
 	spPass(t, pool, admission)
 
-	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
-		t.Fatalf("the parent after the mirror showed its delivered child reopened = phase %s, held start %+v; want implementing and no held "+
-			"start: a child that delivered and then reopens is a next change, and the next change does not interrupt current tasks "+
-			"(R22; the owner's ruling of 2026-12-27 19:24:56Z)", got.Phase, got.ChildrenWait)
-	}
-	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer ||
-		got[0].task != heldTask || !got[0].needsSlot {
-		t.Fatalf("the parent's starts after its delivered child reopened = %+v, want implementing's one held task still waiting for a slot (R22)", got)
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+		t.Fatalf("the parent after the mirror showed its bare done child reopened = phase %s, held start %+v; want awaiting_children "+
+			"holding implementing for %s (todo): neither a bare done nor a set of passing attestations proves delivery (the owner's ruling "+
+			"of 2026-12-27 19:58:01Z), so the child is a plain open child and the children-first rule acts on it", got.Phase, got.ChildrenWait, spChild)
 	}
 
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
@@ -528,17 +525,28 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	}
 }
 
-func spMember(t *testing.T, pool *pgxpool.Pool, delivered bool) {
+func spMember(t *testing.T, pool *pgxpool.Pool, admission *Admission, delivered bool) {
 	t.Helper()
+	if delivered {
+		child := mnwIssue(spChild, spParent, record.ParentOf(spParent), phase.Done, record.DoneStatus, 1)
+		child.LastDispatchSeq = 1
+		putIssue(t, pool, child)
+		mnwSnapshot(t, pool, spChild)
+		mnwGate(t, pool, spChild)
+		apply(t, pool, admission, "child-next-change", intake.DispatchIssue{Key: spChild, Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: spChild, Parent: spParent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets", PersonActor: "a-person",
+			StatusChanged: true, Eligible: new(true)}, admission.engine)
+		if got := issue(t, pool, spChild); !record.OnNextChange(got) || got.Generation != 2 {
+			t.Fatalf("%s after a person reopened its merged work = generation %d, next change %d; want its next change 2, which "+
+				"StartNextChange opens through requestDoor and RouteRequest", spChild, got.Generation, got.NextChange)
+		}
+		return
+	}
 	child := record.Issue{Key: spChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: spChild, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: spChild, LastDispatchSeq: 1}
-	status := "in_progress"
-	if delivered {
-		child.Phase, child.Status, child.DispatchStatus, status = phase.Done, record.DoneStatus, record.DoneStatus, "todo"
-	}
 	putIssue(t, pool, child)
-	spMirror(t, pool, spChild, status, spParent, 2)
+	spMirror(t, pool, spChild, "in_progress", spParent, 2)
 }
 
 func TestAChildsNextChangeLeavesAStartedParentWorkingAndAChildThatNeverFinishedStopsIt(t *testing.T) {
@@ -558,7 +566,7 @@ func TestAChildsNextChangeLeavesAStartedParentWorkingAndAChildThatNeverFinishedS
 			spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
-			spMember(t, pool, tc.delivered)
+			spMember(t, pool, admission, tc.delivered)
 
 			spPass(t, pool, admission)
 
@@ -605,7 +613,7 @@ func TestAnExplicitWaitThatNamesAChildKeepsWaitingOnItsNextChange(t *testing.T) 
 			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 1,
 				EntryTask: heldTask, EntryRaisedAt: waited.Add(-time.Hour)})
-			spMember(t, pool, true)
+			spMember(t, pool, admission, true)
 
 			spPass(t, pool, admission)
 
@@ -781,7 +789,7 @@ func TestAChildCancelledAfterAPassingAttestationIsNoDeliveryAndHoldsItsParentWhe
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
-	spMember(t, pool, false)
+	spMember(t, pool, admission, false)
 	seedOwnersPlan(t, pool, spChild, spParent, 1, record.PlanTask{State: record.TaskPassed})
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()

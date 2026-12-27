@@ -164,12 +164,12 @@ func TestOnlyAFinishedMembersLaterCopyRowIsANextChange(t *testing.T) {
 		row      DispatchIssueRow
 		next     bool
 	}{
-		{name: "a finished member with a later todo",
+		{name: "a bare done member with a later todo",
 			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
-			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}, next: true},
-		{name: "a finished member with a later in_progress",
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}},
+		{name: "a bare done member with a later in_progress",
 			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
-			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "in_progress", Seq: 42}, next: true},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "in_progress", Seq: 42}},
 		{name: "a member running the next change it opened after delivering",
 			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "todo",
 				Generation: 2, NextChange: 2, LastDispatchSeq: 41},
@@ -192,8 +192,9 @@ func TestOnlyAFinishedMembersLaterCopyRowIsANextChange(t *testing.T) {
 			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {tc.row}}, records)
 			open := waits[parent].Open
 			if len(open) != 1 || open[0].Key != child || open[0].NextChange != tc.next {
-				t.Fatalf("the open children of %s = %+v, want %s open with NextChange %t: only a member that finished (done in its record, "+
-					"in phase done) and then got a later copy row is a next change (R22); a child that never finished stays a plain open child",
+				t.Fatalf("the open children of %s = %+v, want %s open with NextChange %t: only a member that runs the next change "+
+					"StartNextChange opened on its merged work is a next change (R22); neither a bare done nor a set of passing attestations "+
+					"proves delivery (the owner's ruling of 2026-12-27 19:58:01Z), so such a child stays a plain open child",
 					parent, open, child, tc.next)
 			}
 			for _, wait := range []struct {
