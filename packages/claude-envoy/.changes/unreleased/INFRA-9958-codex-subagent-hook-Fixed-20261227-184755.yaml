@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Codex sub-agent's tool call no longer takes the messages sent to its root session. Codex runs
+  the PostToolUse hook for a sub-agent with the root's session ID, so the hook gave the root's
+  Envoy messages and Dispatch events to the sub-agent, and the root never saw them. The hook now
+  leaves them for the root's own tool calls.
+time: 2026-12-27T18:47:55Z
+custom:
+    Issue: INFRA-9958

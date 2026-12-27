@@ -512,6 +512,9 @@ and does not register.
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
+  Codex runs that hook for a sub-agent's tool call with the root's `session_id` and an
+  `agent_id`; the hook then takes nothing, so the root's messages wait for the root's own tool
+  calls.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
