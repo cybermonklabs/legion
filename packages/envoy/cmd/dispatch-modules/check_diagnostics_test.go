@@ -86,8 +86,8 @@ func TestCheckRefusalLibPackageAdmissionStates(t *testing.T) {
 			for _, result := range []checkResult{check, exact} {
 				requireRefusal(t, result, libFile, 3, rule, imported, "lib", tc.why)
 				if tc.note != "" {
-					requireFailure(t, result, "add "+tc.note+" to depends_on in "+tables.ArchitectureDir+"/dispatch-lib.md")
-				} else if strings.Contains(result.stderr, "to depends_on in") {
+					requireFailure(t, result, "set "+tc.note+": build in depends_on of "+tables.ArchitectureDir+"/dispatch-lib.md")
+				} else if strings.Contains(result.stderr, "in depends_on of") {
 					t.Errorf("%s; want no dependency addition", result)
 				}
 				if tc.held != "" && strings.Contains(result.stderr, "no module holds") {
@@ -157,14 +157,14 @@ func TestCheckRefusalSuppressesDependencyAdviceForInvalidOrder(t *testing.T) {
 			for _, result := range []checkResult{check, exact} {
 				requireRefusal(t, result, file, 3, rule, imported, module,
 					"the depends_on edges of the module notes make a cycle", "the current depends_on order is invalid")
-				if strings.Contains(result.stderr, "to depends_on in") {
+				if strings.Contains(result.stderr, "in depends_on of") {
 					t.Errorf("%s; want no dependency addition while the current order is invalid", result)
 				}
 			}
 			modules["zza"].deps = nil
 			putFiles(t, root, moduleNotes(modules))
 			check, exact = checkBoth(t, root)
-			edge := "add " + dependency + " to depends_on in " + tables.ArchitectureDir + "/dispatch-" + module + ".md"
+			edge := "set " + dependency + ": build in depends_on of " + tables.ArchitectureDir + "/dispatch-" + module + ".md"
 			requireRefusal(t, check, file, 3, rule, imported, module, edge)
 			requireRefusal(t, exact, file, 3, rule, imported, module, edge)
 			modules[module].deps = append(modules[module].deps, dependency)
@@ -218,7 +218,7 @@ func TestCheckRefusalPreservesOwnershipErrors(t *testing.T) {
 				if !strings.Contains(diagnostic, "module ownership") || !strings.Contains(diagnostic, want) {
 					t.Errorf("%s; want the ownership error kept inside the import refusal", result)
 				}
-				for _, invented := range []string{"dispatch-.md", "The module ", "To fix it", "to depends_on in"} {
+				for _, invented := range []string{"dispatch-.md", "The module ", "To fix it", "in depends_on of"} {
 					if strings.Contains(diagnostic, invented) {
 						t.Errorf("%s; unresolved ownership must not invent %q", result, invented)
 					}
@@ -272,7 +272,7 @@ func TestCheckRefusalPreservesAbsentOwnership(t *testing.T) {
 		!strings.Contains(diagnostic, "module ownership: no module holds the file") {
 		t.Errorf("the refusal is %q; want the file, line, import, rule and absent ownership", diagnostic)
 	}
-	for _, invented := range []string{"dispatch-.md", "The module ", "To fix it", "to depends_on in"} {
+	for _, invented := range []string{"dispatch-.md", "The module ", "To fix it", "in depends_on of"} {
 		if strings.Contains(diagnostic, invented) {
 			t.Errorf("the refusal is %q; absent ownership must not invent %q", diagnostic, invented)
 		}
@@ -300,7 +300,7 @@ func TestCheckRefusalUnknownRuleDoesNotClaimTestSupport(t *testing.T) {
 		!strings.Contains(diagnostic, "denied by this rule's import list") {
 		t.Errorf("the refusal is %q; want the unknown rule's import-list explanation", diagnostic)
 	}
-	for _, wrong := range []string{"only a test imports", "_test.go", "to depends_on in"} {
+	for _, wrong := range []string{"only a test imports", "_test.go", "in depends_on of"} {
 		if strings.Contains(diagnostic, wrong) {
 			t.Errorf("the refusal is %q; an unknown rule must not claim %q", diagnostic, wrong)
 		}

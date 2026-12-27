@@ -602,7 +602,7 @@ func TestCheckRefusalSaysWhereItIs(t *testing.T) {
 	t.Parallel()
 	file := dispatchDir + "/asks/import.go"
 	imported := fixtureMod + "/dispatchwire/issues"
-	edge := "add dispatch-issues to depends_on in " + tables.ArchitectureDir + "/dispatch-asks.md"
+	edge := "set dispatch-issues: build in depends_on of " + tables.ArchitectureDir + "/dispatch-asks.md"
 	line := "internal/dispatch/asks dispatchwire/issues dispatch-module-order-asks <ISSUE-KEY>"
 	root := writeRepo(t, moduleRepo(baselineModules(), baselineFiles(map[string]string{
 		tables.WireRoot + "/issues/issues.go": "package issues\n",
@@ -652,7 +652,7 @@ func TestCheckRefusalOffersOnlyAnEdgeTheOrderTakes(t *testing.T) {
 				return map[string]string{file: "package " + path.Base(path.Dir(file)) + "\n\nimport _ \"" + imported + "\"\n"}
 			}
 			putFiles(t, root, code(tc.file))
-			edge := "add dispatch-" + tc.target + " to depends_on in " + tables.ArchitectureDir + "/dispatch-" + tc.module + ".md"
+			edge := "set dispatch-" + tc.target + ": build in depends_on of " + tables.ArchitectureDir + "/dispatch-" + tc.module + ".md"
 			move := "move the code that needs it into dispatch-" + tc.target
 			reaches := "or into a module whose depends_on reaches it"
 			status, stderr := runCommand(t, root, "check")
@@ -700,8 +700,9 @@ func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
 	file := func(pkg, imp string) string { return "package " + pkg + "\n\nimport _ \"" + imp + "\"\n" }
 	modules := func() map[string]*moduleSpec {
 		return map[string]*moduleSpec{
-			"lib":      {nil, []string{dispatchDir + "/text", tables.WireRoot, tables.WireRoot + "/events"}},
-			"platform": {[]string{"dispatch-lib"}, []string{dispatchDir + "/outbox"}},
+			"lib": {nil, []string{dispatchDir + "/text", tables.WireRoot, tables.WireRoot + "/events"}},
+			"platform": {[]string{"dispatch-lib"}, []string{dispatchDir + "/outbox",
+				dispatchDir + "/testlimits", dispatchDir + "/benchtime", tables.EnvoyTree + "/internal/tests3"}},
 			"asks":     {[]string{"dispatch-lib", "dispatch-platform"}, []string{dispatchDir + "/asks", tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
 			"usecases": {[]string{"dispatch-asks", "dispatch-lib", "dispatch-platform"}, []string{dispatchDir + "/usecases"}},
 		}
@@ -715,6 +716,9 @@ func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
 		dispatchDir + "/text/text.go":                        "package text\n",
 		dispatchDir + "/outbox/outbox.go":                    "package outbox\n",
 		dispatchDir + "/outbox/outboxtest/outboxtest.go":     "package outboxtest\n",
+		dispatchDir + "/testlimits/t.go":                     "package testlimits\n",
+		dispatchDir + "/benchtime/b.go":                      "package benchtime\n",
+		tables.EnvoyTree + "/internal/tests3/s.go":           "package tests3\n",
 		dispatchDir + "/asks/asks.go":                        "package asks\n",
 		dispatchDir + "/asks/contract/contract.go":           "package contract\n",
 		tables.WireRoot + "/root.go":                         "package dispatchwire\n",
@@ -737,7 +741,7 @@ func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
 			fix: "move the code that needs it out of lib.", fixed: map[string]string{dispatchDir + "/asks/zz.go": file("asks", "github.com/jackc/pgx/v5")}},
 		{name: "lib-envoy-packages, with a note that claims the package", rule: libEnvoyRule, module: "lib",
 			file: dispatchDir + "/text/zz.go", imported: own("internal/pglisten"),
-			fix: "add pglisten to depends_on in " + tables.ArchitectureDir + "/dispatch-lib.md", dependsOn: []string{"pglisten"}},
+			fix: "set pglisten: build in depends_on of " + tables.ArchitectureDir + "/dispatch-lib.md", dependsOn: []string{"pglisten"}},
 		{name: "lib-envoy-packages, with no note that claims the package", rule: libEnvoyRule, module: "lib",
 			file: dispatchDir + "/text/zz.go", imported: own("internal/unclaimed"),
 			fix:   "move the code that needs it out of lib, since no note claims " + tables.EnvoyTree + "/internal/unclaimed by its own path",
@@ -757,6 +761,15 @@ func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
 		{name: "test support from tests only", rule: testSupportRule, module: "asks",
 			file: dispatchDir + "/asks/zz.go", imported: d("outbox/outboxtest"),
 			fix: "move the import into a _test.go file", fixed: map[string]string{dispatchDir + "/asks/zz_test.go": file("asks", d("outbox/outboxtest"))}},
+		{name: "test support that tables names by path, testlimits", rule: testSupportRule, module: "asks",
+			file: dispatchDir + "/asks/zz.go", imported: d("testlimits"),
+			fix: "move the import into a _test.go file", fixed: map[string]string{dispatchDir + "/asks/zz_test.go": file("asks", d("testlimits"))}},
+		{name: "test support that tables names by path, benchtime", rule: testSupportRule, module: "asks",
+			file: dispatchDir + "/asks/zz.go", imported: d("benchtime"),
+			fix: "move the import into a _test.go file", fixed: map[string]string{dispatchDir + "/asks/zz_test.go": file("asks", d("benchtime"))}},
+		{name: "test support that tables names by path, tests3", rule: testSupportRule, module: "asks",
+			file: dispatchDir + "/asks/zz.go", imported: own("internal/tests3"),
+			fix: "move the import into a _test.go file", fixed: map[string]string{dispatchDir + "/asks/zz_test.go": file("asks", own("internal/tests3"))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -766,7 +779,7 @@ func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
 			putFiles(t, root, map[string]string{tc.file: file(path.Base(path.Dir(tc.file)), tc.imported)})
 			status, stderr := runCommand(t, root, "check")
 			requireRefusal(t, checkResult{status: status, stderr: stderr}, tc.file, 3, tc.rule, tc.imported, tc.module, tc.fix)
-			if tc.dependsOn == nil && strings.Contains(stderr, "to depends_on in") {
+			if tc.dependsOn == nil && strings.Contains(stderr, "in depends_on of") {
 				t.Errorf("check: %s; want no depends_on edge offered", stderr)
 			}
 			if tc.fixed != nil {
@@ -780,6 +793,28 @@ func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckRuntimeEdgePermitsNoImport(t *testing.T) {
+	t.Parallel()
+	file, imported := dispatchDir+"/asks/zz.go", fixtureMod+"/internal/dispatch/graphstore"
+	modules := baselineModules()
+	modules["asks"].deps = append(modules["asks"].deps, "dispatch-graph")
+	modules["graph"] = &moduleSpec{[]string{"dispatch-lib"}, []string{dispatchDir + "/graphstore"}}
+	files := moduleRepo(modules, baselineFiles(map[string]string{
+		dispatchDir + "/graphstore/graphstore.go": "package graphstore\n",
+		file: "package asks\n\nimport _ \"" + imported + "\"\n",
+	}))
+	note := tables.ArchitectureDir + "/dispatch-asks.md"
+	build := files[note]
+	files[note] = strings.Replace(build, "dispatch-graph: build", "dispatch-graph: runtime", 1)
+	root := writeRepo(t, files)
+	mustWrite(t, root)
+	check, _ := checkBoth(t, root)
+	requireRefusal(t, check, file, 3, orderPrefix+"asks", imported, "asks", "set dispatch-graph: build in depends_on of "+note)
+	putFiles(t, root, map[string]string{note: build})
+	check, _ = checkBoth(t, root)
+	requirePasses(t, check)
 }
 
 func TestCheckParsesEachNonTestFile(t *testing.T) {

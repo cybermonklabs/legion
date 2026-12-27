@@ -155,7 +155,7 @@ func (p *policy) refusalReason(rule, module, note, imp string) (why, fix string)
 			}
 			return fmt.Sprintf("%s; adding %s to depends_on would break the module order: %s", why, edge, strings.Join(messages, "; ")), move
 		}
-		return why, fmt.Sprintf("%s; or add %s to depends_on in %s", move, edge, note)
+		return why, fmt.Sprintf("%s; or set %s: build in depends_on of %s", move, edge, note)
 	case rule == libEnvoyRule:
 		target, own := p.packageDir(imp)
 		if !own || p.libMayImport(target) {
@@ -176,7 +176,7 @@ func (p *policy) refusalReason(rule, module, note, imp string) (why, fix string)
 		if len(p.set.DependencyProblems()) > 0 {
 			return why + ", and the current depends_on order is invalid; repair that order before adding a dependency", remove + " out of lib"
 		}
-		return why, fmt.Sprintf("%s out of lib; or add %s to depends_on in %s, since that note claims %s by its own path", remove, claimer, note, target)
+		return why, fmt.Sprintf("%s out of lib; or set %s: build in depends_on of %s, since that note claims %s by its own path", remove, claimer, note, target)
 	case strings.HasPrefix(rule, contractPrefix):
 		return "a contract package imports only the standard library but net/http, routing, model, the packages of lib and the wire families of its module's closure",
 			remove + " out of the contract package"
