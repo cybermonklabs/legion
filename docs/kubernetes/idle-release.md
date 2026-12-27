@@ -21,6 +21,7 @@ On Oh My Pi it is any job, until the job manager no longer lists it among the re
 Neither the pod's image nor its claims' plugin contracts hold it: a pod on another image than the configuration names, a pod with a live claim on another plugin contract than the daemon's, Oh My Pi or Claude Code, and a pod with any other drift that drains are released as any other idle pod, and the issue's next pod is built from the configuration then, on the configured image ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The daemon must still read the pod's image, and holds the pod under `image` where it cannot: no Sandbox, no pod, a pod that is not the Sandbox's own, an ended pod, an issue key no Sandbox name can be built from, or a failed read of the runtime's store.
 The pod of a root that waits on a person's answer in `awaiting_person` is kept until that answer comes; its children are not.
+A pending GitHub read that binds an existing pull request to its task holds the pod because the answer can queue that task's first start.
 A pod held past the idle period is held for one of those reasons, and the daemon records which one.
 One more reason holds a pod that is otherwise idle: its workspace holds work that no branch or tag on origin holds, which the release's first act reads (`unpushed_work`, below), or that act could not read the workspace (`workspace_unread`).
 For the no-reader case, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).

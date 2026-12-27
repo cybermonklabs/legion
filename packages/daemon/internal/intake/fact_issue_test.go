@@ -9,6 +9,7 @@ import (
 )
 
 func TestDispatchIssueEventReadsTheCreatorAndImportLink(t *testing.T) {
+	t.Parallel()
 	const creator = `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"` + pullrequestissue.ActorID + `"},`
 	const link = `"external_links":[{"url":"https://github.com/acme/widgets/issues/41"}],`
 	for _, tc := range []struct {

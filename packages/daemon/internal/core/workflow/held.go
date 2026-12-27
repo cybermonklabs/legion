@@ -28,9 +28,6 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		st.settleReportedPullRequestReview(ti)
 		return st.s, st.effects
 	}
-	if standing(s.Tasks[ti]) != Implementing {
-		return st.s, nil
-	}
 	t := s.Tasks[ti]
 	// A passed task holds no completion, on main or not: its own pull request's event moves nothing
 	// and tells nothing (record.PhaseAt reads a passed task as done, so main's engine never raised it).

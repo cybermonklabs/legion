@@ -89,6 +89,7 @@ func decodedShapeEvent(t *testing.T, key string, raw []byte) intake.DispatchIssu
 }
 
 func TestTheRecordedIssueTakesItsOpenedPullRequestOnlyFromKnownLinks(t *testing.T) {
+	t.Parallel()
 	const marker = `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"` + pullrequestissue.ActorID + `"}`
 	const importLink = marker + `,"external_links":[{"url":"https://github.com/ACME/Widgets/issues/41"}],`
 	const noLinks = marker + `,"external_links":[],`

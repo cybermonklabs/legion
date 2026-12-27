@@ -97,7 +97,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
+			SessionStoreFault SignOff TaskJoined TaskPullRequestReadDone TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -413,6 +413,11 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
+		"TaskPullRequestReadDone": {{name: "a binding answer leaves an ordinary task running", arrange: none,
+			source: "outbox", fact: intake.TaskPullRequestReadDone{
+				PullRequestLinkReadDone: intake.PullRequestLinkReadDone{Issue: planning, Repo: "acme/widgets", Number: 5},
+				Generation:              1, Task: "default", PlanVersion: 1,
+			}, keeps: planning}},
 		// A check's state at a head is held in the record and moves nothing (workflow's
 		// checkState), so the child that stands in testing keeps its step and its run.
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
