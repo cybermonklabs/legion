@@ -1342,6 +1342,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestBothBuildsNumberTheAttemptsOfAMessageAlike",
     "TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost",
     "TestARollbackSendsNoRetryOfReleaseOneAgain",
+    "TestABaseRetryTakesAWaitingRetryOfReleaseOneOver",
     "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
 ]
 
