@@ -50,8 +50,10 @@ sweep_grep() {
   [[ "$code" -le 1 ]] || fail sweep "git grep $pattern" "exited $code: $(<"$work/grep")"
 }
 
-readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions'
+readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
+readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
+readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
 readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
 
@@ -104,6 +106,12 @@ kept_comment_id() {
     sed -nE 's/.*kept for one release: ([a-z0-9-]+).*/\1/p' | tail -n 1
 }
 
+baseline_decisions_line() {
+  [[ "$1" == "$baseline_migration" && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
+    sed -n '/^CREATE FUNCTION public\.decisions_documents()/,/^  \$\$;/=' "$sweep_root/$1" |
+      grep -qxF "$2"
+}
+
 literal_sweep() {
   local hit path rest number text stripped class id
   declare -gA kept_paths=()
@@ -131,6 +139,11 @@ literal_sweep() {
     fi
     if [[ -n "$class" ]]; then
       kept_paths["$path"]="$class"
+      continue
+    fi
+    if baseline_decisions_line "$path" "$number" "$text"; then
+      printf 'admitted %s:%s preserves decisions_documents() in the applied baseline\n' "$path" "$number"
+      admitted=$((admitted + 1))
       continue
     fi
     if [[ "$path" == packages/envoy/internal/dispatch/refs/decisions_document.go &&
@@ -175,6 +188,13 @@ mkdir -p "$work/planted/$(dirname -- "$slug_path")"
 cp -- "$root/$slug_path" "$work/planted/$slug_path"
 printf '\n  "%s": %s,\n' "decisions-md" "${dq}decisions${dq}" >>"$work/planted/$slug_path"
 slug_line="$(wc -l <"$work/planted/$slug_path")"
+mkdir -p "$work/planted/$(dirname -- "$baseline_migration")"
+cp -- "$root/$baseline_migration" "$work/planted/$baseline_migration"
+printf '\n      %s\n' "$baseline_decisions_predicate" >>"$work/planted/$baseline_migration"
+baseline_planted_line="$(wc -l <"$work/planted/$baseline_migration")"
+readonly go_step_path=packages/envoy/internal/dispatch/docs/decision_step.go
+mkdir -p "$work/planted/$(dirname -- "$go_step_path")"
+printf 'package docs\n\ntype DecisionStep struct{}\n' >"$work/planted/$go_step_path"
 git -C "$work/planted" init -q ||
   fail literal "make the planted instance's scratch repository" "git init failed in $work/planted"
 sweep_root="$work/planted"
@@ -182,10 +202,14 @@ literal_sweep
 sweep_root="$root"
 planted_found=0
 slug_found=0
+baseline_planted_found=0
+go_step_found=0
 for hit in "${hits[@]}"; do
   printf 'planted hit %s\n' "$hit"
   [[ "$hit" != "$planted_path:$planted_line: "* ]] || planted_found=1
   [[ "$hit" != "$slug_path:$slug_line: "* ]] || slug_found=1
+  [[ "$hit" != "$baseline_migration:$baseline_planted_line: "* ]] || baseline_planted_found=1
+  [[ "$hit" != "$go_step_path:3: "* ]] || go_step_found=1
 done
 [[ "$planted_found" == 1 ]] ||
   fail literal "the sweep reports the planted line $planted_path:$planted_line as a hit" \
@@ -195,6 +219,13 @@ pass literal "the sweep reports the planted line $planted_path:$planted_line und
   fail literal "the sweep reports the retired slug put back at $slug_path:$slug_line as a hit" \
     "it reported ${#hits[@]} hits there: the rig's role mirror is kept or admitted"
 pass literal "the sweep reports the retired slug put back at $slug_path:$slug_line, under $work/planted, as a hit"
+[[ "$baseline_planted_found" == 1 ]] ||
+  fail literal "the sweep reports a copy of the catalog predicate outside its function" \
+    "the planted predicate at $baseline_migration:$baseline_planted_line was admitted"
+pass literal "the sweep reports a copy of the catalog predicate outside its function"
+[[ "$go_step_found" == 1 ]] ||
+  fail literal "the sweep reports the restored Go step" "it admitted $go_step_path:3"
+pass literal "the sweep reports the restored Go step"
 
 literal_sweep
 for path in "${!kept_paths[@]}"; do
@@ -211,7 +242,7 @@ done
 pass literal "the sweep found $literal_seen lines in the checkout outside $research_dir, ${#kept_paths[@]} kept paths and $admitted admitted lines among them, and left out ${#research_hits[@]} research records, each printed above as research"
 [[ "${#hits[@]}" -eq 0 ]] ||
   fail literal "no production file spells the decisions document or step" "${#hits[@]} lines still do, each printed above as hit"
-pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions or DesignStepDecisions"
+pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions, DesignStepDecisions or DecisionStep"
 
 enclosing_declaration() {
   sed -n "1,${2}p" "$sweep_root/$1" |
@@ -306,6 +337,20 @@ step_admission() {
     packages/dispatch/e2e/decision-change-key.e2e.ts)
       [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/e2e/held-focus.e2e.ts)
+      [[ "$bare" != "await openPreset(page, issue.key, ${quoted_word});" ]] ||
+        printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/web/src/features/doc/spec-marks.ts)
+      case "$bare" in
+        "? ([${quoted_word}, issueKey] as const)" | ": ([${quoted_word}, issueKey, view] as const),")
+          printf 'the query key of the Decisions read' ;;
+      esac ;;
+    packages/dispatch/web/src/features/margin/DecisionCard.test.tsx)
+      [[ "$bare" != "expect(client.getQueryState([${quoted_word}, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}paused${dq});" ]] ||
+        printf 'test material: the query key of the Decisions read' ;;
+    packages/contracts/src/legion-api.test.ts)
+      [[ "$bare" != "{ field: ${dq}designGate${dq}, step: ${quoted_word}, old: ${dq}closed${dq}, new: ${dq}open${dq} }," ]] ||
+        printf 'test material: a retired step the state event decoder must reject' ;;
     packages/contracts/src/dispatch-api-history.ts)
       ! word_only_in "$text" "HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
         printf 'the Decisions view a stored version is read in (HISTORICAL_TREE_VIEWS)' ;;
@@ -581,13 +626,26 @@ grep -qx 'secret_decisions=false' "$work/contract" ||
 grep -qx 'DESIGN_GATE_STEPS=criteria,spec' "$work/contract" ||
   fail contract "DESIGN_GATE_STEPS is criteria and spec" "$(<"$work/contract")"
 pass contract "legionDesignStep in packages/contracts/src/legion-api.ts refuses decisions and takes spec"
-tools="$root/packages/pi-legion/src/tools.ts"
-register_step="$(grep -B4 "\"register_gate's design-gate step" "$tools" | tr -d '\n' | sed -nE 's/.*step:[^:]*z[^.]*\.enum\(([^)]*)\).*/\1/p')"
-printf 'register_gate step enum: %s\n' "${register_step:-<none read>}"
-[[ "$register_step" == DESIGN_GATE_STEPS ]] ||
-  fail contract "the register_gate step in packages/pi-legion/src/tools.ts admits DESIGN_GATE_STEPS alone" \
-    "it reads .enum(${register_step:-<none>})"
-pass contract "the register_gate step in packages/pi-legion/src/tools.ts admits criteria and spec, and not decisions"
+# shellcheck disable=SC2016 # the single-quoted script is JavaScript, whose ${…} bun expands
+bun -e '
+  const [, path, forbidden, ...allowed] = process.argv;
+  const { createLegionTool } = await import(path);
+  const { z } = await import("zod");
+  const never = () => { throw new Error("schema inspection must not call a dependency"); };
+  const tool = createLegionTool({
+    pi: { zod: z }, daemon: never, session: never, controllerGrant: never,
+    onUpdateAnswered: never, handoffReport: never, branchHead: never, dispatch: never,
+  });
+  const call = (step) => tool.parameters.safeParse({
+    op: "register_gate", issue: "GONE-1", artifactId: "spec", version: 1, step,
+  }).success;
+  const observed = Object.fromEntries([forbidden, ...allowed].map(step => [step, call(step)]));
+  if (observed[forbidden] || !allowed.every(step => observed[step])) {
+    throw new Error(`register_gate schema: ${JSON.stringify(observed)}`);
+  }
+' "$root/packages/pi-legion/src/tools.ts" decisions spec criteria >"$work/tool-contract" 2>&1 ||
+  fail contract "the registered tool accepts spec and criteria, and refuses decisions" "$(<"$work/tool-contract")"
+pass contract "the registered tool accepts spec and criteria, and refuses decisions"
 
 reads_the_document() {
   local sentence="${1,,}"

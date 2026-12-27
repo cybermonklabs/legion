@@ -28,6 +28,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings } from "./inbox-view";
+import { setExpanded } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -146,6 +147,8 @@ async function expectEachType(
   }
 }
 
+// SLOW(>=2s): it seeds six threads and polls until each is unread, then makes seven page loads and
+// opens the Type filter nine times.
 test("the Type filter groups comment, message and agent rows as Threads without merging ask types", async ({
   browser,
 }) => {
@@ -159,7 +162,11 @@ test("the Type filter groups comment, message and agent rows as Threads without 
     await expectEachType(page, seeded, "the Inbox", true);
 
     await openFilterPanel(page);
-    await page.getByRole("button", { name: "Filter by type" }).click();
+    await setExpanded(
+      "the Type filter",
+      page.getByRole("button", { name: "Filter by type" }),
+      "open"
+    );
     await page
       .getByRole("listbox", { name: "Type options" })
       .getByRole("option", { name: /^Decision, / })
