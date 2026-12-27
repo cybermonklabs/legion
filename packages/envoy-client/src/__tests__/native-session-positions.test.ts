@@ -1469,6 +1469,8 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
 
   // Last: it replaces the stream every row above stores in.
   test("a new mailbox_stream_id voids mailbox_seq, read_seq and the watermark, and the new stream is read from its first copy", async () => {
+    // Another session's copy comes first, so the old copy stands above the new stream's first place.
+    await storeCopy(cluster, harness, OTHER, { label: "another session's" });
     const old = await storeCopy(cluster, harness, VOIDED, { label: "old" });
     const { host } = await begin(VOIDED);
     // The registration's marker, stored after the old copy, activates the context and moves
