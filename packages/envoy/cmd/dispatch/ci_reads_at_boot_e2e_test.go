@@ -206,7 +206,7 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}
 	s.lane = &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
-	s.preBindSeq = s.lane.checkRun("completed", bootReadsRunObject(bootReadsPreBindHead, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
+	s.preBindSeq = s.lane.checkRun("completed", bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
 		s.base, s.base.Add(time.Minute), "success"))
 	s.github = newBootReadsGitHub(t)
 	s.buildReruns()
