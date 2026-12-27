@@ -1119,7 +1119,7 @@ func TestLinkedDefaultBranchEarlyReadFailureChecksFailedDiscoveryElsewhere(t *te
 		},
 	}
 
-	reader := newComparisonReader(t.Context(), rig.served, noCommitNamed,
+	reader := newComparisonReader(rig.served, noCommitNamed, false,
 		map[string]repositoryAnswer{rig.issue: {repo: &ownRepo, answered: true}},
 		slog.New(slog.NewJSONHandler(logged, nil)))
 	reader.learn(t.Context(), checks)

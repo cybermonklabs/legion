@@ -68,7 +68,7 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
 
 - For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
   Put examples or placeholders in the local test rig.
-  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, agent-infra supply its own account, and the local rig supply an example account.
+  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, the operator supply its own account, and the local rig supply an example account.
   Comments and documentation may refer to deployment resources within the privacy rule above.
 
 - Do not add comments except documentation comments on exported names and tool directives.
