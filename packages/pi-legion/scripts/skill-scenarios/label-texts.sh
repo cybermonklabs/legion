@@ -70,13 +70,24 @@ tree_key() {
   fi
   if ! digest=$(
     cd "$label" || exit 1
-    git diff HEAD --binary || exit 1
+    git diff-index HEAD || exit 1
+    git diff-index -z --name-only --diff-filter=d HEAD | xargs -0 -r git hash-object -- || exit 1
     git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum -- || exit 1
   ) || ! digest=$(printf '%s' "$digest" | sha256sum); then
     echo "label-texts: the digest of $label's changes failed, so its tree has no key" >&2
     exit 1
   fi
   echo "$commit-${digest:0:12}"
+}
+
+label_key() {
+  if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ] && [ -n "${RIG_TEXTS_TREE_KEY:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
+    [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]; then
+    echo "$RIG_TEXTS_TREE_KEY"
+    return
+  fi
+  tree_key
 }
 
 use_prebuilt() {
@@ -231,8 +242,12 @@ compile() {
 
 build() {
   local key
-  key=$(tree_key) || exit 1
+  key=$(label_key) || exit 1
   local only_compile=$1
+  if [ "$only_compile" = no ] && [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
+    echo "label-texts: LEGION_TEST_PG_DSN is empty, so the label's default tests would skip their database subtests and still print PASS" >&2
+    exit 2
+  fi
   mkdir -p "$bin_root"
   out="$bin_root/$key"
   if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ]; then
@@ -309,7 +324,7 @@ case $verb in
     existing_parent "$2" answer
     request=$(realpath -- "$1")
     answer=$(realpath -m -- "$2")
-    key=$(tree_key) || exit 1
+    key=$(label_key) || exit 1
     out="$bin_root/$key"
     case $verb in
       world) run_test workflow TestRigWorld "$request" "$answer" ;;
@@ -334,7 +349,7 @@ case $verb in
     existing_parent "$2" ready
     existing_parent "$3" status
     existing_parent "$4" record
-    key=$(tree_key) || exit 1
+    key=$(label_key) || exit 1
     out="$bin_root/$key"
     run_daemon "$(realpath -- "$1")" "$(realpath -m -- "$2")" "$(realpath -m -- "$3")" "$(realpath -m -- "$4")"
     ;;
