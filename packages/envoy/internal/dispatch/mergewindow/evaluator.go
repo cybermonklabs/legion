@@ -504,10 +504,11 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		}
 	case state.pending == m.fingerprint && m.now.Before(state.retryAt):
 		m.class, m.wake = classHeld, sooner(m.wake, state.retryAt)
-	case mintHeld:
-		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	default:
 		m.class = classDue
+	}
+	if mintHeld && m.class == classDue {
+		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	}
 	if state.pending != m.fingerprint && state.completed != m.fingerprint {
 		state.failures = 0
@@ -516,6 +517,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		switch {
 		case state.decided == m.fingerprint:
 			m.fill = true
+		case m.class == classCurrent && mintHeld:
+			m.wake = sooner(m.wake, state.mintRetryAt)
 		case m.class == classCurrent:
 			m.class = classDue
 		}
@@ -634,15 +637,15 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	due, wake := p.due, p.peerWake
+	due, wake, retry := p.due, p.peerWake, e.clock().Now().Add(passRetryAfter(p.state.failures))
 	if p.resultsUnread {
-		wake = sooner(wake, e.clock().Now().Add(passRetryAfter(p.state.failures)))
+		wake = sooner(wake, retry)
 	}
 	if p.all {
 		due = wake
 	} else if !wake.IsZero() {
 		if due.IsZero() {
-			due = p.now.Add(passRetryAfter(p.state.failures))
+			due = retry
 		}
 		due = sooner(due, wake)
 	}
