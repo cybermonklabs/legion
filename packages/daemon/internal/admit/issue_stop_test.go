@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const stopOutside = "LEGION-6"
@@ -301,7 +302,7 @@ func TestARootsResumeStartsNoDescendantAndAChildsOwnTodoResumesIt(t *testing.T) 
 	}
 }
 
-func TestARootsResumeReentersNoMemberItsStopLeft(t *testing.T) {
+func TestARootsResumeAndAStaleWakeReenterNoStoppedMember(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -319,8 +320,20 @@ func TestARootsResumeReentersNoMemberItsStopLeft(t *testing.T) {
 			})
 			before := issue(t, rig.pool, ownerChild)
 			rig.personMove(ownerRoot, "backlog", true)
-			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done {
-				t.Fatalf("premise: %s after its root's backlog stands at %s, want stopped", ownerChild, got.Phase)
+			stopped := issue(t, rig.pool, ownerChild)
+			if stopped.Phase != phase.Done || stopped.StoppedBy != ownerRoot {
+				t.Fatalf("premise: %s after its root's backlog stands at %s, stopped by %q; want done, stopped by %s",
+					ownerChild, stopped.Phase, stopped.StoppedBy, ownerRoot)
+			}
+			var wake record.LingerClose
+			for _, row := range rowsOf(t, rig.pool, ownerRoot) {
+				if closing, ok := row.payload.(record.LingerClose); ok {
+					wake = closing
+				}
+			}
+			if root := issue(t, rig.pool, ownerRoot); !root.Lingers() || wake.Generation != root.Generation {
+				t.Fatalf("premise: the stop left the root at generation %d with linger %v and queued wake %+v",
+					root.Generation, root.LingerUntil, wake)
 			}
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
@@ -328,13 +341,30 @@ func TestARootsResumeReentersNoMemberItsStopLeft(t *testing.T) {
 				t.Fatalf("premise: %s after the person's todo stands at %s, generation %d, linger %v; want it re-admitted", ownerRoot, root.Phase,
 					root.Generation, root.LingerUntil)
 			}
-			got := issue(t, rig.pool, ownerChild)
-			if got.Phase != phase.Done || got.Generation != before.Generation {
-				t.Errorf("the root's resume re-entered %s, which its stop left with Dispatch status %s: it stands at %s, generation %d, want done at generation %d",
-					ownerChild, tc.shown, got.Phase, got.Generation, before.Generation)
+			wantStopped := func(after string) {
+				t.Helper()
+				got := issue(t, rig.pool, ownerChild)
+				if got.Phase != phase.Done || got.Generation != before.Generation || got.StoppedBy != ownerRoot {
+					t.Fatalf("%s re-entered %s: it stands at %s, generation %d, stopped by %q; want done at generation %d, stopped by %s",
+						after, ownerChild, got.Phase, got.Generation, got.StoppedBy, before.Generation, ownerRoot)
+				}
+				if starts := startsOf(t, rig.pool, ownerChild); len(starts) != 0 {
+					t.Fatalf("the starts of %s after %s = %+v, want none", ownerChild, after, starts)
+				}
 			}
-			if starts := startsOf(t, rig.pool, ownerChild); len(starts) != 0 {
-				t.Errorf("the starts of %s after its root's resume = %+v, want none", ownerChild, starts)
+			wantStopped("the root's resume")
+			if result, err := applyRankedFact(t, t.Context(), rig.pool, "outbox", workflow.LingerEventID(ownerRoot, wake.Generation),
+				intake.LingerExpired{Issue: ownerRoot, Generation: wake.Generation, RetrosEnded: wake.RetrosEnded},
+				rig.engine, rig.admission); err != nil || result.Refusal != nil {
+				t.Fatalf("deliver the old run's queued linger wake: refusal %+v, error %v", result.Refusal, err)
+			}
+			wantStopped("the old run's queued linger wake")
+			rig.personMove(ownerChild, "in_progress", false)
+			wantStopped("a display move of the child")
+			rig.personMove(ownerChild, "todo", false)
+			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 || got.StoppedBy != "" {
+				t.Fatalf("%s after its own todo stands at %s, generation %d, stopped by %q; want re-entry at generation %d with no stop",
+					ownerChild, got.Phase, got.Generation, got.StoppedBy, before.Generation+1)
 			}
 		})
 	}
