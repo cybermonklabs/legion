@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -74,7 +71,7 @@ func TestPageScenarioUsesProductionCookieMembership(t *testing.T) {
 		t.Fatalf("the expired cookie entry: %v (it ran %s)", err, expired.request)
 	}
 	rig.production.cache.ForgetLogin(cookieMapPerson)
-	if _, err := rig.production.burst(testwait.Context(t), rig.cookie, rig.captured, want); err != nil {
+	if err := rig.production.burst(testwait.Context(t), rig.cookie, rig.captured, want); err != nil {
 		t.Fatalf("concurrent requests on the missing entry: %v", err)
 	}
 	shared := &cookieMapRequest{}
@@ -153,22 +150,6 @@ func TestPageScenarioUsesProductionCookieMembership(t *testing.T) {
 	}
 	fake.Advance(time.Nanosecond)
 	requireRefused(rig.production.read(t, rig, spec.target, false))
-}
-
-func BenchmarkCookieQuestionMapBurst(b *testing.B) {
-	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
-	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"), clock.Real())
-	rig.production.bench(b, rig, rig.captured)
-}
-
-func BenchmarkCookieQuestionMapSourceBurst(b *testing.B) {
-	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
-	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"), clock.Real())
-	for _, source := range rig.seedSources(b) {
-		b.Run(source.name, func(b *testing.B) {
-			rig.production.bench(b, rig, []cookieMapSource{source})
-		})
-	}
 }
 
 const cookieMapReaders = 10
@@ -285,66 +266,6 @@ func (rig *cookieMapRig) seed(tb testing.TB) {
 	}
 }
 
-func (rig *cookieMapRig) seedSources(tb testing.TB) []cookieMapSource {
-	tb.Helper()
-	plainKey, plainSpec := rig.issue(tb, map[string]any{
-		"project": "CORE", "title": "Synthetic sources whose spec holds no copy", "force": true,
-		"spec": "# No copy\n\n" + questionBlockText("p1", "Which way does p1 settle?"),
-	})
-	plain := rig.settled(tb, "the spec holding no copy", plainSpec, "p1")
-
-	copyKey, copySpec := rig.issue(tb, map[string]any{
-		"project": "CORE", "title": "Synthetic sources whose spec holds a copy", "force": true,
-		"spec": "# A copy\n\n" + questionBlockText("k1", "Which way does k1 settle?"),
-	})
-	own := rig.settled(tb, "the spec before its copy", copySpec, "k1")
-	block := questionBlockText("c1", "Which way does c1 settle?")
-	source := rig.upload(tb, copyKey, "copy-source.md", "# Copy source\n\n"+block)
-	copied := rig.settled(tb, "the copy's source", source, "c1")
-	if edited := sessionRequest(tb, rig.production.handler, http.MethodPost, "/api/v1/artifacts/"+copySpec+"/edits", map[string]any{
-		"actor": sessionActor(), "ops": []map[string]any{{"op": "insert", "markdown": block, "after": "end"}},
-	}); edited.Code != http.StatusOK {
-		tb.Fatalf("write the copy into the spec: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	holding := questionMapAnswer{Document: copySpec, Questions: append(slices.Clone(copied.Questions), own.Questions...)}
-	slices.SortFunc(holding.Questions, func(left, right questionMapEntry) int { return strings.Compare(left.BlockID, right.BlockID) })
-	testwait.Until(tb, "the spec's map to answer its own ask and the copy's", func() (string, bool) {
-		read := rig.signedIn(tb, http.MethodGet, questionMapTarget("artifact", copySpec), nil)
-		var answer questionMapAnswer
-		decoded := read.Code == http.StatusOK && json.Unmarshal(read.Body.Bytes(), &answer) == nil
-		return fmt.Sprintf("%d %s", read.Code, read.Body.String()), decoded && answer.Document == holding.Document && slices.Equal(answer.Questions, holding.Questions)
-	})
-	rig.settled(tb, "the spec holding a copy", copySpec, "k1")
-
-	sources := []cookieMapSource{{name: "artifact-copy", target: questionMapTarget("artifact", copySpec), want: holding}}
-	for _, issue := range []struct {
-		holding, key, ask string
-		want              questionMapAnswer
-	}{
-		{"no-copy", plainKey, plain.Questions[0].Ask, plain},
-		{"copy", copyKey, own.Questions[0].Ask, holding},
-	} {
-		chain := replyChain(tb, rig.database, issue.key, "", 50)
-		messaged := sessionRequest(tb, rig.production.handler, http.MethodPost, "/api/v1/issues/"+issue.key+"/messages", map[string]any{
-			"actor": sessionActor(), "body": "A message whose text belongs to the spec.",
-		})
-		if messaged.Code != http.StatusCreated {
-			tb.Fatalf("post the message of %s: status=%d body=%s", issue.key, messaged.Code, messaged.Body.String())
-		}
-		message := decodeBody[struct {
-			ID string `json:"id"`
-		}](tb, messaged).ID
-		sources = append(sources, cookieMapSource{name: "ask-" + issue.holding, target: questionMapTarget("ask", issue.ask), want: issue.want})
-		for _, depth := range []int{1, 5, 50} {
-			sources = append(sources, cookieMapSource{
-				name: fmt.Sprintf("comment-depth-%d-%s", depth, issue.holding), target: questionMapTarget("comment", chain[depth]), want: issue.want,
-			})
-		}
-		sources = append(sources, cookieMapSource{name: "message-" + issue.holding, target: questionMapTarget("message", message), want: issue.want})
-	}
-	return sources
-}
-
 func (rig *cookieMapRig) signedIn(tb testing.TB, method, target string, body any) *httptest.ResponseRecorder {
 	tb.Helper()
 	request := newDispatchRequest(tb, method, target, body, "")
@@ -421,7 +342,6 @@ type cookieMapServer struct {
 	handler http.Handler
 	url     string
 	client  *http.Client
-	conns   int32
 	cache   *identity.Cache
 	mu      sync.Mutex
 	served  []*cookieMapRequest
@@ -436,7 +356,7 @@ func (rig *cookieMapRig) serve(tb testing.TB, c clock.Clock, identityOn func(*st
 	})
 	cache := identity.NewCache(c)
 	handler, _, _ := newTestServer(tb, testServerOptions{store: traced, identity: identityOn(traced.Pool, cache), identityCache: cache})
-	served := &cookieMapServer{handler: handler, conns: traced.Pool.Config().MaxConns, cache: cache}
+	served := &cookieMapServer{handler: handler, cache: cache}
 	server := httptest.NewServer(served.marking(handler))
 	testcleanup.Add(tb, server.Close)
 	transport := &http.Transport{MaxIdleConnsPerHost: cookieMapReaders}
@@ -447,13 +367,10 @@ func (rig *cookieMapRig) serve(tb testing.TB, c clock.Clock, identityOn func(*st
 
 func (s *cookieMapServer) marking(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		request := &cookieMapRequest{target: r.URL.RequestURI()}
-		started := time.Now()
+		request := &cookieMapRequest{}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), cookieMapRequestKey{}, request)))
-		handled := time.Since(started)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		request.handled = handled
 		s.served = append(s.served, request)
 	})
 }
@@ -519,103 +436,38 @@ func (r cookieMapRead) requireMap(tb testing.TB, source cookieMapSource) {
 	}
 }
 
-func (s *cookieMapServer) bench(b *testing.B, rig *cookieMapRig, reads []cookieMapSource) {
-	b.Helper()
-	s.cache.ForgetLogin(cookieMapPerson)
-	want := make(map[string][]byte, len(reads))
-	for index, source := range reads {
-		read := s.read(b, rig, source.target, false)
-		read.requireMap(b, source)
-		identityReads := read.request.of(cookieMapGeneration).statements
-		if identityReads < 0 || identityReads > 1 || (index == 0 && identityReads != 1) {
-			b.Fatalf("the checked read of %s read its session generation %d times, want at most once and once for the first read", source.name, identityReads)
-		}
-		if err := productionCookieAdmission(read.request, identityReads, read.refreshes); err != nil {
-			b.Fatalf("the checked cookie read of %s: %v (it ran %s)", source.name, err, read.request)
-		}
-		want[source.target] = read.body
-	}
-	ctx := testwait.Context(b)
-	testwait.Until(b, "a burst before the count to prepare no statement", func() (int, bool) {
-		if _, err := s.burst(ctx, rig.cookie, reads, want); err != nil {
-			b.Fatalf("a burst before the count: %v", err)
-		}
-		prepared := 0
-		for _, request := range s.take(b, cookieMapReaders) {
-			prepared += request.prepared()
-		}
-		return prepared, prepared == 0
-	})
-
-	refreshes := rig.issuer.Refreshes()
-	var latencies []time.Duration
-	for b.Loop() {
-		burst, err := s.burst(ctx, rig.cookie, reads, want)
-		if err != nil {
-			b.Fatalf("burst %d: %v", len(latencies)/cookieMapReaders, err)
-		}
-		latencies = append(latencies, burst...)
-	}
-	requests := s.take(b, len(latencies))
-	if refreshed := rig.issuer.Refreshes() - refreshes; refreshed != 0 {
-		b.Fatalf("the sign-in issuer answered %d refreshes during the bursts, want none", refreshed)
-	}
-	shapes := map[string]*cookieMapRequest{}
-	for _, request := range requests {
-		reads := request.of(cookieMapGeneration).statements
-		if reads < 0 || reads > 1 {
-			b.Fatalf("a request read its session generation %d times, want at most once", reads)
-		}
-		if err := productionCookieAdmission(request, reads, 0); err != nil {
-			b.Fatalf("a read of the bursts was not admitted as production admits a signed-in person: %v (it ran %s)", err, request)
-		}
-		if err := request.attributed(); err != nil {
-			b.Fatalf("a read of %s was not counted whole: %v (it ran %s)", request.target, err, request)
-		}
-		if first, seen := shapes[request.target]; !seen {
-			shapes[request.target] = request
-		} else if first.of(cookieMapRoute).shape() != request.of(cookieMapRoute).shape() {
-			b.Fatalf("two reads of %s ran %s and %s", request.target, first, request)
-		}
-	}
-	reportCookieMapBurst(b, s.conns, requests, latencies)
-}
-
-func (s *cookieMapServer) burst(ctx context.Context, cookie *http.Cookie, reads []cookieMapSource, want map[string][]byte) ([]time.Duration, error) {
-	latencies := make([]time.Duration, cookieMapReaders)
+func (s *cookieMapServer) burst(ctx context.Context, cookie *http.Cookie, reads []cookieMapSource, want map[string][]byte) error {
 	failures := make([]error, cookieMapReaders)
 	var readers sync.WaitGroup
 	for reader := range cookieMapReaders {
 		target := reads[reader%len(reads)].target
 		readers.Go(func() {
-			latencies[reader], failures[reader] = s.timedRead(ctx, cookie, target, want[target])
+			failures[reader] = s.timedRead(ctx, cookie, target, want[target])
 		})
 	}
 	readers.Wait()
-	return latencies, errors.Join(failures...)
+	return errors.Join(failures...)
 }
 
-func (s *cookieMapServer) timedRead(ctx context.Context, cookie *http.Cookie, target string, want []byte) (time.Duration, error) {
+func (s *cookieMapServer) timedRead(ctx context.Context, cookie *http.Cookie, target string, want []byte) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url+target, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	request.AddCookie(cookie)
-	started := time.Now()
 	response, err := s.client.Do(request)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	elapsed := time.Since(started)
 	if err != nil {
-		return elapsed, err
+		return err
 	}
 	if response.StatusCode != http.StatusOK || !bytes.Equal(body, want) {
-		return elapsed, fmt.Errorf("%s: status=%d body=%s, want 200 with %s", target, response.StatusCode, body, want)
+		return fmt.Errorf("%s: status=%d body=%s, want 200 with %s", target, response.StatusCode, body, want)
 	}
-	return elapsed, nil
+	return nil
 }
 
 func productionCookieAdmission(request *cookieMapRequest, reads, refreshes int) error {
@@ -637,67 +489,6 @@ func productionCookieAdmission(request *cookieMapRequest, reads, refreshes int) 
 	return errors.New(strings.Join(differs, "; "))
 }
 
-func reportCookieMapBurst(b *testing.B, conns int32, requests []*cookieMapRequest, latencies []time.Duration) {
-	var spent [cookieMapOps]cookieMapTrips
-	var all cookieMapTrips
-	var acquires int
-	var waited, handling time.Duration
-	handled := make([]time.Duration, len(requests))
-	for index, request := range requests {
-		request.mu.Lock()
-		for op, each := range request.spent {
-			spent[op] = spent[op].plus(each)
-			all = all.plus(each)
-		}
-		acquires += request.acquires
-		waited += request.waited
-		request.mu.Unlock()
-		handled[index] = request.handled
-		handling += request.handled
-	}
-	count := float64(len(requests))
-	perRequest := func(value float64, unit string) { b.ReportMetric(value/count, unit) }
-	generation, membership, route := spent[cookieMapGeneration], spent[cookieMapMembership], spent[cookieMapRoute]
-	identified := generation.plus(membership).plus(spent[cookieMapRecord])
-	perRequest(float64(all.statements), "stmts/req")
-	perRequest(float64(all.roundTrips()), "trips/req")
-	perRequest(float64(all.prepareTrips), "prep_trips/req")
-	perRequest(float64(acquires), "acquires/req")
-	perRequest(micros(waited), "acq_wait_us/req")
-	perRequest(micros(all.held), "hold_us/req")
-	perRequest(micros(identified.held), "ident_hold_us/req")
-	perRequest(float64(identified.roundTrips()), "auth_trips/req")
-	perRequest(float64(generation.roundTrips()), "gen_trips/req")
-	perRequest(float64(membership.roundTrips()), "member_trips/req")
-	b.ReportMetric(identified.meanHoldMicros(), "auth_hold_us")
-	b.ReportMetric(generation.meanHoldMicros(), "gen_hold_us")
-	b.ReportMetric(membership.meanHoldMicros(), "member_hold_us")
-	perRequest(float64(route.statements), "map_stmts/req")
-	perRequest(float64(route.control), "map_ctl_stmts/req")
-	perRequest(float64(route.batches), "map_batches/req")
-	perRequest(float64(route.roundTrips()), "map_trips/req")
-	perRequest(micros(route.elapsed), "map_stmt_us/req")
-	perRequest(micros(route.held), "map_hold_us/req")
-	b.ReportMetric(100*float64(identified.held)/float64(handling), "ident_hold_pct_of_srv")
-	b.ReportMetric(float64(conns), "pool_conns")
-	slices.Sort(latencies)
-	slices.Sort(handled)
-	for _, quantile := range []struct {
-		q    float64
-		name string
-	}{{0.50, "p50"}, {0.95, "p95"}, {0.99, "p99"}} {
-		b.ReportMetric(cookieMapPercentileMillis(latencies, quantile.q), quantile.name+"_ms")
-		b.ReportMetric(cookieMapPercentileMillis(handled, quantile.q), "srv_"+quantile.name+"_ms")
-	}
-}
-
-func cookieMapPercentileMillis(sorted []time.Duration, q float64) float64 {
-	rank := max(int(math.Ceil(q*float64(len(sorted)))), 1)
-	return float64(sorted[rank-1]) / float64(time.Millisecond)
-}
-
-func micros(d time.Duration) float64 { return float64(d) / float64(time.Microsecond) }
-
 type cookieMapOp int
 
 const (
@@ -718,7 +509,7 @@ func cookieMapOpOf(sql string) cookieMapOp {
 		return cookieMapGeneration
 	case strings.Contains(sql, "now() - confirmed_at") && strings.Contains(sql, "from people where email"):
 		return cookieMapMembership
-	case strings.Contains(sql, "insert into people (email) values"):
+	case strings.Contains(sql, "insert into people (email, last_request_at)"):
 		return cookieMapRecord
 	}
 	return cookieMapRoute
@@ -734,37 +525,22 @@ func cookieMapStatement(sql string) cookieMapTrips {
 type cookieMapTrips struct {
 	statements, control, batches  int
 	runTrips, prepareTrips, holds int
-	elapsed, held                 time.Duration
+	held                          time.Duration
 }
 
 func (t cookieMapTrips) plus(other cookieMapTrips) cookieMapTrips {
 	return cookieMapTrips{
 		statements: t.statements + other.statements, control: t.control + other.control, batches: t.batches + other.batches,
 		runTrips: t.runTrips + other.runTrips, prepareTrips: t.prepareTrips + other.prepareTrips, holds: t.holds + other.holds,
-		elapsed: t.elapsed + other.elapsed, held: t.held + other.held,
+		held: t.held + other.held,
 	}
-}
-
-func (t cookieMapTrips) roundTrips() int { return t.runTrips + t.prepareTrips }
-
-func (t cookieMapTrips) shape() cookieMapTrips {
-	return cookieMapTrips{statements: t.statements, control: t.control, batches: t.batches, runTrips: t.runTrips, holds: t.holds}
-}
-
-func (t cookieMapTrips) meanHoldMicros() float64 {
-	if t.holds == 0 {
-		return 0
-	}
-	return micros(t.held) / float64(t.holds)
 }
 
 type cookieMapRequest struct {
-	target           string
 	mu               sync.Mutex
 	spent            [cookieMapOps]cookieMapTrips
 	acquires, failed int
 	waited           time.Duration
-	handled          time.Duration
 }
 
 type cookieMapRequestKey struct{}
@@ -794,16 +570,6 @@ func (r *cookieMapRequest) of(op cookieMapOp) cookieMapTrips {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.spent[op]
-}
-
-func (r *cookieMapRequest) prepared() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	prepared := 0
-	for _, spent := range r.spent {
-		prepared += spent.prepareTrips
-	}
-	return prepared
 }
 
 func (r *cookieMapRequest) attributed() error {
@@ -862,9 +628,8 @@ type (
 	cookieMapSpanKey    struct{}
 	cookieMapAcquireKey struct{}
 	cookieMapSpan       struct {
-		op      cookieMapOp
-		spent   cookieMapTrips
-		started time.Time
+		op    cookieMapOp
+		spent cookieMapTrips
 	}
 )
 
@@ -875,8 +640,6 @@ func (c *cookieMapTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool
 	return context.WithValue(ctx, cookieMapAcquireKey{}, time.Now())
 }
 
-// The wait spans the pool's queue, a new connection's connect and an idle one's ping, and an
-// acquire that failed waited too.
 func (c *cookieMapTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	acquired := time.Now()
 	request := cookieMapRequestOf(ctx)
@@ -929,8 +692,6 @@ func (c *cookieMapTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.
 	c.end(ctx)
 }
 
-// A batch's span is of the operation its queries share; its statements count as pgx reads their
-// results (TraceBatchQuery).
 func (c *cookieMapTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	op := cookieMapRoute
 	if data.Batch != nil {
@@ -970,7 +731,7 @@ func (c *cookieMapTracer) start(ctx context.Context, conn *pgx.Conn, op cookieMa
 		}
 	}
 	c.mu.Unlock()
-	return context.WithValue(ctx, cookieMapSpanKey{}, cookieMapSpan{op: op, spent: spent, started: time.Now()})
+	return context.WithValue(ctx, cookieMapSpanKey{}, cookieMapSpan{op: op, spent: spent})
 }
 
 func (c *cookieMapTracer) end(ctx context.Context) {
@@ -979,7 +740,5 @@ func (c *cookieMapTracer) end(ctx context.Context) {
 	if request == nil || !started {
 		return
 	}
-	spent := span.spent
-	spent.elapsed = time.Since(span.started)
-	request.add(span.op, spent)
+	request.add(span.op, span.spent)
 }

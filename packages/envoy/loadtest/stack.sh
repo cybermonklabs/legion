@@ -135,6 +135,8 @@
 # DISPATCH_URL, ENVOY_URL, ENVOY_NATS_URL, AWS_*, HOME and XDG_* never reach it, and every process is
 # stopped by the pid in its pidfile ($LOADTEST_ROOT/run/<name>.pid), never by name. replay-get alone
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
+# The sign-in client's secret reaches Dispatch as its file's path, which a shell past env -i reads: an
+# assignment given to env -i shows its value to every user who can list this machine's processes.
 #
 # setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
 # replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
@@ -173,6 +175,12 @@ ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
 SIGNIN_CLIENT_ID=loadtest
 SIGNIN_SECRET_FILE=$ROOT/issuer/signin-client.secret
 SIGNIN_GROUP=loadtest-people
+# shellcheck disable=SC2016
+WITH_SIGNIN_SECRET='{ [ -f "$1" ] && DISPATCH_SIGNIN_CLIENT_SECRET=$(sed -n -e "$2" -- "$1"); } ||
+  { echo "cannot read the sign-in client secret in $1" >&2; exit 1; }
+export DISPATCH_SIGNIN_CLIENT_SECRET
+shift 2
+exec "$@"'
 START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
 
 # shellcheck source=packages/envoy/loadtest/replay.sh
@@ -680,6 +688,7 @@ launch_dispatch() {
   local webdist=$ROOT/webdist
   mkdir -p -- "$webdist" "$STACK_HOME"
   local identity_env=("DISPATCH_IDENTITY=header:X-Dispatch-User" "DISPATCH_IDENTITY_HEADER_TRUSTED=1")
+  local secret_file="" secret_line=p
   if [ "$signin" = cookie ]; then
     local issuer
     issuer=$(issuer_url)
@@ -688,8 +697,8 @@ launch_dispatch() {
     identity_env=("DISPATCH_IDENTITY=cookie"
       "DISPATCH_SIGNIN_ISSUER=$issuer"
       "DISPATCH_SIGNIN_CLIENT_ID=$SIGNIN_CLIENT_ID"
-      "DISPATCH_SIGNIN_CLIENT_SECRET=$(<"$SIGNIN_SECRET_FILE")"
       "DISPATCH_SIGNIN_GROUP=$SIGNIN_GROUP")
+    secret_file=$SIGNIN_SECRET_FILE
   fi
   local dispatch_env=("${base_env[@]}"
     "DATABASE_URL=postgres://postgres@127.0.0.1:$pg_port/$db?sslmode=disable"
@@ -710,13 +719,22 @@ launch_dispatch() {
   fi
   if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
     [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
-    local line
+    local line number=0
     while IFS= read -r line; do
-      case $line in '' | '#'*) continue ;; esac
+      number=$((number + 1))
+      case $line in
+        '' | '#'*) continue ;;
+        DISPATCH_SIGNIN_CLIENT_SECRET=*)
+          secret_file=$LOADTEST_DISPATCH_ENV secret_line="${number}s/^[^=]*=//p"
+          continue
+          ;;
+      esac
       [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
       dispatch_env+=("$line")
     done <"$LOADTEST_DISPATCH_ENV"
   fi
+  local -a serve=("$binary")
+  [ -z "$secret_file" ] || serve=(/bin/sh -c "$WITH_SIGNIN_SECRET" sh "$secret_file" "$secret_line" "$binary")
   if [ "$migrate_step" = true ]; then
     local -a pin
     mapfile -t pin < <(pin_words "${LOADTEST_SERVER_CPUS:-}")
@@ -724,7 +742,7 @@ launch_dispatch() {
     if [ "${#append[@]}" = 0 ]; then : >"$log"; fi
     note "running $binary migrate on database $db; log: $log"
     local status=0
-    env -i "${dispatch_env[@]}" "${pin[@]}" "$binary" migrate >>"$log" 2>&1 </dev/null 9>&- || status=$?
+    env -i "${dispatch_env[@]}" "${pin[@]}" "${serve[@]}" migrate >>"$log" 2>&1 </dev/null 9>&- || status=$?
     if ((status != 0)); then
       tail -n 40 -- "$log" >&2 || true
       die "$binary migrate failed (exit $status); log: $log"
@@ -733,7 +751,7 @@ launch_dispatch() {
     append=(--append)
     note "starting $binary with DISPATCH_MIGRATE_STEP=on"
   fi
-  spawn "${append[@]}" dispatch "$log" dispatch_env "$binary"
+  spawn "${append[@]}" dispatch "$log" dispatch_env "${serve[@]}"
   set_pid dispatch "$(pid_of dispatch)"
   # shellcheck disable=SC2016
   stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s | .signin = $si' \

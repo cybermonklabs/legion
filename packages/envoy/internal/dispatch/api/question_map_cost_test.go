@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -47,25 +48,9 @@ func questionBlockText(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 }
 
-// GET /api/v1/references/questions reads the question map of a document with one statement to
-// Postgres: whether the reader may see the document, its latest version and the asks of its
-// blocks the reader may see. It sends a second statement only for a block copied from another
-// document, whose ask it reads there, and the read of a comment's map adds the one statement that
-// finds the comment's document. None counts the reads of what the reader sees (withoutViewerResolves):
-// the sight gate's, which every request of the route sends before the handler, and, for a read in
-// a snapshot of its own (a copy's, a comment's), that snapshot's, which the map is held to
-// (readSourceQuestionMap). Each read answers the questions of its document the reader may see:
-// alice may see every ask, and q2's ask is reserved for its author, so bob's map holds no q2, nor
-// the copy of it.
-func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
+func TestAQuestionMapAnswersOnlyAsksItsReaderMaySee(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	tracer := &questionMapTracer{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
-	handler, _, _ := newTestServer(t, testServerOptions{
-		store:    traced,
-		identity: headerIdentity(database),
-	})
+	handler, database := newTestHandlerWithStore(t)
 
 	spec := "# Spec\n\nThe rollout plan.\n\n"
 	for _, block := range threeQuestionBlocks {
@@ -132,7 +117,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				login string
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
-				response, _ := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
+				response := dispatchRequest(t, handler, http.MethodGet, questionMapTarget(read.kind, read.id), nil, reader.login)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}
@@ -148,10 +133,6 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 			}
 		})
 	}
-}
-
-func countedQuestionMapRead(handler http.Handler, login, kind, id string) (*httptest.ResponseRecorder, *questionMapRead) {
-	return countedMapRequest(context.Background(), handler, login, questionMapTarget(kind, id))
 }
 
 func questionMapTarget(kind, id string) string {
@@ -190,37 +171,52 @@ func withoutViewerResolves(t *testing.T, statements []storetest.SentStatement, r
 
 type sentQuestionMapServer struct {
 	handler  http.Handler
+	counted  http.Handler
 	database *store.Store
 	sent     *storetest.SentStatements
+	guard    *scopedCostGuard
 }
 
 func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 	t.Helper()
 	database := storetest.Open(t)
-	sent := &storetest.SentStatements{}
-	recorded := storetest.SentStore(t, database, sent)
-	counted := storetest.Reopened(t, recorded, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = &questionMapTracer{}
-		dialQuestionMapWires(config)
+	handler, _, _ := newTestServer(t, testServerOptions{store: database})
+	sent, guard := &storetest.SentStatements{}, &scopedCostGuard{}
+	recorded := storetest.SentStore(t, database, sent, func(config *pgxpool.Config) {
+		config.MinConns, config.MinIdleConns = 0, 0
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+		config.ConnConfig.Tracer = multitracer.New(guard, &questionMapTracer{})
 	})
-	handler, _, _ := newTestServer(t, testServerOptions{store: counted, identity: headerIdentity(database)})
-	return sentQuestionMapServer{handler: handler, database: database, sent: sent}
+	counted, _, _ := newTestServer(t, testServerOptions{
+		store: recorded, identity: headerIdentity(database), settle: time.Hour, noCompactionQueue: true,
+	})
+	return sentQuestionMapServer{handler: handler, counted: counted, database: database, sent: sent, guard: guard}
 }
 
 func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolves int) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
-	response, cost := s.readCost(t, login, kind, id, false)
-	return response, withoutViewerResolves(t, cost.data, resolves)
+	before := len(s.sent.Statements())
+	response, read := countedMapRequest(context.Background(), s.counted, login, questionMapTarget(kind, id))
+	statements := slices.DeleteFunc(ranStatements(t, s.sent, before, read), func(statement storetest.SentStatement) bool {
+		return transactionControl(statement.SQL)
+	})
+	return response, withoutViewerResolves(t, statements, resolves)
 }
 
 func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string, ordinary bool) (*httptest.ResponseRecorder, questionMapReadCost) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), scopedCostRequest{}, true)
 	if ordinary {
 		ctx = store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return nil })
 	}
-	before := len(s.sent.Statements())
-	response, read := countedMapRequest(ctx, s.handler, login, questionMapTarget(kind, id))
+	awaitQuietDatabase(t, s.database, false)
+	before, trips := len(s.sent.Statements()), s.sent.RoundTripCount()
+	s.guard.begin()
+	response, read := countedMapRequest(ctx, s.counted, login, questionMapTarget(kind, id))
+	awaitQuietDatabase(t, s.database, false)
+	if foreign := s.guard.end(); len(foreign) != 0 {
+		t.Fatalf("a caller other than the read sent statements on the counted pools while it was counted: %q", foreign)
+	}
 	var cost questionMapReadCost
 	for _, statement := range ranStatements(t, s.sent, before, read) {
 		if transactionControl(statement.SQL) {
@@ -229,9 +225,19 @@ func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string, or
 			cost.data = append(cost.data, statement)
 		}
 	}
+	for _, trip := range s.sent.RoundTripsSince(trips) {
+		switch {
+		case trip.Kind == storetest.RoundTripStartup:
+		case len(trip.Statements) == 0:
+			cost.prepares++
+		case len(trip.Statements) == 1 && scopedReadConnectionSetup(trip.Statements[0]):
+		default:
+			cost.trips++
+		}
+	}
 	read.mu.Lock()
 	defer read.mu.Unlock()
-	cost.trips, cost.prepares, cost.acquires, cost.held = read.trips, read.prepares, read.acquires, read.held
+	cost.acquires, cost.held = read.acquires, read.held
 	return response, cost
 }
 
@@ -304,15 +310,8 @@ func replyChain(t testing.TB, database *store.Store, issueKey, anchor string, de
 	return chain
 }
 
-// The question map of a comment costs the same statements at every reply depth: one that finds
-// the document the comment's text belongs to, however far up its thread that is, and one that reads
-// that document's map, plus the one that reads the asks of copied blocks where the map holds a copy.
-// Here two threads 50 replies deep, one whose root names no document, so its replies belong to the
-// issue's spec, and one whose root is anchored to a document copying q2; the map of the reply at
-// depth 1, 5 and 50 of each answers the root's document and its questions, from the same number of
-// statements. The test reads only the statements the server ran and the route's answers, so a copy
-// of it runs at an earlier commit, where each reply hop costs one more statement (c-map-cost's
-// negative control).
+// The negative control of c-map-cost runs a copy of this test against an older question map, so it
+// reads only the statements the server ran and the route's answers.
 // If this test fails because it is brittle, delete it.
 func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testing.T) {
 	t.Parallel()
@@ -378,12 +377,6 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 	}
 }
 
-// A second read of a document's question map at one version reads none of the version's markdown:
-// here the production shape's spec of 45,793 bytes with three settled question blocks
-// (productionSpec), read twice through the route. Both reads answer the same three questions, and
-// the rows the second read's statements answer are under 1 KiB in all, where the markdown alone is
-// 45,793 bytes. The test reads only the statements the server ran, with the bytes of their rows,
-// and the route's answers.
 func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)
@@ -517,9 +510,6 @@ func (q *questionMapTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool
 	read.mu.Lock()
 	read.acquires++
 	read.mu.Unlock()
-	if wire, ok := data.Conn.PgConn().Conn().(*questionMapWire); ok {
-		wire.read.Store(read)
-	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.holds == nil {
@@ -536,9 +526,6 @@ func (q *questionMapTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceRele
 	q.mu.Unlock()
 	if !held {
 		return
-	}
-	if wire, ok := data.Conn.PgConn().Conn().(*questionMapWire); ok {
-		wire.read.Store(nil)
 	}
 	hold.read.mu.Lock()
 	defer hold.read.mu.Unlock()
@@ -737,7 +724,7 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 							}
 						}
 						if tag := reads[1][1].response.Header().Get("ETag"); tag != "" {
-							if polled, _ := countedMapRequest(context.Background(), handler, reader.login, questionMapTarget(kind, source.id), tag); polled.Code != http.StatusNotModified {
+							if polled, _ := countedMapRequest(context.Background(), server.counted, reader.login, questionMapTarget(kind, source.id), tag); polled.Code != http.StatusNotModified {
 								t.Errorf("a poll holding the batched read's tag answered %d %s, want 304", polled.Code, polled.Body.String())
 							}
 						}

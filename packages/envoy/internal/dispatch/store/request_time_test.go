@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -169,5 +171,75 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 	}
 	if dbCalls := read[1]; dbCalls != 1 {
 		t.Errorf("db_calls = %d, want the request's one statement", dbCalls)
+	}
+}
+
+type refusedTimedBatch struct {
+	err error
+}
+
+func (r refusedTimedBatch) RewriteQuery(context.Context, *pgx.Conn, string, []any) (string, []any, error) {
+	return "", nil, r.err
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		close bool
+		calls int64
+	}{
+		{name: "opening", calls: 2},
+		{name: "closing", close: true, calls: 5},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+				config.ConnConfig.Tracer = withRequestTime(config.ConnConfig.Tracer)
+			})
+			before := snapshotBackendPID(t, database.Pool)
+			logged := captureRequestLines(t)
+			refused := errors.New("batch rewrite refused")
+			callbackRan := false
+			serveLogged(func(_ http.ResponseWriter, r *http.Request) {
+				ctx := poolguard.WithTransactionTracking(r.Context())
+				failed := &pgx.Batch{}
+				failed.Queue("select 1", refusedTimedBatch{err: refused}).Exec(func(pgconn.CommandTag) error {
+					callbackRan = true
+					return nil
+				})
+				var err error
+				if row.close {
+					first := &pgx.Batch{}
+					first.Queue("select 1")
+					var snapshot *ReadSnapshot
+					snapshot, err = database.Pool.ReadSnapshot(ctx, first)
+					if err != nil {
+						t.Fatalf("open the snapshot: %v", err)
+					}
+					err = snapshot.Commit(ctx, failed)
+				} else {
+					_, err = database.Pool.ReadSnapshot(ctx, failed)
+				}
+				if !errors.Is(err, refused) {
+					t.Errorf("failed batch: %v, want its rewrite refusal", err)
+				}
+				if poolguard.HoldsPooledConnection(ctx) {
+					t.Error("the failed batch retained its connection hold")
+				}
+			})
+			if callbackRan {
+				t.Error("the failed batch ran its queued callback")
+			}
+			if got := requestTimingsOf(t, logged)[1]; got != row.calls {
+				t.Errorf("db_calls = %d, want %d for the opening, failed batch and any rollback", got, row.calls)
+			}
+			if got := database.Pool.Stat().AcquiredConns(); got != 0 {
+				t.Errorf("the failed batch retained %d pooled connections", got)
+			}
+			if after := snapshotBackendPID(t, database.Pool); after != before {
+				t.Errorf("the next read used backend %d, want the released backend %d", after, before)
+			}
+		})
 	}
 }

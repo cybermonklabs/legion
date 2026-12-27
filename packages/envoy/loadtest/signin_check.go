@@ -136,6 +136,17 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 			logins = append(logins, s.Login)
 		}
 	}
+	expectedScenario := map[string]string{}
+	signedScenario := map[string]bool{}
+	for _, c := range pageScenarioClients() {
+		login := signInLogin(c.Name)
+		expectedScenario[c.UserAgent] = login
+		for _, s := range signins {
+			if s.Name == c.Name && s.Login == login {
+				signedScenario[c.UserAgent] = true
+			}
+		}
+	}
 
 	unparsed := identityCondition{name: "unparsed lines"}
 	unsigned := identityCondition{name: "unsigned callers"}
@@ -143,6 +154,7 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 	anonymous := identityCondition{name: "anonymous requests"}
 	agents := identityCondition{name: "scenario clients"}
 	signIns := identityCondition{name: "sign-in lines"}
+	scenarioIdentity := identityCondition{name: "scenario identity"}
 	memberships := identityCondition{name: "memberships"}
 
 	logPath := filepath.Join(*stepDir, "dispatch.log")
@@ -172,6 +184,9 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 			continue
 		}
 		seenAgent[r.userAgent]++
+		if login, ok := expectedScenario[r.userAgent]; ok && (r.callerKind != "user" || r.caller != login) {
+			scenarioIdentity.add(fmt.Sprintf("%s: want caller_kind=user caller=%s for this scenario client", identityLineText(n, r), login))
+		}
 		if r.callerKind == "user" && !listed[r.caller] {
 			unsigned.add(identityLineText(n, r))
 		}
@@ -198,6 +213,9 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 			agents.add(c.UserAgent + ", which " + *scenarioPath + " does not list")
 		case seenAgent[c.UserAgent] == 0:
 			agents.add(c.UserAgent + ", which has no request line in the window")
+		}
+		if seenAgent[c.UserAgent] > 0 && !signedScenario[c.UserAgent] {
+			scenarioIdentity.add(fmt.Sprintf("%s: no corresponding sign-in record for name=%s login=%s", c.UserAgent, c.Name, signInLogin(c.Name)))
 		}
 	}
 	if len(logins) > 0 {
@@ -237,6 +255,7 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 		{&refused, "request lines in the window answered 401"},
 		{&anonymous, "request lines in the window of caller_kind=anonymous on another route than /healthz"},
 		{&agents, "User-Agents of the scenario's 10 that the --scenario file does not list or that have no request line in the window"},
+		{&scenarioIdentity, "scenario clients whose request identity is not their own caller_kind=user login or whose own sign-in record is absent"},
 		{&signIns, "request lines in the window on /auth/start or /auth/callback"},
 		{&memberships, "addresses of signins.json with no people row whose confirmed_at is set and before the window's start " + from.Format(time.RFC3339Nano)},
 	} {
@@ -255,7 +274,7 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 	if len(failures) > 0 {
 		return fmt.Errorf("FAIL: %s", strings.Join(failures, "; "))
 	}
-	_, err = fmt.Fprintf(stdout, "verdict: pass: every person request line in the window names an address signins.json lists, none answered 401, none is anonymous but /healthz and none is a sign-in; each of the scenario's 10 User-Agents has request lines in the window; and each of the %s signins.json lists was confirmed before the window's start and not since.\n",
+	_, err = fmt.Fprintf(stdout, "verdict: pass: every person request line in the window names an address signins.json lists, none answered 401, none is anonymous but /healthz and none is a sign-in; each of the scenario's 10 User-Agents names its own signed-in caller_kind=user login and has request lines in the window; and each of the %s signins.json lists was confirmed before the window's start and not since.\n",
 		addresses(len(logins)))
 	return err
 }

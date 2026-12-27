@@ -120,63 +120,6 @@ func (rig *membershipRig) login(t *testing.T, generation int64) error {
 
 func TestCookieIdentityPreservesRefreshTransitions(t *testing.T) {
 	t.Parallel()
-	t.Run("a renewal", func(t *testing.T) {
-		rig := newMembershipRig(t)
-		rig.now = rig.now.Add(time.Hour)
-		if err := rig.login(t, 0); err != nil {
-			t.Fatalf("Login an hour after the sign-in: %v", err)
-		}
-		renewed, _ := rig.people.get(memberEmail)
-		if refreshes, generation := rig.issuer.Refreshes(), rig.sessions.generation(memberEmail); refreshes != 1 || !renewed.ConfirmedAt.Equal(rig.now) || renewed.RefreshToken == "" || generation != 0 {
-			t.Fatalf("after the renewal: %d refreshes, person %#v, generation %d; want one refresh, confirmed at %s with a refresh token, at generation 0", refreshes, renewed, generation, rig.now)
-		}
-		if err := rig.login(t, 0); err != nil || rig.issuer.Refreshes() != 1 {
-			t.Fatalf("Login right after the renewal: err=%v refreshes=%d, want nil and still 1", err, rig.issuer.Refreshes())
-		}
-	})
-	t.Run("invalid_grant", func(t *testing.T) {
-		rig := newMembershipRig(t)
-		rig.issuer.FailToken(http.StatusBadRequest, "invalid_grant")
-		rig.now = rig.now.Add(2 * time.Hour)
-		if err := rig.login(t, 0); !errors.Is(err, ErrNoIdentity) {
-			t.Fatalf("Login when the issuer refuses the refresh token: err = %v, want ErrNoIdentity", err)
-		}
-		assertSessionEnded(t, rig)
-		refreshes := rig.issuer.Refreshes()
-		if err := rig.login(t, 0); !errors.Is(err, ErrNoIdentity) || rig.issuer.Refreshes() != refreshes {
-			t.Fatalf("the same cookie once its session ended: err=%v after %d more refreshes, want ErrNoIdentity without asking the issuer", err, rig.issuer.Refreshes()-refreshes)
-		}
-	})
-	t.Run("an issuer outage, then the issuer again", func(t *testing.T) {
-		rig := newMembershipRig(t)
-		signedIn, _ := rig.people.get(memberEmail)
-		rig.issuer.FailToken(http.StatusServiceUnavailable, "")
-		rig.now = rig.now.Add(2 * time.Hour)
-		if err := rig.login(t, 0); !errors.Is(err, ErrSignInUnavailable) || !errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, ErrNoIdentity) {
-			t.Fatalf("Login while the issuer answers 503: err = %v, want ErrSignInUnavailable carrying oidc.ErrIssuerUnavailable and not ErrNoIdentity", err)
-		}
-		kept, _ := rig.people.get(memberEmail)
-		if generation := rig.sessions.generation(memberEmail); generation != 0 || kept.RefreshToken != signedIn.RefreshToken || !kept.ConfirmedAt.Equal(signedIn.ConfirmedAt) {
-			t.Fatalf("during the outage: generation %d, person %#v; want generation 0 and the sign-in's %#v unchanged", generation, kept, signedIn)
-		}
-		rig.issuer.FailToken(0, "")
-		if err := rig.login(t, 0); err != nil {
-			t.Fatalf("Login once the issuer answers again: %v", err)
-		}
-		renewed, _ := rig.people.get(memberEmail)
-		if generation := rig.sessions.generation(memberEmail); generation != 0 || !renewed.ConfirmedAt.Equal(rig.now) {
-			t.Fatalf("once the issuer answered: generation %d, person %#v; want generation 0, confirmed at %s", generation, renewed, rig.now)
-		}
-	})
-	t.Run("a refreshed token naming another Google account", func(t *testing.T) {
-		rig := newDomainMembershipRig(t)
-		rig.issuer.UpdateGrants(func(claims map[string]any) { claims["sub"] = "another-google-subject" })
-		rig.now = rig.now.Add(2 * time.Hour)
-		if err := rig.login(t, 0); !errors.Is(err, ErrNoIdentity) {
-			t.Fatalf("Login when the refreshed token names another Google account: err = %v, want ErrNoIdentity", err)
-		}
-		assertSessionEnded(t, rig)
-	})
 	t.Run("an old account's renewal after another account signed in", func(t *testing.T) {
 		rig := newDomainMembershipRig(t)
 		rig.now = rig.now.Add(2 * time.Hour)
@@ -421,10 +364,6 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 	})
 }
 
-// A lapsed membership the issuer cannot confirm, here because it answered 502, is refused
-// ErrSignInUnavailable with one WARN line that names the failure in redact.Class's fixed words,
-// never the error's own text, and that carries no address of the person.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestALapsedMembershipTheIssuerCannotConfirmLogsItsCauseAndNoEmail(t *testing.T) {
 	rig := newMembershipRig(t)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -51,9 +52,16 @@ var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()},
 // gzipped, and with the other reader's validator; the visibility of the reserved documents is
 // changed and changed back, once between two reads and once inside a read, and no answer or 304
 // may then name a document its reader may no longer see. Then the live feed's frame of a new
-// comment names no document at all. On an issue whose spec is reserved for its author, the
-// open questions of the decisions read name that spec to its author and null to bob
-// (requireReservedSpecOpenQuestions).
+// comment names no document at all.
+//
+// The last groups read texts whose document is reserved for its author, as both readers: both
+// answers hold the text, and its document is named to its author and null to bob. They are
+// the short id candidates (requireReservedShortIDCandidates), the comments, asks and events of a
+// project document (requireReservedProjectDocument), the questions of an issue's decisions, where
+// a question on the issue's second document names it to both readers (requireReservedSpecDecisions),
+// and the Inbox's thread rows (requireReservedSpecThreads). An answer that holds one text at two
+// places is judged one place at a time (requireAuthorOnlyPlaces). A broadcast has no such text:
+// its copies and the replies to them are on no issue, so no reader's answer names a document.
 func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
@@ -137,14 +145,23 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("the live frame of a new comment names no document", func(t *testing.T) {
 		requireLiveFrameNamesNoDocument(t, rig, f)
 	})
-	t.Run("the decisions read's open questions name a spec reserved for its author to its author alone", func(t *testing.T) {
-		requireReservedSpecOpenQuestions(t, rig)
+	t.Run("the decisions reads name a spec reserved for its author to its author alone", func(t *testing.T) {
+		requireReservedSpecDecisions(t, rig, f, reads)
 	})
 	t.Run("short id candidates retain documents for their author alone", func(t *testing.T) {
 		requireReservedShortIDCandidates(t, rig, f, reads)
 	})
 	t.Run("artifact events name a reserved document to its author alone", func(t *testing.T) {
-		requireReservedDocumentEvents(t, rig, f, reads)
+		requireReservedProjectDocument(t, rig, f, reads, scopedNames("cP", "cPr", "aP", "aPr"),
+			"/api/v1/artifacts/{id}/events", "/api/v2/artifacts/{id}/events")
+	})
+	t.Run("artifact comments and asks name a reserved document to its author alone", func(t *testing.T) {
+		requireReservedProjectDocument(t, rig, f, reads, nil,
+			"/api/v1/artifacts/{id}/comments", "/api/v1/artifacts/{id}/asks",
+			"/api/v2/artifacts/{id}/comments", "/api/v2/artifacts/{id}/asks")
+	})
+	t.Run("thread subjects and newest writes name reserved documents to their author alone", func(t *testing.T) {
+		requireReservedSpecThreads(t, rig, f, reads)
 	})
 }
 
@@ -191,35 +208,72 @@ func requireReservedShortIDCandidates(t *testing.T, rig *liveSocketRig, f *scope
 	}
 }
 
-func requireReservedDocumentEvents(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+func requireReservedProjectDocument(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead, expect []string, routes ...string) {
 	t.Helper()
 	var refKey string
 	if err := rig.database.Pool.QueryRow(context.Background(), `select ref_key from artifacts where id = $1`, f.project).Scan(&refKey); err != nil {
 		t.Fatalf("read the project document's graph key: %v", err)
 	}
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
-	if err != nil {
-		t.Fatalf("the visibility of a document reserved for alice: %v", err)
-	}
-	setScopedDocumentVisibility(t, rig.database, refKey, visibility)
+	reserveScopedDocument(t, rig.database, refKey)
 	defer setScopedDocumentVisibility(t, rig.database, refKey, graphstore.VisibilityProject)
 	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
-	documents := map[string]string{"cP": f.project, "cPr": f.project, "aP": f.project, "aPr": f.project}
 	measured := map[string]bool{}
 	for _, read := range reads {
-		if read.wantStatus() != http.StatusOK ||
-			(read.route != "/api/v1/artifacts/{id}/events" && read.route != "/api/v2/artifacts/{id}/events") {
+		if read.wantStatus() != http.StatusOK || !slices.Contains(routes, read.route) {
 			continue
 		}
-		read.expect = scopedNames("cP", "cPr", "aP", "aPr")
+		if expect != nil {
+			read.expect = expect
+		}
+		documents := map[string]string{}
+		for _, name := range read.expect {
+			documents[name] = f.project
+		}
 		measured[read.route] = true
 		t.Run(read.name(), func(t *testing.T) {
 			requireAuthorOnlyScopedRead(t, rig, scopes, read, documents)
 		})
 	}
-	for _, route := range []string{"/api/v1/artifacts/{id}/events", "/api/v2/artifacts/{id}/events"} {
+	for _, route := range routes {
 		if !measured[route] {
 			t.Errorf("the inventory has no successful read of %s to judge with a reserved document", route)
+		}
+	}
+}
+
+func requireAuthorOnlyPlaces(t *testing.T, rig *liveSocketRig, scopes *scopedExpectations, reads []scopedRead, reserved map[string]string, routes map[string]map[string][]string) {
+	t.Helper()
+	measured := map[string]bool{}
+	for _, read := range reads {
+		places, listed := routes[read.route]
+		if !listed {
+			continue
+		}
+		measured[read.route] = true
+		t.Run(read.name(), func(t *testing.T) {
+			judged := 0
+			for _, at := range read.texts {
+				names, judges := places[at.place()]
+				if !judges {
+					continue
+				}
+				judged++
+				placed := read
+				placed.texts, placed.expect, placed.authorOnly = []scopedTextAt{at}, names, false
+				documents := maps.Clone(reserved)
+				maps.DeleteFunc(documents, func(name, _ string) bool { return !slices.Contains(names, name) })
+				t.Run(at.place(), func(t *testing.T) {
+					requireAuthorOnlyScopedRead(t, rig, scopes, placed, documents)
+				})
+			}
+			if judged != len(places) {
+				t.Errorf("%s lists %d of the %d places to judge with a reserved document: %v", read.name(), judged, len(places), places)
+			}
+		})
+	}
+	for route := range routes {
+		if !measured[route] {
+			t.Errorf("the inventory has no read of %s to judge with a reserved document", route)
 		}
 	}
 }
@@ -299,77 +353,101 @@ func requireScopedInboxAtCut(t *testing.T, reader scopedReader, answer any) {
 	}
 }
 
-func requireReservedSpecOpenQuestions(t *testing.T, rig *liveSocketRig) {
+func requireReservedSpecDecisions(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
 	t.Helper()
-	ctx := context.Background()
-	key := createProjectIssue(t, rig.handler, scopedReadProject, "Open questions of a spec its author keeps",
-		"# Spec\n\nThe kept question.\n\n"+questionBlockText("kq1", "Keep this question to its author?"))
-	var spec, specKey string
-	if err := rig.database.Pool.QueryRow(ctx, `select id::text, ref_key from artifacts where issue_key = $1 and is_primary`,
-		key).Scan(&spec, &specKey); err != nil {
-		t.Fatalf("read the spec of %s: %v", key, err)
+	key := createProjectIssue(t, rig.handler, scopedReadProject, "Decisions of a spec its author keeps",
+		"# Spec\n\nThe kept questions.\n\n"+questionBlockText("kq1", "Keep this question to its author?")+"\n"+
+			questionBlockText("kq2", "Keep this answer to its author?"))
+	spec, specKey := scopedIssueSpec(t, rig.database, key)
+	second := uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "open-notes.md",
+		"# Notes\n\nThe open notes.\n\n"+questionBlockText("kn1", "Which open notes?")).Artifact.ID
+	for name, document := range map[string]string{"kq1": spec, "kq2": spec, "kn1": second} {
+		f.add(name, "ask", scopedBlockAsk(t, rig.handler, document, name))
 	}
-	ask := scopedBlockAsk(t, rig.handler, spec, "kq1")
+	answerScopedAsk(t, rig.handler, f.id("kq2"), "alice")
+	answerScopedAsk(t, rig.handler, f.id("kn1"), "alice")
+	awaitSettled(t, rig.database, spec, second)
+	reserveScopedDocument(t, rig.database, specKey)
+
+	issue := *f
+	issue.issue = key
+	scopes := &scopedExpectations{database: rig.database, f: &issue, cache: map[string]string{}}
+	for _, reader := range scopedReaders {
+		if got := scopes.scope(t, reader.actor, "ask", f.id("kn1"), false); got != second {
+			t.Fatalf("the fixture decides nothing: %s's scope of kn1 is %q, want the second document %q", reader.login, got, second)
+		}
+	}
+	requireAuthorOnlyPlaces(t, rig, scopes, reads, map[string]string{"kq1": spec, "kq2": spec}, map[string]map[string][]string{
+		"/api/v1/issues/{key}/decisions": {
+			"open_questions[]": scopedNames("kq1"),
+			"entries[]":        scopedNames("kq1", "kq2", "kn1"),
+			"decisions[]":      scopedNames("kq2", "kn1"),
+		},
+		"/api/v2/issues/{key}/decisions": {
+			"open_questions[]": scopedNames("kq1"),
+			"items[]":          scopedNames("kq2", "kn1"),
+		},
+	})
+}
+
+func requireReservedSpecThreads(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	key := createProjectIssue(t, rig.handler, scopedReadProject, "Threads on a spec its author keeps", "# Spec\n\nThe kept threads.\n")
+	spec, specKey := scopedIssueSpec(t, rig.database, key)
+	comment := func(login string, input map[string]any) string {
+		t.Helper()
+		return createThreadComment(t, rig.handler, key, input, login).ID
+	}
+	message := func(login string, input map[string]any) string {
+		t.Helper()
+		return createIssueMessage(t, rig.handler, key, input, login).ID
+	}
+	f.add("kC", "comment", comment("alice", map[string]any{"body": "A remark on the kept threads."}))
+	comment("bob", map[string]any{"body": "Bob joins the remark.", "reply_to": f.id("kC")})
+	f.add("kCn", "comment", comment("carol", map[string]any{"body": "The remark's newest reply.", "reply_to": f.id("kC")}))
+
+	asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks",
+		map[string]any{"question": "Do the kept threads hold?"}, "alice")
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("ask on %s: status=%d body=%s", key, asked.Code, asked.Body.String())
+	}
+	f.add("kA", "ask", decodeBody[struct {
+		ID string `json:"id"`
+	}](t, asked).ID)
+	comment("bob", map[string]any{"body": "Bob joins the question.", "ask_id": f.id("kA")})
+	answerScopedAsk(t, rig.handler, f.id("kA"), "carol")
+
+	f.add("kM", "message", message("alice", map[string]any{"body": "A message on the kept threads."}))
+	message("bob", map[string]any{"body": "Bob joins the message.", "in_reply_to": f.id("kM")})
+	f.add("kMn", "message", message("carol", map[string]any{"body": "The message's newest reply.", "in_reply_to": f.id("kM")}))
 	awaitSettled(t, rig.database, spec)
+	reserveScopedDocument(t, rig.database, specKey)
+
+	subjects, newest := scopedNames("kC", "kA", "kM"), scopedNames("kCn", "kA", "kMn")
+	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	requireAuthorOnlyPlaces(t, rig, scopes, reads,
+		map[string]string{"kC": spec, "kCn": spec, "kA": spec, "kM": spec, "kMn": spec},
+		map[string]map[string][]string{
+			"/api/v1/me/replies": {"rows[]": subjects, "rows[].reply": newest},
+			"/api/v2/me/threads": {"items[]": subjects, "items[].reply": newest},
+		})
+}
+
+func answerScopedAsk(t *testing.T, handler http.Handler, id, login string) {
+	t.Helper()
+	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+id+"/answer",
+		map[string]any{"text": "It holds."}, login); answered.Code != http.StatusOK {
+		t.Fatalf("%s answers %s: status=%d body=%s", login, id, answered.Code, answered.Body.String())
+	}
+}
+
+func reserveScopedDocument(t *testing.T, database *store.Store, refKey string) {
+	t.Helper()
 	author, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
 	if err != nil {
 		t.Fatalf("the visibility of a document reserved for alice: %v", err)
 	}
-	setScopedDocumentVisibility(t, rig.database, specKey, author)
-	want := map[string]string{scopedReaders[0].login: spec, scopedReaders[1].login: ""}
-	for _, reader := range scopedReaders {
-		scope, err := refs.ScopeOf(ctx, rig.database.Pool, reader.actor, graphstore.KindAsk, ask)
-		if err != nil {
-			t.Fatalf("read the scope of the open question %s as %s: %v", ask, reader.login, err)
-		}
-		if scope.Document != want[reader.login] {
-			t.Fatalf("refs.ScopeOf answers %s the document %q for the open question %s; want %q", reader.login,
-				scope.Document, ask, want[reader.login])
-		}
-	}
-	target := "/api/v1/issues/" + key + "/decisions"
-	for _, trees := range []bool{false, true} {
-		for _, reader := range scopedReaders {
-			response := scopedGet(t, rig.handler, target, reader.login, trees, nil)
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s reads %s (trees: %t): status=%d body=%s, want 200", reader.login, target, trees,
-					response.Code, response.Body.String())
-			}
-			var answer struct {
-				OpenQuestions []map[string]json.RawMessage `json:"open_questions"`
-			}
-			if err := json.Unmarshal(scopedBody(t, response), &answer); err != nil {
-				t.Fatalf("%s reads %s (trees: %t): decode the answer: %v", reader.login, target, trees, err)
-			}
-			index := slices.IndexFunc(answer.OpenQuestions, func(row map[string]json.RawMessage) bool {
-				var id string
-				return json.Unmarshal(row["id"], &id) == nil && id == ask
-			})
-			if index < 0 {
-				t.Errorf("%s's open questions of %s (trees: %t) hold no ask %s: %d rows", reader.login, key, trees, ask,
-					len(answer.OpenQuestions))
-				continue
-			}
-			raw, present := answer.OpenQuestions[index]["question_document"]
-			var named *string
-			if present {
-				if err := json.Unmarshal(raw, &named); err != nil {
-					t.Fatalf("%s's open question %s (trees: %t): decode question_document %s: %v", reader.login, ask, trees, raw, err)
-				}
-			}
-			switch wanted := want[reader.login]; {
-			case !present:
-				t.Errorf("%s's open question %s (trees: %t) carries no question_document; want %s", reader.login, ask, trees,
-					scopedWanted(wanted))
-			case wanted == "" && named != nil:
-				t.Errorf("%s's open question %s (trees: %t) names question_document %s; want null: %s may see no document of it",
-					reader.login, ask, trees, *named, reader.login)
-			case wanted != "" && (named == nil || *named != wanted):
-				t.Errorf("%s's open question %s (trees: %t) names question_document %s; want %s", reader.login, ask, trees,
-					raw, scopedWanted(wanted))
-			}
-		}
-	}
+	setScopedDocumentVisibility(t, database, refKey, author)
 }
 
 func scopedReadVariant(read scopedRead, trees bool) string {

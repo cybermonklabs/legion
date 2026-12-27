@@ -834,7 +834,7 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 		if !strict {
 			t.Fatal("baseline mode asserts no members, so it needs DISPATCH_V1_MEMBER_BYTES_CAPTURE_DIR or DISPATCH_V1_MEMBER_BYTES_COMPARE_DIR")
 		}
-		t.Log("no byte comparison: neither DISPATCH_V1_MEMBER_BYTES_CAPTURE_DIR nor DISPATCH_V1_MEMBER_BYTES_COMPARE_DIR is set")
+		compareDir = filepath.Join("testdata", "v1-member-bytes")
 	}
 	if captureDir != "" && compareDir != "" {
 		captureAbs, captureErr := filepath.Abs(captureDir)

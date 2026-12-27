@@ -179,20 +179,10 @@ func parseRequestLine(line string, need requestFields) (requestLine, error) {
 	return r, nil
 }
 
-func pageScenarioAgents() map[string]bool {
-	agents := map[string]bool{}
-	for _, c := range pageScenarioClients() {
-		agents[c.UserAgent] = true
-	}
-	return agents
-}
-
 var (
 	questionMapPollRoute = routeKey{method: "GET", route: pageQuestionMapPath}
 	answersPollRoute     = routeKey{method: "GET", route: "/api/v1/agents/{session_id}/answers"}
 )
-
-var scenarioJudgedRoute = questionMapPollRoute
 
 type routeLatency struct {
 	elapsed   []int64
@@ -285,11 +275,6 @@ func nearestRank(sorted []int64, p int) int64 {
 type malformedLine struct {
 	line   int
 	reason string
-}
-
-type scenarioLine struct {
-	at    time.Time
-	agent string
 }
 
 type latencyLog struct {
@@ -456,60 +441,6 @@ func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*schedu
 	return counts, credited, refused
 }
 
-type scenarioCredit struct {
-	routes                    []string
-	scheduled, sent, answered int
-}
-
-func creditScenarioRoutes(sum *pageScenarioSummary, rows map[routeKey]*routeLatency) (map[routeKey]*scenarioCredit, []string, []string) {
-	credits := map[routeKey]*scenarioCredit{}
-	for key := range rows {
-		credits[key] = &scenarioCredit{}
-	}
-	observed := slices.SortedFunc(maps.Keys(rows), compareRouteKeys)
-	var credited, refused []string
-	for _, name := range slices.Sorted(maps.Keys(sum.Routes)) {
-		route := sum.Routes[name]
-		method, path, ok := strings.Cut(name, " ")
-		if !ok || method == "" || method != strings.ToUpper(method) || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " ?") {
-			refused = append(refused, fmt.Sprintf("route %q of scenario-summary.json is not `<METHOD> <path>`", name))
-			continue
-		}
-		var matches []routeKey
-		for _, key := range observed {
-			if key.method == method && patternsMatch(key.route, path) {
-				matches = append(matches, key)
-			}
-		}
-		var to routeKey
-		switch len(matches) {
-		case 0:
-			to = routeKey{method: method, route: path}
-			if credits[to] == nil {
-				credits[to] = &scenarioCredit{}
-			}
-		case 1:
-			to = matches[0]
-		default:
-			names := make([]string, len(matches))
-			for i, key := range matches {
-				names[i] = "scenario " + key.String()
-			}
-			refused = append(refused, fmt.Sprintf("route %s of scenario-summary.json matches %d scenario rows (%s); it is credited to none",
-				name, len(matches), strings.Join(names, ", ")))
-			continue
-		}
-		c := credits[to]
-		c.routes = append(c.routes, name)
-		c.scheduled += route.Scheduled
-		c.sent += route.Sent
-		c.answered += route.Answered
-		credited = append(credited, fmt.Sprintf("%s: scenario %s (scheduled %s, sent %s, answered %s)", name, to,
-			num(float64(route.Scheduled), 0), num(float64(route.Sent), 0), num(float64(route.Answered), 0)))
-	}
-	return credits, credited, refused
-}
-
 type latencyRow struct {
 	key       routeKey
 	rl        *routeLatency
@@ -520,6 +451,7 @@ type latencyRow struct {
 	aside     *setAsideSummary
 	reasons   []string
 	p95Breach string
+	p99Breach string
 }
 
 func (row *latencyRow) label() string {
@@ -568,7 +500,8 @@ func (row *latencyRow) judgeLimits() {
 		row.reasons = append(row.reasons, row.p95Breach)
 	}
 	if p99 := nearestRank(sorted, 99); p99 > latencyP99LimitMs {
-		row.reasons = append(row.reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
+		row.p99Breach = fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0))
+		row.reasons = append(row.reasons, row.p99Breach)
 	}
 	if 1000*row.rl.fiveXX > count {
 		row.reasons = append(row.reasons, fmt.Sprintf("%s of %s answers are 5xx, over 1 in 1,000", num(float64(row.rl.fiveXX), 0), num(float64(count), 0)))
@@ -580,36 +513,6 @@ func (row *latencyRow) judgeSentLines(sent int) {
 		row.reasons = append(row.reasons, "1 sent request has no request line")
 	} else if missing > 1 {
 		row.reasons = append(row.reasons, num(float64(missing), 0)+" sent requests have no request line")
-	}
-}
-
-func (row *latencyRow) judgeScenario() {
-	if row.credit == nil {
-		row.reasons = append(row.reasons, "no --scenario names the scenario-summary.json that accounts for the page scenario's requests")
-		return
-	}
-	if len(row.credit.routes) == 0 {
-		row.reasons = append(row.reasons, "no route of scenario-summary.json is credited to it, so no request the scenario sent accounts for its request lines")
-	}
-	count := row.lines()
-	if count == 0 {
-		row.reasons = append(row.reasons, "no request line in the window")
-		return
-	}
-	row.judgeLimits()
-	rl := row.rl
-	if refused := rl.fourXX - rl.four99 + rl.fiveXX; refused > 0 {
-		row.reasons = append(row.reasons, plural(refused, "refusal")+" (4xx other than 499, or 5xx) that scenario-summary.json counts answered")
-	}
-	if n := rl.status[304]; n > 0 {
-		row.reasons = append(row.reasons, plural(n, "unexpected 304")+" (the replay sends no If-None-Match)")
-	}
-	row.judgeSentLines(row.credit.sent)
-	if extra := count - row.credit.sent; extra > 0 && len(row.credit.routes) > 0 {
-		row.reasons = append(row.reasons, plural(extra, "request line")+" more than the scenario sent")
-	}
-	if rl.twoXX < row.credit.scheduled {
-		row.reasons = append(row.reasons, fmt.Sprintf("%s answered 2xx of %s scheduled", num(float64(rl.twoXX), 0), num(float64(row.credit.scheduled), 0)))
 	}
 }
 
@@ -648,138 +551,6 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 	}
 }
 
-type scenarioClient struct {
-	id, agent string
-	rec       *pageScenarioClientSummary
-	lines     int
-	early     int
-	byOpening map[int]int
-	reasons   []string
-}
-
-func (c *scenarioClient) judge(ks []int) {
-	if c.rec == nil {
-		c.reasons = append(c.reasons, "scenario-summary.json lists no "+c.id)
-		if c.lines > 0 {
-			c.reasons = append(c.reasons, plural(c.lines, "request line")+" of its User-Agent that no client of scenario-summary.json accounts for")
-		}
-		return
-	}
-	if c.rec.UserAgent != c.agent {
-		c.reasons = append(c.reasons, fmt.Sprintf("scenario-summary.json names its User-Agent %q, not %q", c.rec.UserAgent, c.agent))
-	}
-	if c.lines == 0 {
-		c.reasons = append(c.reasons, "no request line in the window")
-	}
-	recorded := map[int]bool{}
-	for _, o := range c.rec.Openings {
-		recorded[o.K] = true
-	}
-	if len(c.rec.Openings) == 0 {
-		c.reasons = append(c.reasons, "no opening in scenario-summary.json")
-	}
-	for _, k := range ks {
-		if !recorded[k] {
-			c.reasons = append(c.reasons, fmt.Sprintf("no opening k=%d in scenario-summary.json, which another client records", k))
-		}
-	}
-	if c.lines > 0 {
-		for _, o := range c.rec.Openings {
-			if c.byOpening[o.K] == 0 {
-				c.reasons = append(c.reasons, fmt.Sprintf("its opening k=%d has no request line between its time and the next opening's", o.K))
-			}
-		}
-	}
-	if c.early > 0 {
-		c.reasons = append(c.reasons, plural(c.early, "request line")+" before its first opening's time")
-	}
-	switch d := c.rec.Sent - c.lines; {
-	case d == 1:
-		c.reasons = append(c.reasons, "1 sent request has no request line")
-	case d > 1:
-		c.reasons = append(c.reasons, num(float64(d), 0)+" sent requests have no request line")
-	case d < 0:
-		c.reasons = append(c.reasons, plural(-d, "request line")+" more than it sent")
-	}
-}
-
-func (c *scenarioClient) failedText() string {
-	if c.rec == nil {
-		return "-"
-	}
-	var t pageScenarioOpeningSummary
-	for _, o := range c.rec.Openings {
-		t.add(o)
-	}
-	return failedCountText(t)
-}
-
-func failedCountText(t pageScenarioOpeningSummary) string {
-	text := num(float64(t.Failed), 0)
-	if t.NotModified > 0 {
-		text += fmt.Sprintf(" (%s 304)", num(float64(t.NotModified), 0))
-	}
-	return text
-}
-
-func accountScenarioClients(sum *pageScenarioSummary, lines []scenarioLine) ([]*scenarioClient, []string) {
-	fixed := pageScenarioClients()
-	var failures []string
-	recs := map[string]*pageScenarioClientSummary{}
-	for i := range sum.Clients {
-		rec := &sum.Clients[i]
-		switch {
-		case !slices.ContainsFunc(fixed, func(f pageScenarioClient) bool { return f.ID == rec.ID }):
-			failures = append(failures, fmt.Sprintf("scenario-summary.json lists a client %q, which is none of the scenario's", rec.ID))
-		case recs[rec.ID] != nil:
-			failures = append(failures, "scenario-summary.json lists "+rec.ID+" twice")
-		default:
-			recs[rec.ID] = rec
-		}
-	}
-	offsets := map[int]float64{}
-	for _, rec := range recs {
-		for _, o := range rec.Openings {
-			offsets[o.K] = o.ScheduledOffsetS
-		}
-	}
-	ks := slices.Sorted(maps.Keys(offsets))
-	if len(ks) == 0 {
-		failures = append(failures, "scenario-summary.json records no opening of any client")
-	}
-	clients := make([]*scenarioClient, len(fixed))
-	byAgent := map[string]*scenarioClient{}
-	for i, f := range fixed {
-		clients[i] = &scenarioClient{id: f.ID, agent: f.UserAgent, rec: recs[f.ID], byOpening: map[int]int{}}
-		byAgent[f.UserAgent] = clients[i]
-	}
-	for _, l := range lines {
-		c := byAgent[l.agent]
-		c.lines++
-		k, in := 0, false
-		for _, at := range ks {
-			if !l.at.Before(sum.WindowStart.Add(time.Duration(offsets[at] * float64(time.Second)))) {
-				k, in = at, true
-			}
-		}
-		if in {
-			c.byOpening[k]++
-		} else {
-			c.early++
-		}
-	}
-	for _, c := range clients {
-		c.judge(ks)
-	}
-	return clients, failures
-}
-
-func populationCells(name string, counts []string, rl *routeLatency, attribution int) []string {
-	cells := append([]string{name}, counts...)
-	cells = append(cells, rl.cells()...)
-	return append(cells, num(float64(rl.status[200]), 0), num(float64(rl.status[304]), 0), num(float64(attribution), 0))
-}
-
 func runServerLatency(args []string) error {
 	return serverLatency(args, os.Stdout, os.Stderr)
 }
@@ -793,7 +564,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	routesPath := fs.String("routes", "", "the routes the run must cover, one `<METHOD> <route pattern>` a line; a route it does not list is not judged")
 	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs --routes)")
 	scenarioPath := fs.String("scenario", "", "a scenario step's scenario-summary.json: the routes, clients and openings its page scenario rows are credited and accounted against, and set_aside")
-	control := fs.Bool("control", false, "judge the step as the negative control on a build whose question-map handler is delayed: without --scenario the bare question-map row must fail p95 and the answers poll's pass, with it the bare and the scenario question-map rows must both fail p95")
+	control := fs.Bool("control", false, "judge the step as the delayed question-map negative control: its bare map row and, with --scenario, scenario map row must fail p95; the answers poll must pass and only those map rows' p95/p99 breaches are expected failures")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -913,33 +684,28 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	}
 
 	var failures []string
-	for _, row := range rows[:bareRows] {
+	externalFailures := slices.Clone(refused)
+	for _, row := range rows {
 		row.judge()
 		if len(row.reasons) > 0 {
 			failures = append(failures, row.label()+": "+strings.Join(row.reasons, "; "))
 		}
-	}
-	failures = append(failures, refused...)
-	for _, row := range rows[bareRows:] {
-		row.judge()
-		if len(row.reasons) > 0 {
-			failures = append(failures, row.label()+": "+strings.Join(row.reasons, "; "))
-		}
-		if !row.judged && row.credit != nil && len(row.credit.routes) == 0 && row.lines() > 0 {
-			failures = append(failures, fmt.Sprintf("page scenario: attribution failure: %s of %s, a row no route of scenario-summary.json is credited to",
+		if row.scenario && !row.judged && row.credit != nil && len(row.credit.routes) == 0 && row.lines() > 0 {
+			externalFailures = append(externalFailures, fmt.Sprintf("page scenario: attribution failure: %s of %s, a row no route of scenario-summary.json is credited to",
 				plural(row.lines(), "request line"), row.label()))
 		}
 	}
-	failures = append(failures, scenRefused...)
-	failures = append(failures, clientFailures...)
+	externalFailures = append(externalFailures, scenRefused...)
+	externalFailures = append(externalFailures, clientFailures...)
 	for _, c := range clients {
 		if len(c.reasons) > 0 {
-			failures = append(failures, c.id+": "+strings.Join(c.reasons, "; "))
+			externalFailures = append(externalFailures, c.id+": "+strings.Join(c.reasons, "; "))
 		}
 	}
 	if n := len(lg.malformed); n > 0 {
-		failures = append(failures, plural(n, "malformed request line"))
+		externalFailures = append(externalFailures, plural(n, "malformed request line"))
 	}
+	failures = append(failures, externalFailures...)
 
 	var md markdown
 	window := "the log's end"
@@ -953,8 +719,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		md.line("The step is set aside (%s set_aside), so no route takes a verdict: %s\n", asideFile, aside.Why)
 	}
 	if scen != nil {
-		md.line("The page scenario's requests, told by their clients' fixed User-Agents (dispatch-map-scenario/client-00 to client-09), are reported in their own `scenario <METHOD> <route>` rows and in no other row, and credited against %s. Of those rows only `scenario %s` takes a verdict; each other one is reported with its numbers and not judged. Each person request of this step uses session-cookie admission: a cache miss reads the session generation and membership, while a warm identity-cache entry sends neither statement. Header steps use header admission instead.\n",
-			*scenarioPath, scenarioJudgedRoute)
+		writeScenarioPreface(&md, *scenarioPath, scen)
 	}
 	header := []string{"route", "count", "p50 ms", "p95 ms", "p99 ms", "max ms", "≥ 1 s", "4xx", "499", "5xx", "503", "mean db_ms", "mean db_wait_ms"}
 	if withSchedule {
@@ -973,8 +738,8 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		md.line("")
 	}
 	if scen != nil {
-		scenarioReport{path: *scenarioPath, polls: rows[:bareRows], scenario: rows[bareRows:], sched: sched, mixRefused: len(refused),
-			clients: clients, credited: scenCredited, refused: scenRefused, aside: aside}.write(&md)
+		scenarioReport{path: *scenarioPath, failures: clientFailures, polls: rows[:bareRows], scenario: rows[bareRows:],
+			sched: sched, mixRefused: len(refused), clients: clients, credited: scenCredited, refused: scenRefused, aside: aside}.write(&md)
 	}
 	for _, m := range lg.malformed {
 		md.line("malformed request line %d: %s", m.line, m.reason)
@@ -996,6 +761,13 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	}
 	if *control {
 		why, err := controlVerdict(rows[:bareRows], rows[bareRows:], scen != nil, aside)
+		if len(externalFailures) > 0 {
+			detail := strings.Join(externalFailures, "; ")
+			if err != nil {
+				detail = err.Error() + "; " + detail
+			}
+			err = errors.New(detail)
+		}
 		if err != nil {
 			verdict = fmt.Errorf("no control pass: %w", err)
 			md.line("verdict: no control pass: %v", err)
@@ -1023,29 +795,28 @@ func controlVerdict(bare, scenario []*latencyRow, withScenario bool, aside *setA
 		return nil, fmt.Errorf("the report has no %s row", label)
 	}
 	var reasons []string
-	failsP95 := func(rows []*latencyRow, key routeKey, label string) string {
+	checkMapRow := func(rows []*latencyRow, key routeKey, label string) string {
 		row, err := find(rows, key, label)
-		switch {
-		case err != nil:
+		if err != nil {
 			reasons = append(reasons, err.Error())
-		case row.p95Breach == "":
+			return ""
+		}
+		if row.p95Breach == "" {
 			reasons = append(reasons, fmt.Sprintf("%s does not fail p95 (its verdict: %s)", label, row.verdict()))
 		}
-		if row == nil {
-			return ""
+		for _, reason := range row.reasons {
+			if reason != row.p95Breach && reason != row.p99Breach {
+				reasons = append(reasons, label+": "+reason)
+			}
 		}
 		return row.p95Breach
 	}
 	mapLabel := questionMapPollRoute.String()
-	mapBreach := failsP95(bare, questionMapPollRoute, mapLabel)
+	mapBreach := checkMapRow(bare, questionMapPollRoute, mapLabel)
+	var scenarioLabel, scenarioBreach string
 	if withScenario {
-		scenarioLabel := "scenario " + scenarioJudgedRoute.String()
-		scenarioBreach := failsP95(scenario, scenarioJudgedRoute, scenarioLabel)
-		if len(reasons) > 0 {
-			return "", errors.New(strings.Join(reasons, "; "))
-		}
-		return fmt.Sprintf("%s fails p95 (%s) and %s fails p95 (%s), as both question-map rows must on the delayed build",
-			mapLabel, mapBreach, scenarioLabel, scenarioBreach), nil
+		scenarioLabel = "scenario " + scenarioJudgedRoute.String()
+		scenarioBreach = checkMapRow(scenario, scenarioJudgedRoute, scenarioLabel)
 	}
 	answersLabel := answersPollRoute.String()
 	if answers, err := find(bare, answersPollRoute, answersLabel); err != nil {
@@ -1053,94 +824,21 @@ func controlVerdict(bare, scenario []*latencyRow, withScenario bool, aside *setA
 	} else if v := answers.verdict(); v != "pass" {
 		reasons = append(reasons, fmt.Sprintf("%s does not pass (its verdict: %s), so the step fails beyond the delayed question map", answersLabel, v))
 	}
+	for _, rows := range [][]*latencyRow{bare, scenario} {
+		for _, row := range rows {
+			if (row.key == questionMapPollRoute && (!row.scenario || withScenario)) ||
+				(!row.scenario && row.key == answersPollRoute) || len(row.reasons) == 0 {
+				continue
+			}
+			reasons = append(reasons, row.label()+": "+strings.Join(row.reasons, "; "))
+		}
+	}
 	if len(reasons) > 0 {
 		return "", errors.New(strings.Join(reasons, "; "))
 	}
+	if withScenario {
+		return fmt.Sprintf("%s fails p95 (%s), %s fails p95 (%s) and %s passes, as both question-map rows must fail alone on the delayed build",
+			mapLabel, mapBreach, scenarioLabel, scenarioBreach, answersLabel), nil
+	}
 	return fmt.Sprintf("%s fails p95 (%s) and %s passes, as the delayed build's question map must fail alone", mapLabel, mapBreach, answersLabel), nil
-}
-
-type scenarioReport struct {
-	path              string
-	polls, scenario   []*latencyRow
-	sched             map[routeKey]*scheduledCounts
-	mixRefused        int
-	clients           []*scenarioClient
-	credited, refused []string
-	aside             *setAsideSummary
-}
-
-func (r scenarioReport) write(md *markdown) {
-	path, clients, aside := r.path, r.clients, r.aside
-	n := func(v int) string { return num(float64(v), 0) }
-	md.line("Routes of %s, each credited to the scenario row its path matches:", path)
-	for _, line := range append(r.credited, r.refused...) {
-		md.line("- %s", line)
-	}
-	md.line("")
-
-	md.line("Clients of %s, each with its request lines in the window in each opening's time (k: lines):", path)
-	md.header("client", "user_agent", "openings", "scheduled", "dropped", "sent", "answered", "failed", "count", "verdict")
-	for _, c := range clients {
-		verdict := "pass"
-		switch {
-		case aside != nil:
-			verdict = "no verdict: the step is set aside"
-		case len(c.reasons) > 0:
-			verdict = "FAIL: " + mdEscape(strings.Join(c.reasons, "; "))
-		}
-		if c.rec == nil {
-			md.row(c.id, c.agent, "-", "-", "-", "-", "-", "-", n(c.lines), verdict)
-			continue
-		}
-		var openings []string
-		for _, o := range c.rec.Openings {
-			openings = append(openings, fmt.Sprintf("k=%d: %s", o.K, n(c.byOpening[o.K])))
-		}
-		md.row(c.id, mdEscape(c.rec.UserAgent), strings.Join(openings, ", "), n(c.rec.Scheduled), n(c.rec.Dropped), n(c.rec.Sent),
-			n(c.rec.Answered), c.failedText(), n(c.lines), verdict)
-	}
-	md.line("")
-
-	var pollRLs []*routeLatency
-	var pc scheduledCounts
-	for _, row := range r.polls {
-		if !row.judged {
-			continue
-		}
-		pollRLs = append(pollRLs, row.rl)
-		if c := r.sched[row.key]; c != nil {
-			pc.scheduled, pc.dropped, pc.sent, pc.answered, pc.failed = pc.scheduled+c.scheduled, pc.dropped+c.dropped, pc.sent+c.sent, pc.answered+c.answered, pc.failed+c.failed
-		}
-	}
-	pollCounts := []string{"-", "-", "-", "-", "-"}
-	if r.sched != nil {
-		pollCounts = []string{n(pc.scheduled), n(pc.dropped), n(pc.sent), n(pc.answered), n(pc.failed)}
-	}
-	var scenRLs []*routeLatency
-	unattributed := len(r.refused)
-	for _, row := range r.scenario {
-		scenRLs = append(scenRLs, row.rl)
-		if row.credit != nil && len(row.credit.routes) == 0 {
-			unattributed += row.lines()
-		}
-	}
-	var sc pageScenarioClientSummary
-	var t pageScenarioOpeningSummary
-	for _, c := range clients {
-		if c.rec == nil {
-			unattributed += c.lines
-			continue
-		}
-		sc.Scheduled, sc.Dropped, sc.Sent, sc.Answered = sc.Scheduled+c.rec.Scheduled, sc.Dropped+c.rec.Dropped, sc.Sent+c.rec.Sent, sc.Answered+c.rec.Answered
-		for _, o := range c.rec.Openings {
-			t.add(o)
-		}
-	}
-	md.line("Each population of the step: the polls' rows (those --routes lists), counted against the mix of --scheduled, and the scenario's rows, counted against %s. Attribution failures are the mix lines no listed route takes, and the scenario's request lines no route or client of %s accounts for and its routes credited to no row:", path, path)
-	md.header("population", "scheduled", "dropped", "sent", "answered", "failed", "count", "p50 ms", "p95 ms", "p99 ms", "max ms", "≥ 1 s",
-		"4xx", "499", "5xx", "503", "mean db_ms", "mean db_wait_ms", "200s", "304s", "attribution failures")
-	md.row(populationCells("polls", pollCounts, mergeLatency(pollRLs), r.mixRefused)...)
-	md.row(populationCells("page scenario", []string{n(sc.Scheduled), n(sc.Dropped), n(sc.Sent), n(sc.Answered), failedCountText(t)},
-		mergeLatency(scenRLs), unattributed)...)
-	md.line("")
 }

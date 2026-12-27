@@ -29,8 +29,13 @@
 #      --page-scenario, --step control runs control-scenario after control-polls, on Dispatch built
 #      from the same --control-src (8).
 #   3. A polls step that summary.json sets aside (its generator broke its schedule) gives no
-#      verdict: its directory moves to <out>/<step>.set-aside and the step runs once more, and the
-#      run stops, naming the step, where it is set aside again.
+#      verdict. Before anything moves or runs again, the attempt's reports are written, headed as set
+#      aside, and verdicts.txt records "<step> attempt <n>: set aside, no verdict: <why>", naming
+#      them. The first attempt then moves to <out>/<step>.set-aside, its reports beside it
+#      (<out>/<step>.set-aside-latency.txt, and <out>/head-cache-stats.set-aside.txt for head-polls),
+#      and the step runs once more. A second attempt set aside stays in <out>/<step> under the step's
+#      own report names, and the run stops, naming the step. A <out>/<step>.set-aside that an earlier
+#      run left is refused before the step runs.
 #   4. <out>/<step>-latency.txt: loadgen server-latency over the step's dispatch.log from its window
 #      start (meta.json window_start) to the log's end. For a polls step, with --routes naming both
 #      polls (<out>/routes-polls-judged.txt) and --scheduled naming the step's summary.json: each
@@ -45,10 +50,11 @@
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
 #      database the head writes step loaded (`dispatch`), read after that step.
-#   7. <out>/verdicts.txt: one line a step. A control step is judged by loadgen server-latency
-#      --control, and passes as a control where that exits 0: control-polls where its question map
-#      fails on p95 and its answers poll passes; control-scenario where its bare question-map row
-#      and its scenario GET /api/v1/references/questions row both fail on p95.
+#   7. <out>/verdicts.txt: one line a step, and one for each attempt set aside (3). A control step is
+#      judged by loadgen server-latency --control, and passes as a control where that exits 0: its
+#      question map fails on p95 (for control-scenario, its scenario
+#      GET /api/v1/references/questions row too), its answers poll passes, and nothing else fails but
+#      those map rows' p99.
 #   8. With --page-scenario, a scenario step after the other steps of each commit it runs:
 #      base-scenario and head-scenario (--step all runs both after the four above; --step base and
 #      --step head each its commit's one after its two), and with --step control, control-scenario
@@ -57,7 +63,8 @@
 #      scenario-summary.json records), under LOADTEST_SIGNIN=cookie: its Dispatch signs people in by
 #      cookie, and loadgen run replays the question page from the scenario's ten clients beside the
 #      polls (README.md, "The question page's replay"). A scenario step that summary.json or
-#      scenario-summary.json sets aside runs once more, as a polls step does. It is judged by loadgen
+#      scenario-summary.json sets aside is reported and runs once more as a polls step is (3), its
+#      identity report in <out>/<step>.set-aside-identity.txt. It is judged by loadgen
 #      server-latency with --scenario <step>/scenario-summary.json beside --routes and --scheduled,
 #      into <out>/<step>-latency.txt, whose scenario rows take no verdict but scenario GET
 #      /api/v1/references/questions, and by loadgen signin-check --step <step dir> --scenario
@@ -200,23 +207,26 @@ read_cache_stats() {
 }
 
 cache_stats() {
-  local dir=$1 readings=$2 file=$out/head-cache-stats.txt start end last
+  local dir=$1 readings=$out/head-cache-stats.readings start end last
   start=$(jq -er .window_start "$dir/meta.json")
   end=$(jq -er .window_end "$dir/meta.json")
   last=$(awk -F'\t' -v end="$(date -d "$end" +%s)" '$1 == "reading" && $2 <= end && $4 != "-" { last = $0 } END { print last }' "$readings" 2>/dev/null || true)
-  {
-    printf "# Dispatch's question-blocks cache in %s (window %s to %s), read from Dispatch's own /metrics every 30 s from the window's start.\n" "$dir" "$start" "$end"
-    if [ -n "$last" ]; then
-      awk -F'\t' '{ printf "envoy_dispatch_question_blocks_cache_entries %s\nenvoy_dispatch_question_blocks_cache_bytes %s\nread at %s, the last reading at or before the window end\n", $4, $5, $3 }' <<<"$last"
-    else
-      printf 'no reading: /metrics gave no envoy_dispatch_question_blocks_cache_* gauge in the window\n'
-    fi
-    printf '\n'
-    cat -- "$readings" 2>/dev/null || true
-  } >"$file"
-  rm -f -- "$readings"
+  printf "# Dispatch's question-blocks cache in %s (window %s to %s), read from Dispatch's own /metrics every 30 s from the window's start.\n" "$dir" "$start" "$end"
   if [ -n "$last" ]; then
-    verdict head-cache-stats "$(sed -n 2,3p "$file" | paste -sd' ')"
+    awk -F'\t' '{ printf "envoy_dispatch_question_blocks_cache_entries %s\nenvoy_dispatch_question_blocks_cache_bytes %s\nread at %s, the last reading at or before the window end\n", $4, $5, $3 }' <<<"$last"
+  else
+    printf 'no reading: /metrics gave no envoy_dispatch_question_blocks_cache_* gauge in the window\n'
+  fi
+  printf '\n'
+  cat -- "$readings" 2>/dev/null || true
+  rm -f -- "$readings"
+}
+
+cache_verdict() {
+  local file=$1 last
+  last=$(sed -n '/^envoy_dispatch_question_blocks_cache_/p' "$file" | paste -sd' ')
+  if [ -n "$last" ]; then
+    verdict head-cache-stats "$last"
   else
     verdict head-cache-stats "no reading of the cache's gauges in the window ($file)" failed
   fi
@@ -251,26 +261,74 @@ run_step() {
   [ "$made" = "$want" ] || die "step $name ran Dispatch $made (meta.json), not $want"
 }
 
-set_aside_why() { jq -er '.set_aside.why // empty' "$1/summary.json"; }
+set_aside_why() {
+  local kind=$1 dir=$2
+  jq -er '.set_aside.why // empty' "$dir/summary.json" ||
+    { [ "$kind" = scenario ] && jq -er '.set_aside.why // empty' "$dir/scenario-summary.json"; }
+}
 
 routes=$out/routes-polls-judged.txt
 printf '%s\n' 'GET /api/v1/references/questions' 'GET /api/v1/agents/{session_id}/answers' >"$routes"
 
-polls_step() {
-  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt rc=0
-  local -a control=()
-  [ "$at" != control ] || control=(--control)
-  run_step "$name" polls "$at"
-  if why=$(set_aside_why "$dir"); then
-    note "step $name is set aside: $why; it runs once more, its first attempt kept in $dir.set-aside"
-    rm -rf -- "$dir.set-aside"
-    mv -- "$dir" "$dir.set-aside"
-    run_step "$name" polls "$at"
-    why=$(set_aside_why "$dir") && die "step $name is set aside again, so it gives no verdict: $why (summary.json set_aside, $dir)"
+latency_report() {
+  local kind=$1 at=$2 dir=$3
+  local -a flags=(--routes "$routes" --scheduled "$dir/summary.json")
+  [ "$kind" != scenario ] || flags+=(--scenario "$dir/scenario-summary.json")
+  [ "$at" != control ] || flags+=(--control)
+  "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" "${flags[@]}"
+}
+
+identity_report() { "$stack" loadgen signin-check --step "$1" --scenario "$1/scenario-summary.json" 2>&1; }
+
+report_set_aside() {
+  local name=$1 kind=$2 at=$3 attempt=$4 kept=$5 why=$6 dir=$out/$1 rc=0
+  local latency=$kept-latency.txt identity=$kept-identity.txt cache=$out/head-cache-stats${kept#"$out/$1"}.txt
+  local reports=$latency heading="Set aside, no verdict: $name attempt $attempt: $why"
+  [ "$kept" = "$dir" ] || heading+=$'\n'"This report names the attempt's directory $dir, where it ran; it is kept in $kept."
+  {
+    printf '%s\n\n' "$heading"
+    latency_report "$kind" "$at" "$dir"
+  } >"$latency" || rc=$?
+  grep -q '^verdict: ' "$latency" || reports+=" (server-latency exited $rc and wrote no verdict line)"
+  if [ "$kind" = scenario ]; then
+    {
+      printf '%s\n\n' "$heading"
+      identity_report "$dir"
+    } >"$identity" || true
+    reports+=", $identity"
   fi
-  [ "$name" != head-polls ] || cache_stats "$dir" "$out/head-cache-stats.readings"
-  "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" \
-    --routes "$routes" --scheduled "$dir/summary.json" "${control[@]}" >"$report" || rc=$?
+  if [ "$name" = head-polls ]; then
+    {
+      printf '%s\n\n' "$heading"
+      cache_stats "$dir"
+    } >"$cache"
+    reports+=", $cache"
+  fi
+  verdict "$name attempt $attempt" "set aside, no verdict: $why (step directory $kept; reports $reports)"
+}
+
+run_judged() {
+  local name=$1 kind=$2 at=$3 dir=$out/$1 kept=$out/$1.set-aside why
+  [ ! -e "$kept" ] || die "$kept holds an attempt that an earlier run set aside; move it away or name another <out>"
+  run_step "$name" "$kind" "$at"
+  why=$(set_aside_why "$kind" "$dir") || return 0
+  report_set_aside "$name" "$kind" "$at" 1 "$kept" "$why"
+  mv -- "$dir" "$kept"
+  note "step $name runs once more, its first attempt kept in $kept"
+  run_step "$name" "$kind" "$at"
+  why=$(set_aside_why "$kind" "$dir") || return 0
+  report_set_aside "$name" "$kind" "$at" 2 "$dir" "$why"
+  die "step $name is set aside again, so it gives no verdict: $why ($dir; its first attempt is in $kept)"
+}
+
+polls_step() {
+  local name=$1 at=$2 dir=$out/$1 report=$out/$1-latency.txt rc=0
+  run_judged "$name" polls "$at"
+  if [ "$name" = head-polls ]; then
+    cache_stats "$dir" >"$out/head-cache-stats.txt"
+    cache_verdict "$out/head-cache-stats.txt"
+  fi
+  latency_report polls "$at" "$dir" >"$report" || rc=$?
   latency_verdict "$name" "$at" "$report" "$rc"
 }
 
@@ -287,10 +345,6 @@ latency_verdict() {
   fi
 }
 
-scenario_set_aside_why() {
-  set_aside_why "$1" || jq -er '.set_aside.why // empty' "$1/scenario-summary.json"
-}
-
 scenario_judges() {
   local help
   help=$("$stack" loadgen server-latency -h 2>&1 || true)
@@ -303,23 +357,13 @@ scenario_judges() {
 }
 
 scenario_step() {
-  local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt identity=$out/$1-identity.txt rc=0
-  local -a control=()
-  [ "$at" != control ] || control=(--control)
+  local name=$1 at=$2 dir=$out/$1 report=$out/$1-latency.txt identity=$out/$1-identity.txt rc=0
   scenario_judges
-  run_step "$name" scenario "$at"
-  if why=$(scenario_set_aside_why "$dir"); then
-    note "step $name is set aside: $why; it runs once more, its first attempt kept in $dir.set-aside"
-    rm -rf -- "$dir.set-aside"
-    mv -- "$dir" "$dir.set-aside"
-    run_step "$name" scenario "$at"
-    why=$(scenario_set_aside_why "$dir") && die "step $name is set aside again, so it gives no verdict: $why (summary.json or scenario-summary.json set_aside, $dir)"
-  fi
-  "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" \
-    --routes "$routes" --scheduled "$dir/summary.json" --scenario "$dir/scenario-summary.json" "${control[@]}" >"$report" || rc=$?
+  run_judged "$name" scenario "$at"
+  latency_report scenario "$at" "$dir" >"$report" || rc=$?
   latency_verdict "$name" "$at" "$report" "$rc"
   rc=0
-  "$stack" loadgen signin-check --step "$dir" --scenario "$dir/scenario-summary.json" >"$identity" 2>&1 || rc=$?
+  identity_report "$dir" >"$identity" || rc=$?
   if ((rc == 0)); then
     verdict "$name-identity" "pass ($identity)"
   else

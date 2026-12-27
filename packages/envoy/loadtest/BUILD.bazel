@@ -466,6 +466,7 @@ go_test(
     ],
     data = glob(["testdata/signin-check-*"]) + [
         "routes-spec-loop-2026-11-03.txt",
+        "testdata/page-scenario/scenario.json",
         "testdata/request-lines-scenario.txt",
     ],  # keep
     embed = [":loadtest_lib"],
@@ -487,6 +488,17 @@ harness_test(
         "testdata/build-record-before-migrate-step.json",
         "testdata/build-record-migrate-step.json",
         ":common_scripts",
+    ],
+)
+
+# keep
+harness_test(
+    name = "polls_limits_test",
+    size = "small",
+    src = "polls-limits.test.sh",
+    data = [
+        "common.sh",
+        "polls-limits.sh",
     ],
 )
 

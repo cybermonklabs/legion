@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import {
   createAsk,
   createComment,
@@ -7,7 +9,8 @@ import {
   createProject,
   getDocumentQuestions,
 } from "./api";
-import { expect, type Page, type Request } from "./test";
+import { expectTimeout } from "./expect-timeout";
+import { expect, type Locator, type Page, type Request } from "./test";
 
 type ApiOptions = NonNullable<Parameters<typeof createProject>[1]>;
 
@@ -375,16 +378,23 @@ export async function seedQuestionPage(ciShape: boolean, writer?: SeedWriter) {
   return { a, graph, ids, second, texts };
 }
 
+/** The href of the one `reference` link `scope` draws, or null where the wait ends with no such
+ *  link or with several, so a row can still write its evidence before it asserts. */
+export async function linkHref(scope: Locator, reference: string): Promise<string | null> {
+  const links = scope.locator(`a[data-dispatch-ref="${reference}"]`);
+  const deadline = Date.now() + expectTimeout;
+  for (;;) {
+    const hrefs = await links.evaluateAll((drawn) =>
+      drawn.map((link) => link.getAttribute("href"))
+    );
+    if (hrefs.length === 1 && hrefs[0] !== null) return hrefs[0];
+    if (Date.now() >= deadline) return null;
+    await sleep(100);
+  }
+}
+
 export async function drawnHref(page: Page, turn: string, reference: string) {
-  return page.evaluate(
-    ({ turnId, ref }) => {
-      const links = document.querySelectorAll(
-        `[data-turn="${turnId}"] a[data-dispatch-ref="${ref}"]`
-      );
-      return links.length === 1 ? (links[0]?.getAttribute("href") ?? null) : null;
-    },
-    { ref: reference, turnId: turn }
-  );
+  return linkHref(page.locator(`[data-turn="${turn}"]`), reference);
 }
 
 export async function shownTexts(page: Page, texts: readonly ShownText[]) {

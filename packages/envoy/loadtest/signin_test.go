@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -174,11 +175,6 @@ func (s *signInStandIn) sessionOf(cookie string) string {
 	return s.sessions[value]
 }
 
-// TestCookieSignInRefusesAnotherPersonsCookie: a sign-in of a name against the stand-in, whose
-// cookies are Secure over plain http, carries the start's state cookie to the callback by hand and
-// keeps the dsession cookie the callback set, which names the name's address; it queued the
-// claims dev-oidc-issuer's person builds for that address in the pool group. A callback that
-// issues another person's cookie fails the sign-in at its whoami, naming the address it got.
 func TestCookieSignInRefusesAnotherPersonsCookie(t *testing.T) {
 	t.Parallel()
 
@@ -214,6 +210,105 @@ func TestCookieSignInRefusesAnotherPersonsCookie(t *testing.T) {
 		_, _, err := signIn(ctx, a, "person-1")
 		if err == nil || !strings.Contains(err.Error(), `names "person-seed@loadtest.test"`) || !strings.Contains(err.Error(), "person-1@loadtest.test") {
 			t.Fatalf("err = %v, want the sign-in of person-1@loadtest.test refused, naming the address its cookie names", err)
+		}
+	})
+}
+
+func TestASignInFailurePrintsNoCodeStateOrSession(t *testing.T) {
+	t.Parallel()
+
+	const (
+		code    = "synthetic-code-sentinel"
+		state   = "synthetic-state-sentinel"
+		session = "synthetic-session-sentinel"
+	)
+	query := url.Values{"code": {code}, "state": {state}}.Encode()
+	requireNoneIn := func(t *testing.T, printed string) {
+		t.Helper()
+		for _, sentinel := range []string{code, state, session} {
+			if strings.Contains(printed, sentinel) {
+				t.Errorf("%q holds %s", printed, sentinel)
+			}
+		}
+	}
+	refuse := func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "refused "+query+" of "+r.Header.Get("Cookie"), http.StatusBadGateway)
+	}
+	hangUp := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+	endEarly := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "4096")
+		_, _ = io.WriteString(w, query)
+	}
+	nameNobody := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, query) }
+	redirectTo := func(address string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", address+"?"+query)
+			w.WriteHeader(http.StatusFound)
+		}
+	}
+	for _, tc := range []struct {
+		name, route string
+		answer      http.HandlerFunc
+		want        string
+	}{
+		{"the start refuses", "GET /auth/start", refuse, "GET /auth/start answered 502"},
+		{"the start redirects to no issuer", "GET /auth/start", redirectTo("http://elsewhere.example/rejected"), `sent the sign-in to "http://elsewhere.example/rejected"`},
+		{"the issuer refuses the person", "POST /_dev/sign-in-as", refuse, "/_dev/sign-in-as answered 502"},
+		{"the issuer refuses", "GET /authorize", refuse, "the issuer's /authorize answered 502"},
+		{"the issuer hangs up", "GET /authorize", hangUp, "GET the issuer's /authorize: the request failed"},
+		{"the issuer redirects elsewhere", "GET /authorize", redirectTo("http://elsewhere.example/auth/callback"), `sent the sign-in to "http://elsewhere.example/auth/callback"`},
+		{"the issuer's redirect does not parse", "GET /authorize", redirectTo("http://elsewhere.example/%zz"), "GET the issuer's /authorize: the request failed"},
+		{"the callback refuses", "GET /auth/callback", refuse, "GET /auth/callback answered 502"},
+		{"the callback hangs up", "GET /auth/callback", hangUp, "GET /auth/callback: the request failed"},
+		{"the callback's body ends early", "GET /auth/callback", endEarly, "GET /auth/callback: the request failed"},
+		{"whoami refuses", "GET /auth/whoami", refuse, "GET /auth/whoami with the session cookie answered 502"},
+		{"whoami names nobody", "GET /auth/whoami", nameNobody, "GET /auth/whoami with the session cookie answered 200"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes := map[string]http.HandlerFunc{
+				"GET /auth/start": func(w http.ResponseWriter, r *http.Request) {
+					http.SetCookie(w, &http.Cookie{Name: standInStateCookie, Value: state})
+					http.Redirect(w, r, "http://"+r.Host+"/authorize?"+url.Values{"state": {state}}.Encode(), http.StatusFound)
+				},
+				"POST /_dev/sign-in-as": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+				"GET /authorize": func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, "http://"+r.Host+"/auth/callback?"+query, http.StatusFound)
+				},
+				"GET /auth/callback": func(w http.ResponseWriter, r *http.Request) {
+					http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: session})
+					http.Redirect(w, r, "/", http.StatusFound)
+				},
+			}
+			routes[tc.route] = tc.answer
+			mux := http.NewServeMux()
+			for route, answer := range routes {
+				mux.HandleFunc(route, answer)
+			}
+			server := httptest.NewServer(mux)
+			defer server.Close()
+
+			var logged bytes.Buffer
+			lg := log.New(&logged, "", 0)
+			_, err := signInRun(t.Context(), runConfig{out: t.TempDir()}, newAPI(server.URL, "token", 2), lg)
+			if err == nil {
+				t.Fatal("the failed sign-in returned no error")
+			}
+			lg.Print(err)
+			requireNoneIn(t, logged.String())
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one naming %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("a request that cannot be made", func(t *testing.T) {
+		_, err := signInSend(t.Context(), &http.Client{}, http.MethodGet, "http://issuer.example/authorize\x7f?"+query, nil, nil)
+		if err == nil {
+			t.Fatal("an address that does not parse was sent")
+		}
+		requireNoneIn(t, err.Error())
+		if err.Error() != "not a valid URL" {
+			t.Errorf("err = %v, want not a valid URL", err)
 		}
 	})
 }
@@ -311,12 +406,6 @@ func standInPeople(origin string, names ...string) *personAuth {
 	return p
 }
 
-// TestAPersonWithNoCookieIsNeverSentAsTheHeader: under cookie sign-in, a person request, the
-// dashboard probe's live socket, a live socket without resume and its resumed reconnect, an SSE
-// stream and a document socket of a signed-in name each carry its session cookie and no
-// X-Dispatch-User; an unsafe request carries the server's own Origin besides; an agent request
-// keeps the bearer. Each of them for a name never signed in fails without sending anything, and
-// names that name. Under header sign-in a request still names its person in the header.
 func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
 	t.Parallel()
 
@@ -535,12 +624,6 @@ func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
 	})
 }
 
-// TestARunSignsInEveryNameItsConfigurationSends: a polls step's configuration (the polls route
-// mix at 1015.8 requests a second, no events, -live at its default of 34) signs in, one at a time,
-// person-0 to person-6, viewer-0 to viewer-33 and viewer-probe, each as <name>@loadtest.test, and
-// writes each to signins.json in that order before its window; with the seam's extra names given,
-// those after them. The step's request generator then sends every person read as a name it signed
-// in, by that name's cookie alone.
 func TestARunSignsInEveryNameItsConfigurationSends(t *testing.T) {
 	t.Parallel()
 

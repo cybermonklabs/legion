@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -188,7 +190,7 @@ func signIn(ctx context.Context, a *api, name string) (string, time.Time, error)
 		return fail("GET /auth/start: %v", err)
 	}
 	if start.status != http.StatusFound {
-		return fail("GET /auth/start answered %d %s, want 302 to the issuer's authorization", start.status, trunc(start.body))
+		return fail("GET /auth/start answered %d, want 302 to the issuer's authorization", start.status)
 	}
 	authorization, err := url.Parse(start.header.Get("Location"))
 	if err != nil || !authorization.IsAbs() || !strings.HasSuffix(authorization.Path, "/authorize") {
@@ -209,7 +211,7 @@ func signIn(ctx context.Context, a *api, name string) (string, time.Time, error)
 		return fail("POST the issuer's /_dev/sign-in-as: %v", err)
 	}
 	if queued.status != http.StatusNoContent {
-		return fail("POST the issuer's /_dev/sign-in-as answered %d %s, want 204", queued.status, trunc(queued.body))
+		return fail("POST the issuer's /_dev/sign-in-as answered %d, want 204", queued.status)
 	}
 
 	authorized, err := signInSend(ctx, &client, http.MethodGet, authorization.String(), nil, nil)
@@ -217,7 +219,7 @@ func signIn(ctx context.Context, a *api, name string) (string, time.Time, error)
 		return fail("GET the issuer's /authorize: %v", err)
 	}
 	if authorized.status != http.StatusFound {
-		return fail("the issuer's /authorize answered %d %s, want 302 to Dispatch's callback", authorized.status, trunc(authorized.body))
+		return fail("the issuer's /authorize answered %d, want 302 to Dispatch's callback", authorized.status)
 	}
 	callback, err := url.Parse(authorized.header.Get("Location"))
 	if err != nil || callback.Scheme != server.Scheme || callback.Host != server.Host || callback.Path != "/auth/callback" {
@@ -235,7 +237,7 @@ func signIn(ctx context.Context, a *api, name string) (string, time.Time, error)
 		}
 	}
 	if called.status != http.StatusFound || session == nil {
-		return fail("GET /auth/callback answered %d %s, want 302 with a %s cookie", called.status, trunc(called.body), sessionCookie)
+		return fail("GET /auth/callback answered %d, want 302 with a %s cookie", called.status, sessionCookie)
 	}
 
 	whoami, err := signInSendUntilServed(ctx, &client, a.base+"/auth/whoami", []*http.Cookie{session})
@@ -246,7 +248,7 @@ func signIn(ctx context.Context, a *api, name string) (string, time.Time, error)
 		Login string `json:"login"`
 	}
 	if whoami.status != http.StatusOK || json.Unmarshal(whoami.body, &who) != nil {
-		return fail("GET /auth/whoami with the session cookie answered %d %s, want 200 naming %s", whoami.status, trunc(whoami.body), login)
+		return fail("GET /auth/whoami with the session cookie answered %d, want 200 naming %s", whoami.status, login)
 	}
 	if who.Login != login {
 		return fail("GET /auth/whoami with the session cookie names %q: the cookie is another person's", who.Login)
@@ -267,7 +269,7 @@ func signInSend(ctx context.Context, client *http.Client, method, target string,
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, rdr)
 	if err != nil {
-		return signInAnswer{}, err
+		return signInAnswer{}, redact.Class(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -277,11 +279,11 @@ func signInSend(ctx context.Context, client *http.Client, method, target string,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return signInAnswer{}, err
+		return signInAnswer{}, redact.Class(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return signInAnswer{status: resp.StatusCode, header: resp.Header, body: b}, err
+	return signInAnswer{status: resp.StatusCode, header: resp.Header, body: b}, redact.Class(err)
 }
 
 func signInSendUntilServed(ctx context.Context, client *http.Client, target string, cookies []*http.Cookie) (signInAnswer, error) {

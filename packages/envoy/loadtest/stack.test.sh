@@ -14,6 +14,7 @@ rig() {
   unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE LOADTEST_SIGNIN
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
+  eval "real_$(declare -f spawn)"
   mkdir -p -- "$BIN" "$LOGS" "$PGBIN" "$ROOT/tmp"
   printf '%s\n' '{"ports":{"postgres":10001,"proxy":10002,"dispatch":10003,"pprof":10004,"metrics":10005,"nats":10006,"listener":10007,"envoy_proxy":10008},"dispatch_token":"agent-token","listener_token":"listener-token"}' >"$STACK"
   printf 'SET_BY_STACK_TEST=from-file\n' >"$ROOT/dispatch.env"
@@ -29,7 +30,7 @@ root=$(dirname -- "$(dirname -- "$0")")
 case "$*" in
   'migrate --help') echo probe >>"$root/trace"; exit "$(<"$root/help-exit")" ;;
   migrate) echo migrate >>"$root/trace"; declare -px >"$root/migrate.env"; echo 'migration output'; exit "$(<"$root/migrate-exit")" ;;
-  '') echo launch >>"$root/trace"; declare -px >"$root/launch.env"; echo 'server output' ;;
+  '') echo launch >>"$root/trace"; declare -px >"$root/launch.tmp"; mv -- "$root/launch.tmp" "$root/launch.env"; echo 'server output' ;;
   *) exit 2 ;;
 esac
 BASH
@@ -180,6 +181,67 @@ case_readyz_timeout() (
   if (launch) 2>"$ROOT/notes"; then fail 'launch accepted an unready server'; fi
   expect_trace $'migrate\nlaunch\nreadyz\nreadyz'
   grep -F "timed out after 30s waiting for Dispatch /readyz; log: $LOGS/dispatch.log" "$ROOT/notes" >/dev/null || fail 'timeout did not name /readyz, its bound and the log'
+)
+
+cookie_rig() {
+  rig "$1"
+  export LOADTEST_SIGNIN=cookie
+  printf '{"migrate_step":true}\n' >"$BIN/envoy-dispatch.json"
+  printf 'issuer listening url=http://127.0.0.1:10009\n' >"$LOGS/issuer.out"
+  mkdir -p -- "${SIGNIN_SECRET_FILE%/*}"
+  printf 'setup-sentinel\n' >"$SIGNIN_SECRET_FILE"
+}
+
+record_argv() {
+  local tool recorders=$ROOT/recorders
+  mkdir -p -- "$recorders"
+  export STACK_TEST_ARGV=$ROOT/argv
+  for tool in env setsid; do
+    printf '#!/usr/bin/env bash\n{ printf "call %%s\\n" %q; printf "%%s\\n" "$@"; } >>"$STACK_TEST_ARGV"\nexec %q "$@"\n' \
+      "$tool" "$(command -v "$tool")" >"$recorders/$tool"
+    chmod +x -- "$recorders/$tool"
+  done
+  PATH=$recorders:$PATH
+}
+
+case_cookie_secret() (
+  cookie_rig "cookie-secret-$1"
+  local secret=setup-sentinel stage
+  if [ "$1" = dispatch-env ]; then
+    secret=override=sentinel==
+    printf 'DISPATCH_SIGNIN_CLIENT_SECRET=%s\n' earlier-sentinel "$secret" >>"$LOADTEST_DISPATCH_ENV"
+  fi
+  record_argv
+  : >"$ROOT/readyz-replied"
+  : >"$ROOT/readyz-redirected"
+  : >"$ROOT/healthz-replied"
+  spawn() { real_spawn "$@"; }
+  sleep() { command sleep "$@"; }
+  launch
+  expect_trace $'migrate\nlaunch\nreadyz\nhealthz'
+  for stage in migrate launch; do
+    grep -qxF "declare -x DISPATCH_SIGNIN_CLIENT_SECRET=\"$secret\"" "$ROOT/$stage.env" ||
+      fail "$stage did not receive the sign-in client secret"
+    grep -qxF 'declare -x SET_BY_STACK_TEST="from-file"' "$ROOT/$stage.env" || fail "$stage lost the other LOADTEST_DISPATCH_ENV lines"
+  done
+  [[ $(grep '^call ' "$STACK_TEST_ARGV") == $'call env\ncall setsid\ncall env' &&
+    $(grep -cxF 'DISPATCH_SIGNIN_CLIENT_ID=loadtest' "$STACK_TEST_ARGV") == 3 ]] ||
+    fail 'the recorders did not see the arguments of the migration and of the server'
+  ! grep -q sentinel "$STACK_TEST_ARGV" || fail 'an external command had a sign-in client secret in its arguments'
+)
+
+case_cookie_secret_unreadable() (
+  cookie_rig "cookie-secret-unreadable-$1"
+  if [ "$1" = migrate ]; then
+    rm -- "$SIGNIN_SECRET_FILE"
+    mkdir -p -- "$SIGNIN_SECRET_FILE/entry"
+  else
+    eval "rig_$(declare -f spawn)"
+    spawn() { rm -- "$SIGNIN_SECRET_FILE"; rig_spawn "$@"; }
+  fi
+  if (launch) 2>"$ROOT/notes"; then fail 'launch accepted a sign-in client secret it could not read'; fi
+  [ ! -e "$ROOT/$1.env" ] || fail "$1 ran without its sign-in client secret"
+  grep -qF "$SIGNIN_SECRET_FILE" "$LOGS/dispatch.log" || fail 'the refusal did not name the secret file'
 )
 
 case_record_readers() (
@@ -363,15 +425,23 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | page-scenario) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | cookie-secret | cookie-secret-unreadable | record-readers | page-scenario) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers page-scenario; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout cookie-secret cookie-secret-unreadable record-readers page-scenario; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
       run_case no-metadata/exit-0 case_no_metadata 0
       run_case no-metadata/exit-2 case_no_metadata 2
+      ;;
+    cookie-secret)
+      run_case cookie-secret/setup-file case_cookie_secret setup-file
+      run_case cookie-secret/dispatch-env case_cookie_secret dispatch-env
+      ;;
+    cookie-secret-unreadable)
+      run_case cookie-secret-unreadable/migrate case_cookie_secret_unreadable migrate
+      run_case cookie-secret-unreadable/launch case_cookie_secret_unreadable launch
       ;;
     record-readers)
       for fixture in build-record-before-migrate-step build-record-migrate-step; do

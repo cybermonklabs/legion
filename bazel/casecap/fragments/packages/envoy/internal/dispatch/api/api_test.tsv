@@ -887,7 +887,6 @@
 ["TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops"]	300
 ["TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord"]	300
 ["TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot"]	300
-["TestAQuestionMapOfADocumentCostsOneStatement"]	300
 ["TestAQuestionMapPollAnswers304UntilAnInputChanges"]	300
 ["TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth"]	300
 ["TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject"]	300

@@ -221,7 +221,8 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 
 	t.Run("a step with no signins.json reads it as an empty list and fails on its first person line", func(t *testing.T) {
 		r := run(t, fx.log, nil, fx.people)
-		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-3@loadtest.test"}})
+		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-3@loadtest.test"},
+			"scenario identity": {"no corresponding sign-in record"}})
 		if !strings.Contains(r.out, "the step has no signins.json, read as an empty list") {
 			t.Errorf("the run does not say signins.json is absent:\n%s", r.out)
 		}
@@ -252,6 +253,38 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 		callback := cookieLogLine(t, fx.log, holding(" route=/auth/callback ", " caller_kind=user "))
 		r = run(t, fx.log+inWindow(callback, time.Minute)+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"sign-in lines": {"/auth/callback", "caller=person-seed@loadtest.test"}})
+	})
+
+	t.Run("each scenario client must use its own signed-in person", func(t *testing.T) {
+		client := pageScenarioClients()[0]
+		line := cookieLogLine(t, fx.log, holding(" user_agent="+client.UserAgent+" "))
+		for _, tc := range []struct {
+			name, kind, caller string
+		}{
+			{"another scenario person's cookie", "user", signInLogin(pageScenarioClients()[1].Name)},
+			{"another listed person's cookie", "user", "person-3@loadtest.test"},
+			{"the shared session token", "session", "loadtest-session"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				wrong := withFields(line, "caller_kind", tc.kind, "caller", tc.caller)
+				r := run(t, fx.log+wrong+"\n", fx.signins, fx.people)
+				r.wantFail(t, map[string][]string{"scenario identity": {client.UserAgent, "caller_kind=" + tc.kind,
+					"caller=" + tc.caller, signInLogin(client.Name)}})
+			})
+		}
+		signins := slices.Clone(fx.signins)
+		for i := range signins {
+			if signins[i].Name == client.Name {
+				signins[i].Name = "not-the-scenario-client"
+			}
+		}
+		run(t, fx.log, signins, fx.people).wantFail(t, map[string][]string{
+			"scenario identity": {client.UserAgent, "no corresponding sign-in record", signInLogin(client.Name)},
+		})
+		run(t, fx.log, without(client.Name), fx.people).wantFail(t, map[string][]string{
+			"unsigned callers":  {"caller=" + signInLogin(client.Name)},
+			"scenario identity": {client.UserAgent, "no corresponding sign-in record", signInLogin(client.Name)},
+		})
 	})
 
 	t.Run("a scenario User-Agent with no line fails", func(t *testing.T) {
