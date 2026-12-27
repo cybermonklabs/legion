@@ -199,6 +199,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

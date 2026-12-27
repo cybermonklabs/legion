@@ -13,7 +13,7 @@ func IsTestSupport(name string) bool {
 			return true
 		}
 		switch dir {
-		case dispatchDir + "/testlimits", dispatchDir + "/benchtime", "packages/envoy/internal/tests3":
+		case dispatchDir + "/testlimits", "packages/envoy/fixtureenv", dispatchDir + "/benchtime", "packages/envoy/internal/tests3":
 			return true
 		}
 	}

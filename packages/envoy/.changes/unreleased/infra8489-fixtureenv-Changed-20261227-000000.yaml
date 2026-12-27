@@ -1,0 +1,5 @@
+kind: Changed
+body: "Publish packages/envoy/fixtureenv for both Go modules, remove only the daemon's duplicated Unset, retain its guards, and preserve Dispatch's non-test boundary."
+time: 2026-12-27T00:00:00Z
+custom:
+  Issue: INFRA-8489
