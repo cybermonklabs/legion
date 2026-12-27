@@ -2,15 +2,18 @@ package events
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -66,12 +69,6 @@ func deliverySeriesOf(t *testing.T, registry *metrics.Registry, path DeliveryPat
 	return series
 }
 
-// The stamp of a commit whose notification arrives late still times the frame that waited for
-// it from the commit: a frame written 100 ms after a commit whose stamp reaches the framing
-// process 2 s after that commit is observed at 0.1 s, neither at the 2 s the stamp took nor at
-// nothing. The committing process and the framing process are two timers of live deliveries on
-// one database, the stamp going through Postgres on store.CommitsChannel as between two servers; one
-// fake clock is both processes' clock, and the stamp's send is held until the fake reaches 2 s.
 func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -105,7 +102,11 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	committing := NewLiveDelivery(metrics.New(), fake)
 	held := make(chan struct{})
 	runSender(t, committing, func(ctx context.Context, payloads []string) error {
-		<-held
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		return send(ctx, payloads)
 	})
 	const id = 41
@@ -141,10 +142,6 @@ func runSender(t *testing.T, d *LiveDelivery, exec func(ctx context.Context, pay
 	})
 }
 
-// A delivery whose commit time has not come within 60 s is observed in the top bucket, +Inf, with
-// the sum kept finite, and counted in the unstamped line, which is written within a second of
-// each change and at most once a second; a stamp that comes after that changes nothing. Every
-// moment is the fake clock's.
 func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
@@ -190,9 +187,16 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 	if lines := unstampedLines(); len(lines) != 2 || lines[1] != "total=2" {
 		t.Fatalf("the unstamped lines are %q, want a second, total=2, at once, and the third held for a second", lines)
 	}
+	if waiting := d.Waiting(); waiting != 0 {
+		t.Fatalf("%d deliveries still wait after their deadline, want none before the final log flush", waiting)
+	}
+	d.GiveUpWaiting()
+	if lines := unstampedLines(); len(lines) != 3 || lines[2] != "total=3" {
+		t.Fatalf("the final unstamped lines are %q, want the pending total=3 without a new waiter or clock tick", lines)
+	}
 	fake.Advance(unstampedLogEvery)
 	if lines := unstampedLines(); len(lines) != 3 || lines[2] != "total=3" {
-		t.Fatalf("the unstamped lines are %q, want a third, total=3, a second after the second", lines)
+		t.Fatalf("the unstamped lines are %q, want no repeated total after the final flush", lines)
 	}
 	if unstamped := d.Unstamped(); unstamped != 3 {
 		t.Fatalf("Unstamped = %d, want 3", unstamped)
@@ -395,6 +399,153 @@ func TestAnEventATimedBrokerCommitsIsStampedThoughNeverPublished(t *testing.T) {
 	if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 1 || math.Abs(series.sum-0.1) > 1e-6 || series.buckets["0.075"] != 0 || series.buckets["0.1"] != 1 {
 		t.Fatalf("the frame was observed %d times summing %g s (buckets %v), want once at 0.1 s from its commit", series.count, series.sum, series.buckets)
 	}
+}
+
+func TestCommitStampsStayBoundedWhileTheirSenderCannotDial(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(at)
+	registry := metrics.New()
+	committing := NewLiveDelivery(registry, fake)
+	broker := NewBroker()
+	broker.TimeDelivery(committing)
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	sender := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		before := config.BeforeConnect
+		config.BeforeConnect = func(ctx context.Context, connection *pgx.ConnConfig) error {
+			if unavailable.Load() {
+				return errors.New("commit-stamp sender dial unavailable")
+			}
+			if before != nil {
+				return before(ctx, connection)
+			}
+			return nil
+		}
+	})
+	framing, received := listeningProcess(t, database, fake)
+	first := commitEvents(t, database, broker, priorityUpdated("before outage"))[0]
+	send := func(ctx context.Context, payloads []string) error {
+		conn, err := sender.Pool.Dedicated(ctx, "test commit stamps")
+		if err != nil {
+			return err
+		}
+		defer func() {
+			bounded, cancel := context.WithTimeout(context.Background(), stampSendTimeout)
+			defer cancel()
+			_ = conn.Close(bounded)
+		}()
+		return store.NotifyCommits(ctx, conn, payloads)
+	}
+	if committing.sendQueued(t.Context(), send, false) {
+		t.Fatal("the stamp send succeeded while its dedicated connection could not dial")
+	}
+	afterFailure := commitEvents(t, database, broker, priorityUpdated("shared pool still commits"))[0]
+	const limit = 1 << 18
+	ids := make([]int64, limit+3)
+	for index := range ids {
+		ids[index] = int64(1_000_000 + index)
+	}
+	committing.committed(ids)
+	if committing.sendQueued(t.Context(), func(ctx context.Context, payloads []string) error {
+		committing.committed([]int64{2_000_000, 2_000_001})
+		return send(ctx, payloads)
+	}, false) {
+		t.Fatal("the second stamp send succeeded while its dedicated connection could not dial")
+	}
+	committing.mu.Lock()
+	queued, retained := 0, 0
+	for _, stamp := range committing.outgoing {
+		queued += len(stamp.ids)
+		retained += cap(stamp.ids)
+	}
+	committing.mu.Unlock()
+	if queued > limit || retained > limit {
+		t.Fatalf("the failed sender retains %d event stamps in %d id slots, want both at most %d", queued, retained, limit)
+	}
+	metric := "envoy_dispatch_live_delivery_commit_stamps_abandoned_total"
+	if text := string(registry.Text(metric)); !strings.Contains(text, metric+`{reason="backlog_full"} 7`+"\n") {
+		t.Fatalf("the five overflow stamps and two committed during the failed send are not accounted for:\n%s", text)
+	}
+	if committing.sendQueued(t.Context(), func(context.Context, []string) error {
+		committing.committed([]int64{2_000_002, 2_000_003})
+		return errors.New("still unavailable")
+	}, false) {
+		t.Fatal("a failed retry was reported successful")
+	}
+	if text := string(registry.Text(metric)); !strings.Contains(text, metric+`{reason="backlog_full"} 9`+"\n") {
+		t.Fatalf("another failed retry lost its overflow accounting:\n%s", text)
+	}
+	fake.Advance(50 * time.Millisecond)
+	for _, id := range []int64{first.ID, afterFailure.ID, ids[0], ids[len(ids)-1]} {
+		framing.Delivered(DeliveredSocket, id, time.Time{}, fake.Now())
+	}
+	unavailable.Store(false)
+	runSender(t, committing, send)
+	testwait.Until(t, "the recovered sender's retained stamps to reach the framing process", func() (int, bool) {
+		waiting := framing.Waiting()
+		return waiting, waiting == 1
+	})
+	if series := deliverySeriesOf(t, received, DeliveredSocket); series.count != 3 || math.Abs(series.sum-0.15) > 1e-6 {
+		t.Fatalf("the retained commit stamps time %+v, want three frames at 50 ms each", series)
+	}
+	fake.Advance(StampWait)
+	if series := deliverySeriesOf(t, received, DeliveredSocket); series.count != 4 || series.buckets["60"] != 3 || framing.Unstamped() != 1 {
+		t.Fatalf("the abandoned stamp produced %+v and %d unstamped, want one unknown frame in +Inf and three timed frames", series, framing.Unstamped())
+	}
+}
+
+func TestTheFinalFailedCommitStampSendAccountsForEveryAbandonedEvent(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
+	registry := metrics.New()
+	d := NewLiveDelivery(registry, fake)
+	d.committed([]int64{1, 2})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d.SendCommits(ctx, func(context.Context, []string) error { return errors.New("cannot dial") })
+	metric := "envoy_dispatch_live_delivery_commit_stamps_abandoned_total"
+	if text := string(registry.Text(metric)); !strings.Contains(text, metric+`{reason="shutdown"} 2`+"\n") {
+		t.Fatalf("the final failed send leaves two stamps unaccounted for:\n%s", text)
+	}
+	d.committed([]int64{3})
+	if text := string(registry.Text(metric)); !strings.Contains(text, metric+`{reason="shutdown"} 3`+"\n") {
+		t.Fatalf("a commit after the sender ended was not counted as abandoned:\n%s", text)
+	}
+	d.mu.Lock()
+	queued := len(d.outgoing)
+	d.mu.Unlock()
+	if queued != 0 {
+		t.Fatalf("the stopped sender retains %d queued commits that it will never send", queued)
+	}
+}
+
+func TestFailedCommitStampSendsWaitForTheirRetryClock(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(at)
+	d := NewLiveDelivery(metrics.New(), fake)
+	attempted := make(chan struct{}, 2)
+	runSender(t, d, func(context.Context, []string) error {
+		select {
+		case attempted <- struct{}{}:
+		default:
+		}
+		return errors.New("cannot dial")
+	})
+	d.committed([]int64{1})
+	testwait.Receive(t, "the first failed stamp send", attempted)
+	fake.AwaitArmedAt(t, "the stamp sender's retry after its failure", at.Add(stampSendRetry))
+	d.committed([]int64{2})
+	select {
+	case <-attempted:
+		t.Fatal("a new commit bypassed the failed sender's retry wait")
+	default:
+	}
+	fake.Advance(stampSendRetry)
+	testwait.Receive(t, "the retry of the failed stamp send", attempted)
+	fake.AwaitArmedAt(t, "the next retry after the second failed send", at.Add(2*stampSendRetry))
 }
 
 func eventWithID(id int64) model.Event { return model.Event{ID: id} }

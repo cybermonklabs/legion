@@ -96,7 +96,7 @@ func judgeInputFixture(t *testing.T) string {
 
 	write("meta.json", metaFile{
 		Step: "tenfold", WindowStart: winStart, WindowEnd: windowEnd,
-		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
+		DispatchCommit: "servercommit", BuildCommit: "servercommit", HarnessCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
 	})
 
 	first := map[string]float64{}
@@ -105,8 +105,8 @@ func judgeInputFixture(t *testing.T) string {
 	httpObs(last, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 200)...)
 	last["envoy_dispatch_outbox_oldest_unsent_seconds"] = 3
 	rec := judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{
-		{At: winStart, Series: first},
-		{At: winStart.Add(judgeScrapeInterval), Series: last},
+		{At: winStart, CompletedAt: winStart, Series: first},
+		{At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: last},
 	}}
 	line, err := json.Marshal(rec)
 	if err != nil {
@@ -141,7 +141,7 @@ func judgeInputFixture(t *testing.T) string {
 	}
 	write(probeFile, probe.measures())
 
-	logLine := `time=2026-11-30T12:00:04.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=%d bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`
+	logLine := `time=2026-12-01T12:00:04.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=%d bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`
 	var log strings.Builder
 	for _, ms := range []int{10, 20, 22, 25, 30} {
 		fmt.Fprintf(&log, logLine+"\n", ms)
@@ -182,3 +182,48 @@ func writeJudgeStepJSON(t *testing.T, dir, name string, v any) {
 		t.Fatal(err)
 	}
 }
+
+func prewindowRun(m int, baseOf func(def backgroundLoopDef) int64, start func(def backgroundLoopDef, base int64) int64, stops []float64, baseStop float64) reportBackground {
+	last := time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC)
+	baseLast := last.Add(-time.Hour)
+	base := &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1,
+		Prewindow: &backgroundPrewindow{Duration: "10m", LastWrite: baseLast, Cutoff: baseLast.Add(time.Second),
+			StopClocks: phaseClockOrigins{Actual: phaseClockOrigin{Earliest: baseLast, Latest: baseLast}, Cutoff: phaseClockOrigin{Earliest: baseLast, Latest: baseLast},
+				ByUID: map[string]phasePodOrigins{"base-uid": {
+					Actual: phaseClockOrigin{Earliest: baseLast, Latest: baseLast}, Cutoff: phaseClockOrigin{Earliest: baseLast, Latest: baseLast},
+				}}},
+			Pods: []reportPrewindowPod{{Pod: "base-a", UID: "base-uid", Deployment: "dispatch", ScaledAt: baseLast.Add(time.Second),
+				LastPresentAt: baseLast.Add(time.Duration(baseStop * float64(time.Second))), GoneAt: baseLast.Add(time.Duration(baseStop * float64(time.Second)))}}}}
+	startFile := &backgroundFile{Phase: backgroundPhaseStart, Multiple: float64(m)}
+	count := func(def backgroundLoopDef, n int64) backgroundLoop {
+		l := backgroundLoop{Loop: def.name, Owed: n, Unit: def.unit, Class: def.class.String()}
+		if n < 0 {
+			l.Owed, l.Unmeasured = 0, "no -nats was given"
+		}
+		return l
+	}
+	for _, def := range backgroundLoops {
+		b := baseOf(def)
+		base.Loops = append(base.Loops, count(def, b))
+		startFile.Loops = append(startFile.Loops, count(def, start(def, b)))
+	}
+	p := &reportPrewindow{Multiple: m, Duration: "10m", LastWrite: last, Cutoff: last.Add(time.Second),
+		StopClocks: phaseClockOrigins{Actual: phaseClockOrigin{Earliest: last, Latest: last}, Cutoff: phaseClockOrigin{Earliest: last, Latest: last},
+			ByUID: map[string]phasePodOrigins{}},
+		Base: base, Rooms: &prewindowRooms{Multiple: m, Sockets: 5,
+			BySize: prewindowRoomPick{Rooms: 3}, Fallback: prewindowRoomPick{Rooms: 1}, StoppedAt: last.Add(30 * time.Second), RoomsAtStop: 4, SocketsAtStop: 5}}
+	for i, s := range stops {
+		p.Pods = append(p.Pods, reportPrewindowPod{Pod: "dispatch-" + string(rune('a'+i)), UID: "uid-" + string(rune('a'+i)), Deployment: "dispatch",
+			ScaledAt: last.Add(time.Second), LastPresentAt: last.Add(time.Duration(s * float64(time.Second))), GoneAt: last.Add(time.Duration(s * float64(time.Second)))})
+		p.StopClocks.ByUID[p.Pods[len(p.Pods)-1].UID] = phasePodOrigins{
+			Actual: phaseClockOrigin{Earliest: last, Latest: last}, Cutoff: phaseClockOrigin{Earliest: last, Latest: last},
+		}
+	}
+	return reportBackground{Start: startFile, Prewindow: p}
+}
+
+func timesBase(m int64) func(backgroundLoopDef, int64) int64 {
+	return func(_ backgroundLoopDef, b int64) int64 { return m * b }
+}
+
+func hundred(backgroundLoopDef) int64 { return 100 }

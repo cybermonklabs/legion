@@ -2,10 +2,13 @@
 # shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets cluster, tmp, ns, fake, here, embed_args, up_args, replay_mix_file, cloudsql_args, copy_args, dsn_sentinel_env, replay_fast_sleep and commit_ok, and its pod_up and replay_mix_setup set run and run_dir
 
 ci_lane_hooked() {
-  local pace=packages/envoy/cmd/dispatch/ci_backfill_pace.go
-  grep -qxF "$pace" "$fake/git-trees/$1" || printf '%s\n' "$pace" >>"$fake/git-trees/$1"
+  local file pace=packages/envoy/cmd/dispatch/ci_backfill_pace.go settings=packages/envoy/cmd/dispatch/settings_ci_backfill.go
+  for file in "$pace" "$settings"; do
+    grep -qxF "$file" "$fake/git-trees/$1" || printf '%s\n' "$file" >>"$fake/git-trees/$1"
+  done
   mkdir -p "$fake/git-files/$1/${pace%/*}"
-  printf 'const backfillSpacingSetting = "DISPATCH_TEST_CI_BACKFILL_SPACING"\n' >"$fake/git-files/$1/$pace"
+  printf 'const backfillSpacingSetting = "DISPATCH_TEST_CI_BACKFILL_SPACING"\n' >"$fake/git-files/$1/$settings"
+  printf 'if err := testHookDuration(env, backfillSpacingSetting, testHooksOn(env), &pace.spacing); err != nil {\nreturn nil, err\n}\n' >"$fake/git-files/$1/$pace"
 }
 
 ci_lane_clear() {
@@ -41,6 +44,11 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 
 pod_up "$tmp/root-ci-lane" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
 ci_lane_hooked "$commit_ok"
+run_cluster run-job --name ci-lane-hooked --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+  tenfold --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve
+{ ((RC == 0)) && jq -e '[.items[] | select(.kind == "Job")] | length == 1' "$tmp/out" >/dev/null &&
+  jq -e '[.items[] | select(.kind == "ConfigMap") | .data | has("ci-backfill-check")] | any | not' "$tmp/out" >/dev/null; } ||
+  fail "run-job refused the selected build's declared and read spacing hook without a separate backfill image: exit $RC: $(cat "$tmp/out")"
 export FAKE_FAST_SLEEP=$replay_fast_sleep
 base=$(wc -l <"$fake/kubectl.log")
 FAKE_CI_LANE='f|2|suspend|f' run_cluster replay-mix --namespace "$ns" lane1 "${lane_args[@]}" --ci-lane serve
@@ -295,14 +303,39 @@ ci_lane_backfill_setup() {
 
 part_ci_lane_backfill_pod() {
 
-local fimg lane_args head bf extra orphan differ other branch stale both hooked=() file case parents ref commit why pod_image
+local fimg lane_args head bf extra orphan differ other branch stale both hooked=() file case parents ref commit why pod_image missing
 ci_lane_backfill_setup "$tmp/root-ci-lane-pod"
 
 base=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-mix --namespace "$ns" nohook "${lane_args[@]}" --ci-lane serve
-{ ((RC != 0)) && grep -qF "replay-mix: the CI lane's switch runs the full backfill, and measured build $commit_ok's packages/envoy/cmd/dispatch/ci_backfill_pace.go reads no DISPATCH_TEST_CI_BACKFILL_SPACING" "$tmp/out"; } ||
-  fail "replay-mix --ci-lane serve on a measured build without the spacing hook went on with no --ci-backfill-commit: exit $RC: $(tail -n 3 "$tmp/out")"
-ci_lane_untouched nohook || fail "replay-mix switched something before refusing a measured build without the spacing hook"
+{ ((RC != 0)) && grep -qF "$commit_ok" "$tmp/out" && grep -qF DISPATCH_TEST_CI_BACKFILL_SPACING "$tmp/out" &&
+  ci_lane_untouched nohook; } ||
+  fail "replay-mix started load, changed the lane or omitted the measured commit and setting when refusing an unsupported build: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster run-job --name ci-lane-nohook --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+  tenfold --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve
+{ ((RC != 0)) && grep -qF "measured build $commit_ok" "$tmp/out" && grep -qF DISPATCH_TEST_CI_BACKFILL_SPACING "$tmp/out" &&
+  ! grep -q '"kind"' "$tmp/out"; } ||
+  fail "run-job printed a manifest for a measured build without the spacing hook: exit $RC: $(cat "$tmp/out")"
+for missing in declaration reader; do
+  ci_lane_hooked "$commit_ok"
+  case $missing in
+    declaration) : >"$fake/git-files/$commit_ok/packages/envoy/cmd/dispatch/settings_ci_backfill.go" ;;
+    reader) printf 'const backfillSpacingSetting = "DISPATCH_TEST_CI_BACKFILL_SPACING"\n' >"$fake/git-files/$commit_ok/packages/envoy/cmd/dispatch/ci_backfill_pace.go" ;;
+  esac
+  ci_lane_clear
+  base=$(wc -l <"$fake/kubectl.log")
+  run_cluster replay-mix --namespace "$ns" "no$missing" "${lane_args[@]}" --ci-lane serve
+  { ((RC != 0)) && grep -qF "measured build $commit_ok" "$tmp/out" && grep -qF DISPATCH_TEST_CI_BACKFILL_SPACING "$tmp/out" &&
+    ci_lane_untouched "no$missing"; } ||
+    fail "replay-mix started load or changed the lane without the selected build's spacing $missing: exit $RC: $(cat "$tmp/out")"
+  run_cluster run-job --name ci-lane-missing --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
+    tenfold --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve
+  { ((RC != 0)) && grep -qF "measured build $commit_ok" "$tmp/out" && grep -qF DISPATCH_TEST_CI_BACKFILL_SPACING "$tmp/out" &&
+    ! grep -q '"kind"' "$tmp/out"; } ||
+    fail "run-job printed a manifest without the selected build's spacing $missing: exit $RC: $(cat "$tmp/out")"
+done
+: >"$fake/git-files/$commit_ok/packages/envoy/cmd/dispatch/ci_backfill_pace.go"
+: >"$fake/git-files/$commit_ok/packages/envoy/cmd/dispatch/settings_ci_backfill.go"
 
 for case in "$branch $commit_ok|$commit_ok|$extra|replay-mix: --ci-backfill-commit $extra changes, beside the spacing hook's files, the measured build $commit_ok's packages/envoy/cmd/dispatch/main.go," \
   "$branch $commit_ok|$commit_ok|$orphan|replay-mix: --ci-backfill-commit $orphan's parents are '$head', not the measured build $commit_ok alone" \
@@ -328,10 +361,9 @@ printf '%s\n' "$commit_ok" >"$fake/git-main-ref"
 
 ci_lane_clear
 FAKE_CI_LANE='t|3|activate|t' run_cluster replay-mix --namespace "$ns" restored "${lane_args[@]}"
-{ ((RC != 0)) && grep -qF "replay-mix restored: the CI lane's switch runs the full backfill, and measured build $commit_ok's packages/envoy/cmd/dispatch/ci_backfill_pace.go reads no DISPATCH_TEST_CI_BACKFILL_SPACING" "$tmp/out" &&
-  grep -qF "replay-mix restored: the CI lane: the copy serves the CI lane as restored" "$tmp/out"; } ||
-  fail "replay-mix switched a copy that serves the lane as restored with a measured build without the spacing hook and no --ci-backfill-commit: exit $RC: $(tail -n 3 "$tmp/out")"
-ci_lane_untouched restored || fail "replay-mix switched something of a copy served as restored before its hook check refused it"
+{ ((RC != 0)) && grep -qF "$commit_ok" "$tmp/out" && grep -qF DISPATCH_TEST_CI_BACKFILL_SPACING "$tmp/out" &&
+  ci_lane_untouched restored; } ||
+  fail "replay-mix started load, changed the restored serving lane or omitted the measured commit and setting when refusing an unsupported build: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the backfill check's runs exited $RC: $(cat "$tmp/out")"
 pass "replay-mix --ci-lane serve refuses, before anything, a measured build whose ci-backfill reads no spacing hook unless --ci-backfill-commit names a backfill commit; it refuses one, naming why, whose diff from the measured build holds a file beside the hook's, whose parent is not the measured build, whose hook file is not the checkout's head's, or whose measured build is not the main commit the head last merged, the parent of the head's last merge on its first-parent line that refs/remotes/origin/main holds; it refuses, naming why, a head with no merge, a last merge of more than two parents, one neither of whose parents the ref holds (a stale ref among them), one both of whose parents it holds, and a store with no ref; a copy that serves the lane as restored takes the same check, refused with no backfill commit"

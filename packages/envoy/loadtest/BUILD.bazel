@@ -10,6 +10,7 @@ _COPY_PROTOCOL_CASES = [
     "TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity",
     "TestH26HolderCopiesKeepTheCompleteProvedSessionSet",
     "TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation",
+    "TestPrivateActorOriginsAreScrubbedWithoutLosingIdentity",
 ]
 
 _MIX_TARGET_IDENTITY_CASES = [
@@ -27,6 +28,7 @@ _MIX_TARGET_IDENTITY_CASES = [
     "TestReplayPinnedArrivalDoesNotRedrawAfterItsOnlyMemberIsSpent",
     "TestReplayBrokerAuthorMismatchKeepsItsWireCredential",
     "TestReplayFedRetroFamiliesSurviveReload",
+    "TestReplayGeneratedFamilyPersistenceFailureDoesNotFeedARating",
 ]
 
 _SEED_CASES = [
@@ -50,6 +52,7 @@ _SEED_WRITE_CASES = [
 _SEED_DOCUMENT_CASES = [
     "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
     "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
+    "TestTheSeedSpreadsOrdinaryDocumentsInPartialOverlap",
 ]
 
 _DURABLE_PROBE_CASES = [
@@ -118,10 +121,12 @@ go_library(
         "copy_private_ids.go",
         "copy_private_text.go",
         "copy_probe.go",
+        "copy_references.go",
         "copy_rename.go",
         "copy_rules.go",
         "copy_scrub.go",
         "copy_version_forms.go",
+        "copy_version_text.go",
         "copy_vocabulary.go",
         "copy_workflow.go",
         "copymeta.go",
@@ -174,6 +179,7 @@ go_library(
         "mix_changes.go",
         "mix_credentials.go",
         "mix_credentials_mint.go",
+        "mix_doc_coupling.go",
         "mix_draws.go",
         "mix_edits.go",
         "mix_fetch.go",
@@ -310,6 +316,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
@@ -1046,6 +1053,8 @@ go_test(
 # gazelle:exclude merges_test.go
 # gazelle:exclude mix_creates_test.go
 # gazelle:exclude mix_credentials_test.go
+# gazelle:exclude mix_doc_coupling_test.go
+# gazelle:exclude mix_doc_report_test.go
 # gazelle:exclude mix_draws_test.go
 # gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
@@ -1080,6 +1089,8 @@ go_test(
         "merges_test.go",
         "mix_creates_test.go",
         "mix_credentials_test.go",
+        "mix_doc_coupling_test.go",
+        "mix_doc_report_test.go",
         "mix_draws_test.go",
         "mix_edits_test.go",
         "mix_fixture_test.go",
@@ -1228,6 +1239,7 @@ go_test_part(
 )
 
 # gazelle:exclude attribution_pass_test.go
+# gazelle:exclude background_bounds_test.go
 # gazelle:exclude background_held_test.go
 # gazelle:exclude background_phase_order_test.go
 # gazelle:exclude background_phase_setup_test.go
@@ -1249,6 +1261,7 @@ go_test(
     size = "small",
     srcs = [
         "attribution_pass_test.go",
+        "background_bounds_test.go",
         "background_held_test.go",
         "background_phase_order_test.go",
         "background_phase_setup_test.go",

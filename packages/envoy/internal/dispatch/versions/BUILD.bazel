@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "versions",
     srcs = [
+        "chain.go",
         "delta.go",
         "task_runs.go",
         "versions.go",

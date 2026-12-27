@@ -47,6 +47,7 @@ type mixPlanCounts struct {
 	Targets            map[string]map[string]int `json:"targets,omitempty"`
 	LeftOut            []mixLeftOut              `json:"left_out,omitempty"`
 	Schedule           *mixPlanSchedule          `json:"schedule,omitempty"`
+	Documents          []mixDocReport            `json:"documents,omitempty"`
 }
 
 type mixPlanEntry struct {
@@ -96,6 +97,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	var marker int64
 	d := newMixDrawer(s, ids, 0, func() int64 { marker++; return marker })
 	offered := map[string]int{}
+	docs := s.docTallies()
 	type holeTally struct {
 		draws  int
 		counts map[string]int
@@ -110,6 +112,12 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 			perSession[req.reader]++
 		} else {
 			out.Offered++
+		}
+		if t := docs[e.Name]; t != nil {
+			t.offer(req)
+			if held {
+				t.send(req)
+			}
 		}
 		if !held {
 			return
@@ -196,6 +204,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 			out.PollsPerSessionMax = max(out.PollsPerSessionMax, perSession[id])
 		}
 	}
+	out.Documents = s.docReports(docs)
 	return out
 }
 

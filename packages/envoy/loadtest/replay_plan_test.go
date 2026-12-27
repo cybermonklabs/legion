@@ -994,9 +994,10 @@ func TestReplaySendResolvesAndSkips(t *testing.T) {
 		}
 	}
 	recs := newCollector[reqRec](16)
+	load := &requestLoad{recs: recs}
 	var wg sync.WaitGroup
 	for _, a := range p.Actions {
-		wg.Go(func() { rr.do(context.Background(), srv.URL, "tok", a, time.Now(), recs) })
+		wg.Go(func() { rr.do(context.Background(), srv.URL, "tok", a, time.Now(), load) })
 	}
 	wg.Wait()
 	replies := 0
@@ -1016,6 +1017,10 @@ func TestReplaySendResolvesAndSkips(t *testing.T) {
 	}
 	if n := len(recs.snapshot()); n != 3 {
 		t.Fatalf("%d requests recorded, want 3", n)
+	}
+	sum := summarizeRequests(recs.snapshot(), load.sends.snapshot(), 0, nil, 3, 1)
+	if sum.Sent != 3 || sum.Answered != 3 || sum.OK2xx != 2 || sum.LastSent == nil || sum.LatencyMs.N != 3 {
+		t.Errorf("captured replay requests %+v, want all three written requests, including the answered 409", sum)
 	}
 }
 

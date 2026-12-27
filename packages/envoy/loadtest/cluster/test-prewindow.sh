@@ -225,6 +225,23 @@ for at in "${steps[@]}"; do
   { [ -n "${at#*|}" ] && ((${at#*|} > prev)); } || fail "the pre-window phase's ${at%%|*} is not after what comes before it (kubectl.log lines: ${steps[*]})"
   prev=${at#*|}
 done
+at=$(awk '$1 == "hold" { n++; if (n == 2) { print $2; exit } }' "$fake/legion-publishing")
+{ [ -n "$at" ] && ((at > $(rline2 "secrets='/work/secrets/webhooks-phase-pw." 'sh -c name=') && at < $(rline 'scale deployment dispatch --replicas 0'))); } ||
+  fail "the Legion stand-in's phase transport was not joined by a hold after step 3's writers and before step 4's stop: $(cat "$fake/legion-publishing")"
+got=$(grep -F -- '/work/loadgen phase-probe -url http://127.0.0.1:8782/loadgen/phase-events' "$fake/kubectl.log") ||
+  fail "step 3 sampled no causal counter of the Legion stand-in's phase publisher"
+[[ $got == *" exec -i "*" -c runner -- "* ]] || fail "the Legion stand-in's causal counter was not read in the runner pod it runs in: $got"
+for f in phase-legion.json phase-probes/legion.samples phase-probes/legion.source phase-probes/legion.ended phase-probes/run.samples phase-probes/rooms.samples phase-probes/webhooks.samples; do
+  { [ -f "$fake/runner/work/steps/pw/$f" ] && cmp -s "$run_dir/steps/pw/$f" "$fake/runner/work/steps/pw/$f"; } ||
+    fail "the phase's audit file $f did not reach the runner's step directory unchanged"
+done
+[ -z "$(find "$fake/runner/work/steps/pw/phase-probes" \( -name '*.control' -o -name '*.stop' \) -print)" ] ||
+  fail "the phase's probe controls reached the runner's audit files: $(find "$fake/runner/work/steps/pw/phase-probes" -print)"
+jq -e '.phase_receipts.domain == "legion" and (.phase_receipts.attempts | type == "array") and .attempts == 0' "$run_dir/steps/pw/phase-legion.json" >/dev/null ||
+  fail "phase-legion.json is not the Legion stand-in's receipt record: $(cat "$run_dir/steps/pw/phase-legion.json" 2>/dev/null)"
+jq -e '.samples | length > 0 and all(.[]; (.before_ns | test("^[0-9]+$")) and (.after_ns | test("^[0-9]+$")))' \
+  <<<"{\"samples\":[$(paste -sd, "$run_dir/steps/pw/phase-probes/legion.samples")]}" >/dev/null ||
+  fail "the Legion stand-in's causal samples have no coordinator brackets: $(cat "$run_dir/steps/pw/phase-probes/legion.samples")"
 got=$(awk -v b="$base" 'NR > b && index($0, " exec -i drive-x7k2p -c drive -- sh -c ") && index($0, "/work/loadgen open-docs ")' "$fake/kubectl.log")
 [[ $got == *"/work/loadgen open-docs -url http://dispatch.$ns.svc:8766 -multiple 10 -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt "*" -updates-per-minute 1 -out /work/out -phase-probe /work/phase-rooms.sock"* ]] ||
   fail "step 3's drive is not loadgen open-docs of the reading its binary carries (no -mix) at -multiple 10 on the copy's documents (-docs, -fallback), each socket typing an update a minute: $got"
@@ -264,8 +281,8 @@ done
 grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
 grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 1200 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
   fail "step 0 names not the copy's copy.json, no api pod count, no pending target or not the floor of four times --phase-pending 300: $(grep '^background-before-pw ' "$fake/runner-starts")"
-[ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m window " ] ||
-  fail "the Legion stand-in was not told hold, the phase's copies and the window, once each in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
+[ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m hold window " ] ||
+  fail "the Legion stand-in was not told hold, the phase's copies, a joining hold and the window, in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
 
 got=$(grep '^phase-pw ' "$fake/runner-starts") || fail "step 3 started no loadgen run"
 for want in "/work/loadgen run -source mix " " -out /work/steps/pw/phase " " -mix /work/steps/pw/mix-2026-11-30.json " \
@@ -300,13 +317,13 @@ jq -e --slurpfile st "$run_dir/state.json" '.multiple == 10 and .duration == "5m
   and [.pods[] | "\(.pod) \(.deployment)"] == ["dispatch-a1 dispatch", "dispatch-a2 dispatch"]
   and (.cutoff | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))
   and all(.pods[]; (.uid | type == "string" and length > 0)
-    and ([.scaled_at, .gone_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))))
-  and (.cutoff as $cutoff | all(.pods[]; .scaled_at >= $cutoff and .gone_at >= .scaled_at))' \
+    and ([.scaled_at, .last_present_at, .gone_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))))
+  and (.cutoff as $cutoff | all(.pods[]; .scaled_at >= $cutoff and .last_present_at <= .gone_at and .gone_at >= .scaled_at))
+  and (has("rooms_stopped_at") | not)' \
   "$run_dir/steps/pw/phase.json" >/dev/null ||
-  fail "phase.json does not keep M, T, the target, state.json's stub embedder record, the pre-scale cutoff and each old api/rooms pod's UID and nanosecond stop evidence: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
+  fail "phase.json does not keep M, T, the target, state.json's stub embedder record, the pre-scale cutoff and each old api/rooms pod's UID with its nanosecond last-presence and first-absence bounds: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
 jq -e '.clock == {source: "coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 2000-01-01", quantum_ns: 10000000}
-  and (.rooms_stopped_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))
-  and (.receipt_probes | keys == ["rooms", "run", "webhooks"]
+  and (.receipt_probes | keys == ["legion", "rooms", "run", "webhooks"]
     and all(.[]; (.source | length > 0) and (.samples | length > 0)
       and (.ended_after_ns | test("^[0-9]+$"))
       and all(.samples[]; (.before_ns | test("^[0-9]+$")) and (.after_ns | test("^[0-9]+$")))))' \
@@ -391,9 +408,16 @@ at=$(awk -v b="$mark" 'NR > b && index($0, "exec drive-x7k2p -c drive -- sh -c "
 { [ -n "$at" ] && [[ $(tail -n 1 "$fake/drive-job.log") =~ ^delete\ ([0-9]+)$ ]] && ((BASH_REMATCH[1] > at)) &&
   [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ]; } ||
   fail "the run stopped at the Legion stand-in's refusal did not stop and delete the phase's drive as it exited (its stop at kubectl.log line ${at:-none}): $(cat "$fake/drive-job.log")"
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_LEGION_RECEIPTS='{"attempts":0}' run_cluster replay-mix --namespace "$ns" pg --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+{ ((RC != 0)) && grep -qF "replay-mix pg: the Legion stand-in's phase receipt record has no legion ledger" "$tmp/out"; } ||
+  fail "a Legion stand-in whose receipt record holds no ledger did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
+{ ! awk -v b="$mark" 'NR > b' "$fake/kubectl.log" | grep -q 'scale deployment dispatch --replicas 0' && [ ! -e "$run_dir/steps/pg/phase.json" ]; } ||
+  fail "the run stopped the api and rooms pods or wrote phase.json without the Legion stand-in's receipt ledger"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits)"
+pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session, a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits) and a Legion stand-in that left no receipt ledger before step 4"
 }
 
 part_prewindow_copies() {
@@ -408,7 +432,7 @@ grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the 
 ! grep -qE '^webhooks(-phase)?-pn ' "$fake/runner-starts" || fail "replay-mix --webhook-no-record started a webhook sender"
 got=$(grep '^phase-pn ' "$fake/runner-starts") || fail "the phase with no webhook record ran no loadgen run"
 [[ $got != *-step-parts* ]] || fail "a phase with no webhook sender declared a sender report: $got"
-jq -e '.receipt_probes | keys == ["rooms", "run"]' "$run_dir/steps/pn/phase.json" >/dev/null ||
+jq -e '.receipt_probes | keys == ["legion", "rooms", "run"]' "$run_dir/steps/pn/phase.json" >/dev/null ||
   fail "a phase with no webhook sender recorded a webhook probe domain"
 got=$(grep '^replay-mix-pn ' "$fake/runner-starts") || fail "the run on a dump's copy ran no loadgen run"
 { [[ $got != *attribution* ]] && ! grep -qF -- '-step /work/steps/pn' "$fake/attribution-passes-runs" 2>/dev/null &&
@@ -628,12 +652,13 @@ main() {
 }'
 run_cluster_override "$fault"
 ((RC == 0)) || fail "step 4 did not recognize old UIDs gone behind same-name replacements: $(cat "$tmp/out")"
-jq -e '.cutoff == "2026-12-25T10:00:00.000000001Z"
-  and [.pods[] | [.pod, .uid, .deployment, .gone_at]] == [
-    ["dispatch-old", "00000000-0000-4000-a000-000000000001", "dispatch", "2026-12-25T10:00:00.000000003Z"],
-    ["rooms-old", "00000000-0000-4000-a000-000000000002", "dispatch-rooms", "2026-12-25T10:00:00.000000004Z"]]' \
+jq -e '.cutoff == "2026-12-25T10:00:00.000000003Z"
+  and [.pods[] | [.pod, .uid, .deployment, .last_present_at, .gone_at]] == [
+    ["dispatch-old", "00000000-0000-4000-a000-000000000001", "dispatch", "2026-12-25T10:00:00.000000001Z", "2026-12-25T10:00:00.000000006Z"],
+    ["rooms-old", "00000000-0000-4000-a000-000000000002", "dispatch-rooms", "2026-12-25T10:00:00.000000005Z", "2026-12-25T10:00:00.000000008Z"]]
+  and (has("rooms_stopped_at") | not)' \
   "$fake/stop-result.json" >/dev/null ||
-  fail "step 4 lost the pre-scale cutoff or old UIDs, or waited on a replacement name: $(cat "$fake/stop-result.json")"
+  fail "step 4 lost the pre-scale cutoff, an old UID's last presence before its first absence, or waited on a replacement name: $(cat "$fake/stop-result.json")"
 while read -r d tick; do
   jq -e --arg d "$d" --arg t "$(printf '2026-12-25T10:00:00.%09dZ' "$tick")" \
     '.pods[] | select(.deployment == $d) | .scaled_at == $t' "$fake/stop-result.json" >/dev/null ||
@@ -648,7 +673,7 @@ run_cluster_override "$fault"
 { ((RC != 0)) && [ ! -e "$fake/stop-scales" ] && [ ! -e "$fake/stop-restored" ] &&
   grep -qF "deployment dispatch-rooms listed pod 'rooms-old' without a valid pod name and UID before step 4" "$tmp/out"; } ||
   fail "step 4 did not refuse a missing old-pod UID before scaling: exit $RC: $(cat "$tmp/out")"
-pass "step 4 records a common pre-scale cutoff and each scale invocation timestamp, follows old pod UIDs through same-name replacements, waits for a surviving old UID, restores both deployments and refuses a missing UID before scaling"
+pass "step 4 records a common pre-scale cutoff and each scale invocation timestamp, bounds each old pod UID's stop by the start of the read that last listed it and the end of the read that first did not, follows old pod UIDs through same-name replacements, waits for a surviving old UID, restores both deployments and refuses a missing UID before scaling"
 }
 
 part_prewindow_receipt_clocks() {
@@ -675,6 +700,11 @@ case ${*: -1} in
     done
     ;;
   /work/phase-webhooks.sock) exit 1 ;;
+  http://127.0.0.1:8782/loadgen/phase-events)
+    while IFS= read -r line; do
+      printf '7\n'
+    done
+    ;;
   *) exit 98 ;;
 esac
 PROBE
@@ -700,6 +730,14 @@ fault='main() {
   prewindow_probe_finish run
   prewindow_probe_start webhooks runner-probe runner /work/phase-webhooks.sock
   prewindow_probe_finish webhooks
+  prewindow_probe_start legion runner-probe runner http://127.0.0.1:8782/loadgen/phase-events
+  deadline=$((EPOCHSECONDS + 5))
+  until [ "$(wc -l <"$PREWINDOW_PROBES_DIR/legion.samples")" -ge 1 ]; do
+    ((EPOCHSECONDS < deadline)) || return 95
+    sleep 0.01
+  done
+  prewindow_probe_ended legion
+  prewindow_probe_finish legion
   prewindow_probe_records >"$FAKE_DIR/probe-result.json"
   ((${#PREWINDOW_PROBE_PIDS[@]} == 0))
 }'
@@ -707,13 +745,18 @@ CLUSTER_TEST_PROBE_BIN=$tool run_cluster_override "$fault"
 ((RC == 0)) || fail "causal receipt probe capture failed or left a sampler: $(cat "$tmp/out")"
 grep -qF -- 'rm -f -- /work/phase-run.sock /work/phase-run.sock.final' "$fake/probe-stale-removals" ||
   fail "the causal probe did not remove the previous socket and final count before its first sample"
+! grep -qF -- 'http://127.0.0.1:8782' "$fake/probe-stale-removals" || fail "the HTTP causal probe tried to remove a socket named by its URL"
+grep -qF -- 'phase-probe -url http://127.0.0.1:8782/loadgen/phase-events' "$fake/kubectl.log" ||
+  fail "the HTTP causal probe did not read the producer's counter by URL: $(cat "$fake/kubectl.log")"
 [ "$(cat "$fake/probe-clock-value")" = 946684923450000000 ] ||
   fail "BOOTTIME centiseconds were not mapped exactly to the fixed epoch"
 jq -e '.run.samples[0].events == 0 and .run.samples[0].error == "error socket not ready"
   and .run.samples[-1].error == null
   and (.run.ended_after_ns | test("^[0-9]+$"))
   and (.webhooks.samples | length == 1)
-  and .webhooks.samples[0].events == 0 and (.webhooks.samples[0].error | length > 0)' \
+  and .webhooks.samples[0].events == 0 and (.webhooks.samples[0].error | length > 0)
+  and (.legion.samples | length > 0) and all(.legion.samples[]; .events == 7 and .error == null)
+  and (.legion.ended_after_ns | test("^[0-9]+$"))' \
   "$fake/probe-result.json" >/dev/null ||
   fail "causal probes lost initial errors, final sample or broken-stream evidence: $(cat "$fake/probe-result.json")"
 grep -qF -- '"events":18446744073709551615' "$fake/probe-result.json" ||
@@ -725,5 +768,5 @@ while IFS=$'\t' read -r before after; do
     fail "the causal probe bracket is unordered or not a BOOTTIME centisecond floor: $before $after"
   previous=$after
 done < <(jq -r '.run.samples[] | [.before_ns, .after_ns] | @tsv' "$fake/probe-result.json")
-pass "causal phase probes keep socket-start and broken-stream errors, bracket counts in one BOOTTIME domain, preserve uint64 counts exactly, take a final process-ended sample and reap samplers"
+pass "causal phase probes keep socket-start and broken-stream errors, read a producer's counter by socket or by URL without removing a URL as a socket, bracket counts in one BOOTTIME domain, preserve uint64 counts exactly, take a final process-ended sample and reap samplers"
 }

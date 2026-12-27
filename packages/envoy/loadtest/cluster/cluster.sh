@@ -4931,7 +4931,7 @@ run_step() {
   OPEN_DOCS_PROJECT=$DRIVE_PROJECT OPEN_DOCS_SECONDS=$((step_seconds + DRIVE_BESIDE_EXTRA_SECONDS))
   run_in_runner "$name" "$dir" "step-$name" $((step_seconds + RUNNER_RUN_SLACK_SECONDS)) \
     /work/loadgen run -allow-foreign -name "$name" -out "/work/steps/$name" \
-    -seed /work/seed.json -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" \
+    -seed /work/seed.json -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
     -events "$events" -sessions "$sessions" -requests "$requests" -duration "$duration" \
     -warmup "$warmup" -grace 20s -rng-seed "$rng_seed" -heap-samples "${scheduled[@]}" "${ENDPOINTS[@]}"
   note "step $name done: $dir"
@@ -5444,7 +5444,7 @@ run_replay() {
     env LOADTEST_ROOT=/work/root "LOADTEST_GOMAXPROCS=$gomaxprocs" \
     /work/loadgen run -allow-foreign -source replay -name "$name" -out "/work/steps/$name" \
     -events 0 -requests 0 -replay-inputs /work/bundle -replay-rate 1 -replay-from "$from" -replay-to "$to" \
-    -rng-seed 1 -warmup 30s -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" "${ENDPOINTS[@]}"
+    -rng-seed 1 -warmup 30s -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" "${ENDPOINTS[@]}"
   replay_codepaths "$dir" "$from" || note "replay $name: loadgen codepaths failed"
   note "replay $name done: $dir"
 }
@@ -6840,7 +6840,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7077,7 +7077,7 @@ replay_mix_run() {
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup 30s -grace 20s \
-    -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
+    -rng-seed 1 -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((30 + $(duration_seconds "$duration")))s" -rate-multiple "$rate"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -12,30 +13,31 @@ import (
 )
 
 const (
-	prewindowFile      = "phase.json"
-	prewindowWritesDir = "phase"
-	prewindowRoomsFile = "phase-rooms.json"
-	backgroundBaseFile = "background-base.json"
+	prewindowFile       = "phase.json"
+	prewindowWritesDir  = "phase"
+	prewindowRoomsFile  = "phase-rooms.json"
+	prewindowLegionFile = "phase-legion.json"
+	backgroundBaseFile  = "background-base.json"
 )
 
 type prewindowRecord struct {
-	Multiple       int                         `json:"multiple"`
-	Duration       string                      `json:"duration"`
-	EmbedPending   int64                       `json:"embed_pending"`
-	StubEmbed      *standIn                    `json:"stub_embed"`
-	Cutoff         time.Time                   `json:"cutoff"`
-	RoomsStoppedAt *time.Time                  `json:"rooms_stopped_at,omitempty"`
-	Clock          phaseCoordinatorClock       `json:"clock"`
-	ReceiptProbes  map[string]phaseProbeDomain `json:"receipt_probes"`
-	Pods           []prewindowPod              `json:"pods"`
+	Multiple      int                         `json:"multiple"`
+	Duration      string                      `json:"duration"`
+	EmbedPending  int64                       `json:"embed_pending"`
+	StubEmbed     *standIn                    `json:"stub_embed"`
+	Cutoff        time.Time                   `json:"cutoff"`
+	Clock         phaseCoordinatorClock       `json:"clock"`
+	ReceiptProbes map[string]phaseProbeDomain `json:"receipt_probes"`
+	Pods          []prewindowPod              `json:"pods"`
 }
 
 type prewindowPod struct {
-	Pod        string    `json:"pod"`
-	UID        string    `json:"uid"`
-	Deployment string    `json:"deployment"`
-	ScaledAt   time.Time `json:"scaled_at"`
-	GoneAt     time.Time `json:"gone_at"`
+	Pod           string    `json:"pod"`
+	UID           string    `json:"uid"`
+	Deployment    string    `json:"deployment"`
+	ScaledAt      time.Time `json:"scaled_at"`
+	LastPresentAt time.Time `json:"last_present_at"`
+	GoneAt        time.Time `json:"gone_at"`
 }
 
 type webhooksSummary struct {
@@ -53,60 +55,82 @@ type webhooksSummary struct {
 	Sent          []webhooksSent      `json:"sent"`
 	Dropped       int                 `json:"dropped"`
 	LeftOut       []webhookLeft       `json:"left_out,omitempty"`
+	Attempts      int                 `json:"attempts"`
+	Acked         int                 `json:"acked"`
+	WritesUnknown bool                `json:"-"`
 	Deliveries    int                 `json:"deliveries"`
 	Answered      map[string]int      `json:"answered"`
 }
 
+func (w *webhooksSummary) UnmarshalJSON(data []byte) error {
+	type wire webhooksSummary
+	var rec struct {
+		*wire
+		Attempts *int `json:"attempts"`
+	}
+	rec.wire = (*wire)(w)
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return err
+	}
+	w.WritesUnknown = rec.Attempts == nil
+	if rec.Attempts != nil {
+		w.Attempts = *rec.Attempts
+	} else {
+		w.Attempts = w.Deliveries
+	}
+	return nil
+}
+
 type backgroundPrewindow struct {
-	Duration       string                      `json:"duration"`
-	LastWrite      time.Time                   `json:"last_write"`
-	Cutoff         time.Time                   `json:"cutoff"`
-	StopClocks     phaseClockOrigins           `json:"stop_clocks"`
-	ReceiptLedgers []phaseReceiptLedger        `json:"receipt_ledgers"`
-	Clock          phaseCoordinatorClock       `json:"clock"`
-	ReceiptProbes  map[string]phaseProbeDomain `json:"receipt_probes"`
-	Pods           []reportPrewindowPod        `json:"pods"`
+	Duration   string               `json:"duration"`
+	LastWrite  time.Time            `json:"last_write"`
+	Cutoff     time.Time            `json:"cutoff"`
+	StopClocks phaseClockOrigins    `json:"stop_clocks"`
+	Pods       []reportPrewindowPod `json:"pods"`
 }
 
 type reportPrewindow struct {
-	Multiple         int                         `json:"multiple"`
-	Duration         string                      `json:"duration"`
-	WritesSeconds    float64                     `json:"writes_seconds"`
-	EmbedPending     int64                       `json:"embed_pending"`
-	StubEmbed        *standIn                    `json:"stub_embed,omitempty"`
-	Offered          int64                       `json:"offered"`
-	Sent             int64                       `json:"sent"`
-	OfferedPerSecond float64                     `json:"offered_per_second"`
-	SentPerSecond    float64                     `json:"sent_per_second"`
-	Entries          []replayEntryCounts         `json:"entries"`
-	ShortEntries     []shortEntry                `json:"short_entries,omitempty"`
-	Unmeasured       bool                        `json:"unmeasured"`
-	Webhooks         *webhooksSummary            `json:"webhooks,omitempty"`
-	Merges           *mergesRecord               `json:"merges,omitempty"`
-	LastWrite        time.Time                   `json:"last_write"`
-	Cutoff           time.Time                   `json:"cutoff"`
-	StopClocks       phaseClockOrigins           `json:"stop_clocks"`
-	ReceiptLedgers   []phaseReceiptLedger        `json:"receipt_ledgers"`
-	Clock            phaseCoordinatorClock       `json:"clock"`
-	ReceiptProbes    map[string]phaseProbeDomain `json:"receipt_probes"`
-	Before           *backgroundFile             `json:"before,omitempty"`
-	Drain            *backgroundFile             `json:"drain,omitempty"`
-	Held             *backgroundFile             `json:"held,omitempty"`
-	Base             *backgroundFile             `json:"base,omitempty"`
-	Pods             []reportPrewindowPod        `json:"pods"`
-	Readings         prewindowReadings           `json:"readings"`
-	Rooms            *prewindowRooms             `json:"rooms,omitempty"`
+	Multiple            int                         `json:"multiple"`
+	Duration            string                      `json:"duration"`
+	WritesSeconds       float64                     `json:"writes_seconds"`
+	EmbedPending        int64                       `json:"embed_pending"`
+	StubEmbed           *standIn                    `json:"stub_embed,omitempty"`
+	Offered             int64                       `json:"offered"`
+	Sent                int64                       `json:"sent"`
+	OfferedPerSecond    float64                     `json:"offered_per_second"`
+	SentPerSecond       float64                     `json:"sent_per_second"`
+	Entries             []replayEntryCounts         `json:"entries"`
+	ShortEntries        []shortEntry                `json:"short_entries,omitempty"`
+	Unmeasured          bool                        `json:"unmeasured"`
+	Webhooks            *webhooksSummary            `json:"webhooks,omitempty"`
+	Merges              *mergesRecord               `json:"merges,omitempty"`
+	MergesWritesUnknown bool                        `json:"merges_writes_unknown,omitempty"`
+	LastWrite           time.Time                   `json:"last_write"`
+	Cutoff              time.Time                   `json:"cutoff"`
+	StopClocks          phaseClockOrigins           `json:"stop_clocks"`
+	ReceiptLedgers      []phaseReceiptLedger        `json:"receipt_ledgers"`
+	Clock               phaseCoordinatorClock       `json:"clock"`
+	ReceiptProbes       map[string]phaseProbeDomain `json:"receipt_probes"`
+	Before              *backgroundFile             `json:"before,omitempty"`
+	Drain               *backgroundFile             `json:"drain,omitempty"`
+	Held                *backgroundFile             `json:"held,omitempty"`
+	Base                *backgroundFile             `json:"base,omitempty"`
+	Pods                []reportPrewindowPod        `json:"pods"`
+	Readings            prewindowReadings           `json:"readings"`
+	Rooms               *prewindowRooms             `json:"rooms,omitempty"`
 }
 
 type prewindowRooms struct {
-	Multiple      int               `json:"multiple"`
-	Sockets       int               `json:"sockets"`
-	BySize        prewindowRoomPick `json:"by_size"`
-	Fallback      prewindowRoomPick `json:"fallback"`
-	HoldingAt     string            `json:"holding_at"`
-	StoppedAt     time.Time         `json:"stopped_at"`
-	RoomsAtStop   int               `json:"rooms_at_stop"`
-	SocketsAtStop int               `json:"sockets_at_stop"`
+	Multiple            int               `json:"multiple"`
+	Sockets             int               `json:"sockets"`
+	BySize              prewindowRoomPick `json:"by_size"`
+	Fallback            prewindowRoomPick `json:"fallback"`
+	HoldingAt           string            `json:"holding_at"`
+	StoppedAt           time.Time         `json:"stopped_at"`
+	RoomsAtStop         int               `json:"rooms_at_stop"`
+	SocketsAtStop       int               `json:"sockets_at_stop"`
+	PossibleRoomsAtStop int               `json:"possible_rooms_at_stop"`
+	Unmeasured          string            `json:"unmeasured,omitempty"`
 }
 
 type prewindowRoomPick struct {
@@ -132,7 +156,7 @@ func (r prewindowRoomPick) text(what string) string {
 	return fmt.Sprintf("%d %s (%d to %d bytes, %d in all)", r.Rooms, what, r.Smallest, r.Largest, r.Bytes)
 }
 
-func readPrewindowRooms(step string, stoppedAt time.Time) (*prewindowRooms, error) {
+func readPrewindowRooms(step string, stoppedAt time.Time, clock phaseCoordinatorClock, probes phaseProbeDomain) (*prewindowRooms, error) {
 	path := filepath.Join(step, prewindowRoomsFile)
 	drive, found, err := readStepFile[openDocsReport](path, "pre-window phase's rooms", "an open-documents drive report", true)
 	if err != nil || !found {
@@ -160,45 +184,68 @@ func readPrewindowRooms(step string, stoppedAt time.Time) (*prewindowRooms, erro
 		}
 		rooms.Sockets += doc.Sockets
 	}
-	sockets, docs := map[string]bool{}, map[string]bool{}
-	for _, s := range drive.Sockets {
-		connected, err := s.connectedAt(stoppedAt)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+	probe := newPhaseProbeClock(probes, time.Duration(max(clock.QuantumNS, 0)))
+	if len(drive.Sockets) > 0 && len(probes.Samples) == 0 {
+		rooms.Unmeasured = prewindowFile + " holds no receipt_probes.rooms causal snapshots, so no connection edge can be placed on the coordinator clock"
+	}
+	sockets, docs, possible := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, socket := range drive.Sockets {
+		connected, maybe, why := socket.phaseConnectedAt(stoppedAt, probe)
+		if why != "" && rooms.Unmeasured == "" {
+			rooms.Unmeasured = why
+		}
+		if maybe {
+			possible[socket.Doc] = true
 		}
 		if connected {
-			sockets[s.Caller], docs[s.Doc] = true, true
+			sockets[socket.Caller], docs[socket.Doc] = true, true
 		}
 	}
-	rooms.SocketsAtStop, rooms.RoomsAtStop = len(sockets), len(docs)
+	rooms.SocketsAtStop, rooms.RoomsAtStop, rooms.PossibleRoomsAtStop = len(sockets), len(docs), len(possible)
 	return rooms, nil
 }
 
-func (s openDocsReportSocket) connectedAt(at time.Time) (bool, error) {
-	opened, err := time.Parse(time.RFC3339Nano, s.Opened)
-	if err != nil {
-		return false, fmt.Errorf("socket %s's connection opened at %q, not a time", s.Caller, s.Opened)
+func (s openDocsReportSocket) phaseConnectedAt(at time.Time, clock phaseProbeClock) (bool, bool, string) {
+	if clock.problem != "" {
+		return false, true, clock.problem
 	}
-	if opened.After(at) {
-		return false, nil
+	if s.OpenedEvent == 0 || (s.Closed != "" && s.ClosedEvent == 0) {
+		return false, true, "socket " + s.Caller + " holds no causal connection-edge events on the coordinator clock"
 	}
+	opened := clock.bracket(s.OpenedEvent, s.OpenedEvent)
+	if !opened.lowerKnown || !opened.upperKnown {
+		return false, true, "socket " + s.Caller + " has no causal bracket of its connection opening"
+	}
+	if opened.lower.After(at.Add(clock.quantum)) {
+		return false, false, ""
+	}
+	openedBefore := !opened.upper.After(at)
 	if s.Closed == "" {
-		return true, nil
+		return openedBefore, true, ""
 	}
-	closed, err := time.Parse(time.RFC3339Nano, s.Closed)
-	if err != nil {
-		return false, fmt.Errorf("socket %s's connection closed at %q, not a time", s.Caller, s.Closed)
+	closed := clock.bracket(s.ClosedEvent, s.ClosedEvent)
+	if !closed.lowerKnown || !closed.upperKnown {
+		return false, true, "socket " + s.Caller + " has no causal bracket of its connection closing"
 	}
-	return closed.After(at), nil
+	if !closed.upper.After(at) {
+		return false, false, ""
+	}
+	return openedBefore && closed.lower.After(at.Add(clock.quantum)), true, ""
 }
 
 type reportPrewindowPod struct {
-	Pod                   string    `json:"pod"`
-	UID                   string    `json:"uid"`
-	ScaledAt              time.Time `json:"scaled_at"`
-	Deployment            string    `json:"deployment"`
-	GoneAt                time.Time `json:"gone_at"`
-	SecondsAfterLastWrite float64   `json:"seconds_after_last_write"`
+	Pod                string          `json:"pod"`
+	UID                string          `json:"uid"`
+	ScaledAt           time.Time       `json:"scaled_at"`
+	Deployment         string          `json:"deployment"`
+	LastPresentAt      time.Time       `json:"last_present_at"`
+	GoneAt             time.Time       `json:"gone_at"`
+	StopAfterLastWrite *phaseStopDelay `json:"stop_after_last_write,omitempty"`
+}
+
+type phaseStopDelay struct {
+	LowSeconds  float64 `json:"low_seconds"`
+	HighSeconds float64 `json:"high_seconds"`
 }
 
 type prewindowReadings struct {
@@ -232,24 +279,26 @@ func readPhaseRun(path string, multiple float64) (*backgroundPrewindow, error) {
 	if err != nil {
 		return nil, err
 	}
-	pods, err := podStops(path, rec.Pods, writes.last)
+	pods, err := podStops(path, rec.Pods)
 	if err != nil {
 		return nil, err
 	}
-	clocks, ledgers, err := readPhaseStopClocks(filepath.Dir(path), rec, writes)
+	clocks, _, err := readPhaseStopClocks(filepath.Dir(path), rec, writes)
 	if err != nil {
 		return nil, err
 	}
+	setPodStopDelays(pods, clocks)
 	return &backgroundPrewindow{Duration: rec.Duration, LastWrite: writes.last, Pods: pods,
-		Cutoff: rec.Cutoff, StopClocks: clocks, ReceiptLedgers: ledgers, Clock: rec.Clock, ReceiptProbes: rec.ReceiptProbes}, nil
+		Cutoff: rec.Cutoff, StopClocks: clocks}, nil
 }
 
 type phaseWrites struct {
-	from, to, last time.Time
-	sum            summary
-	merges         *mergesRecord
-	short          []shortEntry
-	sender         *webhooksSummary
+	from, to, last      time.Time
+	sum                 summary
+	merges              *mergesRecord
+	mergesWritesUnknown bool
+	short               []shortEntry
+	sender              *webhooksSummary
 }
 
 func readPhaseWrites(writes string) (phaseWrites, error) {
@@ -280,11 +329,18 @@ func readPhaseWrites(writes string) (phaseWrites, error) {
 	}
 	if found {
 		w.merges = &merges
+		written, _, err := readStepFile[struct {
+			Written *int `json:"written"`
+		}](filepath.Join(writes, mergesFile), "pre-window phase's merge writes", "a merges record", false)
+		if err != nil {
+			return phaseWrites{}, err
+		}
+		w.mergesWritesUnknown = written.Written == nil
 	}
 	if w.sender, err = readStepWebhooks(filepath.Join(writes, webhooksFile)); err != nil {
 		return phaseWrites{}, err
 	}
-	replaySent := w.sum.Requests.Answered > 0
+	replaySent := w.sum.Requests.Sent > 0 || w.sum.Requests.Answered > 0
 	if w.sum.Mix != nil {
 		replaySent = replaySent || slices.ContainsFunc(w.sum.Mix.Entries, func(e mixEntryRecord) bool { return e.Sent > 0 })
 	}
@@ -317,16 +373,28 @@ func readPhaseWrites(writes string) (phaseWrites, error) {
 	return w, nil
 }
 
-func podStops(path string, pods []prewindowPod, last time.Time) ([]reportPrewindowPod, error) {
+func podStops(path string, pods []prewindowPod) ([]reportPrewindowPod, error) {
 	out := make([]reportPrewindowPod, 0, len(pods))
 	for _, pod := range pods {
 		if pod.GoneAt.IsZero() {
 			return nil, fmt.Errorf("%s records the pod %s with no time it was found gone", path, pod.Pod)
 		}
 		out = append(out, reportPrewindowPod{Pod: pod.Pod, UID: pod.UID, Deployment: pod.Deployment, ScaledAt: pod.ScaledAt,
-			GoneAt: pod.GoneAt, SecondsAfterLastWrite: pod.GoneAt.Sub(last).Seconds()})
+			LastPresentAt: pod.LastPresentAt, GoneAt: pod.GoneAt})
 	}
 	return out, nil
+}
+
+func setPodStopDelays(pods []reportPrewindowPod, clocks phaseClockOrigins) {
+	for i := range pods {
+		pod := &pods[i]
+		origin := prewindowUIDOrigin(clocks, pod.UID, false)
+		if pod.LastPresentAt.IsZero() || pod.GoneAt.IsZero() || prewindowOriginUnknown(origin) != "" {
+			continue
+		}
+		low, high := prewindowDelayBounds(*pod, origin, clocks.QuantumNS)
+		pod.StopAfterLastWrite = &phaseStopDelay{LowSeconds: low.Seconds(), HighSeconds: high.Seconds()}
+	}
 }
 
 func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries, ws, we time.Time) (*reportPrewindow, error) {
@@ -385,7 +453,8 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 	p.OfferedPerSecond = float64(p.Offered) / p.WritesSeconds
 	p.SentPerSecond = float64(p.Sent) / p.WritesSeconds
 	p.LastWrite, p.Merges, p.Webhooks = writes.last, writes.merges, writes.sender
-	if p.Pods, err = podStops(path, rec.Pods, p.LastWrite); err != nil {
+	p.MergesWritesUnknown = writes.mergesWritesUnknown
+	if p.Pods, err = podStops(path, rec.Pods); err != nil {
 		return nil, err
 	}
 	p.Readings = readingsBeforeWindow(procs, window, ws, we)
@@ -395,15 +464,13 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 			stoppedAt = pod.ScaledAt
 		}
 	}
-	if rec.RoomsStoppedAt != nil {
-		stoppedAt = *rec.RoomsStoppedAt
-	}
-	if p.Rooms, err = readPrewindowRooms(step, stoppedAt); err != nil {
+	if p.Rooms, err = readPrewindowRooms(step, stoppedAt, rec.Clock, rec.ReceiptProbes["rooms"]); err != nil {
 		return nil, err
 	}
 	if p.StopClocks, p.ReceiptLedgers, err = readPhaseStopClocks(step, rec, writes); err != nil {
 		return nil, err
 	}
+	setPodStopDelays(p.Pods, p.StopClocks)
 	p.Cutoff = rec.Cutoff
 	p.Clock, p.ReceiptProbes = rec.Clock, rec.ReceiptProbes
 	return p, nil
@@ -548,14 +615,24 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	if p.Unmeasured {
 		fmt.Fprintln(b, "The phase replay records its traffic as unmeasured.")
 	}
-	if p.Merges != nil {
-		fmt.Fprintf(b, "The merges driver published %d merges at %g a day, each %d times.\n", p.Merges.Merges, p.Merges.PerDay, max(p.Merges.Copies, 1))
+	if m := p.Merges; m != nil {
+		if p.MergesWritesUnknown {
+			fmt.Fprintf(b, "The merges driver recorded %d successful fake notifications and %d planned envelopes; its legacy record has no confirmed publication-write count.\n", m.Merges, m.Envelopes)
+		} else {
+			fmt.Fprintf(b, "The merges driver recorded %d merge attempts, %d successful fake notifications, %d planned envelopes, %d complete publication writes including retransmissions, and %d acknowledgements at %g merges a day, each %d times.\n",
+				m.Attempts, m.Merges, m.Envelopes, m.Written, m.Acked, m.PerDay, max(m.Copies, 1))
+		}
 	}
 	if r := p.Rooms; r != nil {
 		fmt.Fprintf(b, "Rooms: loadgen open-docs held the reading's documents %d times, %s and %s, with %d sockets, every one synced at %s; "+
 			"as step 4 stopped the api and rooms pods, at %s, %d of the %d rooms and %d of the %d sockets were connected.\n",
 			r.Multiple, r.BySize.text("by the reading's sizes"), r.Fallback.text("from the copy's documents that hold a mention or an ask block, whatever their size"), r.Sockets,
 			r.HoldingAt, r.StoppedAt.UTC().Format(time.RFC3339Nano), r.RoomsAtStop, r.BySize.Rooms+r.Fallback.Rooms, r.SocketsAtStop, r.Sockets)
+		if r.Unmeasured != "" {
+			fmt.Fprintf(b, "Room coverage is unmeasured: %s.\n", r.Unmeasured)
+		} else if r.PossibleRoomsAtStop > r.RoomsAtStop {
+			fmt.Fprintf(b, "Causal connection-edge uncertainty permits %d rooms at the first scale; only %d are certain.\n", r.PossibleRoomsAtStop, r.RoomsAtStop)
+		}
 	} else {
 		fmt.Fprintf(b, "Rooms: the step holds no %s, so the rooms the phase held are unrecorded.\n", prewindowRoomsFile)
 	}
@@ -632,17 +709,18 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 			}
 		}
 	}
-	fmt.Fprintf(b, "\nStep 4's common pre-scale cutoff is %s. Each old pod's stop is the first poll that found its captured UID absent. Both receipt-confirmed send clocks are required; the recorded transport-only last_sent at %s is informational, not a stop-clock origin.\n\n",
+	fmt.Fprintf(b, "\nStep 4's common pre-scale cutoff is %s. Each old pod's stop lies between the API read that last found its captured UID present and the read that first found it absent, including both reads and polling uncertainty. Both receipt-confirmed send clocks are required; the recorded transport-only last_sent at %s is informational, not a stop-clock origin.\n\n",
 		p.Cutoff.UTC().Format(time.RFC3339Nano), p.LastWrite.UTC().Format(time.RFC3339Nano))
-	fmt.Fprintf(b, "Diagnostic global Actual-send origin: %s. Cutoff-send origin: %s. Gates use each captured UID's own origins.\n\n", prewindowOriginText(p.StopClocks.Actual), prewindowOriginText(p.StopClocks.Cutoff))
-	fmt.Fprintf(b, "Coordinator clock: %s; timestamp quantum %d ns. Send intervals come from causal probe event snapshots, not producer wall clocks.\n\n", p.Clock.Source, p.StopClocks.QuantumNS)
-	fmt.Fprintln(b, "| pod | UID | deployment | scaled at | gone at | actual-send delay | cutoff-send delay |")
-	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- |")
+	fmt.Fprintf(b, "Run-wide Actual-send origin: %s. Cutoff-send origin: %s. The paired 60-second gates use the maxima of every captured UID's qualified origin bounds and retain every UID's unknowns. Each 120-second gate uses its own UID's origin.\n\n",
+		prewindowOriginText(prewindowRunOrigin(p.StopClocks, p.Pods, false)), prewindowOriginText(prewindowRunOrigin(p.StopClocks, p.Pods, true)))
+	fmt.Fprintf(b, "Coordinator clock: %s; timestamp quantum %d ns. Send and connection-edge intervals come from causal probe event snapshots, not producer wall clocks.\n\n", p.Clock.Source, p.StopClocks.QuantumNS)
+	fmt.Fprintln(b, "| pod | UID | deployment | scaled at | last present | first absent | actual-send delay | cutoff-send delay |")
+	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, pod := range p.Pods {
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", pod.Pod, pod.UID, pod.Deployment,
-			pod.ScaledAt.UTC().Format(time.RFC3339Nano), pod.GoneAt.UTC().Format(time.RFC3339Nano),
-			prewindowDelayText(pod.GoneAt, prewindowUIDOrigin(p.StopClocks, pod.UID, false), p.StopClocks.QuantumNS),
-			prewindowDelayText(pod.GoneAt, prewindowUIDOrigin(p.StopClocks, pod.UID, true), p.StopClocks.QuantumNS))
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", pod.Pod, pod.UID, pod.Deployment,
+			pod.ScaledAt.UTC().Format(time.RFC3339Nano), pod.LastPresentAt.UTC().Format(time.RFC3339Nano), pod.GoneAt.UTC().Format(time.RFC3339Nano),
+			prewindowDelayText(pod, prewindowUIDOrigin(p.StopClocks, pod.UID, false), p.StopClocks.QuantumNS),
+			prewindowDelayText(pod, prewindowUIDOrigin(p.StopClocks, pod.UID, true), p.StopClocks.QuantumNS))
 	}
 	attempts, received, failed, unknown := 0, 0, 0, 0
 	for _, ledger := range p.ReceiptLedgers {
@@ -740,8 +818,12 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 	if w.Copies > 0 {
 		at = fmt.Sprintf("each delivery %d times", w.Copies)
 	}
-	fmt.Fprintf(b, "\n%s (loadgen webhooks): %d deliveries %s, hour %s, from %s to %s. Rates: %s, %s to %s.",
-		title, w.Deliveries, at, w.Hour, w.Started.UTC().Format(time.RFC3339), w.Ended.UTC().Format(time.RFC3339),
+	counts := fmt.Sprintf("%d attempts, %d complete delivery writes, %d acknowledgements", w.Attempts, w.Deliveries, w.Acked)
+	if w.WritesUnknown {
+		counts = fmt.Sprintf("%d legacy delivery attempts, confirmed writes and acknowledgements unknown", w.Attempts)
+	}
+	fmt.Fprintf(b, "\n%s (loadgen webhooks): %s %s, hour %s, from %s to %s. Rates: %s, %s to %s.",
+		title, counts, at, w.Hour, w.Started.UTC().Format(time.RFC3339), w.Ended.UTC().Format(time.RFC3339),
 		w.Source, w.From.UTC().Format(time.RFC3339), w.To.UTC().Format(time.RFC3339))
 	if w.Split != nil {
 		fmt.Fprintf(b, " Split by event and action: %s, %s to %s, %d lines.", w.Split.Source, w.Split.From.UTC().Format(time.RFC3339), w.Split.To.UTC().Format(time.RFC3339), w.Split.Lines)
@@ -756,14 +838,18 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 		}
 		fmt.Fprintf(b, " It left out these events of the day's record: %s.", strings.Join(left, "; "))
 	}
-	fmt.Fprintln(b, "\n\n| event | action | sent | answered |")
-	fmt.Fprintln(b, "| --- | --- | --- | --- |")
+	fmt.Fprintln(b, "\n\n| event | action | attempts | complete writes | acknowledged | answered |")
+	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 	for _, s := range w.Sent {
 		answers := make([]string, 0, len(s.Answered))
 		for _, status := range sortedKeys(s.Answered) {
 			answers = append(answers, fmt.Sprintf("%s %d", status, s.Answered[status]))
 		}
-		fmt.Fprintf(b, "| %s | %s | %d | %s |\n", s.Event, s.Action, s.Sent, strings.Join(answers, ", "))
+		writes, acked, attempts := fmt.Sprint(s.Sent), fmt.Sprint(s.Acked), s.Attempts
+		if w.WritesUnknown {
+			writes, acked, attempts = "unknown", "unknown", s.Sent
+		}
+		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s |\n", s.Event, s.Action, attempts, writes, acked, strings.Join(answers, ", "))
 	}
 }
 
@@ -847,11 +933,15 @@ func readPhaseStopClocks(step string, rec prewindowRecord, writes phaseWrites) (
 	if err != nil {
 		return phaseClockOrigins{}, nil, err
 	}
+	legion, legionFound, err := readStepFile[phaseWriterRecord](filepath.Join(step, prewindowLegionFile), "pre-window phase's Legion receipts", "a phase writer record", true)
+	if err != nil {
+		return phaseClockOrigins{}, nil, err
+	}
 	old := make([]phaseOldPod, 0, len(rec.Pods))
 	for _, pod := range rec.Pods {
 		old = append(old, phaseOldPod{Pod: pod.Pod, UID: pod.UID, GoneAt: pod.GoneAt})
 	}
-	ledgers := make([]phaseReceiptLedger, 0, 4)
+	ledgers := make([]phaseReceiptLedger, 0, 5)
 	var missing []string
 	add := func(name, domain string, ledger *phaseReceiptLedger, active bool) {
 		if ledger == nil {
@@ -869,33 +959,44 @@ func readPhaseStopClocks(step string, rec prewindowRecord, writes phaseWrites) (
 		}
 		ledgers = append(ledgers, *ledger)
 	}
-	replayActive := writes.sum.Requests.LastSent != nil || writes.sum.Requests.Sent > 0
+	replayActive := writes.sum.Requests.LastSent != nil || writes.sum.Requests.Sent > 0 || writes.sum.Requests.Answered > 0
+	for _, route := range writes.sum.Requests.Routes {
+		replayActive = replayActive || route.Count > 0
+	}
 	if writes.sum.Mix != nil {
 		replayActive = replayActive || slices.ContainsFunc(writes.sum.Mix.Entries, func(e mixEntryRecord) bool { return e.Sent > 0 })
 	}
 	add(filepath.Join(prewindowWritesDir, summaryFileName), "run", writes.sum.Requests.PhaseReceipts, replayActive)
 	if writes.merges != nil {
 		add(filepath.Join(prewindowWritesDir, mergesFile), "run", writes.merges.PhaseReceipts,
-			writes.merges.LastSent != nil || writes.merges.Envelopes > 0)
+			writes.merges.LastSent != nil || writes.merges.Attempts > 0 || writes.merges.Envelopes > 0 || writes.merges.Written > 0)
 	}
 	if writes.sender != nil {
 		add(filepath.Join(prewindowWritesDir, webhooksFile), "webhooks", writes.sender.PhaseReceipts,
-			writes.sender.LastSent != nil || writes.sender.Deliveries > 0)
+			writes.sender.LastSent != nil || writes.sender.Attempts > 0 || writes.sender.Deliveries > 0 || len(writes.sender.Answered) > 0)
 	}
 	if found {
 		add(prewindowRoomsFile, "rooms", rooms.PhaseReceipts, rooms.Updates.Sent > 0 || rooms.Updates.Acknowledged > 0)
 	} else {
 		missing = append(missing, "the phase holds no "+prewindowRoomsFile+" receipt evidence")
 	}
+	if legionFound {
+		add(prewindowLegionFile, "legion", legion.PhaseReceipts, legion.Attempts > 0 || legion.LastSent != nil)
+		if legion.PhaseReceipts != nil && !legion.PhaseReceipts.tailClosed() {
+			missing = append(missing, prewindowLegionFile+" holds no joined publisher-tail end, so Legion reconnect retransmissions remain possible")
+		}
+	} else {
+		missing = append(missing, "the phase holds no "+prewindowLegionFile+" receipt evidence")
+	}
 	clocks := phaseStopClocks(rec.Cutoff, old, rec.Clock, rec.ReceiptProbes, ledgers)
-	clocks.Actual.Unknown = append(clocks.Actual.Unknown, missing...)
-	clocks.Cutoff.Unknown = append(clocks.Cutoff.Unknown, missing...)
+	clocks.Actual.Unknown = append(slices.Clone(missing), clocks.Actual.Unknown...)
+	clocks.Cutoff.Unknown = append(slices.Clone(missing), clocks.Cutoff.Unknown...)
 	for uid, origins := range clocks.ByUID {
-		origins.Actual.Unknown = append(origins.Actual.Unknown, missing...)
-		origins.Cutoff.Unknown = append(origins.Cutoff.Unknown, missing...)
+		origins.Actual.Unknown = append(slices.Clone(missing), origins.Actual.Unknown...)
+		origins.Cutoff.Unknown = append(slices.Clone(missing), origins.Cutoff.Unknown...)
 		clocks.ByUID[uid] = origins
 	}
-	return clocks, ledgers, nil
+	return clocks.bounded(), ledgers, nil
 }
 
 func prewindowOriginText(origin phaseClockOrigin) string {
@@ -905,12 +1006,13 @@ func prewindowOriginText(origin phaseClockOrigin) string {
 	return fmt.Sprintf("[%s, %s]", origin.Earliest.UTC().Format(time.RFC3339Nano), origin.Latest.UTC().Format(time.RFC3339Nano))
 }
 
-func prewindowDelayText(gone time.Time, origin phaseClockOrigin, quantumNS int64) string {
-	if gone.IsZero() {
-		return "unmeasured: no stop evidence"
+func prewindowDelayText(pod reportPrewindowPod, origin phaseClockOrigin, quantumNS int64) string {
+	if pod.LastPresentAt.IsZero() || pod.GoneAt.IsZero() {
+		return "unmeasured: no last-presence/first-absence stop evidence"
 	}
 	if why := prewindowOriginUnknown(origin); why != "" {
 		return "unmeasured: " + why
 	}
-	return fmt.Sprintf("[%s, %s]", gone.Sub(origin.Latest), gone.Add(time.Duration(quantumNS)).Sub(origin.Earliest))
+	low, high := prewindowDelayBounds(pod, origin, quantumNS)
+	return fmt.Sprintf("[%s, %s]", low, high)
 }

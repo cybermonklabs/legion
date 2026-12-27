@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// The driver tells the fake of each merge before it publishes either of the merge's envelopes,
-// with the merge's head, author, labels and time; a merge the fake refuses is not published and
-// is no merge of the record, and its two envelopes count as unacknowledged, naming the refusal.
 func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T) {
 	t.Parallel()
 	var order []string
@@ -57,8 +54,8 @@ func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T)
 	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml", heads: mergeTestHeads, authors: authors, tell: tell, publish: publish, ackWait: time.Second}
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	rec := driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
-	if rec.Merges < 4 || len(told) != rec.Merges+1 {
-		t.Fatalf("the fake was told %d times and the record counts %d merges; want at least 4 merges published beside the one refused", len(told), rec.Merges)
+	if rec.Merges < 4 || len(told) != rec.Merges+1 || rec.Attempts != len(told) {
+		t.Fatalf("the fake was told %d times and the record counts %d attempts and %d notified merges; want every attempted merge counted, including the one refused", len(told), rec.Attempts, rec.Merges)
 	}
 	var want []string
 	for n, m := range told {

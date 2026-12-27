@@ -1,13 +1,10 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -54,47 +51,43 @@ func TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights(t *testing.T) {
 	spans := rec.projectSpans()
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(5, 11))
-	named := map[bool]map[string]int{false: {}, true: {}}
-	for i := range 3000 {
+	offered := map[bool]map[string]int{false: {}, true: {}}
+	arrivals := map[bool]int{}
+	sent := 0
+	for range 3000 {
 		req, drawn := d.draw(r)
+		project := req.entry.Name == projectDocuments
+		arrivals[project]++
+		if !drawn && unsentDocumentClass(s, req.entry.Route, req) == "" {
+			t.Fatalf("%s left an arrival unsent with no unavailable identity among its sources %q", req.entry.Name, req.sources)
+		}
+		offered[project][req.sources[0]]++
 		if !drawn {
-			t.Fatalf("the replay drew no document for %s", req.entry.Name)
+			continue
 		}
 		owner := strings.Split(req.path, "/")[4]
-		if req.entry.Name == projectDocuments {
+		if project {
 			if spans[owner] == 0 {
 				t.Fatalf("%s names %s, no project of the seed's copy", req.path, owner)
 			}
-			named[true][owner]++
-		} else {
-			key, number, err := splitIssueKey(owner)
-			if err != nil || spans[key] == 0 {
-				t.Fatalf("%s names %s, no issue of the seed's copy", req.path, owner)
-			}
-			named[false][key+"-"+strconv.Itoa((number-1)%spans[key]+1)]++
+		} else if key, _, err := splitIssueKey(owner); err != nil || spans[key] == 0 {
+			t.Fatalf("%s names %s, no issue of the seed's copy", req.path, owner)
 		}
-		if i < 300 {
+		if sent < 300 {
 			if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
 				t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
 			}
 		}
+		sent++
 	}
 	for _, project := range []bool{false, true} {
 		recorded := issues
 		if project {
 			recorded = projects
 		}
-		counts := slices.SortedFunc(maps.Values(named[project]), func(a, b int) int { return cmp.Compare(b, a) })
-		total := 0
-		for _, n := range counts {
-			total += n
-		}
-		for i, kw := range recorded.Top {
-			if i >= len(counts) {
-				t.Fatalf("the reads named %d owners of the seed: %v", len(counts), named[project])
-			}
-			if share := float64(counts[i]) / float64(total); share < kw.Weight-0.04 || share > kw.Weight+0.04 {
-				t.Errorf("the seed's owner read most but %d took %.3f of the reads, want the %.1f %s took on the day (%v)", i, share, kw.Weight, kw.Key, named[project])
+		for _, kw := range recorded.Top {
+			if share := float64(offered[project][kw.Key]) / float64(arrivals[project]); share < kw.Weight-0.04 || share > kw.Weight+0.04 {
+				t.Errorf("the replay offered the day's owner %s in %.3f of its arrivals, want the %.1f it took on the day (%v)", kw.Key, share, kw.Weight, offered[project])
 			}
 		}
 	}
@@ -379,5 +372,58 @@ func TestVersionDrawKeepsMissingDomainSemantics(t *testing.T) {
 	}
 	if got := h.drawHeld(r, []string{"40"}); got != "40" {
 		t.Errorf("an all-missing recorded domain drew %q, want its only held stand-in", got)
+	}
+}
+
+func TestAnonymizedDocumentSlugsKeepOneRouteWideMarginal(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	for _, key := range []string{"ED-1", "ED-2"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", "alice",
+			map[string]any{"name": "hot.md", "content": "# Shared\n\nA shared document.\n"})
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "alice",
+		map[string]any{"name": "alpha.md", "content": "# Extra\n\nOnly the first owner holds it.\n"})
+	const route = "/api/v1/issues/{key}/artifacts/{slug}"
+	slugs := mixKeySpread{Hole: "slug", Top: []mixKeyWeight{{Key: "slug-1", Weight: 0.9}, {Key: "slug-2", Weight: 0.1}}, Distinct: 2}
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{
+		readRoute(http.MethodGet, route, 1000, spreadOf("key", []string{"ED-1", "ED-2"}), slugs),
+	}}
+	_, d := c.drawerOn(t, doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}})
+	r := rand.New(rand.NewPCG(7159, 2))
+	images := map[string]string{}
+	counts := map[string]int{}
+	for i := range 4000 {
+		req, ok := d.draw(r)
+		if !ok {
+			t.Fatalf("shared document draw %d was unavailable", i)
+		}
+		slug := strings.Split(req.path, "/")[6]
+		source := req.sources[1]
+		if previous, held := images[source]; held && previous != slug {
+			t.Fatalf("anonymized slug %s mapped to both %s and %s", source, previous, slug)
+		}
+		images[source] = slug
+		counts[slug]++
+		if i < 10 {
+			if answer := sendAsTheReplay(t, context.Background(), c.handler, req); answer.Code/100 != 2 {
+				t.Fatalf("mapped document read answered %d: %s", answer.Code, answer.Body.String())
+			}
+		}
+	}
+	reloaded, err := loadMixPools(context.Background(), c.url, d.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for source, image := range images {
+		if got := reloaded.docSlugs[route].stand[source]; got != image {
+			t.Fatalf("reload changed slug %s from %s to %s", source, image, got)
+		}
+	}
+	if len(counts) != 2 || images["slug-1"] == images["slug-2"] {
+		t.Fatalf("two anonymized slugs became %v through %v", counts, images)
+	}
+	if share := float64(counts[images["slug-1"]]) / 4000; share < 0.87 || share > 0.93 {
+		t.Fatalf("the recorded 90%% slug drew %.3f: %v", share, counts)
 	}
 }

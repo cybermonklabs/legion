@@ -11,36 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
-	where, err := scrubWhereClause(copyRules["artifact_versions"])
-	if err != nil {
-		return err
-	}
-	rows, err := pool.Query(ctx, `select t.artifact_id::text from (select id as artifact_id from artifacts) t where `+where+` order by t.artifact_id`, privateProjects)
-	if err != nil {
-		return fmt.Errorf("list the private documents: %w", err)
-	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list the private documents: %w", err)
-	}
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var inserts uint64
-	scrub := func(insert string) string {
-		inserts++
-		return replacePrivateString(insert, hashScrubSeed(seedBase, "delta versions", "insert", inserts))
-	}
-	if err := versions.MapInserts(ctx, tx, documents, scrub); err != nil {
-		return fmt.Errorf("replace the inserts of the private documents' delta versions: %w", err)
-	}
-	return tx.Commit(ctx)
-}
-
 var copyDeltaSearchSQL = `
 create or replace function pg_temp.loadtest_delta_search(ids uuid[]) returns void
 language plpgsql as $f$

@@ -325,7 +325,7 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 				break
 			}
 			load.pace.record(at, time.Now())
-			wg.Go(func() { rr.do(ctx, a.base, a.token, act, at, load.recs) })
+			wg.Go(func() { rr.do(ctx, a.base, a.token, act, at, load) })
 		}
 		wg.Wait()
 		close(actionsDone)
@@ -378,7 +378,7 @@ func (rr *replayRun) settle(act *replayAction, produced map[replayRef]string) {
 	}
 }
 
-func (rr *replayRun) do(ctx context.Context, base, token string, act *replayAction, at time.Time, recs *collector[reqRec]) {
+func (rr *replayRun) do(ctx context.Context, base, token string, act *replayAction, at time.Time, load *requestLoad) {
 	rr.inflight.Add(1)
 	defer rr.inflight.Add(-1)
 	turn := rr.turns[act]
@@ -447,8 +447,8 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 				start = from
 			}
 			tolerated := !res.ok() && r.Tolerate != 0 && res.status == r.Tolerate && res.err == nil
-			recs.add(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, transport: res.err != nil,
-				connFailure: res.connFailure, at: res.start, wrote: res.wrote, latency: time.Duration(res.end - start), connWait: res.connWait})
+			load.settle(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, transport: res.err != nil,
+				connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - start), connWait: res.connWait}, res.wrote)
 			if !res.ok() && !tolerated {
 				ok = false
 				continue

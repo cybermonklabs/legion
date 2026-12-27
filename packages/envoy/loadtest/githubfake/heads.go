@@ -78,7 +78,7 @@ func (f *Fake) seedHeads(heads []Head) {
 		case "merged":
 			sum := sha256.Sum256([]byte("merged " + held.shaOf(held.name, head.Number)))
 			drawn := binary.BigEndian.Uint64(sum[:8])
-			at := f.started.Add(-time.Duration(drawn%uint64(mergedWindow/time.Second)) * time.Second)
+			at := f.started.Truncate(time.Second).Add(-time.Duration(drawn%uint64(mergedWindow/time.Second)) * time.Second)
 			held.merged[head.Number] = merged{at: at, commit: MergeCommitSHA(held.name, head.Number)}
 		}
 	}

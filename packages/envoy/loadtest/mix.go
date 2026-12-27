@@ -83,6 +83,33 @@ type mixRoute struct {
 	SearchShapes     map[string]float64 `json:"search_shapes,omitempty"`
 }
 
+func (r *mixRoute) browserRequests() (browser, all float64) {
+	for _, agent := range r.UserAgents {
+		all += agent.Requests
+		if browserProduct(agent.Product) {
+			browser += agent.Requests
+		}
+	}
+	return browser, all
+}
+
+func (r *mixRoute) browserShare() float64 {
+	browser, all := r.browserRequests()
+	if all == 0 {
+		return 0
+	}
+	return browser / all
+}
+
+func (r *mixRoute) treesShare() float64 {
+	people := r.CallerKinds[mixPersonKind] + r.CallerKinds[mixAnonymousKind]
+	if people == 0 {
+		return 0
+	}
+	browser, _ := r.browserRequests()
+	return min(1, browser/people)
+}
+
 type mixAgent struct {
 	Product  string  `json:"product"`
 	Version  string  `json:"version"`

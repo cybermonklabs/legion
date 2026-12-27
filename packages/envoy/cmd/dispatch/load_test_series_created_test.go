@@ -41,8 +41,15 @@ func TestTheStampListenerTimesADeliveryOfAnEarlierEventFromItsCreatedAt(t *testi
 	registry := metrics.New()
 	framing := events.NewLiveDelivery(registry, deliveries)
 	stamps, stopStamps := context.WithCancel(ctx)
-	t.Cleanup(stopStamps)
-	go commitStampListener(framing, database.Pool).Run(stamps)
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		commitStampListener(framing, database.Pool).Run(stamps)
+	}()
+	t.Cleanup(func() {
+		stopStamps()
+		<-listened
+	})
 	heardOn(t, framing, database.Pool)
 
 	framing.Delivered(events.DeliveredSocket, event.ID, created, framing.Now())

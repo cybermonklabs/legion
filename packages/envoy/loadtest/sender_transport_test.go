@@ -43,7 +43,7 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	held := &senderHeldDialer{hold: []byte("merge.writes.held"), started: make(chan struct{}), release: make(chan struct{}), afterWrite: true}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
-	publish, lastSent, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held))
+	publish, publication, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,15 +68,19 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the acknowledged publication never paused before Write returned")
 	}
-	if at := lastSent(); at != nil {
+	if _, at := publication.snapshot(); at != nil {
 		t.Errorf("an acknowledged publication whose Write has not returned was timed at %v", at)
+	}
+	if writes, _ := publication.snapshot(); writes != 0 {
+		t.Errorf("an acknowledged publication whose Write has not returned counted %d completed writes, want zero", writes)
 	}
 	closing := make(chan struct{})
 	closed := make(chan *time.Time, 1)
 	go func() {
 		close(closing)
 		closePublisher()
-		closed <- lastSent()
+		_, at := publication.snapshot()
+		closed <- at
 	}()
 	<-closing
 	released := time.Now()
@@ -98,6 +102,9 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	if err != nil || string(stored.Data) != "held" {
 		t.Fatalf("the acknowledged stream message is %+v, %v; want the held publication", stored, err)
 	}
+	if writes, _ := publication.snapshot(); writes != 1 {
+		t.Errorf("the joined publisher records %d completed publication writes, want one", writes)
+	}
 }
 
 func TestTheTraceTimesEachCompletedPublicationWriteAlone(t *testing.T) {
@@ -113,17 +120,23 @@ func TestTheTraceTimesEachCompletedPublicationWriteAlone(t *testing.T) {
 	write("CONNECT {}\r\nPING\r\nSUB _INBOX.x 1\r\nPU")
 	write("B merge.a 3\r\na")
 	write("bc\r")
-	if got := trace.lastSent(); got != nil {
+	if _, got := trace.snapshot(); got != nil {
 		t.Fatalf("control lines and an unfinished publication were timed at %v", got)
+	}
+	if writes, _ := trace.snapshot(); writes != 0 {
+		t.Fatalf("control lines and an unfinished publication counted %d writes, want zero", writes)
 	}
 	before := time.Now()
 	write("\nHPUB merge.b reply 12 15\r\nNATS/1.0\r\n\r\nxyz\r\nPING\r\n")
-	batched := trace.lastSent()
+	_, batched := trace.snapshot()
 	if batched == nil || batched.Before(before) || batched.After(time.Now()) {
 		t.Fatalf("a batch of a finished PUB and a whole HPUB was timed at %v, want a write completion at or after %s", batched, before.Format(time.RFC3339Nano))
 	}
+	if writes, _ := trace.snapshot(); writes != 2 {
+		t.Fatalf("one batch completing a PUB and an HPUB counted %d writes, want two", writes)
+	}
 	write("PONG\r\n")
-	if got := trace.lastSent(); got == nil || !got.Equal(*batched) {
+	if _, got := trace.snapshot(); got == nil || !got.Equal(*batched) {
 		t.Errorf("a PONG moved the last publication from %v to %v", batched, got)
 	}
 
@@ -133,16 +146,27 @@ func TestTheTraceTimesEachCompletedPublicationWriteAlone(t *testing.T) {
 	if _, err := conn.Write([]byte(short + "PUB merge.d 4\r\nno")); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("the partial write answered %v, want %v", err, io.ErrUnexpectedEOF)
 	}
-	written := trace.lastSent()
+	_, written := trace.snapshot()
 	if written == nil || written.Before(partial) {
 		t.Errorf("a partly written batch timed its complete first publication at %v, want at or after %s", written, partial.Format(time.RFC3339Nano))
+	}
+	if writes, _ := trace.snapshot(); writes != 3 {
+		t.Errorf("the partial batch counted %d writes, want its one complete publication added to the previous two", writes)
 	}
 	conn.Conn = senderTestConn{write: func([]byte) (int, error) { return 0, io.ErrClosedPipe }}
 	if _, err := conn.Write([]byte("PUB merge.e 1\r\nx\r\n")); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("the refused write answered %v, want %v", err, io.ErrClosedPipe)
 	}
-	if got := trace.lastSent(); got == nil || !got.Equal(*written) {
+	if _, got := trace.snapshot(); got == nil || !got.Equal(*written) {
 		t.Errorf("a refused publication moved the last publication from %v to %v", written, got)
+	}
+	if writes, _ := trace.snapshot(); writes != 3 {
+		t.Errorf("a refused write changed the publication count to %d, want three", writes)
+	}
+	conn.Conn = senderTestConn{write: func(b []byte) (int, error) { return len(b), nil }}
+	write(short)
+	if writes, _ := trace.snapshot(); writes != 4 {
+		t.Errorf("rewriting the same complete publication counted %d writes, want four transport frames without deduplication", writes)
 	}
 }
 
@@ -167,15 +191,18 @@ func TestTheTraceReadsMaskedWebSocketDataFramesAndSkipsControlFrames(t *testing.
 			t.Fatal(err)
 		}
 	}
-	if got := trace.lastSent(); got != nil {
+	if _, got := trace.snapshot(); got != nil {
 		t.Fatalf("an unfinished data frame or a ping frame's payload was timed at %v", got)
 	}
 	before := time.Now()
 	if _, err := conn.Write(wire[len(wire)-1:]); err != nil {
 		t.Fatal(err)
 	}
-	if got := trace.lastSent(); got == nil || got.Before(before) {
+	if _, got := trace.snapshot(); got == nil || got.Before(before) {
 		t.Errorf("the frame that finished the publication was timed at %v, want at or after %s", got, before.Format(time.RFC3339Nano))
+	}
+	if writes, _ := trace.snapshot(); writes != 1 {
+		t.Errorf("masked data and control frames counted %d publication writes, want one", writes)
 	}
 }
 
@@ -229,7 +256,7 @@ func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
 	connected := make(chan *nats.Conn, 1)
-	publish, lastSent, closeNATS, err := jetStreamPublisher(uri, nats.SetCustomDialer(held), nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))
+	publish, publication, closeNATS, err := jetStreamPublisher(uri, nats.SetCustomDialer(held), nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,9 +285,9 @@ func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
 		}
 	}
 	await(send("first"))
-	first := lastSent()
+	_, first := publication.snapshot()
 	await(send("second"))
-	second := lastSent()
+	_, second := publication.snapshot()
 	if first == nil || second == nil || !second.After(*first) {
 		t.Fatalf("the first publication was written at %v and the second at %v, want the second later", first, second)
 	}
@@ -270,13 +297,13 @@ func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the last publication never reached the transport")
 	}
-	if got := lastSent(); got == nil || !got.Equal(*second) {
+	if _, got := publication.snapshot(); got == nil || !got.Equal(*second) {
 		t.Errorf("a publication held before its transport write moved last_sent from %v to %v", second, got)
 	}
 	released := time.Now()
 	release()
 	await(last)
-	final := lastSent()
+	_, final := publication.snapshot()
 	held.mu.Lock()
 	transport := held.written
 	held.mu.Unlock()
@@ -300,8 +327,11 @@ func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
 	if _, err := publish(&nats.Msg{Subject: "merge.writes.refused", Data: []byte("refused")}); err == nil {
 		t.Fatal("a closed publisher took another publication")
 	}
-	if got := lastSent(); got == nil || !got.Equal(*final) {
+	if _, got := publication.snapshot(); got == nil || !got.Equal(*final) {
 		t.Errorf("a refused publication moved last_sent from %v to %v", final, got)
+	}
+	if writes, _ := publication.snapshot(); writes != 3 {
+		t.Errorf("three accepted publications followed by a closed publisher counted %d writes, want three", writes)
 	}
 }
 
@@ -441,7 +471,7 @@ func TestThePublisherKeepsEveryServerURLSchemeAndItsCertificateCheck(t *testing.
 		{"wss", "wss://" + secured.Listener.Addr().String(), trusted()},
 	} {
 		t.Run(scheme.name, func(t *testing.T) {
-			publish, lastSent, closePublisher, err := jetStreamPublisher(scheme.endpoint, scheme.options...)
+			publish, transport, closePublisher, err := jetStreamPublisher(scheme.endpoint, scheme.options...)
 			if err != nil {
 				t.Fatalf("connect to %s: %v", scheme.endpoint, err)
 			}
@@ -460,10 +490,10 @@ func TestThePublisherKeepsEveryServerURLSchemeAndItsCertificateCheck(t *testing.
 				t.Fatalf("the stream did not answer the %s publication", scheme.name)
 			}
 			closePublisher()
-			at := lastSent()
-			if ack.Stream != "TRANSPORT" || at == nil || at.Before(before) || at.After(time.Now()) {
-				t.Errorf("%s: the stream answered %+v and the publication was written at %v, want it stored and written at or after %s",
-					scheme.name, ack, at, before.Format(time.RFC3339Nano))
+			writes, at := transport.snapshot()
+			if ack.Stream != "TRANSPORT" || writes != 1 || at == nil || at.Before(before) || at.After(time.Now()) {
+				t.Errorf("%s: the stream answered %+v and %d publication writes were recorded at %v, want one stored and written at or after %s",
+					scheme.name, ack, writes, at, before.Format(time.RFC3339Nano))
 			}
 			if scheme.options == nil {
 				return

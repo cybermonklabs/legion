@@ -23,6 +23,49 @@ func TestJudgeInputReadsRequestLinesFromPodLogs(t *testing.T) {
 	}
 }
 
+func TestJudgeInputRequestDiagnosticsUseTheHalfOpenWindow(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	end := winStart.Add(30 * time.Minute)
+	var log strings.Builder
+	for _, row := range []struct {
+		at      time.Time
+		elapsed int
+		bytes   int
+	}{
+		{at: winStart.Add(-time.Nanosecond), elapsed: 90000, bytes: 9000000},
+		{at: winStart, elapsed: 100, bytes: 100},
+		{at: end.Add(-time.Nanosecond), elapsed: 200, bytes: 200},
+		{at: end, elapsed: 80000, bytes: 8000000},
+		{at: end.Add(time.Second), elapsed: 70000, bytes: 7000000},
+	} {
+		for _, route := range []string{"/api/v1/issues/{key}", artifactsRoutePattern} {
+			fmt.Fprintf(&log, "time=%s level=INFO msg=\"dispatch: request\" method=GET route=%q status=200 elapsed_ms=%d bytes=%d\n",
+				row.at.Format(time.RFC3339Nano), route, row.elapsed, row.bytes)
+		}
+	}
+	log.WriteString("time=not-a-time level=INFO msg=\"dispatch: request\" method=GET route=\"/api/v1/issues/{key}\" status=200 elapsed_ms=60000 bytes=6000000\n")
+	if err := os.WriteFile(filepath.Join(dir, "final-metrics-pod.log"), []byte(log.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := readAssembledInput(t, dir)
+	if got := j.RequestLineP95[familyIssueRead]; got != 0.2 {
+		t.Errorf("issue-read p95 = %g, want 0.2 from only the two exact-window requests", got)
+	}
+	if j.ArtifactsLargestBytes == nil || *j.ArtifactsLargestBytes != 200 {
+		t.Errorf("largest artifacts answer = %v, want 200 bytes before the exclusive end", j.ArtifactsLargestBytes)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "final-metrics-pod.log"), []byte(fmt.Sprintf(
+		"time=%s level=INFO msg=\"dispatch: request\" method=GET route=%q status=200 elapsed_ms=80000 bytes=8000000\n",
+		end.Format(time.RFC3339Nano), artifactsRoutePattern)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := readAssembledInput(t, dir)
+	if len(outside.RequestLineP95) != 0 || outside.ArtifactsLargestBytes != nil {
+		t.Errorf("outside-only log gave p95 %+v and largest %v, want no window observation", outside.RequestLineP95, outside.ArtifactsLargestBytes)
+	}
+}
+
 func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 	t.Parallel()
 	const sweep = `level=INFO msg="dispatch: document compaction sweep" candidates=%d compacted=%d rows_deleted=%d left_to_queue=%d forgotten=%d`

@@ -429,7 +429,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	} {
 		before := len(credentialLogLines(&lines))
 		recs := newCollector[reqRec](4)
-		mr.send(t.Context(), a, c.req, true, recs)
+		mr.send(t.Context(), a, c.req, true, &requestLoad{recs: recs})
 		sent := recs.snapshot()
 		if len(sent) != 1 || sent[0].transport || sent[0].status/100 != 2 {
 			t.Errorf("%s presenting %s was answered %+v", c.req.entry.Name, c.req.credential, sent)
@@ -479,7 +479,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 		}
 		before := len(credentialLogLines(&lines))
 		recs := newCollector[reqRec](1)
-		daemonRun.send(t.Context(), a, req, true, recs)
+		daemonRun.send(t.Context(), a, req, true, &requestLoad{recs: recs})
 		if got := recs.snapshot(); len(got) != 1 || got[0].status/100 != 2 {
 			t.Fatalf("daemon write %s answered %+v", req.path, got)
 		}
@@ -505,7 +505,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	}
 	last.body.(map[string]any)["actor"] = sessionActor(legionDaemonSessionOf(other + "-1"))
 	refused := newCollector[reqRec](1)
-	daemonRun.send(t.Context(), a, last, true, refused)
+	daemonRun.send(t.Context(), a, last, true, &requestLoad{recs: refused})
 	if got := refused.snapshot(); len(got) != 1 || got[0].status != http.StatusForbidden {
 		t.Fatalf("a daemon broker token impersonated another session: %+v", got)
 	}
@@ -513,7 +513,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	last.caller, last.credential, last.daemonProject = accesslog.KindToken, accesslog.KindToken, ""
 	last.body.(map[string]any)["actor"] = sessionActor(writeSession(last.entry.Method+" "+last.entry.Route, traceSession, lastKey, accesslog.KindToken))
 	refused = newCollector[reqRec](1)
-	daemonRun.send(t.Context(), a, last, true, refused)
+	daemonRun.send(t.Context(), a, last, true, &requestLoad{recs: refused})
 	if got := refused.snapshot(); len(got) != 1 || got[0].status != http.StatusForbidden {
 		t.Fatalf("a personal token's daemon write silently changed identity: %+v", got)
 	}
@@ -530,7 +530,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	}
 	creds[accesslog.KindBrokerToken] = &callerCredential{token: brokerToken, key: stolen}
 	recs := newCollector[reqRec](4)
-	mr.send(t.Context(), a, read(accesslog.KindBrokerToken), true, recs)
+	mr.send(t.Context(), a, read(accesslog.KindBrokerToken), true, &requestLoad{recs: recs})
 	if sent := recs.snapshot(); len(sent) != 1 || sent[0].status != http.StatusUnauthorized {
 		t.Errorf("the broker token presented with a proof of another key was answered %+v, want 401", sent)
 	}

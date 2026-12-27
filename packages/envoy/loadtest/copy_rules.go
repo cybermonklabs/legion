@@ -723,7 +723,7 @@ var copyRules = map[string]copyTableRule{
 			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
 			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
 		)`,
-		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced",
+		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced, but for head_ref and base_ref, which take the branch map of the heads they name (copyBranchColumns)",
 	},
 	"pull_request_window_checks": {
 		Table: copyRuleGlobal,
@@ -854,7 +854,7 @@ var copyRules = map[string]copyTableRule{
 	"pull_request_heads": {
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"state", "attribution_source"},
-		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base"},
+		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_read_whole_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base"},
 		RepoCols:          []string{"repo", "url", "read_via"},
 		KeyCols:           []string{"commit_keys", "commit_trailer_keys"},
 		IssueKeyCol:       "issue_key",
@@ -862,7 +862,7 @@ var copyRules = map[string]copyTableRule{
 		KeptCols:          map[string]copyKeptField{"read_inputs_digest": {Why: "a server-written proof of the attribution inputs, not prose; a copy writer that changes those inputs replaces a non-NULL proof with the empty no-input sentinel"}},
 		PKCols:            []string{"repo", "number"},
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
-		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key; commit keys retain their parser version and nullable arrays, and their head and base use the same identity mapping as the row they prove",
+		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key; commit keys retain their parser version and nullable arrays, and their head and base use the same identity mapping as the row they prove; head_ref, base_ref and commit_keys_base take the one branch map that check branches and pull_request_texts share (copyBranchColumns)",
 	},
 	"merge_bot_pull_request_claims": {
 		Table:             copyRuleGlobal,
@@ -1351,8 +1351,8 @@ var copyRules = map[string]copyTableRule{
 			)
 		)`,
 		Why: "the stored form of each version, keyed by the id of its artifact_versions row, which the copy maps as it maps artifact_versions.id; " +
-			"a delta row's inserted strings are its version's text, replaced in a private document's versions as their markdown is, " +
-			"and the scrub then records the SHA-256 of the text each replaced delta builds (rehashPrivateVersionForms), which a read of the version checks; " +
+			"a private document's versions are read whole and rewritten together (copyVersionMaps.rewrite through versions.WriteChain), each delta re-encoded on its base's new text with its length and SHA-256, " +
+			"and an unreadable delta keeps its SHA-256 with its inserts replaced; " +
 			"task_run_starts maps saved plan-task block ids to their first continuous version number (versions.ReadTaskRunStarts), so ids are renamed consistently and version numbers stay numbers",
 	},
 	"artifact_reviews": {
@@ -1848,6 +1848,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:          []string{"attributes"},
 		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
 		PKCols:            []string{"kind", "id"},
+		ReplicaWhere:      `t.kind <> 'interaction'`,
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
 		KeptJSONFields: map[string]copyKeptField{
 			"source": {Why: "an interaction's source, the table that projects the run (graphstore.AttributeSource), by which the hour's sweep removes a run (api's goRunGone)", Values: copyInteractionSources},
@@ -1860,6 +1861,7 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"from_kind", "kind", "to_kind", "who"},
 		PKCols:        []string{"seq"},
 		ValueTuplesOf: "graph_nodes",
+		ReplicaWhere:  `t.from_kind <> 'interaction'`,
 	},
 	"priority_tuples": {
 		Table:         copyRuleReplicate,

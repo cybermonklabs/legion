@@ -209,14 +209,45 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 
 var seedProjectDocumentNames = []string{"charter", "architecture", "runbook"}
 
+const (
+	seedIssueNotes        = 19
+	seedIssueNotesEach    = 3
+	seedProjectGuides     = 20
+	seedProjectGuidesEach = 12
+)
+
 func seedProjectDocuments(ctx context.Context, a *api, project string, projectIndex int) error {
 	r := rand.New(rand.NewPCG(uint64(projectIndex), 43))
-	for _, name := range seedProjectDocumentNames {
-		content := fmt.Sprintf("# %s %s\n\n%s.\n\n%s.\n", project, name, sentence(r, 40), sentence(r, 40))
+	write := func(name, content string) error {
 		res := a.callRetryKeyed(ctx, "POST", "/api/v1/projects/"+project+"/artifacts", who{person: seedPerson},
 			map[string]any{"name": name + ".md", "content": content}, "seed-project-"+name+"-"+project)
 		if !res.ok() && !res.landed() {
 			return fmt.Errorf("seed the %s document of %s: %d %s %v", name, project, res.status, trunc(res.body), res.err)
+		}
+		return nil
+	}
+	for _, name := range seedProjectDocumentNames {
+		if err := write(name, fmt.Sprintf("# %s %s\n\n%s.\n\n%s.\n", project, name, sentence(r, 40), sentence(r, 40))); err != nil {
+			return err
+		}
+	}
+	for i := range seedProjectGuidesEach {
+		name := fmt.Sprintf("guide-%02d", 1+(projectIndex*(seedProjectGuides-seedProjectGuidesEach)+i)%seedProjectGuides)
+		if err := write(name, fmt.Sprintf("# %s %s\n\n%s.\n", project, name, sentence(r, 30))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func seedIssueDocuments(ctx context.Context, a *api, sess, key string, projectIndex, n int) error {
+	r := rand.New(rand.NewPCG(uint64(projectIndex)<<32|uint64(n), 44))
+	for i := range seedIssueNotesEach {
+		name := fmt.Sprintf("notes-%02d", 1+((projectIndex+n)*seedIssueNotesEach+i)%seedIssueNotes)
+		res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues/"+key+"/artifacts", who{},
+			map[string]any{"name": name + ".md", "content": fmt.Sprintf("# %s\n\n%s.\n", name, sentence(r, 30)), "actor": sessionActor(sess)}, "seed-"+name+"-"+key)
+		if !res.ok() && !res.landed() {
+			return fmt.Errorf("seed the %s document of %s: %d %s %v", name, key, res.status, trunc(res.body), res.err)
 		}
 	}
 	return nil
@@ -272,6 +303,9 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 			is.PlainCommentIDs = append(is.PlainCommentIDs, comment.ID)
 		}
 	}
+	if err := seedIssueDocuments(ctx, a, sess, is.Key, projectIndex, n); err != nil {
+		return seedIssue{}, err
+	}
 	switch {
 	case closed:
 		res := a.callRetryKeyed(ctx, "PATCH", "/api/v1/issues/"+is.Key, who{}, map[string]any{"status": "done", "actor": sessionActor(sess)}, "seed-close-"+is.Key)
@@ -298,6 +332,7 @@ const (
 	seedCheckID       = "seed-check"
 	seedCheckRun      = "go test ./..."
 	seedLiveCheckID   = "seed-live"
+	seedLiveControl   = "Remove the health route: GET /healthz answers 404."
 	seedDeployRepo    = "example/loadtest"
 	seedDeployProgram = "seed-worker"
 )
@@ -367,8 +402,8 @@ func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 	for _, doc := range []struct{ name, content, requestKey string }{
 		{"plan.md", fmt.Sprintf("# Plan\n\n:::plan_task{#%s steps=\"planner implementer\"}\n%s.\n:::\n", seedTask, sentence(r, 12)), "seed-plan-" + key},
 		{"verification.md", fmt.Sprintf("# Verification\n\n:::check{#%s surface=\"cli\" run=\"%s\" negative_control=\"%s.\"}\n%s.\n:::\n\n"+
-			":::check{#%s when=\"after_merge\" subject=\"production\" program=\"%s\" surface=\"api\" run=\"GET /healthz\"}\nThe deployed program answers its health check.\n:::\n",
-			seedCheckID, seedCheckRun, sentence(r, 8), sentence(r, 12), seedLiveCheckID, seedDeployProgram), "seed-verification-" + key},
+			":::check{#%s when=\"after_merge\" subject=\"production\" program=\"%s\" surface=\"api\" run=\"GET /healthz\" negative_control=\"%s\"}\nThe deployed program answers its health check.\n:::\n",
+			seedCheckID, seedCheckRun, sentence(r, 8), sentence(r, 12), seedLiveCheckID, seedDeployProgram, seedLiveControl), "seed-verification-" + key},
 	} {
 		if err := keyed(doc.name, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": doc.name, "content": doc.content, "actor": sessionActor(sess)}, doc.requestKey); err != nil {
 			return err
@@ -388,7 +423,7 @@ func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 	}
 	if err := keyed("a live production result", "/api/v1/issues/"+key+"/results",
 		map[string]any{"check": seedLiveCheckID, "verdict": "pass", "commit": seedCommit(key, 2), "surface": "api", "run": "GET /healthz",
-			"observed": "The deployed program answered its health check.", "actor": sessionActor(sess)}, "seed-live-result-"+key); err != nil {
+			"observed": "The deployed program answered its health check.", "negative_control": seedLiveControl, "actor": sessionActor(sess)}, "seed-live-result-"+key); err != nil {
 		return err
 	}
 	options := []map[string]string{{"label": "Yes", "description": sentence(r, 4)}, {"label": "No", "description": sentence(r, 4)}}

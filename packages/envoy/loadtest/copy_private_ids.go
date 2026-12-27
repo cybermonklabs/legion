@@ -33,11 +33,13 @@ type copyIDTable struct {
 }
 
 type copyPrivateIDs struct {
-	seed  uint64
-	keep  map[string]bool
-	words map[string]string
-	keys  map[string]string
-	taken map[string]bool
+	seed      uint64
+	keep      map[string]bool
+	words     map[string]string
+	keys      map[string]string
+	taken     map[string]bool
+	roles     map[string]string
+	roleOrder []string
 }
 
 type copyForeignKey struct {
@@ -190,8 +192,8 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if _, kept := rule.KeptCols[c.name]; kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
-				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name)) {
+			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
+				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name))) {
 				continue
 			}
 			cols = append(cols, c)
@@ -213,11 +215,30 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 }
 
 func (t copyIDTable) text() string {
-	parts := make([]string, len(t.columns))
-	for i, c := range t.columns {
-		parts[i] = copyIDText(c, "t")
+	parts := make([]string, 0, len(t.columns)+1)
+	for _, c := range t.columns {
+		parts = append(parts, copyIDText(c, "t"))
+	}
+	if t.name == "events" {
+		parts = append(parts, copyEventIDText("t"))
 	}
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
+}
+
+func copyEventIDText(alias string) string {
+	var arms []string
+	for _, eventType := range slices.Sorted(maps.Keys(copyEventPaths)) {
+		var values []string
+		for _, name := range slices.Sorted(maps.Keys(copyEventPaths[eventType])) {
+			if name == "changed" {
+				continue
+			}
+			values = append(values, fmt.Sprintf("jsonb_path_query_array(%s.payload->%s, '$.** ? (@.type() == \"string\")')::text",
+				alias, sqlLiteral(name)))
+		}
+		arms = append(arms, "when "+sqlLiteral(eventType)+" then concat_ws(' ', "+strings.Join(values, ", ")+")")
+	}
+	return "case " + alias + ".type " + strings.Join(arms, " ") + " else '' end"
 }
 
 func copyIDText(c copyRepoColumn, alias string) string {
@@ -245,7 +266,7 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 	return !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
 }
 
-func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects, repoNames []string, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
+func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects []string, repos []copyRename, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
@@ -271,8 +292,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		      where starts_with(k, 'bars.') or starts_with(k, 'idle_by_role.')
 		union select substr(c.field, length($1) + 1) from legion_current c where starts_with(c.field, $1)
 		union select substr(o.field, length($1) + 1) from legion_observations o where starts_with(o.field, $1)
+		union select substr(c.field, length($2) + 1) from legion_current c where starts_with(c.field, $2)
+		union select substr(o.field, length($2) + 1) from legion_observations o where starts_with(o.field, $2)
 		union select k from issue_facts f cross join lateral jsonb_object_keys(case jsonb_typeof(f.idle_by_role) when 'object' then f.idle_by_role else '{}' end) k`,
-		legion.ClaimFieldPrefix)
+		legion.ClaimFieldPrefix, legion.InTurnFieldPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("read the role names the copy keeps: %w", err)
 	}
@@ -292,6 +315,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the role-holder claims the copy keeps: %w", err)
+	}
+	repoNames := make([]string, len(repos))
+	for i, repo := range repos {
+		repoNames[i] = repo.new
 	}
 	for _, name := range slices.Concat(repoNames, copyHandoffPhases, copyRoles, copyInteractionSources, roles) {
 		for _, word := range copyWords(name) {
@@ -348,8 +375,28 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
 		}
 	}
+	documents, err := privateVersionDocuments(ctx, pool, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	roleIDs := map[string]bool{}
+	collect := copyVersionMaps{repos: repos, seed: seed, words: func(s string) {
+		eachWord(s, func(word string) {
+			x.taken[strings.ToLower(word)] = true
+			if !x.keptWord(word) {
+				words[word] = true
+			}
+		})
+	}, roles: func(role string) { roleIDs[role] = true }}
+	if err := collect.versionWords(ctx, pool, documents); err != nil {
+		return nil, err
+	}
 	for word := range x.keep {
 		x.taken[strings.ToLower(word)] = true
+	}
+	publicBranches, err := readPublicBranches(ctx, pool, tables, privateProjects)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := pool.Begin(ctx)
@@ -392,7 +439,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 	for _, word := range private {
 		if !privateKeys[word] {
-			x.words[word] = x.image(word)
+			image, err := x.image(word)
+			if err != nil {
+				return nil, err
+			}
+			x.words[word] = image
 		}
 	}
 	rows, err = tx.Query(ctx, `select key from projects where key = any($1::text[]) order by key`, privateProjects)
@@ -417,12 +468,20 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
+	x.keepRoles(roleIDs)
+	documentMaps := copyVersionMaps{ids: x, repos: repos, keys: keyRenames, seed: seed, branches: newCopyBranchMap(publicBranches)}
+	reseed, err := documentMaps.rewrite(ctx, pool, tx, documents, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	if err := documentMaps.writeBranches(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
 	}
-	var reseed []string
 	for range 2 {
 		docs, err := renameWholeNames(ctx, tx, byTable, keyRenames, copyKeyNameForm)
 		if err != nil {
@@ -450,7 +509,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
-	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
+	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), len(private) > 0); err != nil {
+		return nil, err
+	}
+	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
 	renamed := make([]string, len(keyRenames))
@@ -508,14 +570,22 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) image(word string) string {
-	for attempt := uint64(0); ; attempt++ {
-		image := x.imageCandidate(word, attempt)
-		if !x.taken[strings.ToLower(image)] {
-			x.taken[strings.ToLower(image)] = true
-			return image
+func (x *copyPrivateIDs) image(word string) (string, error) {
+	for extra := range 9 {
+		candidate := word
+		if extra > 0 {
+			last, _ := utf8.DecodeLastRuneInString(word)
+			candidate += strings.Repeat(string(last), extra)
+		}
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			image := x.imageCandidate(candidate, attempt)
+			if !x.taken[strings.ToLower(image)] {
+				x.taken[strings.ToLower(image)] = true
+				return image, nil
+			}
 		}
 	}
+	return "", fmt.Errorf("no unused private identifier was found within the allocation limit")
 }
 
 func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
@@ -590,7 +660,7 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 		if len(held) == 0 {
 			return nil
 		}
-		for image := range held {
+		for _, image := range slices.Sorted(maps.Keys(held)) {
 			word := images[image]
 			if _, ok := x.keys[word]; ok {
 				replacement, err := x.projectKeyImage(word)
@@ -599,7 +669,11 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				x.words[word] = x.image(word)
+				replacement, err := x.image(word)
+				if err != nil {
+					return err
+				}
+				x.words[word] = replacement
 			}
 		}
 	}
@@ -622,7 +696,7 @@ func (x *copyPrivateIDs) key(key string) string {
 }
 
 func (x *copyPrivateIDs) text(s string) string {
-	if len(x.words) == 0 {
+	if len(x.words) == 0 && len(x.roles) == 0 {
 		return s
 	}
 	var b strings.Builder
@@ -640,15 +714,23 @@ func (x *copyPrivateIDs) text(s string) string {
 			b.WriteString(word)
 			start = -1
 		}
-		for i, r := range part {
+		for i := 0; i < len(part); {
+			r, size := utf8.DecodeRuneInString(part[i:])
 			if unicode.IsLetter(r) || unicode.IsDigit(r) {
 				if start < 0 {
+					if role := x.roleAt(part, i); role != "" {
+						b.WriteString(x.roles[role])
+						i += len(role)
+						continue
+					}
 					start = i
 				}
+				i += size
 				continue
 			}
 			flush(i)
-			b.WriteRune(r)
+			b.WriteString(part[i : i+size])
+			i += size
 		}
 		flush(len(part))
 	}
@@ -658,6 +740,28 @@ func (x *copyPrivateIDs) text(s string) string {
 		last = m[1]
 	}
 	return b.String()
+}
+
+// roleAt is the custom role standing whole at i of part: after no letter, digit, hyphen or
+// underscore, or after the #b- of a block reference, whose encoding writes a role's letters, digits
+// and hyphens as they are, and before none of them.
+func (x *copyPrivateIDs) roleAt(part string, i int) string {
+	for _, role := range x.roleOrder {
+		end := i + len(role)
+		if !strings.HasPrefix(part[i:], role) {
+			continue
+		}
+		if i > 0 && (part[i-1] == '-' || part[i-1] == '_') && !strings.HasSuffix(part[:i], "#b-") {
+			continue
+		}
+		if end < len(part) {
+			if r, _ := utf8.DecodeRuneInString(part[end:]); unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+				continue
+			}
+		}
+		return role
+	}
+	return ""
 }
 
 func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
@@ -684,8 +788,13 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 			}
 			return v
 		case map[string]any:
+			_, actor := v["kind"].(string)
 			out := make(map[string]any, len(v))
 			for k, e := range v {
+				if origin, ok := e.(map[string]any); ok && actor && k == "origin" {
+					out[k] = x.origin(origin, &changed)
+					continue
+				}
 				out[text(k)] = walk(e)
 			}
 			return out
@@ -698,6 +807,85 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	}
 	out, err := json.Marshal(value)
 	return string(out), true, err
+}
+
+func (x *copyPrivateIDs) origin(origin map[string]any, changed *bool) map[string]any {
+	out := make(map[string]any, len(origin))
+	for name, value := range origin {
+		if text, ok := value.(string); ok {
+			value = replacePrivateString(text, hashScrubSeed(x.seed, "actor", "origin."+name, 0))
+			*changed = *changed || value != text
+		}
+		out[name] = value
+	}
+	return out
+}
+
+func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
+	where, err := scrubWhereClause(copyRules["events"])
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `declare loadtest_event_references no scroll cursor for
+		select t.id, t.type, t.payload from events t where (`+where+`) and t.type = any($2::text[])`,
+		privateProjects, slices.Sorted(maps.Keys(copyEventPaths))); err != nil {
+		return err
+	}
+	for {
+		rows, err := tx.Query(ctx, fmt.Sprintf("fetch forward %d from loadtest_event_references", copyScrubBatchRows), pgx.QueryExecModeSimpleProtocol)
+		if err != nil {
+			return err
+		}
+		type change struct {
+			id      int64
+			payload []byte
+		}
+		var changes []change
+		count := 0
+		var id int64
+		var eventType string
+		var raw []byte
+		if _, err := pgx.ForEachRow(rows, []any{&id, &eventType, &raw}, func() error {
+			count++
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return err
+			}
+			changed := false
+			for name := range copyEventPaths[eventType] {
+				if name == "changed" || payload[name] == nil {
+					continue
+				}
+				out, differs, err := x.json(string(payload[name]))
+				if err != nil {
+					return err
+				}
+				if differs {
+					payload[name], changed = json.RawMessage(out), true
+				}
+			}
+			if changed {
+				out, err := json.Marshal(payload)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{id, out})
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, c := range changes {
+			if _, err := tx.Exec(ctx, `update events set payload = $2::jsonb where id = $1`, c.id, c.payload); err != nil {
+				return err
+			}
+		}
+		if count < copyScrubBatchRows {
+			break
+		}
+	}
+	_, err = tx.Exec(ctx, "close loadtest_event_references")
+	return err
 }
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
@@ -747,18 +935,22 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	return nil, false, fmt.Errorf("the id rule reads no value of type %T", v)
 }
 
-func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
-	if len(x.words) == 0 && len(x.keys) == 0 {
-		return nil
-	}
+func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string, words bool) error {
+	origins := len(x.words) == 0 && len(x.keys) == 0 && len(x.roles) == 0
 	var updates []string
 	for n, t := range tables {
+		columns := slices.DeleteFunc(slices.Clone(t.columns), func(c copyRepoColumn) bool {
+			return copyBranchColumn(t.name, c.name) || origins && c.typ != "json" && c.typ != "jsonb"
+		})
+		if len(columns) == 0 || !t.holds && !words {
+			continue
+		}
 		temp := fmt.Sprintf("loadtest_id_rows_%d", n)
 		defs := []string{"rel oid", "tid text"}
 		names := []string{"rel", "tid"}
 		selects := []string{"t.tableoid", "t.ctid::text"}
 		var sets, inputsChanged []string
-		for i, c := range t.columns {
+		for i, c := range columns {
 			col := fmt.Sprintf("c%d", i)
 			typ, read := "text", "t."+quoteIdent(c.name)+"::text"
 			switch {
@@ -775,15 +967,12 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 				target += "[]"
 			}
 			sets = append(sets, fmt.Sprintf("%s = x.%s::%s", quoteIdent(c.name), col, target))
-			if t.name == "pull_request_heads" && (c.name == "head_sha" || c.name == "base_ref") {
+			if t.name == "pull_request_heads" && c.name == "head_sha" {
 				inputsChanged = append(inputsChanged, fmt.Sprintf("t.%s is distinct from x.%s::%s", quoteIdent(c.name), col, target))
 			}
 		}
 		if len(inputsChanged) > 0 {
 			sets = append(sets, "read_inputs_digest = case when t.read_inputs_digest is not null and ("+strings.Join(inputsChanged, " or ")+") then '' else t.read_inputs_digest end")
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s (%s) on commit drop", temp, strings.Join(defs, ", "))); err != nil {
-			return err
 		}
 		var args []any
 		if t.holds {
@@ -810,7 +999,7 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 				}
 				row := []any{vals[0], vals[1]}
 				differs := false
-				for i, c := range t.columns {
+				for i, c := range columns {
 					v, rewritten, err := x.value(c, vals[i+2])
 					if err != nil {
 						rows.Close()
@@ -828,6 +1017,11 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 				return err
 			}
 			if len(page) > 0 {
+				if !changed {
+					if _, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s (%s) on commit drop", temp, strings.Join(defs, ", "))); err != nil {
+						return err
+					}
+				}
 				changed = true
 				if _, err := tx.CopyFrom(ctx, pgx.Identifier{temp}, names, pgx.CopyFromRows(page)); err != nil {
 					return fmt.Errorf("write the rows of %s the id rule rewrites: %w", t.name, err)

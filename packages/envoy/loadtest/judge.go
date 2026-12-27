@@ -123,9 +123,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 			return []measure{unmeasured(idOf("p95"), unitSeconds, p95Limit, reason), unmeasured(idOf("p99"), unitSeconds, p99Limit, reason),
 				unmeasured(idOf("5xx_rate"), unitRatio, errorShareLimitFamily, reason)}
 		}
-		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keep)
+		h := in.Window.histogram(httpDurationMetric, keep)
 		return []measure{percentileMeasure(idOf("p95"), h, 0.95, p95Limit), percentileMeasure(idOf("p99"), h, 0.99, p99Limit),
-			errorShareMeasure(idOf("5xx_rate"), in.Window.Delta, keep, errorShareLimitFamily)}
+			errorShareMeasure(idOf("5xx_rate"), in.Window, keep, errorShareLimitFamily)}
 	}
 
 	for _, class := range in.Families {
@@ -164,7 +164,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	case in.shortOf(all) != "":
 		measures = append(measures, unmeasured(measureErrorsAll5xx, unitRatio, errorShareLimitGlobal, in.shortOf(all)))
 	default:
-		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, all, errorShareLimitGlobal))
+		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window, all, errorShareLimitGlobal))
 	}
 
 	for _, path := range events.DeliveryPaths {
@@ -173,7 +173,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 			measures = append(measures, unmeasured(id, unitSeconds, liveDeliveryLimit, in.Window.Reason))
 			continue
 		}
-		h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
+		h := in.Window.histogram(liveDeliveryMetric, keepDeliveryPath(path))
 		measures = append(measures, percentileMeasure(id, h, 0.99, liveDeliveryLimit))
 	}
 	unstamped := float64(in.Window.Unstamped)
@@ -252,7 +252,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
 	if !in.Window.Unmeasured {
 		for _, class := range in.Families {
-			h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepClass(class))
+			h := in.Window.histogram(httpDurationMetric, keepClass(class))
 			if h.Count <= 0 {
 				continue
 			}
@@ -264,22 +264,26 @@ func judgeDiagnostics(in judgeInput) []measure {
 				continue
 			}
 			method, pattern, _ := strings.Cut(route, " ")
-			h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepRoute(method, pattern))
+			h := in.Window.histogram(httpDurationMetric, keepRoute(method, pattern))
 			if h.Count <= 0 {
 				continue
 			}
 			out = append(out, countP50Fives(fmt.Sprintf("route.%s %s", method, pattern), in.Window.Delta, h, keepRoute(method, pattern))...)
 		}
 		for _, pool := range distinctLabel(in.Window.Delta, poolAcquireMetric+"_count", "pool") {
-			h := aggregateHistogram(in.Window.Delta, poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == pool })
+			h := in.Window.histogram(poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == pool })
 			if p99, ok := h.interpolatedPercentile(0.99); ok {
-				out = append(out, diagnostic(fmt.Sprintf("db.pool.%s.acquire_p99", pool), p99, unitSeconds))
+				m := diagnostic(fmt.Sprintf("db.pool.%s.acquire_p99", pool), p99, unitSeconds)
+				m.Reason = h.edgeReason()
+				out = append(out, m)
 			}
 		}
 		for _, path := range events.DeliveryPaths {
-			h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
+			h := in.Window.histogram(liveDeliveryMetric, keepDeliveryPath(path))
 			if p50, ok := h.interpolatedPercentile(0.5); ok {
-				out = append(out, diagnostic(fmt.Sprintf("live.%s.p50", path), p50, unitSeconds))
+				m := diagnostic(fmt.Sprintf("live.%s.p50", path), p50, unitSeconds)
+				m.Reason = h.edgeReason()
+				out = append(out, m)
 			}
 			if n, ok := in.Window.Delta[metricKey(liveDeliveryBeforeStartMetric, map[string]string{"path": string(path)})]; ok {
 				out = append(out, diagnostic(fmt.Sprintf(measureLiveBeforeStartFormat, path), n, unitCount))
@@ -321,7 +325,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 		if in.Window.Unmeasured {
 			continue
 		}
-		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepFamily(family))
+		h := in.Window.histogram(httpDurationMetric, keepFamily(family))
 		seriesP95, ok := h.interpolatedPercentile(0.95)
 		if !ok {
 			continue
@@ -329,6 +333,9 @@ func judgeDiagnostics(in judgeInput) []measure {
 		m := diagnostic(fmt.Sprintf(measureAgreementFormat, family), seriesP95, unitSeconds)
 		m.ValueKind = valueInterpolated
 		m.Reason = fmt.Sprintf("request-line p95 %.3f s, agreement %.1f%%", in.RequestLineP95[family], 100*agreement(seriesP95, in.RequestLineP95[family]))
+		if edges := h.edgeReason(); edges != "" {
+			m.Reason += "; " + edges
+		}
 		out = append(out, m)
 	}
 	return out
@@ -345,6 +352,9 @@ func countP50Fives(base string, delta map[string]float64, h seriesHist, keep fun
 		out = append(out, m)
 	}
 	out = append(out, diagnostic(base+".5xx_count", fives, unitCount))
+	for i := range out {
+		out[i].Reason = h.edgeReason()
+	}
 	return out
 }
 
@@ -365,6 +375,8 @@ type requestLines struct {
 	sweeps           []compactionSweepPass
 	sweepUnread      string
 	sentBatches      []outboxSentBatch
+	windowStart      time.Time
+	windowEnd        time.Time
 }
 
 func (rl *requestLines) read(r io.Reader) error {
@@ -394,6 +406,9 @@ func (rl *requestLines) read(r io.Reader) error {
 		}
 		line, err := requestLineOf(time.Time{}, fields)
 		if err != nil {
+			continue
+		}
+		if !rl.windowStart.IsZero() && (line.At.Before(rl.windowStart) || !line.At.Before(rl.windowEnd)) {
 			continue
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
@@ -456,38 +471,61 @@ func keepRoute(method, pattern string) func(map[string]string) bool {
 
 func percentileMeasure(id string, h seriesHist, quantile, limit float64) measure {
 	l := limit
-	if h.Count <= 0 {
-		return measure{ID: id, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: "no request in the window"}
+	m := measure{ID: id, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: h.edgeReason()}
+	if h.guaranteedCount() <= 0 {
+		if m.Reason == "" {
+			m.Reason = "no request in the window"
+		}
+		return m
 	}
 	atOrBelow := h.atOrBelow(limit)
-	state := measureFail
-	if atOrBelow/h.Count >= quantile {
-		state = measurePass
+	lower := max(0, atOrBelow-h.Outside) / (h.Count - min(h.Outside, atOrBelow))
+	upper := atOrBelow / (h.Count - min(h.Outside, h.Count-atOrBelow))
+	switch {
+	case lower >= quantile:
+		m.State = measurePass
+	case upper < quantile:
+		m.State = measureFail
+	default:
+		m.Reason += "; outside samples can change the percentile verdict"
+		return m
 	}
 	value, _ := h.interpolatedPercentile(quantile)
-	return measure{
-		ID: id, Value: &value, ValueKind: valueInterpolated, Unit: unitSeconds,
-		Limit: &l, Comparison: compareAtMost, Gated: true, State: state,
-		Basis: &measureBasis{AtOrBelow: int64(atOrBelow), Total: int64(h.Count)},
-	}
+	m.Value, m.ValueKind = &value, valueInterpolated
+	m.Basis = &measureBasis{AtOrBelow: int64(atOrBelow), Total: int64(h.Count)}
+	return m
 }
 
-func errorShareMeasure(id string, delta map[string]float64, keep func(map[string]string) bool, limit float64) measure {
-	total := aggregateHistogram(delta, httpDurationMetric, keep).Count
-	fives := aggregateHistogram(delta, httpDurationMetric, func(labels map[string]string) bool {
+func errorShareMeasure(id string, window windowSeries, keep func(map[string]string) bool, limit float64) measure {
+	h := window.histogram(httpDurationMetric, keep)
+	fives := window.histogram(httpDurationMetric, func(labels map[string]string) bool {
 		return keep(labels) && labels["code"] == "5xx"
-	}).Count
+	})
 	l := limit
-	if total <= 0 {
-		return measure{ID: id, Unit: unitRatio, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: "no request in the window"}
+	m := measure{ID: id, Unit: unitRatio, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: h.edgeReason()}
+	if h.guaranteedCount() <= 0 {
+		if m.Reason == "" {
+			m.Reason = "no request in the window"
+		}
+		return m
 	}
-	share := fives / total
-	state := measurePass
-	if share > limit {
-		state = measureFail
+	outsideFives := min(h.Outside, fives.Outside)
+	outsideOthers := max(0, h.Outside-outsideFives)
+	lower := max(0, fives.Count-outsideFives) / (h.Count - outsideFives)
+	upper := fives.Count / (h.Count - outsideOthers)
+	switch {
+	case upper <= limit:
+		m.State = measurePass
+	case lower > limit:
+		m.State = measureFail
+	default:
+		m.Reason += "; outside samples can change the error-rate verdict"
+		return m
 	}
-	return measure{ID: id, Value: &share, Unit: unitRatio, Limit: &l, Comparison: compareAtMost, Gated: true, State: state,
-		Basis: &measureBasis{AtOrBelow: int64(fives), Total: int64(total)}}
+	share := fives.Count / h.Count
+	m.Value = &share
+	m.Basis = &measureBasis{AtOrBelow: int64(fives.Count), Total: int64(h.Count)}
+	return m
 }
 
 func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int) []measure {

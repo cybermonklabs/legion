@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,6 +77,7 @@ type runConfig struct {
 	natsConns                        int
 	heapSamples                      bool
 	buildCommit                      string
+	harnessCommit                    string
 	buildDirty                       bool
 	serverCPUs, generatorCPUs        string
 	serverCPUCount                   int
@@ -296,6 +298,7 @@ Other environment:
 	loopFactor := fs.Float64("loop-factor", 0, fmt.Sprintf("the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ %d or events/s ÷ %d, which is the cluster series' baseline)", clusterBaselineRPS, clusterBaselineEPS))
 	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine that runs this generator (vm-<host>, as loadgen vm-sample names a VM's own series), recorded in summary.json as config.generator_role: loadgen curves voids a step whose generator was starved, and the application VMs report a vm- role too, so no name can be guessed")
 	buildCommit := fs.String("build-commit", "", "commit Dispatch was built from, for meta.json")
+	harnessCommit := fs.String("harness-commit", "", "commit loadgen was built from, for meta.json")
 	buildDirty := fs.Bool("build-dirty", false, "the build's tree had uncommitted changes, for meta.json")
 	boxBusyBefore := fs.Float64("box-busy-before", -1, "the box's busy fraction read before Dispatch started (loadgen box-busy); default: read it now")
 	boxBusyGate := fs.String("box-busy-gate", "", "the readings of the box's busy fraction that run-step.sh's quiet-box gate took before the step (loadgen box-busy), comma separated, the last the one the step started on; default: no gate ran")
@@ -659,7 +662,7 @@ Other environment:
 		rngSeed: *rngSeed, natsConns: *natsConns, schedule: sched, recoveryRefP99: refP99,
 		heapSamples: *heapSamples, unitStarts: *unitStarts, unitLife: *unitLife,
 		loopListeners: loopEndpoints, driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
-		buildCommit: *buildCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
+		buildCommit: *buildCommit, harnessCommit: *harnessCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
 		xactInterval:     *xactInterval,
 		editors:          editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
@@ -739,7 +742,6 @@ type reqRec struct {
 	transport   bool
 	connFailure string
 	at          int64
-	wrote       int64
 	latency     time.Duration
 	connWait    time.Duration
 }
@@ -889,6 +891,8 @@ type metaFile struct {
 	PostgresVersion      string            `json:"postgres_version"`
 	PostgresVersionError string            `json:"postgres_version_error,omitempty"`
 	BuildCommit          string            `json:"build_commit"`
+	HarnessCommit        string            `json:"harness_commit"`
+	HarnessDirty         *bool             `json:"harness_dirty,omitempty"`
 	BuildDirty           bool              `json:"build_dirty"`
 	DispatchCommit       string            `json:"dispatch_commit"`
 	DispatchBinarySHA256 string            `json:"dispatch_binary_sha256"`
@@ -1050,7 +1054,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	var mixSockets, mixMessages *sync.WaitGroup
 	if st.mix != nil {
-		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs.recs))
+		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs))
 		mixSockets, mixMessages = st.startDocSockets(ctx), st.startMessages(ctx, a)
 	}
 	if ed != nil {
@@ -1218,6 +1222,7 @@ type population struct {
 	reqs                       *requestLoad
 	ws                         []writeRec
 	rs                         []reqRec
+	sent                       requestSendSnapshot
 }
 
 func newPopulation(name, seedPath string, sf seedFile, loop *loopSeed, mix eventMix, routes routeMix,
@@ -1454,9 +1459,42 @@ type routeSchedule struct {
 
 type requestLoad struct {
 	recs    *collector[reqRec]
+	sends   requestSendTally
 	dropped atomic.Int64
 	routes  map[string]routeSchedule
 	pace    *pacer
+}
+
+func (l *requestLoad) settle(rec reqRec, wrote int64) {
+	l.sends.record(wrote)
+	l.recs.add(rec)
+}
+
+type requestSendSnapshot struct {
+	count  int
+	latest int64
+}
+
+type requestSendTally struct {
+	mu sync.Mutex
+	requestSendSnapshot
+}
+
+func (t *requestSendTally) record(wrote int64) bool {
+	if wrote == 0 {
+		return false
+	}
+	t.mu.Lock()
+	t.count++
+	t.latest = max(t.latest, wrote)
+	t.mu.Unlock()
+	return true
+}
+
+func (t *requestSendTally) snapshot() requestSendSnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.requestSendSnapshot
 }
 
 func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
@@ -1494,7 +1532,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 				if !in {
 					return
 				}
-				load.recs.add(routeRecord(rt, res))
+				load.settle(routeRecord(rt, res), res.wrote)
 			})
 		})
 	}()
@@ -1504,7 +1542,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 func routeRecord(rt *route, res callResult) reqRec {
 	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
 		tolerated: rt.Conditional && res.err == nil && res.status == http.StatusNotModified,
-		at:        res.start, wrote: res.wrote, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
+		at:        res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
@@ -1624,7 +1662,7 @@ func (st *step) profile(ctx context.Context) {
 
 func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes, liveSocketsOpen int64) summary {
 	cfg := st.cfg
-	ws, reqs, dropped := st.sent()
+	ws, reqs, sent, dropped := st.sent()
 	frames := live.frames.snapshot()
 	pr.ls.resolveRelations(cfg.ep.pg)
 
@@ -1658,7 +1696,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	sum := summary{
 		Config:   st.summaryConfig(),
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
+		Requests: summarizeRequests(reqs, sent, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1800,19 +1838,22 @@ func (st *step) paceTargets() paceTargets {
 	return t
 }
 
-func (st *step) sent() (writes []writeRec, reqs []reqRec, dropped int) {
+func (st *step) sent() (writes []writeRec, reqs []reqRec, sent requestSendSnapshot, dropped int) {
 	for _, p := range st.pops {
 		p.ws, p.rs = p.writes.snapshot(), p.reqs.recs.snapshot()
+		p.sent = p.reqs.sends.snapshot()
+		sent.count += p.sent.count
+		sent.latest = max(sent.latest, p.sent.latest)
 		dropped += int(p.reqs.dropped.Load())
 	}
 	if len(st.pops) == 1 {
-		return st.pops[0].ws, st.pops[0].rs, dropped
+		return st.pops[0].ws, st.pops[0].rs, sent, dropped
 	}
 	for _, p := range st.pops {
 		writes = append(writes, p.ws...)
 		reqs = append(reqs, p.rs...)
 	}
-	return writes, reqs, dropped
+	return writes, reqs, sent, dropped
 }
 
 func (st *step) routeSchedules() map[string]routeSchedule {
@@ -1845,7 +1886,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, p.sent, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.cfg.schedule.meanFactor(), durS),
 		})
 	}
 	return out
@@ -1862,6 +1903,10 @@ func stepFailure(sum summary) error {
 	}
 	if err := errStreamConsumers(sum.Sessions); err != nil {
 		why = append(why, err.Error())
+	}
+	if sum.Mix != nil && sum.Mix.TargetRecordFailures > 0 {
+		why = append(why, fmt.Sprintf("%d successful mix writes failed to record their replay target families (summary.json mix.target_record_error: %s)",
+			sum.Mix.TargetRecordFailures, sum.Mix.TargetRecordError))
 	}
 	if len(why) == 0 {
 		return nil
@@ -1896,8 +1941,12 @@ func errStreamConsumers(s sessionsSummary) error {
 		bus.Stream, gained, *start, *end, bound, s.Registered)
 }
 
-func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
-	out := requestsSummary{TargetPerS: target, Sent: len(reqs), DroppedInflightCap: dropped, Routes: map[string]routeSummary{}}
+func summarizeRequests(reqs []reqRec, sent requestSendSnapshot, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
+	out := requestsSummary{TargetPerS: target, Sent: sent.count, DroppedInflightCap: dropped, Routes: map[string]routeSummary{}}
+	if sent.latest != 0 {
+		at := time.Unix(0, sent.latest).UTC()
+		out.LastSent = &at
+	}
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}
 	var all, wait []float64
@@ -1909,11 +1958,6 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 		refusals.add(r.transport, r.connFailure, r.status, r.code, ms)
 		if r.status != 0 {
 			out.Answered++
-		}
-		if r.wrote != 0 {
-			if sent := time.Unix(0, r.wrote).UTC(); out.LastSent == nil || sent.After(*out.LastSent) {
-				out.LastSent = &sent
-			}
 		}
 		rs := out.Routes[r.route]
 		if rs.Status == nil {
@@ -2009,6 +2053,8 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 		Stack: cfg.ep.stack, PGDirect: cfg.ep.pgDirect, EnvoyRTT: cfg.ep.envoyRTT, AllowForeign: cfg.allowForeign, PIDs: cfg.ep.pids,
 		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 	}
+	info, _ := debug.ReadBuildInfo()
+	m.HarnessCommit, m.HarnessDirty = harnessBuild(cfg.harnessCommit, info)
 	if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
 		for line := range strings.SplitSeq(string(b), "\n") {
 			if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "model name" {
@@ -2070,6 +2116,28 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch.json"))
 	}
 	return m
+}
+
+func harnessBuild(commit string, info *debug.BuildInfo) (string, *bool) {
+	if info == nil {
+		return commit, nil
+	}
+	var revision string
+	var dirty *bool
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			if modified, err := strconv.ParseBool(setting.Value); err == nil {
+				dirty = &modified
+			}
+		}
+	}
+	if revision == "" || (commit != "" && commit != revision) {
+		return commit, nil
+	}
+	return revision, dirty
 }
 
 func readDispatchGOMAXPROCS(pid int) (value, why string) {

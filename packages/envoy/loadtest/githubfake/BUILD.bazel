@@ -26,6 +26,7 @@ go_test(
         "apibase_test.go",
         "cancel_test.go",
         "credential_test.go",
+        "export_test.go",
         "githubfake_test.go",
         "graphql_test.go",
         "headci_test.go",
@@ -38,9 +39,9 @@ go_test(
         "testmain_test.go",
     ],
     data = glob(["testdata/**"]) + ["//packages/envoy:go_tree"],  # keep
+    embed = [":githubfake"],
     services = ["postgres"],  # keep
     deps = [
-        ":githubfake",
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
