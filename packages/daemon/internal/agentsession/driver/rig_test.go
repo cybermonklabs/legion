@@ -114,11 +114,15 @@ type rig struct {
 	exec    *executor.Executor
 	execCfg executor.Config
 	execDir string
-	made    []uuid.UUID
-	model   *model
-	dsn     string
-	agents  map[string][]byte
-	ws      *event.WorkspaceRef
+	hostRef string
+
+	incarnation uuid.UUID
+	recordDirID uuid.UUID
+	made        []uuid.UUID
+	model       *model
+	dsn         string
+	agents      map[string][]byte
+	ws          *event.WorkspaceRef
 }
 
 type rigOptions struct {
@@ -144,7 +148,9 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		opts.poll = 20 * time.Millisecond
 	}
 	r := &rig{t: t, log: l, execDir: t.TempDir(), model: &model{}, dsn: dsn, agents: map[string][]byte{},
-		ws: &event.WorkspaceRef{ExecutorID: "driver-test", Dir: t.TempDir()}}
+		hostRef:     "host:" + strings.ReplaceAll(t.Name(), "/", "-") + ":boot-1",
+		recordDirID: uuid.New(),
+		ws:          &event.WorkspaceRef{ExecutorID: "driver-test", Dir: t.TempDir()}}
 	registry, err := tools.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
@@ -280,17 +286,30 @@ func (r *rig) openExecutor() {
 	r.exec = ex
 }
 
-func (r *rig) registerExecutor(url, token string) {
+// registerExecutor registers a new incarnation on this rig's host and boot. The rig's container
+// has no delegated cgroup subtree, so the executor could never produce reaper evidence and the
+// honest mode is fence_only: the obligations of such an incarnation end only at a fence.
+func (r *rig) registerExecutor(url, token string) uuid.UUID {
+	r.t.Helper()
+	return r.registerExecutorOn(url, token, r.hostRef)
+}
+
+// registerExecutorOn registers on the named host reference, "host:<machine>:<boot>". A fence by
+// a host's reboot compares those two fields, so a test changes the boot through this.
+func (r *rig) registerExecutorOn(url, token, hostRef string) uuid.UUID {
 	r.t.Helper()
 	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
-		Executor: sessionlog.Executor{ID: r.ws.ExecutorID, URL: url, Token: token, Incarnation: uuid.New()},
-		HostRef:  "driver-test-host",
-		Evidence: "reaper",
+		Executor:    sessionlog.Executor{ID: r.ws.ExecutorID, URL: url, Token: token, Incarnation: uuid.New()},
+		HostRef:     hostRef,
+		Evidence:    "fence_only",
+		RecordDirID: r.recordDirID,
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	r.exec.BindRegistration(incarnation)
+	r.incarnation = incarnation
+	return incarnation
 }
 
 func (r *rig) agent(name, prompt string, models ...string) {

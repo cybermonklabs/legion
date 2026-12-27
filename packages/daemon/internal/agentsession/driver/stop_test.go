@@ -3,10 +3,12 @@ package driver
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,21 +23,31 @@ import (
 
 // Where an executor cannot collect evidence — no delegated cgroup subtree, so it can read no
 // group that is the session's to kill — its refusal must leave the incarnation owing evidence,
-// and the stop must wait rather than complete on an unproven reading. An authenticated fence is
-// the other way out: a fresh incarnation of the same executor fences the old one, and that
-// clears the wait. The test requires both halves: the wait while only the refusal has happened,
-// and the completion once the fence is in the log.
-func TestAFenceCompletesAStopWhoseEvidenceCannotBeCollected(t *testing.T) {
+// and the stop must wait rather than complete on an unproven reading. Such an incarnation
+// registers fence_only, and the only way out is an authenticated fence.
+//
+// The fence this test uses is a host's reboot, which the log admits only for the same executor
+// on the same machine with a different boot. The negative halves are the point: a restart on the
+// same boot fences nothing, and the fence is not attempted while the old work could still run.
+// The fixture changes a boot identifier of its own, never a real one, and keeps a process of its
+// own outside the session to prove the stop killed the session's tool and nothing else.
+func TestOnlyANewBootFencesAStopWhoseEvidenceCannotBeCollected(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agent("coder", "You code.")
 	r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
-		return calls(toolCall{"call", "bash", `{"command":"sleep 30"}`}), nil
+		return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
 	}
+	survivor := exec.Command("sleep", "300")
+	if err := survivor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = survivor.Process.Kill(); _, _ = survivor.Process.Wait() })
 	r.start("driver", nil)
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "start", "go")
-	r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	started := decode[event.ToolStarted](t, r.await(sid, "the tool to start", kind(event.KindToolStarted)))
+	incarnation := r.incarnation
 	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindStopRequested,
 		event.AuthorGateway, event.StopRequested{DeliveryID: "stop"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
@@ -48,9 +60,42 @@ func TestAFenceCompletesAStopWhoseEvidenceCannotBeCollected(t *testing.T) {
 	if slices.ContainsFunc(r.events(sid), kind(event.KindStopComplete)) {
 		t.Fatal("the stop completed while the evidence was still owed")
 	}
-	r.registerExecutor("http://127.0.0.1:1", execToken)
+	// The old work must be gone, and only it, before the fixture claims a new boot.
+	testwait.Eventually(t, "the session's tool to be gone", func() bool {
+		return syscall.Kill(started.PID, 0) == syscall.ESRCH
+	})
+	if err := syscall.Kill(survivor.Process.Pid, 0); err != nil {
+		t.Fatalf("the process outside the session did not survive the stop: %v", err)
+	}
+	fencer := sessionlog.OpenLoginForTest(t, testwait.Context(t), r.log, r.dsn, "agentsession_executor")
+	fence := sessionlog.Fence{ExecutorID: r.ws.ExecutorID, Incarnation: incarnation,
+		HostRef: r.hostRef, Method: "host_rebooted", Proof: execToken}
+	r.registerExecutorOn("http://127.0.0.1:1", execToken, r.hostRef)
+	if _, _, err := fencer.FenceExecutor(testwait.Context(t), fence); err == nil {
+		t.Fatal("a restart on the same boot fenced the old incarnation; want a refusal")
+	}
+	if slices.ContainsFunc(r.events(sid), kind(event.KindCallsFenced)) {
+		t.Fatal("a restart on the same boot wrote calls_fenced")
+	}
+	r.registerExecutorOn("http://127.0.0.1:1", execToken, "host:"+strings.ReplaceAll(t.Name(), "/", "-")+":boot-2")
+	fenced, sessions, err := fencer.FenceExecutor(testwait.Context(t), fence)
+	if err != nil || fenced == 0 || !slices.Contains(sessions, sid) {
+		t.Fatalf("the fence after a new boot answered %d, %v, %v; want this session fenced", fenced, sessions, err)
+	}
 	r.await(sid, "the fence of the old incarnation", kind(event.KindCallsFenced))
 	r.await(sid, "the stop to complete", kind(event.KindStopComplete))
+	var completions, fences int
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindStopComplete:
+			completions++
+		case event.KindCallsFenced:
+			fences++
+		}
+	}
+	if completions != 1 || fences != 1 {
+		t.Errorf("the log holds %d stop completions and %d fences; want one of each", completions, fences)
+	}
 }
 
 func TestStopAbortsTheModelCall(t *testing.T) {
