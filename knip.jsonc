@@ -38,6 +38,8 @@
         "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
+        "e2e/released-plugins/host.ts",
+        "e2e/released-plugins/page.ts",
         "e2e/lib/dispatch-session-settings.ts",
         "e2e/lib/dispatch-live-events.ts",
         "e2e/lib/nats-stream.ts",
