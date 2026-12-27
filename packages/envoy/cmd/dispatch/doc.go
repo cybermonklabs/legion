@@ -461,9 +461,11 @@
 // document room's, has no limit.
 //
 // A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
-// past its limit" with the pool's application_name and the backend's process id, which Postgres's
-// own log names beside "terminating connection due to idle-in-transaction timeout". A process that
-// stays frozen logs and counts nothing, so its sessions show in Postgres's log alone.
+// past its limit" with the pool's application_name, the backend's process id and the place in the
+// code. Postgres's own log names the same id beside "terminating connection due to
+// idle-in-transaction timeout". A process that stays frozen logs and counts nothing, so its sessions
+// show in Postgres's log alone. Work that its own limit ends logs "dispatch: work that a transaction
+// waits for reached its own limit" with the work, the limit and the place.
 //
 // # Default statement timeout
 //

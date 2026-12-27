@@ -3,14 +3,17 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,14 +63,6 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 				config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
 			})
 			versioned := NewPgVersioned(impatient)
-			var slow atomic.Bool
-			var slowed atomic.Int32
-			versioned.beforeFold = func(string) {
-				if slow.Load() {
-					slowed.Add(1)
-					testwait.Span(t, 3*bound, "the wait is the load that the write sits idle for")
-				}
-			}
 			service := newReadCacheService(t, impatient, versioned)
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -77,29 +72,39 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 				t.Fatalf("mark the comment's quote: %v", err)
 			}
 			closeDocumentRoom(t, service, artifactID)
-			slow.Store(true)
-			defer slow.Store(false)
-			if err := joinedWrite(service, func(ctx context.Context) error {
-				if err := write.run(ctx, service, artifactID); err != nil {
-					return err
-				}
-				tx, _ := txFromContext(ctx)
-				var after string
-				if err := tx.QueryRow(ctx, `select current_setting('idle_in_transaction_session_timeout')`).Scan(&after); err != nil {
-					return err
-				}
-				if after != "400ms" {
-					t.Errorf("after the load the write's transaction may sit idle for %s, want the 400ms it started with", after)
-				}
-				return nil
-			}); err != nil {
-				t.Fatalf("the write behind a load that took %s: %v, want it to wait", 3*bound, err)
-			}
-			if slowed.Load() == 0 {
-				t.Fatal("the write loaded no document, want one slow load")
+			release := versioned.HoldFoldsForTest()
+			testcleanup.Add(t, release)
+			wrote := make(chan error, 1)
+			go func() {
+				wrote <- joinedWrite(service, func(ctx context.Context) error {
+					if err := write.run(ctx, service, artifactID); err != nil {
+						return err
+					}
+					return requireIdleBound(ctx, "400ms")
+				})
+			}()
+			testwait.Quiet(t, "the write's end", wrote, 3*bound, "the wait is the load that the write sits idle for")
+			release()
+			if err := testwait.Receive(t, "the write to end once its document loads", wrote); err != nil {
+				t.Fatalf("the write behind a load of %s: %v, want it to wait", 3*bound, err)
 			}
 		})
 	}
+}
+
+func requireIdleBound(ctx context.Context, want string) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return errUnjoined
+	}
+	var bound string
+	if err := tx.QueryRow(ctx, `select current_setting('idle_in_transaction_session_timeout')`).Scan(&bound); err != nil {
+		return err
+	}
+	if bound != want {
+		return fmt.Errorf("the write's transaction may now sit idle for %s, want the %s it began with", bound, want)
+	}
+	return nil
 }
 
 func TestAWriteOutwaitsThePreviousWriterOfItsDocument(t *testing.T) {
@@ -122,12 +127,12 @@ func TestAWriteOutwaitsThePreviousWriterOfItsDocument(t *testing.T) {
 				config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
 			})
 			service := newReadCacheService(t, impatient, NewPgVersioned(impatient))
-			service.writerGrace, service.writerWait = bound/3, wait.timeout
+			service.SetWriterWaitForTest(wait.timeout, bound/3)
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
 			replace := func(find, with string) error {
 				return joinedWrite(service, func(ctx context.Context) error {
 					_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, alice, nil)
-					return err
+					return errors.Join(err, requireIdleBound(ctx, "400ms"))
 				})
 			}
 			publishing, release := make(chan struct{}), make(chan struct{})
@@ -150,6 +155,8 @@ func TestAWriteOutwaitsThePreviousWriterOfItsDocument(t *testing.T) {
 			}
 			if err := testwait.Receive(t, "the second write to end", second); !errors.Is(err, wait.want) {
 				t.Errorf("the write behind the previous writer = %v, want %v", err, wait.want)
+			} else if wait.want != nil && strings.Contains(err.Error(), "may now sit idle") {
+				t.Errorf("the write that gave up its wait: %v", err)
 			}
 			letGo()
 			if err := testwait.Receive(t, "the first write to end", first); err != nil {
@@ -159,36 +166,81 @@ func TestAWriteOutwaitsThePreviousWriterOfItsDocument(t *testing.T) {
 	}
 }
 
+func TestACloseStopsWaitingForALoadingRoomWhenItsTimeEnds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	versioned := NewPgVersioned(database)
+	service := newReadCacheService(t, database, versioned)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	closeDocumentRoom(t, service, artifactID)
+	release := versioned.HoldFoldsForTest()
+	testcleanup.Add(t, release)
+	loaded := make(chan error, 1)
+	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
+	testwait.Eventually(t, "the document's room to load", func() bool { return service.roomHeld(artifactID) })
+	limited, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	closed := make(chan error, 1)
+	go func() { closed <- service.srv.closeRoom(limited, artifactID, true) }()
+	if err := testwait.Receive(t, "the close to give up its wait for the loading room", closed); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the close of a room that still loads = %v, want %v", err, context.DeadlineExceeded)
+	}
+	release()
+	if err := testwait.Receive(t, "the room to load", loaded); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	if service.srv.GetDoc(artifactID) == nil {
+		t.Error("the close that gave up closed the room all the same")
+	}
+}
+
 //nolint:paralleltest // it writes the package variable coldReadTimeout.
 func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Alpha paragraph.\n")
 	versioned := NewPgVersioned(database)
-	versioned.foldSlots = make(chan struct{}, 1)
+	logs, logger := testLogger(slog.LevelWarn)
+	versioned.logger = logger
 	service := newReadCacheService(t, database, versioned)
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	closeDocumentRoom(t, service, artifactID)
-	edit := func() error {
-		return joinedWrite(service, func(ctx context.Context) error {
-			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
-			return err
-		})
-	}
-
 	usual := coldReadTimeout
 	testcleanup.Add(t, func() { coldReadTimeout = usual })
-	coldReadTimeout = 300 * time.Millisecond
-	versioned.foldSlots <- struct{}{}
-	if err := edit(); !errors.Is(err, ErrServiceUnavailable) {
-		t.Fatalf("an edit whose load passed its limit = %v, want ErrServiceUnavailable", err)
+	for _, load := range []struct {
+		name string
+		run  func(ctx context.Context) error
+	}{
+		{"an edit's", func(ctx context.Context) error {
+			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		}},
+		{"a read's", func(ctx context.Context) error {
+			_, err := service.Text(ctx, artifactID)
+			return err
+		}},
+	} {
+		coldReadTimeout = 300 * time.Millisecond
+		release := versioned.HoldFoldsForTest()
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			if err := load.run(ctx); !errors.Is(err, ErrServiceUnavailable) {
+				t.Errorf("%s load past its limit = %v, want ErrServiceUnavailable", load.name, err)
+			}
+			return requireIdleBound(ctx, store.IdleTransactionTimeout.String())
+		}); err != nil {
+			t.Errorf("the write after %s load that passed its limit: %v", load.name, err)
+		}
+		if service.roomFailed(artifactID) {
+			t.Errorf("%s load that passed its limit failed the document's room", load.name)
+		}
+		release()
+		coldReadTimeout = usual
+		if err := joinedWrite(service, load.run); err != nil {
+			t.Errorf("%s load once it ends in time: %v", load.name, err)
+		}
+		closeDocumentRoom(t, service, artifactID)
 	}
-	if service.roomFailed(artifactID) {
-		t.Fatal("a load that passed its limit failed the document's room")
-	}
-
-	coldReadTimeout = usual
-	<-versioned.foldSlots
-	if err := edit(); err != nil {
-		t.Fatalf("the same edit once loads end in time: %v", err)
+	if reported := linesHolding(logs.String(), "reached its own limit"); !strings.Contains(reported, "loadStored (persistence.go:") {
+		t.Errorf("the loads that passed their limit logged %q, want a line with the place", reported)
 	}
 }

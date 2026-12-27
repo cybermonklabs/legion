@@ -145,6 +145,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
 	ctx, cancel := context.WithTimeout(ctx, goingCallTime)
 	defer cancel()
+	defer s.reportCallLimit(ctx)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err

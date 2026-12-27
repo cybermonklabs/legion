@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func openServerStore(ctx context.Context, boot bootConfig, idleSessionEnded func(application string, pid uint32)) (*store.Store, error) {
+func openServerStore(ctx context.Context, boot bootConfig, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
 	opts := []store.OpenOption{store.WithIdleSessionEnded(idleSessionEnded)}
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
@@ -58,7 +58,7 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	idleSessionEnded := registerIdleSessionMetric(startup.met)
+	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
 	var database *store.Store
 	if boot.MigrateStep {
 		database = openStepDatabase(ctx, boot, idleSessionEnded)

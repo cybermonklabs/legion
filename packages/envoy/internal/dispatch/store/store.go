@@ -71,7 +71,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
-	idleSessionEnded   func(application string, pid uint32)
+	idleSessionEnded   func(EndedSession)
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -89,9 +89,8 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 }
 
 // WithIdleSessionEnded calls ended each time a connection of the store's pools reads that Postgres ended its session for
-// sitting idle in a transaction, with the application_name of the pool and the backend's process id. A process reads that at
-// its next statement on the connection.
-func WithIdleSessionEnded(ended func(application string, pid uint32)) OpenOption {
+// sitting idle in a transaction. A process reads that at its next statement on the connection.
+func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 	return func(options *openOptions) { options.idleSessionEnded = ended }
 }
 

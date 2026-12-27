@@ -276,6 +276,54 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 		"the browser that opened the restored document")
 }
 
+func TestACloseThatOutlivesItsLockLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	artifactID := documentOfIssue(t, database, service, 1)
+	closing := admitSocket(t, server.URL, artifactID, "the browser that holds the room when the delete commits")
+	markDocumentDeleted(t, database, "DOC-1", artifactID)
+
+	parked, release := make(chan struct{}), make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, let)
+	var park sync.Once
+	counted := service.srv.afterClose
+	service.srv.afterClose = func(room string) {
+		park.Do(func() {
+			close(parked)
+			<-release
+		})
+		if counted != nil {
+			counted(room)
+		}
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- service.CloseDeletedRoom(context.Background(), artifactID) }()
+	testwait.Receive(t, "the close for the delete to have taken the room", parked)
+	awaitServerClose(t, closing, "the browser of the deleted document's room")
+	var ended int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) filter (where pg_terminate_backend(pid)) from pg_locks
+		where locktype = 'advisory' and granted and objsubid = 2
+			and database = (select oid from pg_database where datname = current_database())
+			and classid = ($2::bigint & 4294967295)::oid
+			and objid = (hashtext($1)::bigint & 4294967295)::oid
+	`, store.IssueOwner("DOC-1").LockKey(), int64(store.OwnerLockNamespace)).Scan(&ended); err != nil || ended != 1 {
+		t.Fatalf("end the session that holds DOC-1's owner lock for the close: %d ended, %v", ended, err)
+	}
+	if err := restoreDocument(context.Background(), database, "DOC-1", artifactID); err != nil {
+		t.Fatalf("restore the document while the close goes on without its lock: %v", err)
+	}
+	opened := admitSocketAt(t, currentPageURL(t, database, server.URL, artifactID), "the browser that opens the restored document")
+
+	let()
+	if err := testwait.Receive(t, "the close for the delete to return", closed); err != nil {
+		t.Fatalf("the close that outlived its lock: %v", err)
+	}
+	requireRoomServes(t, opened, artifactID, "the browser that opened the restored document")
+}
+
 type stateRefusal struct {
 	name         string
 	refuse, lift func(t *testing.T, database *store.Store, artifactID string)

@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
@@ -371,12 +372,16 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
 	}
-	if err := store.AllowIdle(ctx, tx, headWriteTimeout); err != nil {
+	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
+	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return false, err
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, headWriteTimeout)
+	limited, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	write(writeCtx)
+	write(limited)
+	if limited.Err() != nil && ctx.Err() == nil {
+		store.ReportLimitReached(r.Logger, "the records of a pull request's head", limit)
+	}
 	return true, nil
 }
 

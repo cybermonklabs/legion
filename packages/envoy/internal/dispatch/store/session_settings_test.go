@@ -134,6 +134,12 @@ func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
 	}
 	t.Cleanup(func() { direct.Close(context.Background()) })
 	read(t, "a connection of ConnConfig", IdleTransactionTimeout, direct.QueryRow)
+	connected, err := Connect(ctx, url, "idle-bound")
+	if err != nil {
+		t.Fatalf("connect with Connect: %v", err)
+	}
+	t.Cleanup(func() { connected.Close(context.Background()) })
+	read(t, "a connection of Connect", IdleTransactionTimeout, connected.QueryRow)
 }
 
 func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t *testing.T) {

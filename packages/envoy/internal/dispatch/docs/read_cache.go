@@ -65,6 +65,8 @@ func readBudgetFor(memoryLimit int64) int64 {
 // included. A load that it ends answers ErrServiceUnavailable, and says nothing against the document's room.
 var coldReadTimeout = 60 * time.Second
 
+var errLoadTimedOut = fmt.Errorf("%w: the load of a stored document reached its limit", ErrServiceUnavailable)
+
 // whileLoading runs load, a wait for one load of a stored document, which ends within coldReadTimeout. Where ctx carries a
 // write's transaction, that transaction may sit idle meanwhile. It runs on the write's own goroutine: a load that several
 // readers share may not touch the transaction of one of them.
@@ -310,7 +312,7 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
 		fold, err := s.foldDocument(ctx, artifactID)
-		if err != nil {
+		if err != nil && !errors.Is(err, errLoadTimedOut) {
 			s.failRoom(artifactID, err)
 		}
 		return fold, err
@@ -349,7 +351,8 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 	loaded, err := s.persistence.LoadDocument(foldCtx, artifactID)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && errors.Is(foldCtx.Err(), context.DeadlineExceeded) {
-			return coldFold{}, fmt.Errorf("cold document read timed out after %s", coldReadTimeout)
+			store.ReportLimitReached(s.log(), "a stored document's load", coldReadTimeout)
+			return coldFold{}, fmt.Errorf("%w (%s)", errLoadTimedOut, coldReadTimeout)
 		}
 		return coldFold{}, err
 	}

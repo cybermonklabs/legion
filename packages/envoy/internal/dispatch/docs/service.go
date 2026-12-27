@@ -1842,7 +1842,7 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	case !owner.Removed && !owner.Retired:
 		return nil
 	}
-	ctx, cancel := s.clock.WithTimeout(ctx, deletedRoomCloseTimeout)
+	limited, cancel := s.clock.WithTimeout(ctx, deletedRoomCloseTimeout)
 	defer cancel()
 	if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
 		return err
@@ -1850,7 +1850,11 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	if owner.Removed {
 		s.closeDeletedRoomSockets(artifactID)
 	}
-	return s.Evict(ctx, artifactID)
+	err = s.Evict(limited, artifactID)
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		store.ReportLimitReached(s.log(), "a deleted document's room to be free", deletedRoomCloseTimeout)
+	}
+	return err
 }
 
 func (s *Service) residentLoadedRooms() []string {

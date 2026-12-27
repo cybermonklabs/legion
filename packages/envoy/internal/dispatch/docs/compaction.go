@@ -114,8 +114,16 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 const compactionReadTimeout = 5 * time.Minute
 
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
-	ctx, cancel := context.WithTimeout(ctx, compactionReadTimeout)
+	limited, cancel := context.WithTimeout(ctx, compactionReadTimeout)
 	defer cancel()
+	folded, outcome, err := p.readCompactionWithin(limited, pool, room, rule)
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		store.ReportLimitReached(p.log(), "a compaction's read", compactionReadTimeout)
+	}
+	return folded, outcome, err
+}
+
+func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)

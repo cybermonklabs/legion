@@ -190,6 +190,7 @@ func (s *Service) awaitPreviousWriter(ctx context.Context, done <-chan struct{})
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			store.ReportLimitReached(s.log(), "the document's previous writer", s.writerWait)
 			return fmt.Errorf("%w: the document's previous write did not end within %s", ErrServiceUnavailable, s.writerWait)
 		}
 	})

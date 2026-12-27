@@ -14,12 +14,8 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	watcher := openEmptyTestStore(t)
-	type session struct {
-		application string
-		pid         uint32
-	}
-	ended := make(chan session, 1)
-	database, err := Open(ctx, watcher.Pool.Config().ConnString(), WithIdleSessionEnded(func(application string, pid uint32) { ended <- session{application, pid} }))
+	ended := make(chan EndedSession, 1)
+	database, err := Open(ctx, watcher.Pool.Config().ConnString(), WithIdleSessionEnded(func(session EndedSession) { ended <- session }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,14 +46,14 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: begin: %v", end.name, err)
 		}
-		want := session{pid: tx.Conn().PgConn().PID()}
-		if err := tx.QueryRow(ctx, `select current_setting('application_name')`).Scan(&want.application); err != nil {
+		want := EndedSession{PID: tx.Conn().PgConn().PID()}
+		if err := tx.QueryRow(ctx, `select current_setting('application_name')`).Scan(&want.Application); err != nil {
 			t.Fatalf("%s: read its name: %v", end.name, err)
 		}
-		end.stop(t, tx, want.pid)
+		end.stop(t, tx, want.PID)
 		testwait.Until(t, "the session "+end.name+" to end", func() (int, bool) {
 			var live int
-			if err := watcher.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where pid = $1`, int64(want.pid)).Scan(&live); err != nil {
+			if err := watcher.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where pid = $1`, int64(want.PID)).Scan(&live); err != nil {
 				t.Fatal(err)
 			}
 			return live, live == 0
@@ -68,7 +64,7 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		_ = tx.Rollback(ctx)
 		select {
 		case got := <-ended:
-			if !end.reported || got != want {
+			if want.Place = got.Place; !end.reported || got != want || got.Place == "" {
 				t.Errorf("%s: reported %+v ended for sitting idle, want %+v reported: %t", end.name, got, want, end.reported)
 			}
 		default:

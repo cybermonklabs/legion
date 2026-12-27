@@ -225,7 +225,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig, idleSessionEnded func(application string, pid uint32)) *store.Store {
+func openStepDatabase(ctx context.Context, boot bootConfig, idleSessionEnded func(store.EndedSession)) *store.Store {
 	opened := make(chan *store.Store)
 	go func() {
 		for ctx.Err() == nil {
