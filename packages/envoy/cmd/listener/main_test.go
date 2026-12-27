@@ -4288,6 +4288,7 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		const trials = 64
+		const interval = 10 * time.Millisecond
 		stuck := errors.New("durable consumer not found")
 		probedAfterStop, terminatedAfterStop := 0, 0
 		for range trials {
@@ -4310,13 +4311,13 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 					connected,
 					nil,
 					func() { terminates.Add(1) },
-					monitorTestInterval,
-					monitorTestInterval,
+					interval,
+					interval,
 					2,
 				)
 			}()
 			testwait.Receive(t, "the connected check after the first probe", held)
-			time.Sleep(2 * monitorTestInterval)
+			time.Sleep(2 * interval)
 			cancel()
 			close(release)
 			testwait.Receive(t, "the stopped monitor to return", done)
