@@ -504,6 +504,18 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 			!slices.Contains(who.Viewer.Sees, "ACME") || slices.Contains(who.Viewer.Sees, "PRIV")) {
 			t.Fatalf("bob's recorded viewer = %#v; want ACME and not PRIV", who.Viewer)
 		}
+		frozen, err := main2847aebbClosure(t, ctx, database.Pool, who, "ACME-1", referencedByOrigins)
+		if err != nil {
+			t.Fatalf("frozen main read as %s: %v", who.ID, err)
+		}
+		for _, test := range cases {
+			for _, link := range frozen.LinkedFrom {
+				if link.Node.Kind == test.kind && link.Node.ID == test.id {
+					row, _ := json.Marshal(link.Node)
+					t.Logf("PROBE main2847aebb %s %s: %s", who.ID, test.name, row)
+				}
+			}
+		}
 		whole, err := Edges(ctx, database.Pool, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
 		if err != nil {
 			t.Fatalf("read the ordinary whole list as %s: %v", who.ID, err)
