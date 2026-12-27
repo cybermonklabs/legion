@@ -6265,6 +6265,16 @@ test("a main handoff dropped before the first row's frame ends the opening it wa
     await tree.navigate(-1);
     act(() => focusPageMain(main, tree.arrival()));
     await act(async () => {
+      main.blur();
+      main.focus();
+    });
+    await frames.run();
+    expect(document.activeElement, "a blur taken back in the same task was missed").toBe(main);
+
+    await tree.navigate("/");
+    await tree.navigate(-1);
+    act(() => focusPageMain(main, tree.arrival()));
+    await act(async () => {
       main.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
     });
     expect(document.activeElement).toBe(main);

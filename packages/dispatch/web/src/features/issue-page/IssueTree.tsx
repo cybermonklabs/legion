@@ -610,12 +610,13 @@ export function IssueTree({
       if (
         event.relatedTarget !== null ||
         !(from instanceof Element) ||
+        document.activeElement === from ||
         (held.row?.contains(from) !== true && from !== held.from)
       ) {
         return;
       }
       queueMicrotask(() => {
-        if (observing && from.isConnected && document.activeElement !== from) end();
+        if (observing && from.isConnected) end();
       });
     };
     document.addEventListener("focusout", blur, true);
