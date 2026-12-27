@@ -892,6 +892,7 @@ func migratedOver(t *testing.T, before, through int, what string, seed []seedSta
 			if err != nil {
 				return fmt.Errorf("open the database: %w", err)
 			}
+			storetest.WithBuildDeadline(earlier)
 			defer earlier.Pool.Close()
 			return earlier.MigrateThrough(ctx, before)
 		})

@@ -520,9 +520,13 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		pull := state.rest[number]
 		state.mu.Unlock()
-		head, _ := pull["head"].(map[string]any)
-		sha, _ := head["sha"].(string)
-		mustEncode(t, w, headCommitJSON(sha))
+		head := fmt.Sprintf("head-%d", number)
+		if named, ok := pull["head"].(map[string]any); ok {
+			if sha, ok := named["sha"].(string); ok && sha != "" {
+				head = sha
+			}
+		}
+		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
 	})
 	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rateLedger {

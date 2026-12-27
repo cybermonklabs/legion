@@ -690,6 +690,84 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	}
 }
 
+func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		relinked bool
+	}{
+		{"its commits decide", false},
+		{"a link to another issue commits before the close reads the row", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			unlinked, trailer, relinked := seedGadgetsIssue(t, ctx, pool, 1), seedGadgetsIssue(t, ctx, pool, 2), seedGadgetsIssue(t, ctx, pool, 3)
+			const number, url = 546, "https://github.com/acme/gadgets/pull/546"
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/gadgets/pulls/546", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, headReadPullJSON(number, false))
+			})
+			fake.handle("GET /repos/acme/gadgets/pulls/546/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []map[string]any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+trailer)})
+			})
+			client := fake.newTestClient()
+			link := func(issue string) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
+					t.Fatalf("link %s to #%d: %v", issue, number, err)
+				}
+			}
+			link(unlinked)
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, time.Now()); err != nil {
+				t.Fatalf("read #%d: %v", number, err)
+			}
+			if got := headIssue(readHead(t, ctx, pool, gadgetsRepo, number)); got != unlinked+", read" {
+				t.Fatalf("#%d before the link is removed = %s, want %s, read", number, got, unlinked)
+			}
+			if _, err := pool.Exec(ctx, `delete from issue_external_links where url = $1`, url); err != nil {
+				t.Fatalf("unlink #%d: %v", number, err)
+			}
+
+			mark, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackOnItsOwnContext(ctx, mark)
+			if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{gadgetsRepo}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("leave #%d unread, uncommitted: %v (%v)", number, err, tag)
+			}
+			pull := headReadPullJSON(number, false)
+			pull["state"], pull["updated_at"] = "closed", "2026-12-01T00:05:00Z"
+			closed := envelopePayload(t, map[string]any{"action": "closed", "repository": map[string]any{"full_name": gadgetsRepo}, "pull_request": pull})
+			eventPool, eventPID := windowChecksConnection(t, pool, nil)
+			intake := newIntake(tuningFor(t), nil, eventPool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+			done := make(chan error, 1)
+			go func() {
+				_, err := intake.recordPullRequestHead(ctx, closed, number)
+				done <- err
+			}()
+			if err, early := storetest.WaitForQueuedBehind(t, mark, eventPID, done); early {
+				t.Fatalf("the close of #%d answered %v before the mark of its removed link committed, want it to wait for the row", number, err)
+			}
+			want := trailer
+			if row.relinked {
+				want = relinked
+				link(relinked)
+			}
+			if err := mark.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the close of #546", done); err != nil {
+				t.Fatalf("the close of #%d: %v", number, err)
+			}
+			if got := headIssue(readHead(t, ctx, pool, gadgetsRepo, number)); got != want+", read" {
+				t.Fatalf("#%d after it closed = %s, want %s, read: no pass reads a closed row again", number, got, want)
+			}
+		})
+	}
+}
+
 func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) bool {
 	t.Helper()
 	var owed bool
@@ -1166,15 +1244,19 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	fake.app.handle("GET /repos/acme/widgets/pulls/20/commits", func(w http.ResponseWriter, _ *http.Request) {
 		commitReads.Add(1)
 		if refused.Load() {
-			w.WriteHeader(http.StatusForbidden)
-			mustEncode(t, w, map[string]string{"message": "Resource not accessible by integration"})
+			w.WriteHeader(http.StatusBadGateway)
+			mustEncode(t, w, map[string]string{"message": "Server Error"})
 			return
 		}
 		mustEncode(t, w, []any{map[string]any{"sha": "head-20", "commit": map[string]string{"message": "LINK-3: the work"}}})
 	})
-	refresh := func() {
+	var retries []time.Duration
+	for try := 1; try < githubPageAttempts; try++ {
+		retries = append(retries, time.Duration(try)*githubPageRetryWait)
+	}
+	refresh := func(spans ...time.Duration) {
 		t.Helper()
-		if err := r.Refresh(ctx); err != nil {
+		if err := callPastPageRetries(t, r, func() error { return r.Refresh(ctx) }, spans...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1192,9 +1274,9 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	}
 	commitLinkChange(t, ctx, r.pool, tx, windowAttributor(), []string{url})
 	refused.Store(true)
-	refresh()
-	if reads := commitReads.Load(); reads != 1 {
-		t.Fatalf("#20's commit messages were requested %d times, want 1", reads)
+	refresh(retries...)
+	if reads := commitReads.Load(); reads != githubPageAttempts {
+		t.Fatalf("#20's commit messages were requested %d times, want %d: one read GitHub did not answer, in its attempts", reads, githubPageAttempts)
 	}
 	const pending = "failure Not judged: the Dispatch issue of #20"
 	requireVerdicts(t, "when the only remaining attribution read is refused", windowVerdicts(t, ctx, r.pool), map[string]string{q: pending, p: pending})

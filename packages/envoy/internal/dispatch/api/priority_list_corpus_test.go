@@ -177,11 +177,11 @@ const listCorpusTemplate = "the priority issue list corpus of production's count
 
 var listCorpusBuilt listCorpus
 
-var listCorpusFilled = corpusFilled(listCorpusTemplate, writeListCorpus)
-
 func seedListCorpus(t *testing.T) listCorpus {
 	t.Helper()
-	database := storetest.OpenFilled(t, listCorpusFilled)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: listCorpusTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		return writeListCorpus(t, database)
+	}})
 	corpus := listCorpusBuilt
 	corpus.database = database
 	corpus.hold(t)
@@ -190,9 +190,10 @@ func seedListCorpus(t *testing.T) listCorpus {
 
 const listCorpusAnalyzedAfter = 1000
 
-func writeListCorpus(t testing.TB, database *store.Store) error {
+func writeListCorpus(t *testing.T, database *store.Store) error {
 	t.Helper()
 	ctx := context.Background()
+	holdSpeedCorpusStill(t, database)
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{gone: "priority-gone", start: start}

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 // TestANoAppReadOfABranchCheckNamesTheStampOfAnUnprovenMerge: d1, a default_branch check, m1, an
@@ -115,4 +117,126 @@ func TestALinkedPassCannotHideAFailureAtAnIndependentlyValidMiddleMerge(t *testi
 		t.Fatalf("close answered %d %s, want a refusal while the middle credit is unresolved", response.Code, response.Body.String())
 	}
 	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestAnUnlandedSideMergeCauseOnlyTiesToDefaultBranchChecks(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "SIDECH", nil)
+		rig.upload(t, scopedBranchChecks)
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			rig.record(t, check+"'s pass at the middle merge", check, "pass", afterMergeM)
+		}
+		rig.stack.github.answersCompare(func(base, head string) (int, string) {
+			if base == "main" && head == afterMergeM {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		})
+		for _, merged := range []issueMerge{
+			{69, unprovenOlderHead, "work/69", "side-a", afterMergeC0, true, false, 9 * time.Hour},
+			{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour},
+			{71, unprovenSideHead, "work/71", "side-b", unprovenSideMerge, true, true, 11 * time.Hour},
+		} {
+			storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue, merged)
+		}
+		rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
+		read, id, lines := rig.readLogged(t, caller, "the read of an unlanded unproven side merge beside a main merge")
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			wantNotKnown(t, read, check)
+		}
+		wantCauseOnceFor(t, lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(70)}, "502"}, "k5", "k6", "k7", "k8")
+		wantCauseOnceFor(t, lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(71)}, "502"}, "k6", "k8")
+	})
+}
+
+func TestMergeDisagreementRecordsUnprovenCausesThroughTheFirstProvenBoundary(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	const (
+		commitN       = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+		commitO       = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
+		headN         = "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+		headO         = "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4"
+		refusedBy     = "the read whose refusal stamped #70"
+		refusedReason = "pull request 70 was refused"
+	)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "BOUNDARY", nil)
+		rig.upload(t, parityDefaultBranchCheck)
+		rig.record(t, "pass at the stamped middle merge", "d1", "pass", afterMergeM)
+		rig.stack.github.answersCompare(func(base, head string) (int, string) {
+			if base == "main" && (head == afterMergeM || head == commitN || head == commitO) {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		})
+		for _, merged := range []issueMerge{
+			{68, unprovenLandingHead, "work/68", "main", unprovenOlderMerge, true, true, 8 * time.Hour},
+			{69, unprovenOlderHead, "work/69", "side-a", afterMergeC0, true, false, 9 * time.Hour},
+			{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour},
+			{71, headN, "work/71", "main", commitN, true, true, 11 * time.Hour},
+			{72, headO, "work/72", "main", commitO, true, true, 12 * time.Hour},
+		} {
+			storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue, merged)
+		}
+		stampedAt := rig.clock.now().Add(-10 * time.Minute).Truncate(time.Microsecond)
+		if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `
+			update pull_request_heads
+			   set attribution_incomplete_by = $3,
+			       attribution_incomplete_cause = $4,
+			       attribution_incomplete_at = $5,
+			       checked_at = $5,
+			       attribution_rule = $6
+			 where repo = $1 and number = $2`,
+			parityRepo, 70, refusedBy, refusedReason, stampedAt, delivery.AttributionRuleVersion); err != nil {
+			t.Fatalf("stamp #70 refused recently: %v", err)
+		}
+		rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
+		read, id, lines := rig.readLogged(t, caller, "the read of three unproven merges before the proven boundary")
+		wantNotKnown(t, read, "d1")
+		wantStamped := causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(70)}, errRefusedRecently.Error()}
+		wantEarlier(t, lines, id, wantStamped, earlierAt(refusedBy, stampedAt, refusedReason))
+		wantCauseOnceFor(t, lines, id, wantStamped, "d1")
+		wantCauseOnceFor(t, lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(71)}, "502"}, "d1")
+		wantCauseOnceFor(t, lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(72)}, "502"}, "d1")
+		if causes := causeLines(lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(68)}, ""}); len(causes) != 0 {
+			t.Errorf("the merge older than the first proven boundary caused uncertainty: %v", causes)
+		}
+	})
+}
+
+func TestAnOlderUnprovenMergeBelowAProvenLandingDoesNotCauseAfterMergeUncertainty(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "OLDERCAUSE", nil)
+		rig.upload(t, scopedBranchChecks)
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			rig.record(t, check+"'s pass at the middle merge", check, "pass", afterMergeM)
+		}
+		rig.stack.github.answersCompare(func(base, head string) (int, string) {
+			if base == "main" && head == afterMergeM {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		})
+		for _, merged := range []issueMerge{
+			{69, unprovenOlderHead, "work/69", "main", afterMergeC0, true, false, 9*time.Hour + 30*time.Minute},
+			{70, unprovenLandingHead, "work/70", "main", unprovenOlderMerge, true, true, 9 * time.Hour},
+			{71, afterMergeH1, "work/71", "main", afterMergeM, true, true, 10 * time.Hour},
+		} {
+			storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue, merged)
+		}
+		rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
+		read, id, lines := rig.readLogged(t, caller, "the read of an uncertain main merge older than a proven one")
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			wantNotKnown(t, read, check)
+		}
+		if causes := causeLines(lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(70)}, "502"}); len(causes) != 0 {
+			t.Errorf("the dominated merge #70 caused uncertainty: %v", causes)
+		}
+		wantCauseOnceFor(t, lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(71)}, "502"}, "k5", "k6", "k7", "k8")
+	})
 }

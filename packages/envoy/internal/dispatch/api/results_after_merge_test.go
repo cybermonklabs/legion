@@ -988,3 +988,39 @@ func TestAnUncertainOwnMergeStillRulesOutAFailureKnownOffTheDefaultBranch(t *tes
 		})
 	}
 }
+
+func TestAFailedDiscoveryKeepsAnOffMainResultUnknownBesideALinkedPass(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "OFFDISC", nil)
+		rig.upload(t, parityBeforeMergeCheck+"\n"+ciCheckBlock("k5", `when="after_merge"`))
+		rig.stack.github.linksTo(parityLinked{
+			held:     []string{linkedUnheadedCommit},
+			states:   map[int]string{7: "merged"},
+			branches: map[string][]string{"main": {linkedUnheadedCommit}},
+		})
+		linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/7")
+		writeKnownMergeOnBase(t, rig.stack.rig.database, parityLinkedRepo, 7, headCommit, "", "main", linkedUnheadedCommit)
+		storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue, newerMainMerge(true))
+		rig.recordOfLinked(t, "the linked pass", "k5", linkedUnheadedCommit)
+		rig.record(t, "the off-main failure", "k5", "fail", unheadedCommit)
+		rig.record(t, "the discovery result", "k1", "pass", secondUnheadedCommit)
+		rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "diverged" })
+		rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+		rig.github.answer(pullsKey(parityRepo, secondUnheadedCommit), discoveryBadGateway)
+
+		read, asked := rig.read(t, caller, "the branch read beside a failed discovery in its repository")
+		wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), pageAttempts)
+		rig.wantStands(t, read, "k5", "the off-main failure", notKnownResult)
+		rig.wantStands(t, read, "k1", "the discovery result", notKnownResult)
+		check := checkOf(t, read, "k5")
+		if check.PassStands.Answer != model.PassStandsUnknown || check.PassStands.Reason != model.PassStandsReasonNotPlaced {
+			t.Errorf("k5 stands %+v, want unknown for not_placed despite its older linked pass", check.PassStands)
+		}
+		linked := resultRead(t, read, "k5", rig.ids["the linked pass"])
+		if linked.CommitStands == nil || linked.CommitStands.Answer != model.CommitAtBasis {
+			t.Errorf("the linked pass stands %+v, want at_basis in the repository whose discovery succeeded", linked.CommitStands)
+		}
+	})
+}

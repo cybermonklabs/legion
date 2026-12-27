@@ -203,7 +203,7 @@ var asOfSyntheticVectorIndexes = []string{
 	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
 }
 
-func dropAsOfSyntheticVectorIndexes(t testing.TB, database *store.Store) {
+func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, index := range asOfSyntheticVectorIndexes {
 		if _, err := database.Pool.Exec(t.Context(), `drop index if exists public.`+index); err != nil {
@@ -212,7 +212,7 @@ func dropAsOfSyntheticVectorIndexes(t testing.TB, database *store.Store) {
 	}
 }
 
-func asOfSyntheticFinish(t testing.TB, database *store.Store, memory string, workers int) []string {
+func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := database.Pool.Acquire(ctx)
@@ -264,25 +264,37 @@ func asOfSyntheticFinish(t testing.TB, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-func asOfMigrationIndex(t testing.TB, name string) string {
-	t.Helper()
+var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
-		t.Fatalf("list the migrations: %v", err)
+		return nil, fmt.Errorf("list the migrations: %w", err)
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
+	bodies := make([][]byte, 0, len(files))
 	for _, file := range files {
 		body, err := os.ReadFile(file)
 		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+			return nil, fmt.Errorf("read %s: %w", file, err)
 		}
 		if pgmigrate.IsBaselineText(string(body)) {
 			continue
 		}
-		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
+		bodies = append(bodies, comment.ReplaceAll(body, nil))
+	}
+	return bodies, nil
+})
+
+func asOfMigrationIndex(t *testing.T, name string) string {
+	t.Helper()
+	bodies, err := asOfMigrationBodies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	statement := ""
+	for _, body := range bodies {
+		if found := creates.Find(body); found != nil {
 			statement = string(found)
 		}
 	}
@@ -297,7 +309,7 @@ type asOfSyntheticClock struct {
 	share []float64
 }
 
-func newAsOfSyntheticClock(t testing.TB) asOfSyntheticClock {
+func newAsOfSyntheticClock(t *testing.T) asOfSyntheticClock {
 	t.Helper()
 	total := float64(asOfProductionLog[len(asOfProductionLog)-1].events)
 	clock := asOfSyntheticClock{}
@@ -450,7 +462,7 @@ type asOfSyntheticCorpus struct {
 	newest                int64
 }
 
-func newAsOfSyntheticCorpus(t testing.TB, counts asOfSyntheticCounts) *asOfSyntheticCorpus {
+func newAsOfSyntheticCorpus(t *testing.T, counts asOfSyntheticCounts) *asOfSyntheticCorpus {
 	t.Helper()
 	c := &asOfSyntheticCorpus{counts: counts, clock: newAsOfSyntheticClock(t)}
 	c.random, c.words = asOfSyntheticItems()
@@ -519,7 +531,7 @@ func asOfSyntheticUUID(random *rand.Rand) string {
 	return id.String()
 }
 
-func asOfSyntheticActorJSON(t testing.TB, kind, id string) json.RawMessage {
+func asOfSyntheticActorJSON(t *testing.T, kind, id string) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{"kind": kind, "id": id})
 	if err != nil {
@@ -769,7 +781,7 @@ func (c *asOfSyntheticCorpus) makeIssueEvents() {
 	}
 }
 
-func (c *asOfSyntheticCorpus) copyEvents(t testing.TB, database *store.Store) {
+func (c *asOfSyntheticCorpus) copyEvents(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `

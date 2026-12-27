@@ -417,13 +417,10 @@ Sign in, then open **Settings**:
   together. Saving checks that the GitHub App can read the repository.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
-  Three job names are optional and feed `GET /api/v2/delivery/pipeline`
-  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
-  the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
-  pipeline has no such step, and the route then answers no timing for it), and the PR-checks
-  workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
-  list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
-  [Delivery](/legion/dispatch/delivery/) page shows the same form.
+  Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
+  (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
+  which only reports the other jobs' result. Saving checks that the GitHub App can read the
+  repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
   Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
@@ -1000,9 +997,13 @@ REST resource, so an installation's REST-only limit is three holds, of `core`, `
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
 an earlier message carried it comes again under the same id with the later end. Every time is RFC
-3339 in UTC. Each message stays in an in-memory buffer until the stream acknowledges it. Each pass
-first reads ClickHouse's durable `clickhouse-notifications`, and buffers each minute's message
-while none of its filters covers `notifications.envoy.github_rate.>`. Once the durable reads the
+3339 in UTC. A message takes at most 65,536 bytes in the stream, its subject, headers and checksum
+included: a minute whose one message would take more goes as parts, each a message of its own under
+the next `seq`, the first with the windows, then whole callers, then whole holds, every part with
+the minute's `read_at` and `leaving`. Each message stays in an in-memory buffer until the stream
+acknowledges it. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
+each minute's messages while none of its filters covers `notifications.envoy.github_rate.>`. Once
+the durable reads the
 lane, the buffered messages are published in order with their original read times and sequence
 numbers. A message the stream does not take stays buffered with every message after it, and the
 next pass sends it again under the same message id, so the stream keeps one copy even where it
@@ -1695,7 +1696,7 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 which widens the check as the cutover's own widening does, so the announcer's next pass makes the
 cutover again.
 
-Rolling Dispatch back to a release before migrations `20261224055601` to `20261224055605`, which
+Rolling Dispatch back to a release before migrations `20261226211204` to `20261226211209`, which
 mark the rows a whole commit-history read wrote, record the read that left a head row incomplete
 and record when the delivery reconcile's last read of a head row failed, takes one of two forms.
 An image rollback, which runs the release before over the schema these migrations left, runs
@@ -1703,14 +1704,16 @@ nothing by hand: the release before names none of their columns, and their trigg
 writes.
 A lasting rollback runs their down files by hand, with no process of the release that carries
 them serving, the last first:
-`20261224055605`'s, then `20261224055604`'s, `20261224055603`'s, `20261224055602`'s and
-`20261224055601`'s, each with
+`20261226211209`'s, then `20261226211208`'s, `20261226211207`'s, `20261226211206`'s,
+`20261226211205`'s and `20261226211204`'s, each with
 `psql --single-transaction -v ON_ERROR_STOP=1`, so each file is one transaction that runs its
 statements in order and rolls back whole at its first error.
-`20261224055604`'s comes before `20261224055602`'s because that migration replaces the trigger function
-`pull_request_heads_whole_read`, which `20261224055602`'s down file drops: it puts the function
-back as `20261224055602` made it and drops the stamp's trigger, its function and its three
-columns. Each down file deletes its version row last, so the next boot of a release that carries
+`20261226211209`'s comes before `20261226211207`'s and `20261226211205`'s because `20261226211209`
+adds `pull_request_heads_whole_read_facts` and replaces `pull_request_heads_whole_read`: its down
+file drops that trigger and restores `20261226211207`'s function, then `20261226211207`'s down file
+restores `20261226211205`'s function and drops the stamp's trigger, its function and its three
+columns, and then `20261226211205`'s down file drops `pull_request_heads_whole_read`. Each down
+file deletes its version row last, so the next boot of a release that carries
 the migration applies it again.
 
 ## The HTTP API
@@ -1719,9 +1722,7 @@ Dispatch serves two versions of its API side by side. `/api/v2`, from the first 
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET /api/v2/delivery/measures`,
-`GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
-`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`

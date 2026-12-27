@@ -61,7 +61,7 @@ func TestACommitHistoryMemoHitCostsNoCall(t *testing.T) {
 		t.Helper()
 		options := historyOptionsOf(h)
 		options.memo, options.fills = memo, true
-		token := func() (string, error) { return client.RepositoryToken(t.Context(), owner, repo) }
+		token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 		messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, owner, repo, h.number, options)
 		if err != nil {
 			t.Fatalf("read the history of %s#%d: %v", h.repo, h.number, err)
@@ -233,7 +233,7 @@ func TestOnlyAWritersWholeHistoryFillsTheMemo(t *testing.T) {
 					cancel()
 				}()
 			}
-			token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+			token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 			_, _, err := fetchCommitMessagesWithToken(ctx, noPageWaits{}, client, token, "acme", "widgets", h.number, options)
 			if row.fills && err == nil {
 				t.Fatalf("the read answered the whole history, want the row's failure")
@@ -250,7 +250,7 @@ func TestOnlyAWritersWholeHistoryFillsTheMemo(t *testing.T) {
 		calls := serveHistory(t, fake, h)
 		client := fake.newTestClient()
 		memo := newCommitHistories(64<<20, 16<<20)
-		token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+		token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 		for _, fills := range []bool{false, true} {
 			options := historyOptionsOf(h)
 			options.memo, options.fills = memo, fills
@@ -268,7 +268,7 @@ func TestOnlyAWritersWholeHistoryFillsTheMemo(t *testing.T) {
 }
 
 // TestStoredCommitKeysReachEveryReader: where no messages were read, the keys a stored whole read
-// holds (attributionFacts.historyKeys) reach every reader of commit-derived input: the inputs
+// holds (attributionFacts.commits) reach every reader of commit-derived input: the inputs
 // (attributionInputsFrom), the deciding input of a commit trailer and of a commit mention, which
 // is the keys-only text the walk of the stored rows gives, and the write-time recheck
 // (headAttributionCheck), which judges with them and does not read a credit they decided as
@@ -280,7 +280,7 @@ func TestStoredCommitKeysReachEveryReader(t *testing.T) {
 	mentioned := seedHeadIssue(t, ctx, pool, 812)
 	url := "https://github.com/" + deliveryRepo + "/pull/81"
 	facts := func(keys *commitKeys) attributionFacts {
-		return attributionFacts{Repo: deliveryRepo, URL: url, Title: "Tidy the build", HeadRef: "topic", historyKeys: keys}
+		return attributionFacts{Repo: deliveryRepo, URL: url, Title: "Tidy the build", HeadRef: "topic", commits: keys}
 	}
 	trailers := &commitKeys{trailers: []string{trailed}, mentions: []string{trailed, mentioned}}
 	inputs := attributionInputsFrom(facts(trailers))
@@ -404,7 +404,7 @@ func TestAHistoryWhoseCallerWentAwayLeavesNoAnswer(t *testing.T) {
 	}
 	calls := serveHistory(t, fake, h)
 	client := fake.newHoldingClient()
-	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 	var reads CommitMessageReads
 	first, leave := context.WithCancel(t.Context())
 	firstDone := make(chan error, 1)
@@ -455,7 +455,7 @@ func TestAHistoryStoppedAtItsDeadlineStaysIncompleteForTheRequest(t *testing.T) 
 	}
 	calls := serveHistory(t, fake, h)
 	client := fake.newHoldingClient()
-	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 	cause := errors.New("the test's history deadline passed")
 	stop, passDeadline := context.WithCancelCause(t.Context())
 	var stops []HistoryStop
@@ -848,7 +848,7 @@ func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 	direct := func(on func(context.Context) context.Context) func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
 		return func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
 			client, ctx := fake.newHoldingClient(), on(t.Context())
-			token := func() (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
+			token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 			return func() error {
 				messages, _, err := fetchCommitMessagesWithToken(ctx, noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptionsOf(h))
 				if err == nil && len(messages) != len(h.history) {

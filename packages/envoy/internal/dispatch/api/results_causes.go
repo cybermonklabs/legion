@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -61,16 +62,40 @@ func (c *comparisonReader) unattributedCauses(ctx context.Context, sha string, h
 		switch {
 		case !head.Unattributed:
 		case own != "" && head.Incomplete.By == own:
-			causes = append(causes, historyReadCause(head.Repo, head.Number,
-				c.messages.ReadErrorAt(head.Repo, head.Number, sha), delivery.EarlierRead{}))
+			sourceRepo, err := c.messages.HistoryReadError(head.Repo, head.Number, sha)
+			causes = append(causes, historyReadCause(sourceRepo, head.Repo, head.Number, err, delivery.EarlierRead{}))
 		default:
 			causes = append(causes, readCause{
-				key: causeKey{dependency: dependencyStoredHeads, repo: head.Repo, commit: sha, number: head.Number},
-				err: earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
+				key:     causeKey{dependency: dependencyStoredHeads, repo: head.Repo, commit: sha, number: head.Number},
+				err:     earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
+				rowRepo: head.Repo,
 			})
 		}
 	}
 	return causes
+}
+
+func reconcileIncompleteCauses(sha string, stored, fresh []readCause) []readCause {
+	if len(stored) == 0 || len(fresh) == 0 {
+		return stored
+	}
+	keyOf := func(cause readCause) pullHistoryKey {
+		repo := cause.rowRepo
+		if repo == "" {
+			repo = cause.key.repo
+		}
+		return pullHistoryKey{repo: strings.ToLower(repo), number: cause.key.number, head: sha}
+	}
+	current := make(map[pullHistoryKey]readCause, len(fresh))
+	for _, cause := range fresh {
+		current[keyOf(cause)] = cause
+	}
+	for index, cause := range stored {
+		if read, held := current[keyOf(cause)]; held {
+			stored[index] = read
+		}
+	}
+	return stored
 }
 
 func earlierReadErr(err error, read delivery.EarlierRead) error {
@@ -103,8 +128,9 @@ type causeKey struct {
 }
 
 type readCause struct {
-	key causeKey
-	err error
+	key     causeKey
+	err     error
+	rowRepo string
 }
 
 func causesErr(causes []readCause) error {

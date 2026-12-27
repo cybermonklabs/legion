@@ -179,7 +179,7 @@ func (c *comparisonReader) historyErrors(read commitPullRead) map[pullHistoryKey
 		if head.State != "open" && head.State != "merged" || head.AttributionComplete {
 			continue
 		}
-		if err := c.messages.ReadErrorAt(head.Repo, head.Number, head.HeadSHA); err != nil {
+		if _, err := c.messages.HistoryReadError(head.Repo, head.Number, head.HeadSHA); err != nil {
 			if errs == nil {
 				errs = map[pullHistoryKey]error{}
 			}

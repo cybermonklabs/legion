@@ -19,15 +19,32 @@ type unprovenRow struct {
 	merged bool
 }
 
-type headProof struct {
-	issue, repo, commit string
-	number              int
-	proven              bool
+type headProofOrigin uint8
+
+const (
+	headProofAttributed headProofOrigin = iota
+	headProofDirectMerge
+	headProofLinkedMerge
+)
+
+type headProofScope struct {
+	issue, repo string
+	origin      headProofOrigin
 }
 
-func (c *comparisonReader) rememberHeadProof(issue, repo, commit string, number int, proven bool) {
-	if c.headProofs != nil && proven {
-		c.headProofs[headProof{issue: issue, repo: strings.ToLower(repo), commit: commit, number: number, proven: proven}] = struct{}{}
+type headProof struct {
+	scope        headProofScope
+	repo, commit string
+	number       int
+}
+
+func headProofKey(scope headProofScope, repo, commit string, number int) headProof {
+	return headProof{scope: scope, repo: strings.ToLower(repo), commit: commit, number: number}
+}
+
+func (c *comparisonReader) rememberHeadProof(scope headProofScope, repo, commit string, number int, proven bool) {
+	if proven {
+		c.headProofs[headProofKey(scope, repo, commit, number)] = struct{}{}
 	}
 }
 
@@ -95,8 +112,12 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 				"repo", row.repo, "number", row.number, "error", failed[index])
 			c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyPull, repo: row.repo, number: row.number}, err: failed[index]}
 		} else {
-			c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyHistory, repo: row.repo, number: row.number},
-				err: cmp.Or(c.messages.ReadError(row.repo, row.number), errStillUnproven)}
+			sourceRepo, err := c.messages.HistoryReadError(row.repo, row.number, "")
+			c.unprovenCauses[key] = readCause{
+				key:     causeKey{dependency: dependencyHistory, repo: sourceRepo, number: row.number},
+				err:     cmp.Or(err, errStillUnproven),
+				rowRepo: row.repo,
+			}
 		}
 		if row.merged {
 			c.server.recordRefresh(ctx, c.fills, row.repo, row.number, failed[index])
@@ -152,21 +173,15 @@ func (c comparison) unprovenAt(repo string, basis model.CheckBasis) bool {
 	return named && c.unproven[key]
 }
 
-func (c comparison) onlyUnprovenNonSubjects(commit string) bool {
-	if slices.ContainsFunc(c.subjects, func(subject headSubject) bool { return subject.basis.Commit == commit }) {
+func (c comparison) unprovenNonSubject(repo string, basis model.CheckBasis) bool {
+	key, named := basisKeyOf(repo, basis)
+	if !named || !c.unproven[key] {
 		return false
 	}
-	found := false
-	for index, basis := range c.bases {
-		if basis.Commit != commit {
-			continue
-		}
-		if index >= len(c.headRepos) || !c.unprovenAt(c.headRepos[index], basis) {
-			return false
-		}
-		found = true
-	}
-	return found
+	return !slices.ContainsFunc(c.subjects, func(subject headSubject) bool {
+		subjectKey, named := basisKeyOf(subject.repo, subject.basis)
+		return named && subjectKey == key
+	})
 }
 
 func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]bool {

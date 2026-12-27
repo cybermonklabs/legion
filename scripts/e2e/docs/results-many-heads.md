@@ -38,7 +38,8 @@ DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9l-expired-read-hea
 ```
 
 Record the checkout's commit with the result.
-The proof needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`.
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
+Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c5i`, `c5j`, `c6`, `c7`, `c9a`, `c9b`, `c9c`, `c9d`, `c9e`, `c9f`, `c9g`, `c9h`, `c9i`, `c9j`, `c9k`, `c9l`, `c9m`, `c9n`, `c9o`, `c9q`.
 Every invocation fetches the baseline and each required prior or before commit by name from the checkout's origin, builds them into its fresh work directory, and packs the checkout's client there.
 It reaches the npm registry for the released clients a chosen cell reads, and starts no container.
 A whole run builds four servers and the head's supporting binaries, packs the head's client, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred and fifty cold reads, so run it whole on a Linux host, not in an issue pod.
@@ -285,6 +286,9 @@ Cell 6's two reads are held to cell 1's full read alone.
 
 Each item below names a cell, then what it runs and what must hold.
 The driver's `cells` list is the order they run in.
+The `Cases:` field above names these cells, `c1` to `c9q`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
+It writes them before it runs cell 8, so a run that judged every cell and then could not read what they kept is a failed run, not a run without evidence.
+Cell 8 is no case of its own: a run that reports every cell and exits 0 reached the end of the report, which runs cell 8 on the way.
 
 - 1, the oracle (`c1-*`) — the baseline with no delay and the head's packed client:
   default full, `--brief`, `--json`, `--at` an open head, `--at` a commit that heads nothing, `GET /api/v2/issues/{key}/checks`, and `--json` of the second issue
@@ -360,8 +364,10 @@ The driver's `cells` list is the order they run in.
   The scoped `default_branch` check `k8` holds a pass at M and reads `unknown:not_placed`, not known absence.
   The unscoped `default_branch` check `k6` holds an older pass at the proven linked merge L and a newer failure at M; it reads `unknown:not_placed`, never a pass that discarded M as `other_commit`.
   The same results under `after_merge`, whose distinct rule selects the newest landed merge, also stay unknown: the unscoped `k5` reads `unknown:not_placed` beside the linked pass, and the scoped `k7`, whose own selection has no basis while #70 is unproven, reads `unknown:read_failed`.
-  Every read exits 0 with a complete answer inside 60 s and fetches no key twice.
+  Every read exits 0 with a complete HTTP answer and packaged-client JSON inside 60 s, and fetches no key twice.
+  Both answers must satisfy the same check, result, repository and ordering assertions.
   Each unknown check appears in a cause line on its request's `log_id`, and diagnostic lines name both failed pull-request reads, their repository, numbers and status 502.
+  The cause for #70 names exactly `k5`, `k6`, `k7` and `k8`; the cause for the unlanded #71 names exactly `k6` and `k8`, since its credit cannot change an `after_merge` selection.
   `middle-merge.json` records the issue and planted rows, with the answer, packaged-client output, dependency counts and logs kept beside it.
 
 - 6, two default reads at once — the head with the delay, and the baseline with no delay
@@ -400,7 +406,7 @@ The driver's `cells` list is the order they run in.
 
   - `c9n-commit-list-403-head`'s log with Delivery's line of the history read that met the rate limit taken out (that line, by `diagnosticsProblems`), and the log of `c9o-pull-unproven-502-head` and of `c9o-pull-merge-502-head` with its cause line of the pull request moved to the pull request's history (that cause, by `diagnosticsProblems`)
 
-  - for each 5j caller: its scoped `k8` pass changed to definite `no`, its unscoped `k6` pass changed to definite `yes` (that pass, by `middleMergeAnswerProblems`), and its log with each of #70's and #71's diagnostic lines removed separately (that failed read, by `diagnosticsProblems`)
+  - for each 5j caller: its scoped `k8` pass changed to definite `no`, its unscoped `k6` pass changed to definite `yes` (that pass, by `middleMergeAnswerProblems`), its packaged-client JSON with `k8` changed to definite `no` or made malformed (`middleMergePrintedProblems`), its log with each of #70's and #71's diagnostic lines removed separately (that failed read, by `diagnosticsProblems`), and its cause lines with `k5` omitted from #70 or with `k5` and `k7` added to #71 (the exact target-to-checks mapping, by `middleMergeCauseProblems`)
 
   - for each of the four 9j cells of the App's own calls: its answer with `h-selectors`' pass and results put back to the oracle's (that check, by `readFailedProblems` and `failedDiscoveryProblems`) and with `c-default`'s pass read `unknown` for `read_failed` (that check's difference from the oracle), its log with the status taken out of its cause lines' errors (the planted call's cause, by `diagnosticsProblems`), its GitHub counts with one request of the planted key past the rule (that count, by `appCallRetryProblems`), and, for a 429, its GitHub log with a lookup of the own repository's installation after the limit (that call, by `appCallRetryProblems`)
 

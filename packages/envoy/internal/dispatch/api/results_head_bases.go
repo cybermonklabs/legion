@@ -43,12 +43,9 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		c.clearHeadComparisons()
 	}
 	if heads, held := c.issueHeads[issueKey]; held {
-		for _, head := range heads {
-			c.rememberHeadProof(issueKey, head.RowRepo(), head.HeadSHA, head.Number, head.Proven)
-		}
 		return heads, nil
 	}
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, c.answers, nil)
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, c.answers, nil, nil)
 	if err != nil {
 		c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
 		return heads, err
@@ -60,7 +57,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	}
 	c.issueHeads[issueKey] = heads
 	for _, head := range heads {
-		c.rememberHeadProof(issueKey, head.RowRepo(), head.HeadSHA, head.Number, head.Proven)
+		c.rememberHeadProof(headProofScope{issue: issueKey, origin: headProofAttributed}, head.RowRepo(), head.HeadSHA, head.Number, head.Proven)
 	}
 	return heads, nil
 }

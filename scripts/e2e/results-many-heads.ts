@@ -13,6 +13,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 import { holdForStatementCost, productionStatementMs } from "./lib/pg-delay-proxy";
@@ -74,6 +75,8 @@ import {
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
   middleMergeAnswerProblems,
+  middleMergeCauseProblems,
+  middleMergePrintedProblems,
   namesPullHead,
   normalizeAnswer,
   normalizeText,
@@ -3640,6 +3643,8 @@ function judge(
       const answer = answerOf(first);
       if (answer !== undefined) problems.push(...middleMergeAnswerProblems(answer));
       const lines = serverLinesOf(dir);
+      problems.push(...middleMergePrintedProblems(first.stdout));
+      problems.push(...middleMergeCauseProblems(lines, first.record.request?.log_id ?? ""));
       for (const number of [70, 71]) {
         const read = diagnosedOf(first, `${cell.middleMergeCaller} middle merge #${number}`, {
           names: { dependency: dependencies.pull, number: String(number) },
@@ -4634,6 +4639,50 @@ function negativeControls(
         (problem) => problem.includes("no diagnostic line") && problem.includes(`number=${number}`)
       );
     }
+    for (const [number, checks] of [
+      [70, ["k6", "k7", "k8"]],
+      [71, ["k5", "k6", "k7", "k8"]],
+    ] as const) {
+      const planted = lines?.map((line) =>
+        line.msg === diagnosticFields.causeMessage &&
+        textOf(line.repo) === middleMerge.own &&
+        textOf(line.number) === String(number)
+          ? { ...line, checks: [...checks] }
+          : line
+      );
+      plant(
+        `${caller} middle merge with #${number}'s checks mis-associated`,
+        [id],
+        planted,
+        (value) => middleMergeCauseProblems(objectsOf(value), read?.record.request?.log_id ?? ""),
+        (problem) => problem.startsWith(`#${number}: cause names checks`)
+      );
+    }
+    let wrongPrinted: JsonValue | undefined;
+    if (read !== undefined) {
+      try {
+        wrongPrinted = parsedJson(read.stdout);
+      } catch {
+        wrongPrinted = undefined;
+      }
+    }
+    if (wrongPrinted !== undefined) {
+      checkOf(wrongPrinted, "k8").pass_stands = { answer: "no" };
+    }
+    plant(
+      `${caller} middle merge with a definite no printed for k8`,
+      [id],
+      wrongPrinted === undefined ? undefined : JSON.stringify(wrongPrinted),
+      (value) => middleMergePrintedProblems(textOf(value)),
+      (problem) => problem.includes("the packaged client's JSON: k8: a pass stands no")
+    );
+    plant(
+      `${caller} middle merge with malformed packaged-client JSON`,
+      [id],
+      read === undefined ? undefined : "{",
+      (value) => middleMergePrintedProblems(textOf(value)),
+      (problem) => problem === "the packaged client printed no valid JSON answer"
+    );
   }
   return { controls: out, skipped };
 }
@@ -4648,6 +4697,11 @@ function withBareTally(text: string, check: string): string | undefined {
   return planted === block ? undefined : text.replace(block, () => planted);
 }
 
+function caseOf(id: string): string {
+  const [name] = id.split("-");
+  return name ?? id;
+}
+
 function report(): number {
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
@@ -4658,11 +4712,19 @@ function report(): number {
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   const chosen = chosenCells();
+  const chosenIds = new Set(chosen.map((cell) => cell.id));
+  const cases = new Set(chosen.map((cell) => caseOf(cell.id)));
+  const unrun = new Set(
+    cellsOf()
+      .filter((cell) => !chosenIds.has(cell.id))
+      .map((cell) => caseOf(cell.id))
+  );
   for (const cell of chosen) {
     const stored = loadCell(cell.id);
     const kind = cell.judge.kind;
     if (stored === undefined) {
       failures.push(`${cell.id}: not run`);
+      unrun.add(caseOf(cell.id));
       rows.push({ id: cell.id, plan: cell.plan, verdict: "not run" });
       table.push(`| ${cell.id} | ${cell.plan} | ${cell.server} | | | | | | | not run |`);
       continue;
@@ -4697,7 +4759,8 @@ function report(): number {
       `| ${cell.id} | ${cell.plan} | ${stored.server.label} ${stored.server.commit.slice(0, 12)} | ${[...new Set(stored.reads.map((read) => `${read.client.label} ${read.client.version}`))].join(", ")} | ${stored.delay_ms} | ${stored.fault ?? ""} | ${stored.reads.map((read) => read.code).join(", ")} | ${stored.reads.map((read) => read.wall_ms).join(", ")} | ${github.join(", ")} | ${verdict} |`
     );
   }
-  const { controls, skipped } = negativeControls(manifest, new Set(chosen.map((cell) => cell.id)));
+  for (const name of cases) if (!unrun.has(name)) reportCase(name);
+  const { controls, skipped } = negativeControls(manifest, chosenIds);
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);
   }

@@ -173,7 +173,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
 	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
-	c.budget = &goalBudget{remaining: -1}
+	c.budget = &goalBudget{remaining: -1, clock: c.clock}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand
 		if err := c.renewToken(ctx); err != nil {

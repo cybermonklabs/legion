@@ -9,22 +9,25 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const pullRequestIncompleteStampVersion = 20261224055604
+const pullRequestIncompleteStampVersion = 20261226211207
 
-// TestThePullRequestIncompleteStampMigration: after the migration, this build's incomplete write
-// stamps a row with its read and the release before's write, which names no stamp, clears a stamp
-// where it changes the completeness, the event time, the head or the state, so no stamp stands
-// beside an attribution another read wrote; an update of checked_at alone keeps it. The flip of a
-// complete row of an at-risk source with no marker writes the stamp of the judgement it makes, with
-// no id, on insert and on update, and caps the row's rule at 18, the release before's own; so does
-// the release before's upsert of the credit a row this build proved holds, which names title and
-// takes the marker. The replaced trigger function still does all the whole-read function of
-// 20261224055602 did: an update of the release before that changes the issue, the source, the
-// completeness or the title clears the marker, and one that moves the head or the base clears the
-// marker, the three key columns and attribution_history_decided; a row this build proved at rule
-// 20 that such an update leaves complete with no marker reads incomplete at rule 18. The function
-// the down file restores keeps those rules: a write of the release before that changes the title,
-// or that names it unchanged, takes the marker, and one of checked_at alone keeps it.
+// TestThePullRequestIncompleteStampMigration: after 20261226211207 and 20261226211209, this
+// build's incomplete write stamps a row with its read and the release before's write, which names
+// no stamp, clears a stamp where it changes the completeness, the event time, the head or the
+// state, so no stamp stands beside an attribution another read wrote; an update of checked_at alone
+// keeps it. The flip of a complete row of an at-risk source with no marker writes the stamp of the
+// judgement it makes, with no id, on insert and on update, and caps the row's rule at 18, the
+// release before's own; so does the release before's upsert of the credit a row this build proved
+// holds, which names title and takes the marker. The trigger function still does all the
+// whole-read function of 20261226211205 did: an update of the release before that changes the
+// issue, the source, the completeness or the title clears the marker, and one that moves the head
+// or the base clears the marker, the three key columns and attribution_history_decided; a row this
+// build proved at rule 20 that such an update leaves complete with no marker reads incomplete at
+// rule 18. The down file of 20261226211209 restores 20261226211207's function, under which a write
+// that changes the issue takes the marker and stamps the judgement, and one that changes the title
+// or checked_at alone keeps it; 20261226211207's down file then restores 20261226211205's, under
+// which a write that changes the issue takes the marker, and one that changes the title or
+// checked_at alone keeps it.
 func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -43,8 +46,8 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
 			event_at, checked_at, attribution_rule, attribution_complete)
 		values ('acme/widgets', 1, 'h1', 'main', 'open', 'ACME-1', 'title_body', now(), null, 14, false)`)
-	if err := store.migrate(ctx, migrationsThrough(t, pullRequestIncompleteStampVersion)); err != nil {
-		t.Fatalf("migrate to %d: %v", pullRequestIncompleteStampVersion, err)
+	if err := store.migrate(ctx, migrationsThrough(t, pullRequestHeadsWholeReadFactsVersion)); err != nil {
+		t.Fatalf("migrate to %d: %v", pullRequestHeadsWholeReadFactsVersion, err)
 	}
 
 	type stamp struct {
@@ -269,19 +272,23 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		}
 	})
 
-	t.Run("the function the down file restores keeps the marker's rules", func(t *testing.T) {
-		var down string
-		for _, migration := range shippedMigrations(t) {
-			if migration.Version == pullRequestIncompleteStampVersion {
-				down = migration.Down
+	t.Run("the functions the down files restore keep their rules", func(t *testing.T) {
+		runDown := func(version int) {
+			t.Helper()
+			var down string
+			for _, migration := range shippedMigrations(t) {
+				if migration.Version == version {
+					down = migration.Down
+				}
+			}
+			if down == "" {
+				t.Fatalf("the set holds no down file of %d", version)
+			}
+			for _, statement := range pgmigrate.Statements(down) {
+				exec("run the down file", statement)
 			}
 		}
-		if down == "" {
-			t.Fatalf("the set holds no down file of %d", pullRequestIncompleteStampVersion)
-		}
-		for _, statement := range pgmigrate.Statements(down) {
-			exec("run the down file", statement)
-		}
+		runDown(pullRequestHeadsWholeReadFactsVersion)
 		readProof := func(number int) (complete, marked bool, rule int) {
 			t.Helper()
 			if err := store.Pool.QueryRow(ctx, `
@@ -292,20 +299,51 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			}
 			return complete, marked, rule
 		}
+		prove := func(number int) {
+			t.Helper()
+			exec("this build proves the row", `
+				insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
+					event_at, checked_at, attribution_rule, attribution_complete, attribution_whole_read_at)
+				values ('acme/widgets', $1, 'k1', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), 20, true, clock_timestamp())`,
+				number)
+		}
+
+		prove(60)
+		exec("the release before changes the issue after 20261226211209's down file", `
+			update pull_request_heads set issue_key = 'ACME-2' where repo = 'acme/widgets' and number = $1`, 60)
+		if got := read(60); got.complete || got.marked || got.rule != 18 || got.by != nil ||
+			text(got.cause) != "judged before the whole commit-history read" || got.at == nil {
+			t.Errorf("#60 after 20261226211209's down file and an issue change = complete %v, marked %v, rule %d, stamp %s, %s, %v; "+
+				"want incomplete with no marker at rule 18 stamped %q",
+				got.complete, got.marked, got.rule, text(got.by), text(got.cause), got.at, "judged before the whole commit-history read")
+		}
+		for _, kept := range []struct {
+			number      int
+			name, write string
+		}{
+			{61, "the title", `update pull_request_heads set title = 'the work' where repo = 'acme/widgets' and number = $1`},
+			{62, "checked_at alone", `update pull_request_heads set checked_at = now() where repo = 'acme/widgets' and number = $1`},
+		} {
+			prove(kept.number)
+			exec("the release before changes "+kept.name+" after 20261226211209's down file", kept.write, kept.number)
+			if got := read(kept.number); !got.complete || !got.marked || got.rule != 20 || got.cause != nil {
+				t.Errorf("#%d after 20261226211209's down file and changing %s = complete %v, marked %v, rule %d, cause %s; "+
+					"want complete with its marker at rule 20 and no stamp",
+					kept.number, kept.name, got.complete, got.marked, got.rule, text(got.cause))
+			}
+		}
+
+		runDown(pullRequestIncompleteStampVersion)
 		for _, change := range []struct {
 			number      int
 			name, write string
 			kept        bool
 		}{
-			{60, "the title", `update pull_request_heads set title = 'the work' where repo = 'acme/widgets' and number = $1`, false},
-			{61, "checked_at alone", `update pull_request_heads set checked_at = now() where repo = 'acme/widgets' and number = $1`, true},
-			{62, "the facts it carries, its title unchanged", `update pull_request_heads set title = title, facts_at = checked_at where repo = 'acme/widgets' and number = $1`, false},
+			{63, "the issue", `update pull_request_heads set issue_key = 'ACME-2' where repo = 'acme/widgets' and number = $1`, false},
+			{64, "checked_at alone", `update pull_request_heads set checked_at = now() where repo = 'acme/widgets' and number = $1`, true},
+			{65, "the title", `update pull_request_heads set title = 'the work' where repo = 'acme/widgets' and number = $1`, true},
 		} {
-			exec("this build proves the row", `
-				insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
-					event_at, checked_at, attribution_rule, attribution_complete, attribution_whole_read_at)
-				values ('acme/widgets', $1, 'k1', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), 20, true, clock_timestamp())`,
-				change.number)
+			prove(change.number)
 			exec("the release before changes "+change.name, change.write, change.number)
 			complete, marked, rule := readProof(change.number)
 			if change.kept && (!complete || !marked || rule != 20) {

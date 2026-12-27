@@ -16,6 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -126,6 +128,48 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			items, err := c.ListInstallationRepositoriesByID(ctx, 7)
 			return len(items), err
 		}},
+		{"ReadInstallationRepositoriesByID", "/installation/repositories", `{"repositories":[{"full_name":"acme/one"}]}`, `{"repositories":[{"full_name":"acme/two"}]}`, func(c *Client) (int, error) {
+			items, err := c.ReadInstallationRepositoriesByID(ctx, 7)
+			return len(items), err
+		}},
+		{"check runs", commitPath + "/check-runs", string(recordedPageBody(t, "link-pages-1.txt")), string(recordedPageBody(t, "link-pages-2.txt")), func(c *Client) (int, error) {
+			items, err := c.CommitCheckRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+			return len(items), err
+		}},
+		{"ScanCommitCheckRuns", commitPath + "/check-runs", `{"check_runs":[{"id":1,"name":"one","status":"queued"}]}`, `{"check_runs":[{"id":2,"name":"two","status":"completed"}]}`, func(c *Client) (int, error) {
+			var items int
+			err := c.ScanCommitCheckRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, func(page []github.CheckRun) {
+				items += len(page)
+			})
+			return items, err
+		}},
+		{"check suites", commitPath + "/check-suites", `{"check_suites":[{"id":1,"status":"completed"}]}`, `{"check_suites":[{"id":2,"status":"queued"}]}`, func(c *Client) (int, error) {
+			items, err := c.CommitCheckSuites(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+			return len(items), err
+		}},
+		{"commit statuses", commitPath + "/status", `{"statuses":[{"id":1,"context":"one","state":"success"}]}`, `{"statuses":[{"id":2,"context":"two","state":"pending"}]}`, func(c *Client) (int, error) {
+			items, err := c.CommitStatuses(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+			return len(items), err
+		}},
+		{"CommitStatusList", commitPath + "/statuses", `[{"id":1,"context":"one","state":"success"}]`, `[{"id":2,"context":"two","state":"pending"}]`, func(c *Client) (int, error) {
+			items, _, err := c.CommitStatusList(ctx, "token", "acme", "widgets", "c0ffee", nil, 10, nil)
+			return len(items), err
+		}},
+		{"ListSuiteCheckRuns", repoPath + "/check-suites/9001/check-runs", `{"total_count":2,"check_runs":[{"id":1}]}`, `{"total_count":2,"check_runs":[{"id":2}]}`, func(c *Client) (int, error) {
+			var items int
+			err := c.ListSuiteCheckRuns(ctx, "token", "acme", "widgets", 9001, 30, func(body []byte, status int, err error) (bool, error) {
+				if err != nil || status != http.StatusOK {
+					return false, fmt.Errorf("a page of the suite's runs answered %d: %v", status, err)
+				}
+				var page struct {
+					Runs []json.RawMessage `json:"check_runs"`
+				}
+				err = json.Unmarshal(body, &page)
+				items += len(page.Runs)
+				return false, err
+			})
+			return items, err
+		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, actions)
 		}},
@@ -196,8 +240,12 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(messages), err
 		}},
 		{"pull request commits", repoPath + "/pulls/7/commits", `[{"sha":"one","commit":{"message":"one"}}]`, `[{"sha":"two","commit":{"message":"two"}}]`, func(c *Client) (int, error) {
-			items, _, err := c.PullRequestCommitList(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
-			return len(items), err
+			list, err := c.PullRequestCommits(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+			return len(list.Messages), err
+		}},
+		{"compared commits", repoPath + "/compare/main...c0ffee", `{"total_commits":2,"commits":[{"sha":"one","commit":{"message":"one"}}]}`, `{"total_commits":2,"commits":[{"sha":"two","commit":{"message":"two"}}]}`, func(c *Client) (int, error) {
+			list, err := c.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 100, 10_000, 1, 16<<20, func() (string, error) { return "token", nil }, nil, nil)
+			return len(list.Messages), err
 		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
 			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil, nil)
@@ -280,6 +328,9 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 					case 2:
 						nextPage := "7"
 						if row.name == "cancellation workflow runs" {
+							nextPage = "2"
+						}
+						if row.name == "compared commits" {
 							nextPage = "2"
 						}
 						if cursor && q.Get("cursor") != "v1_7+next" || !cursor && q.Get("page") != nextPage {
@@ -446,7 +497,7 @@ func wantWholeComparison(t *testing.T, commits []Commit, total int) {
 	}
 }
 
-// TestACompareListingIsWholeOrFails: CompareCommitList answers the commits GitHub compares base and
+// TestACompareListingIsWholeOrFails: CompareCommits answers the commits GitHub compares base and
 // head over only whole, each page read under a token of its own. It fails a page whose total
 // differs from page 1's, a total past maxCommits after page 1 alone (PageLimitError), a page 1 that
 // holds no commit of a total above 0 before afterFirst runs (ErrCommitPageUndecodable), a walk whose
@@ -516,11 +567,12 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 			}
 			var told []int
 			limit := cmp.Or(row.limit, 16<<20)
-			commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 4, limit, token, nil,
+			list, err := pageTestClient(t, base).CompareCommits(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 4, limit, token, nil,
 				func(total, pagesLeft int) error {
 					told = []int{total, pagesLeft}
 					return row.afterFirst
 				})
+			commits, read := list.Commits, list.Pages
 			if row.failed == nil {
 				if err != nil {
 					t.Fatalf("the walk answered %d commits: %v; want %d, whole", len(commits), err, row.commits)
@@ -539,7 +591,7 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 	}
 }
 
-// TestACompareListingAsksThePagesAfterPage1SideBySide: CompareCommitList asks page 1 alone, and
+// TestACompareListingAsksThePagesAfterPage1SideBySide: CompareCommits asks page 1 alone, and
 // afterFirst runs before any other page is asked. Then it asks pages 2 to the last by number, width
 // of them under way at once and never more, each under a token of its own, and lays out the
 // commits in page order however GitHub's answers arrive: here the first width pages after page 1
@@ -608,7 +660,7 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 			var tokens atomic.Int32
 			var told []int
 			go func() {
-				commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, row.width, 16<<20,
+				list, err := pageTestClient(t, base).CompareCommits(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, row.width, 16<<20,
 					func() (string, error) { return fmt.Sprintf("token-%d", tokens.Add(1)), nil }, nil,
 					func(total, pagesLeft int) error {
 						mu.Lock()
@@ -616,7 +668,7 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 						told = []int{total, pagesLeft, len(asked)}
 						return nil
 					})
-				walked <- walk{commits, read, err}
+				walked <- walk{list.Commits, list.Pages, err}
 			}()
 			for range wave {
 				testwait.Receive(t, "a page of the first width after page 1 to arrive", arrived)
@@ -701,9 +753,9 @@ func TestAComparePageThatFailsEndsTheWalk(t *testing.T) {
 	}
 	walked := make(chan walk, 1)
 	go func() {
-		commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 2, 16<<20,
+		list, err := pageTestClient(t, base).CompareCommits(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 2, 16<<20,
 			func() (string, error) { return "token", nil }, nil, nil)
-		walked <- walk{commits, read, err}
+		walked <- walk{list.Commits, list.Pages, err}
 	}()
 	got := testwait.Receive(t, "the walk to end at the refused page", walked)
 	var refusal *StatusError
