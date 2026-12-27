@@ -154,6 +154,11 @@ Perennial.CipherBridge.wp_policy_row_views
 Perennial.CipherBridge.rowsKept_retainsExactly
 # The loop's first error return, for an id that an earlier row has. It comes before the parser.
 Perennial.CipherBridge.wp_policy_body_error_duplicate
+# One row whose id is new, from the first line of the loop's body to each way out of it. Its premises are about
+# ParsePolicy, annotations, addBounds, principalIdentityNames, rememberGroup, NewNode and Inspect. Only for the
+# first is it shown that some function meets it, and nothing here shows that all of them can hold at once.
+Perennial.CipherBridge.wp_literal_uid
+Perennial.CipherBridge.wp_policy_row_ends
 
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.

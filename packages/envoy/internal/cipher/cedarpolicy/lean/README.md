@@ -226,8 +226,10 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   loops that fill the maps of credentials and profiles, for every list of rows, with each error they
   return. It has one theorem about the whole of `compile`: for a revision with an empty or repeated name among
   its credentials or its profiles, or a profile whose credential is missing, it returns nil, nil and an
-  error. Of the loop over the policies it checks two pieces of one row: the error for an id that an
-  earlier row has, and the step through the views given what `ParsePolicy` returned. Of `addBounds` it checks
+  error. Of the loop over the policies it checks one row, to each way out of the loop's body: the error for an id
+  that an earlier row has, with nothing assumed, and for a new id the other errors or the next row, given what
+  seven functions that the row calls do (`CipherProof/Proof/PolicyRowEnds.lean`). Nothing shows that the Go meets
+  those premises, or that they can all hold at once. Of `addBounds` it checks
   the two loops, given what the closure `add` does. The loop over the policies and `addBounds` as wholes, what
   `compile` returns for every other revision, and the other functions that it calls are outside every claim. A
   theorem's premises are part of what it says: those about a scope ask that it holds a value of the Go type
