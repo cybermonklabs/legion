@@ -3,19 +3,21 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { type Input, labelInputs } from "./controller-p0-inputs";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
 const plugin = path.resolve(here, "../..");
+const probe = temporaryDirectory("controller-p0-inputs", {
+  root: bunModuleRoot({ outsideRepository: true }),
+});
 
 type DataSet = keyof typeof DATA_SETS;
 const isDataSet = (value: string | undefined): value is DataSet =>
@@ -296,28 +298,23 @@ test("a planted removal of a file the data names one by one in a listed director
 });
 
 test("an unresolved import of any workspace package the repository declares is missing by its name", () => {
-  const probe = mkdtempSync(path.join(tmpdir(), "controller-p0-inputs-"));
-  try {
-    copyFileSync(path.join(root, "bun.lock"), path.join(probe, "bun.lock"));
-    mkdirSync(path.join(probe, "node_modules"));
-    const workspaceImports = [
-      "@sjawhar/pi-envoy",
-      "@sjawhar/pi-legion/extensions/legion",
-      "@legion/contracts",
-      "pmdoc-fixtures",
-    ];
-    writeFileSync(
-      path.join(probe, "probe.ts"),
-      [...workspaceImports, "no-such-install-package"]
-        .map((specifier) => `import "${specifier}";\n`)
-        .join("")
-    );
-    expect(
-      labelInputs(probe, ["probe.ts"], {})
-        .missing.map((input) => `${input.path} (${input.how} by ${input.by})`)
-        .sort()
-    ).toEqual(workspaceImports.map((specifier) => `${specifier} (import by probe.ts)`).sort());
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
+  copyFileSync(path.join(root, "bun.lock"), path.join(probe, "bun.lock"));
+  mkdirSync(path.join(probe, "node_modules"));
+  const workspaceImports = [
+    "@sjawhar/pi-envoy",
+    "@sjawhar/pi-legion/extensions/legion",
+    "@legion/contracts",
+    "pmdoc-fixtures",
+  ];
+  writeFileSync(
+    path.join(probe, "probe.ts"),
+    [...workspaceImports, "no-such-install-package"]
+      .map((specifier) => `import "${specifier}";\n`)
+      .join("")
+  );
+  expect(
+    labelInputs(probe, ["probe.ts"], {})
+      .missing.map((input) => `${input.path} (${input.how} by ${input.by})`)
+      .sort()
+  ).toEqual(workspaceImports.map((specifier) => `${specifier} (import by probe.ts)`).sort());
 });

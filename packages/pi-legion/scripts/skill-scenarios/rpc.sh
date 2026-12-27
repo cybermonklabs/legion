@@ -59,6 +59,13 @@ rpc_optional_absent() {
   rpc_error "could not read completed records from $file"
 }
 
+# A launcher that exits after its last byte wakes no wait, so each wait looks for that exit once a second.
+rpc_listen() {
+  local left=$1
+  [ "${left%.*}" -eq 0 ] || left=1
+  read -r -t "$left" -N 1 -u "$2" _ || :
+}
+
 rpc_records() {
   local file=$1 tail=$2 missing=$3 query=$4 value status
   shift 4
@@ -100,7 +107,7 @@ rpc_answer() {
     *) return 2 ;;
     esac
     kill -0 "$omp_pid" 2>/dev/null && left=$(rpc_until "$deadline") || return 1
-    read -r -t "$left" -N 1 -u "$rpc_answered" _ || :
+    rpc_listen "$left" "$rpc_answered"
   done
 }
 
@@ -189,7 +196,7 @@ rpc_await() {
     [ "$status" = 1 ] || return 2
     kill -0 "$omp_pid" 2>/dev/null || fail "$gone"
     left=$(rpc_until "$deadline") || fail "$late"
-    read -r -t "$left" -N 1 -u "$rpc_wake" _ || :
+    rpc_listen "$left" "$rpc_wake"
   done
 }
 

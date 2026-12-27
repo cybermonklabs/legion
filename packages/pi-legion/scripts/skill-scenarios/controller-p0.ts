@@ -246,7 +246,7 @@ interface ControllerEvidence extends ControllerP0Intake {
 }
 
 const CREDENTIAL_LITERAL =
-  /\bBearer[ \t]+[A-Za-z0-9._~+/-]{12,}={0,2}|\bdsp_[A-Za-z0-9_-]{43}\b|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|\be2e-token\b/gi;
+  /Bearer[ \t]+[A-Za-z0-9._~+/-]{12,}={0,2}|dsp_[A-Za-z0-9_-]{43}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|e2e-token/gi;
 
 function redactJudgeValue(_key: string, value: unknown): unknown {
   return typeof value === "string" ? value.replace(CREDENTIAL_LITERAL, "[redacted]") : value;

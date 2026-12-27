@@ -181,6 +181,7 @@ function rpcRun(
     env = {},
     start,
     afterReady = [],
+    endsAtAbort = false,
   }: {
     thens?: string[];
     check?: string;
@@ -191,6 +192,8 @@ function rpcRun(
     env?: Record<string, string>;
     start?: string;
     afterReady?: string[];
+    /** The run's bound passes when the abort is on record, however long the look before it took. */
+    endsAtAbort?: boolean;
   } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
@@ -253,6 +256,16 @@ function rpcRun(
           ...afterReady,
           "}",
         ]),
+    ...(endsAtAbort
+      ? [
+          "until_definition=$(declare -f rpc_until)",
+          `eval "\${until_definition/rpc_until/rpc_clock_until}"`,
+          "rpc_until() {",
+          `  [ "$1" != "$end_ms" ] || ! grep -qs '"type":"abort"' "$R/rpc-sent.jsonl" || return 1`,
+          '  rpc_clock_until "$1"',
+          "}",
+        ]
+      : []),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -1027,6 +1040,31 @@ describe("launch_rpc", () => {
     });
   });
 
+  test("a launcher that exits after a wait looked for it, with no byte left to wake the wait, ends the wait before its deadline", () => {
+    for (const [wait, stdout] of [
+      ['(rpc_await "$deadline" gone late false) 2>&1', "skill-scenarios: gone\n"],
+      ['rpc_answer none success "$deadline"', ""],
+    ] as const) {
+      const run = framedRpcRun({
+        script: [
+          "until_definition=$(declare -f rpc_until)",
+          `eval "\${until_definition/rpc_until/rpc_clock_until}"`,
+          'rpc_until() { kill "$omp_pid" 2>/dev/null; while kill -0 "$omp_pid" 2>/dev/null; do sleep 0.05; done; rpc_clock_until "$@"; }',
+          "now=$(rpc_now)",
+          "deadline=$((${now#* } + 20000))",
+          `status=0; ${wait} || status=$?`,
+          'if rpc_clock_until "$deadline" >/dev/null; then echo "$status, before the deadline"; else echo "$status, at the deadline"; fi',
+        ].join("\n"),
+      });
+      expect({ wait, code: run.code, stdout: run.stdout, stderr: run.stderr }).toEqual({
+        wait,
+        code: 0,
+        stdout: `${stdout}1, before the deadline\n`,
+        stderr: "",
+      });
+    }
+  });
+
   test("a late first turn ends at its bound without sending a later prompt", () => {
     const run = rpcRun(
       "rpc-late-first-turn",
@@ -1278,12 +1316,13 @@ describe("launch_rpc", () => {
   test("the part's end is written at the look that saw the acts, before the abort's wait, so a run that then meets its bound keeps it", () => {
     const check = path.join(freshDir("rpc-part-unsettled-check"), "check.sh");
     writeFileSync(check, `echo '{"writes":7}'\ntest -e "$1/acts-made"\n`);
+    const bound = row.secondsLeft();
     const ran = rpcRun(
       "rpc-part-unsettled",
       { notice: { acts: 3, ends: 100, held: true } },
       [],
       {},
-      { check: `bash ${JSON.stringify(check)} "$R"`, bound: 3 }
+      { check: `bash ${JSON.stringify(check)} "$R"`, bound, endsAtAbort: true }
     );
     expect({
       code: ran.code,
@@ -1295,7 +1334,7 @@ describe("launch_rpc", () => {
       code: 0,
       stderr: "",
       out: "exit=bound\n",
-      held: "the run did not end within 3 seconds: a turn running\n",
+      held: `the run did not end within ${bound} seconds: a turn running\n`,
       sent: ["abort"],
     });
     expect({

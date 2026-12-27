@@ -22,6 +22,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -1126,7 +1127,8 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
       'echo second >tracked.txt; key "$1"',
       'rm tracked.txt; key "$1"',
     ].join("\n"),
-    [label]
+    [label],
+    versionControlEnvironment(freshDir("ids-tree-key-home"))
   );
   expect({ code: keys.code, stderr: keys.stderr }).toEqual({ code: 0, stderr: "" });
   const [head, clean, second, third, again, gone] = keys.stdout.trimEnd().split("\n");
