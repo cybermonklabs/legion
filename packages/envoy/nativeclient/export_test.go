@@ -300,6 +300,13 @@ func PendingWithheld(m *Machine, cid string) (request string, count uint64, live
 	return c.withheld.request, c.withheld.count, live
 }
 
+// TailPending reports whether context cid has a tail check outstanding. The machine sends no other
+// until that one is settled, and a heartbeat that falls due meanwhile sends none.
+func TailPending(m *Machine, cid string) bool {
+	c := m.contexts[cid]
+	return c != nil && c.tail != nil
+}
+
 // SessionRoleView is the session's machine's RoleView, read on the session's owner loop.
 func SessionRoleView(ctx context.Context, s *Session, cid, project, role string) (RoleView, bool, error) {
 	type view struct {

@@ -914,6 +914,7 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 			tap, logs := newWireTap(), &logtest.Buffer{}
 			handling, before := make(chan struct{}), make(chan struct{})
 			live, _, _ := r.subjects()
+			var tailPending atomic.Bool
 			s := r.startWith(r.cluster.URLs(), "inherited-terminal-"+name, func(cfg *nativeclient.SessionConfig) {
 				tap.on(cfg)
 				cfg.BufferFrames = 1
@@ -923,6 +924,11 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 				cfg.Periods.Heartbeat = time.Minute
 				cfg.Host = heldHost{fakeHost: r.host, gates: map[string]chan struct{}{"live-event-1": before, "live-event-3": handling}}
 				cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+				nativeclient.StepWith(cfg, func(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {
+					effects := m.Step(in)
+					tailPending.Store(nativeclient.TailPending(m, r.ctx))
+					return effects
+				})
 			})
 			check := func() {
 				t.Helper()
@@ -939,12 +945,18 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 					t.Fatalf("predecessor progress changed the held identity or own read position: %+v", v)
 				}
 			}
+			tailSettled := func() {
+				t.Helper()
+				r.until("no tail check outstanding", func() bool {
+					check()
+					return !tailPending.Load()
+				})
+			}
 			tail := func(blocked uint64) native.ProgressReport {
 				t.Helper()
-				check()
+				tailSettled()
 				subject := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
 				n := len(sentOn(tap.carried.all(), subject))
-				at := r.clock.Now().Add(time.Minute)
 				r.clock.Advance(time.Minute)
 				var sent wireMessage
 				r.until("the heartbeat tail while predecessor work is pending", func() bool {
@@ -970,15 +982,7 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 					}
 					return false
 				})
-				r.until("the heartbeat tail answer processed", func() bool {
-					check()
-					for _, deadline := range r.clock.Armed() {
-						if !deadline.Before(at.Add(sessionPeriods.CatchupAnswer-time.Second)) && !deadline.After(at.Add(sessionPeriods.CatchupAnswer+time.Second)) {
-							return false
-						}
-					}
-					return true
-				})
+				tailSettled()
 				r.flushed(s)
 				inheritedReportedPast(t, tap, r.ctx, inheritedP, blocked)
 				return inheritedTailProgress(req)
