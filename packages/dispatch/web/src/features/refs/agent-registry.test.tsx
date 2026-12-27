@@ -1,5 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient } from "@tanstack/react-query";
+import { expect, test } from "bun:test";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
@@ -7,8 +6,8 @@ import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
-import type { Agent, AgentStateRow } from "../../api/types";
+import { ApiError } from "../../api/client";
+import type { AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
@@ -16,13 +15,10 @@ import {
   CachedNaming,
   DraftNaming,
   namesValues,
-  type RegistryNames,
-  readAgentStates,
   useAgentRegistry,
   useAgentRows,
   useAgentStates,
 } from "./agent-registry";
-import { registryOf } from "./agent-registry-store";
 import { mentionOptions } from "./party-options";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { roleHolders } from "./role-holders";
@@ -279,49 +275,6 @@ test("101 ids are read in two chunks, the first of 100 and the second of one, an
   } finally {
     view.end();
   }
-});
-
-async function pressedChunks(names: RegistryNames, held: boolean) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const addresses: string[] = [];
-  const sender = createApiClient(async (input) => {
-    addresses.push(input.toString());
-    return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
-  });
-  const states = spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
-    sender.listAgentStates(sessions, roles)
-  );
-  const release = held ? registryOf(client).page.awaitHold() : undefined;
-  try {
-    await readAgentStates(client, names);
-    const keys = client
-      .getQueryCache()
-      .findAll({ queryKey: ["agent-states"] })
-      .map((query) => query.queryKey);
-    return { addresses, keys };
-  } finally {
-    release?.();
-    states.mockRestore();
-    client.clear();
-  }
-}
-
-// If this test fails because it is brittle, delete it.
-test("one set of names, named in two orders, reads each chunk under one query key at one address, whether the page cut it or a press chunked it outside a held cut", async () => {
-  const ids = Array.from({ length: 101 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
-  const oneWay = { roles: ["reviewer", "implementer"], sessions: ids };
-  const otherWay = {
-    roles: ["implementer", "reviewer"],
-    sessions: [...ids.slice(0, 100).reverse(), ...ids.slice(100)],
-  };
-  const cut = await pressedChunks(oneWay, false);
-  expect(cut.keys).toHaveLength(2);
-  expect(cut.addresses).toHaveLength(2);
-  expect(await pressedChunks(otherWay, false)).toEqual(cut);
-  const outside = await pressedChunks(oneWay, true);
-  expect(outside.keys).toHaveLength(2);
-  expect(outside.addresses).toHaveLength(2);
-  expect(await pressedChunks(otherWay, true)).toEqual(outside);
 });
 
 test("a full-list reader mounts: the full list is polled, no chunk is, and every state reads from it; it unmounts: the chunks are polled again and the full list is not", async () => {
@@ -853,136 +806,6 @@ test("a live row's lastSeen is undefined from a chunk and the row's last_seen fr
     view.end();
   }
 });
-
-test("a press awaits unread parties, and leaves none of its names polling after the answer", async () => {
-  const listed = [session("pressed", { roles: ["reviewer"] }), session("drawn")];
-  const view = page(() => listed);
-  const answer = Promise.withResolvers<AgentStateRow[]>();
-  view.states.mockReturnValueOnce(answer.promise);
-  try {
-    let answered = false;
-    const reading = readAgentStates(view.client, { roles: ["reviewer"], sessions: ["pressed"] });
-    void reading.then(() => {
-      answered = true;
-    });
-    await tick(0);
-    expect(answered).toBe(false);
-    expect(view.states).toHaveBeenCalledWith(["pressed"], ["reviewer"]);
-    await act(async () => {
-      answer.resolve(await statesOf(listed)(["pressed"], ["reviewer"]));
-      expect((await reading).map((row) => row.session_id)).toEqual(["pressed"]);
-    });
-    await view.show(<Reader name="drawn" sessions={["drawn"]} />);
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["drawn"], ["drawn"]]);
-    expect(view.fullReads).toEqual([]);
-  } finally {
-    view.end();
-  }
-});
-
-test("a press reuses answered states and the open full list without another read", async () => {
-  const view = page(() => [session("s-1"), session("s-2")]);
-  try {
-    await view.show(<Reader name="one" sessions={["s-1"]} />);
-    expect((await readAgentStates(view.client, { sessions: ["s-1"] }))[0]?.session_id).toBe("s-1");
-    expect(view.reads).toHaveLength(1);
-    await view.show(<FullReader />);
-    expect((await readAgentStates(view.client, { sessions: ["s-2"] }))[1]?.session_id).toBe("s-2");
-    expect(view.fullReads).toHaveLength(1);
-    expect(view.reads).toHaveLength(1);
-  } finally {
-    view.end();
-  }
-});
-
-test("a press awaits the pending full list instead of starting a states read beside it", async () => {
-  const listed = [session("s-1", { capabilities: ["aside"] })];
-  const view = page(() => listed);
-  const answer = Promise.withResolvers<Agent[]>();
-  view.full.mockReturnValueOnce(answer.promise);
-  try {
-    await view.show(<FullReader />);
-    let answered = false;
-    const reading = readAgentStates(view.client, { sessions: ["s-1"] });
-    void reading.then(() => {
-      answered = true;
-    });
-    await tick(0);
-    expect(answered).toBe(false);
-    expect(view.full).toHaveBeenCalledTimes(1);
-    expect(view.states).not.toHaveBeenCalled();
-    await act(async () => {
-      answer.resolve(listed);
-      expect((await reading)[0]?.capabilities).toEqual(["aside"]);
-    });
-    expect(view.full).toHaveBeenCalledTimes(1);
-    expect(view.states).not.toHaveBeenCalled();
-  } finally {
-    view.end();
-  }
-});
-
-test("a press whose states read fails rejects instead of deciding from an empty list", async () => {
-  const view = page(() => []);
-  const failure = new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Listener unavailable." });
-  view.failWith(failure);
-  try {
-    await act(async () => {
-      await expect(readAgentStates(view.client, { roles: ["reviewer"] })).rejects.toBe(failure);
-    });
-    await tick(AGENT_REGISTRY_POLL_MS);
-    expect(view.reads).toHaveLength(1);
-    expect(view.fullReads).toEqual([]);
-  } finally {
-    view.end();
-  }
-});
-
-test.each(["new", "states", "full"] as const)(
-  "offline, a press rejects through its %s source instead of leaving a paused read",
-  async (source) => {
-    const online = onlineManager.isOnline();
-    const view = page(() => []);
-    const failure = new NetworkError("/api/v1/agents", new TypeError("Failed to fetch"));
-    view.failWith(failure);
-    view.full.mockRejectedValue(failure);
-    try {
-      act(() => onlineManager.setOnline(false));
-      if (source === "states") await view.show(<Reader name="one" sessions={["s-1"]} />);
-      if (source === "full") await view.show(<FullReader />);
-      let outcome: unknown = "pending";
-      await act(async () => {
-        void readAgentStates(view.client, { sessions: ["s-1"] }).then(
-          (rows) => {
-            outcome = rows;
-          },
-          (error: unknown) => {
-            outcome = error;
-          }
-        );
-      });
-      await tick(0);
-      expect(outcome).toBe(failure);
-      expect(
-        view.client
-          .getQueryCache()
-          .getAll()
-          .some((query) => query.state.fetchStatus === "paused")
-      ).toBe(false);
-      if (source === "full") {
-        expect(view.full).toHaveBeenCalled();
-        expect(view.states).not.toHaveBeenCalled();
-      } else {
-        expect(view.states).toHaveBeenCalled();
-        expect(view.full).not.toHaveBeenCalled();
-      }
-    } finally {
-      view.end();
-      onlineManager.setOnline(online);
-    }
-  }
-);
 
 test("a new name drawn in the commit that opens the full list asks no states read", async () => {
   const view = page(() => [session("s-1"), session("s-2")]);

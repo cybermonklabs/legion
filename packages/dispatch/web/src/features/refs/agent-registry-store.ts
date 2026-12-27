@@ -13,12 +13,10 @@ import {
   type AgentRegistry,
   type AgentRow,
   type AgentState,
-  agentStatesQuery,
   agentsQuery,
   chunkValues,
   EMPTY_AGENTS,
   namesValues,
-  type RegistryNames,
   ROLE,
   registeredAgent,
   registeredTitle,
@@ -532,40 +530,6 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
     title: (sessionId) => registeredTitle(states.session(sessionId)?.rows, sessionId),
     titles: states.titles(),
   };
-}
-
-export async function readAgentStates(
-  client: QueryClient,
-  names: RegistryNames
-): Promise<readonly AgentRow[]> {
-  const { ledger, page } = registryOf(client);
-  if (page.full.any()) {
-    const query = client.getQueryState<readonly Agent[]>(agentsQuery().queryKey);
-    if (query?.status === "success") return query.data ?? EMPTY_AGENTS;
-    return client.fetchQuery({ ...agentsQuery(), staleTime: 0 });
-  }
-  const values = namesValues(names);
-  const registry = statesRegistry(ledger.snapshot(), values);
-  if (registry.known) return registry.rows ?? EMPTY_AGENTS;
-  const release = page.name(values, false);
-  try {
-    const chunks = [...page.chunksOf(values)];
-    const chunked = new Set(chunks.flat());
-    const outside = values.filter((value) => !chunked.has(value));
-    for (let at = 0; at < outside.length; at += KNOWN_SESSIONS_MAX) {
-      chunks.push(outside.slice(at, at + KNOWN_SESSIONS_MAX).sort());
-    }
-    const answers = await Promise.all(
-      chunks.map((chunk) => client.fetchQuery({ ...agentStatesQuery(chunk), staleTime: 0 }))
-    );
-    const rows = new Map<string, AgentRow>();
-    for (const answer of answers) {
-      for (const row of answer) rows.set(row.session_id, row);
-    }
-    return [...rows.values()];
-  } finally {
-    release();
-  }
 }
 
 class TextNames extends Subscribed {

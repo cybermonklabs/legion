@@ -56,7 +56,6 @@ export {
   registeredAgent,
   registeredTitle,
 } from "./agent-registry-data";
-export { readAgentStates } from "./agent-registry-store";
 
 export const AGENT_REGISTRY_POLL_MS = 15_000;
 
