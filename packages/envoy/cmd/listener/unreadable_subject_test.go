@@ -218,7 +218,7 @@ func (d *unreadableDrain) requireForwardedOnceReadable(t *testing.T) {
 func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newUnreadableDrain(t, "unread-copy")
-	d.reads.Fail(bustest.NextRead, bus.KeptRoleSubject(d.role), -1)
+	d.reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
 	d.requireForwardedOnceReadable(t)
 }
 
@@ -248,7 +248,7 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
 	lane := keptLane{role: role}
-	reads.Fail(bustest.NextRead, lane.subject(), -1)
+	reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
 	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)

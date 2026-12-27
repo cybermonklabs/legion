@@ -208,7 +208,7 @@ func (e *unsettledConfirm) Unwrap() []error { return []error{e.err, e.readErr} }
 
 func (e *unsettledConfirm) stored(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bool, error) {
 	if e.endID != "" {
-		stored, _, err := cfg.client.NextKeptMessage(ctx, e.subject, e.after+1)
+		stored, _, err := cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, e.role), e.subject, bus.KeptSearch{After: e.after})
 		if err != nil {
 			return false, err
 		}
@@ -355,7 +355,7 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return err
 	}
-	stored, _, readErr := c.cfg.client.NextKeptMessage(ctx, c.subject, after+1)
+	stored, _, readErr := c.cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, c.role), c.subject, bus.KeptSearch{After: after})
 	if lostConnection(readErr) != nil {
 		return &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: kept, endID: cursor.EndID, after: after, err: err, readErr: readErr}
 	}
@@ -812,7 +812,7 @@ type roleKeepDrainResult struct {
 	ended       int
 	waiting     uint64
 	unconfirmed bool
-	searched    keptLaneSearch
+	searched    bus.KeptSearch
 }
 
 func roleKeepDrainBackoff(last time.Duration) time.Duration {
@@ -840,7 +840,7 @@ type keptLaneHead struct {
 	cursor    bus.KeptRoleCursor
 	written   time.Time
 	left      bool
-	searched  uint64
+	searched  bus.KeptSearch
 }
 
 func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (keptLaneHead, error) {
@@ -870,7 +870,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	defer cancel()
 
 	kept := head.cursor.Kept
-	result := roleKeepDrainResult{searched: keptLaneSearch{after: kept, next: max(kept+1, head.searched)}}
+	result := roleKeepDrainResult{searched: head.searched}
 	if head.cursor.ClaimOutstanding(head.written, now) {
 		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain left the lane to the drain holding a claim",
 			slog.String("role", role),
@@ -879,8 +879,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		result.end = roleKeepLaneBusy
 		return result, nil
 	}
+	search, err := cfg.client.ResumeKeptSearch(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), head.searched, kept)
+	if err != nil {
+		result.end = roleKeepDrainFailed
+		return result, fmt.Errorf("read role %s's kept lane after %d: %w", role, kept, err)
+	}
+	result.searched = search
 	if !sweptLane(ctx, keptLane) {
-		ctx = cfg.roleKeepDrains.withWalked(ctx, cfg.client, keptLane, result.searched.next)
+		ctx = cfg.roleKeepDrains.withWalked(ctx, cfg.client, keptLane, search)
 	}
 
 	lane := &roleKeepLaneCursor{cfg: cfg, role: role, holder: holder, subject: keptLane.cursorSubject(), seq: head.cursorSeq}
@@ -943,8 +949,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			holderEpoch = epoch
 		}
-		stored, searched, err := nextKeptCopyOn(ctx, cfg.client, keptLane, kept, result.searched.next)
-		result.searched = keptLaneSearch{after: kept, next: searched}
+		stored, searched, err := nextKeptCopyOn(ctx, cfg.client, keptLane, bus.KeptSearch{After: kept, Last: result.searched.Last})
+		result.searched = searched
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			result.end = roleKeepLaneDrained
 			return result, nil

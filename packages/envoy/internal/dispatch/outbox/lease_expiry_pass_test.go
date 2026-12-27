@@ -96,13 +96,13 @@ func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq u
 	return stored, err
 }
 
-func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, next uint64, err error) {
-	next = seq
+func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, search bus.KeptSearch) (stored bus.StoredMessage, searched bus.KeptSearch, err error) {
+	searched = search
 	err = g.gated(ctx, subject, func() error {
-		stored, next, err = g.KeptLaneReader.NextKeptMessage(ctx, subject, seq)
+		stored, searched, err = g.KeptLaneReader.NextKeptMessage(ctx, subject, search)
 		return err
 	})
-	return stored, next, err
+	return stored, searched, err
 }
 
 func (g gatedLanes) gated(ctx context.Context, subject string, read func() error) (err error) {

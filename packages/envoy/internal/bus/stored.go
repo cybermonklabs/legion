@@ -69,21 +69,18 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 // seq, reads once more, answering ErrUnreadableSubject where that read finds none either and the
 // end, read again, still lists one. An end it cannot read answers that error. Each request the
 // read sends is asked again while ctx lasts, and the first answer to any of them taken, so a server
-// that has lost its leader holds the read for one try, not for ctx's whole deadline.
+// that has lost its leader holds the read for one try and not for ctx's whole deadline. The first
+// try is five seconds: a ctx that ends sooner gets no second.
 //
 // The server holds the stream's publishes back while it searches, the longer the further the
 // message lies from seq. A read of the kept lanes whose message can lie far goes through
 // NextKeptMessage.
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
-	return c.nextStored(ctx, subject, seq, searchReadTry)
-}
-
-func (c *Client) nextStored(ctx context.Context, subject string, seq uint64, again time.Duration) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			Seq     uint64 `json:"seq"`
 			NextFor string `json:"next_by_subj"`
-		}{Seq: seq, NextFor: subject}, again)
+		}{Seq: seq, NextFor: subject}, searchReadTry)
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
 }
 
@@ -152,38 +149,49 @@ func (c *Client) storedEnd(ctx context.Context, asked storedRead) (storedEnd, er
 	return end, err
 }
 
-func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, error) {
+func (c *Client) subjectTotals(ctx context.Context, subject string, offset int) (subjects int, messages uint64, err error) {
 	request := struct {
 		Filter string `json:"subjects_filter"`
 		Offset int    `json:"offset"`
-	}{Filter: subject, Offset: math.MaxInt32}
+	}{Filter: subject, Offset: offset}
 	data, err := json.Marshal(request)
 	if err != nil {
-		return storedEnd{}, err
+		return 0, 0, err
 	}
 	reply, err := c.requestRead(ctx, streamInfoSubject, data, leaderReadTry)
 	if err != nil {
-		return storedEnd{}, err
+		return 0, 0, err
 	}
 	var info struct {
-		Total   *int                   `json:"total"`
+		Total *int `json:"total"`
+		State struct {
+			Subjects map[string]uint64 `json:"subjects"`
+		} `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *nats.APIError         `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return storedEnd{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+		return 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Error != nil {
-		return storedEnd{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+		return 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
-		return storedEnd{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+		return 0, 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Total == nil || *info.Total < 0 {
-		return storedEnd{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+		return 0, 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
 	}
-	if *info.Total == 0 {
-		return storedEnd{}, nil
+	for _, on := range info.State.Subjects {
+		messages += on
+	}
+	return *info.Total, messages, nil
+}
+
+func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, error) {
+	subjects, _, err := c.subjectTotals(ctx, subject, math.MaxInt32)
+	if err != nil || subjects == 0 {
+		return storedEnd{}, err
 	}
 	type sequenceAndTime struct {
 		Sequence uint64    `json:"seq"`
@@ -572,12 +580,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
-		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-			if errors.Is(err, ErrRequestLostWithConnection) {
-				if reply := readyReply(replies); reply != nil {
-					return reply, nil
-				}
+		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
+			if reply := readyReply(replies); reply != nil {
+				return reply, nil
 			}
+		}
+		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
 		if c != nil {
@@ -587,7 +595,10 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
-			continue
+			if reply = readyReply(replies); reply == nil {
+				continue
+			}
+			waitErr = nil
 		}
 		if waitErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {

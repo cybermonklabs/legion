@@ -867,6 +867,48 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 	}
 }
 
+func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.test.resend-fails"
+	responder := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(responder.Close)
+	asked, err := responder.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe the responder: %v", err)
+	}
+	flushConn(t, "the responder's subscription", responder)
+	client := sharedServerClient(t, WithStreamSubjectsRefresh(time.Hour))
+	type ownRequest struct{}
+	ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
+	defer end()
+	sends := 0
+	before := func(requestCtx context.Context) {
+		if requestCtx.Value(ownRequest{}) == nil {
+			return
+		}
+		if sends++; sends != 2 {
+			return
+		}
+		first, err := asked.NextMsgWithContext(testnats.Context(t))
+		if err != nil {
+			t.Fatalf("take the first request: %v", err)
+		}
+		if err := first.Respond([]byte("answer")); err != nil {
+			t.Fatalf("answer the first request: %v", err)
+		}
+		flushConn(t, "the responder's answer", responder)
+		flushConn(t, "the client's connection once the answer came", client.Connection())
+		end()
+	}
+	client.beforeConfirmedPublish.Store(&before)
+	t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
+
+	reply, err := client.requestRead(ctx, subject, nil, 10*time.Millisecond)
+	if err != nil || string(reply.Data) != "answer" {
+		t.Fatalf("a read whose first request was answered before its second failed (%d sends) answered %v, want the first request's answer", sends, err)
+	}
+}
+
 type confirmedRequestForm struct {
 	name    string
 	prefix  string

@@ -183,29 +183,27 @@ func TestASweptHandoverReadsItsLaneFromTheFirstCopyTheWalkFoundPastItsCursor(t *
 	waiting := rig.keep(role, listenerCopy(role, sender, "the lane's next copy, behind another lane's"))
 	keepEnded(t, rig.client(), "sweep-start-after-waiting", 0)
 	last := rig.keep(role, listenerCopy(role, sender, "the lane's last copy, behind another lane's"))
-	walked := []uint64{quiet.sequence, waiting.sequence, last.sequence}
 	wire := watchTakeoverWire(t, rig.uri)
 	sweep := newKeptRoleSweep()
-	lane := bus.KeptRoleSubject(role)
 	for pass := 1; pass <= 3; pass++ {
 		if pass == 3 {
 			rig.moveClock(roleKeepWindow + time.Minute)
 		}
 		sweepAgain(t, cfg, sweep)
-		drained := 0
+		reads := map[nextRead]int{}
 		for _, read := range wire.count(cfg.client).nexts {
-			if read.filter == lane {
-				drained++
-			}
-			if read.seq < quiet.sequence && pass > 1 {
-				t.Errorf("pass %d read %s from %d, want no read before the first copy that waits, at %d", pass, read.filter, read.seq, quiet.sequence)
-			}
-			if read.filter == lane && read.seq <= last.sequence && !slices.Contains(walked, read.seq) {
-				t.Errorf("pass %d read %s from %d, want each read of the lane to start at one of its copies past the cursor, at %v: the server loads every block from a read's start to its match with the stream locked, though the subject is exact", pass, read.filter, read.seq, walked)
+			reads[read]++
+			if read.filter == bus.KeptRoleSubject(role) {
+				t.Errorf("pass %d searched %s from %d, want no search of the lane: the server loads every block from a read's start to its match with the stream locked, though the subject is exact", pass, read.filter, read.seq)
 			}
 		}
-		if drained == 0 {
-			t.Fatalf("pass %d sent no read of %s, so no handover walked it", pass, lane)
+		for read, sent := range reads {
+			if read.seq < quiet.sequence && (pass > 1 || sent > 1) {
+				t.Errorf("pass %d read %s from %d %d times, want only the first pass's walk to read before the first copy that waits, at %d", pass, read.filter, read.seq, sent, quiet.sequence)
+			}
+		}
+		if sent := reads[nextRead{seq: quiet.sequence, filter: bus.KeptTopicPrefix + ">"}]; sent < 2 {
+			t.Fatalf("pass %d read the first copy that waits %d times, want the walk's read and a handover's", pass, sent)
 		}
 	}
 	rig.waitDeadLetter(waiting)
@@ -290,7 +288,7 @@ func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *tes
 		{"no message stands at its sequence", walkedKeptCopy{seq: second + 1, stored: stands.Time}, first},
 	} {
 		starts := map[keptLane]keptLaneStart{lane: {past: []walkedKeptCopy{row.walked}}}
-		got, _, err := nextKeptCopyOn(context.WithValue(ctx, keptLaneStartsKey{}, starts), harness.client, lane, 0, 0)
+		got, _, err := nextKeptCopyOn(context.WithValue(ctx, keptLaneStartsKey{}, starts), harness.client, lane, bus.KeptSearch{})
 		if err != nil || got.Sequence != row.want {
 			t.Errorf("%s: the read of the lane from its start answered the copy at %d (%v), want the one at %d", row.name, got.Sequence, err, row.want)
 		}

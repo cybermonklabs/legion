@@ -6,8 +6,8 @@ body: |-
   publish got through for 62 seconds. A claim, a registration, a newly kept message and Dispatch's
   outbox now read from one kept message of any role to the next. A listener's handover goes on from
   what its last sweep read. A stored-message read also takes the first answer to any of its
-  requests, where it threw away an answer that came after the request was sent again, and a search by
-  subject is first sent again after five seconds, not one.
+  requests, where it threw away an answer that came after the request was sent again, and a search is
+  first sent again after five seconds, not one.
 time: 2026-12-27T21:30:00Z
 custom:
   Issue: INFRA-7052

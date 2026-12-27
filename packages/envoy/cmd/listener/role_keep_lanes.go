@@ -205,7 +205,7 @@ type keptLaneHandover struct {
 	outcome        keptRoleHandover
 	due            time.Time
 	done           bool
-	searched       keptLaneSearch
+	searched       bus.KeptSearch
 }
 
 func (s *keptLaneHandover) failure() keptLaneFailure {
@@ -338,7 +338,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			holder, entry = resolved.Holder, resolved.Entry
 		}
 	}
-	head.searched = s.searched.from(head.cursor.Kept)
+	head.searched = s.searched
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	s.searched = result.searched
 	failure := walkFailure(err)
