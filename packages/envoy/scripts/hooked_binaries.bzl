@@ -9,17 +9,13 @@ detector, which needs cgo and a C compiler the action does not declare, so only 
 -norace take its binaries. It runs the host's tar and patch, which its key does not hold: each
 applies the declared files and patch, and nothing else, so the declared files are a sound key."""
 
+load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
+
 def _hooked_test_binaries_resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 4000}
 
 def _hooked_test_binaries_impl(ctx):
-    sources = {}
-    for file in ctx.files.srcs:
-        if not file.is_source:
-            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
-        sources[file.path] = file
-    listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    sources = go_build_tar_inputs(ctx, ctx.files.srcs, ctx.attr._manifests)
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
     sdk = toolchain.sdk
     output = ctx.actions.declare_directory(ctx.label.name)
@@ -29,12 +25,12 @@ def _hooked_test_binaries_impl(ctx):
             sdk.go.path,
             ctx.file._proxy.path,
             ctx.file._jq.path,
-            listing.path,
+            sources.listing.path,
             ctx.attr.module,
             output.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            [listing, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+            sources.files + [sources.listing, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
@@ -73,6 +69,7 @@ hooked_test_binaries = rule(
             allow_single_file = True,
         ),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+        "_manifests": go_build_manifests_attr(default = True),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],

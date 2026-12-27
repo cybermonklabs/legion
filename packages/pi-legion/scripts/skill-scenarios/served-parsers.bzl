@@ -9,14 +9,10 @@ MODULE.bazel names the commit's go.mod and go.sum (bazel/tools/served-modules/<c
 fails where those checked-in files are not the commit's own. This checkout's builds read Go sources
 from the compile dependencies, workspace files from //:go_work, and modules from @go_module_proxy."""
 
-def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message):
-    sources = {}
-    for file in ctx.files.srcs + ctx.files._install_inputs:
-        if not file.is_source:
-            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
-        sources[file.path] = file
-    listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
+
+def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message, manifests = None):
+    sources = go_build_tar_inputs(ctx, ctx.files.srcs + ctx.files._install_inputs, manifests)
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run(
@@ -28,10 +24,10 @@ def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message):
             sdk.go.path,
             ctx.file._proxy.path,
             output.path,
-            listing.path,
+            sources.listing.path,
         ] + entries,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + sources.values() + entry_files,
+            sources.files + [sources.listing, ctx.file._bun, ctx.file._publisher, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + entry_files,
             transitive = [
                 ctx.attr._install_archive[DefaultInfo].default_runfiles.files,
                 ctx.attr._install_archive[DefaultInfo].files,
@@ -77,6 +73,7 @@ def _repository_parsers_impl(ctx):
         [],
         "RepositoryParsers",
         "Building this checkout's parsers of %{label}",
+        manifests = ctx.attr._manifests,
     ) + [OutputGroupInfo(docs_sources = depset(docs_sources))]
 
 _COMMON_ATTRS = {
@@ -119,6 +116,7 @@ served_parsers = rule(
 repository_parsers = rule(
     implementation = _repository_parsers_impl,
     attrs = _COMMON_ATTRS | {
+        "_manifests": go_build_manifests_attr(default = True),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,

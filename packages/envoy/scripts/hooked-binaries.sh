@@ -5,9 +5,9 @@
 # Usage (the rule writes it):
 #   hooked-binaries.sh <go> <proxy> <jq> <files> <module> <output> <package>...
 # <go> is the rules_go SDK's go; <proxy> the declared module tree (@go_module_proxy); <jq> the
-# pinned jq; <files> a file listing every declared input, one path from the execution root a line,
-# each copied under that path; <module> the Go module's directory from the root; <output> the
-# declared directory.
+# pinned jq; <files> the tar -T list, whose -C entry keeps projected manifests at their
+# original workspace paths; <module> the Go module's directory from the workspace root;
+# <output> the declared directory.
 #
 # Go runs with a HOME, a build cache and a module cache of the action's own, and reads every module
 # from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin each), so no step

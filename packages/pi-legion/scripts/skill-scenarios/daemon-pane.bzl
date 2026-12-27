@@ -4,21 +4,17 @@ tests (daemon-pane-build.sh), and the program again against the daemon less its 
 beside the table it was built against. The action reaches no network: its modules come from
 @go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules require."""
 
+load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
+
 def _daemon_pane_programs_impl(ctx):
-    sources = {}
-    for file in ctx.files.srcs:
-        if not file.is_source:
-            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
-        sources[file.path] = file
-    listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    sources = go_build_tar_inputs(ctx, ctx.files.srcs, ctx.attr._manifests)
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run(
         executable = ctx.executable._build,
-        arguments = [sdk.go.path, ctx.file._proxy.path, listing.path, output.path],
+        arguments = [sdk.go.path, ctx.file._proxy.path, sources.listing.path, output.path],
         inputs = depset(
-            [listing, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+            sources.files + [sources.listing, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
@@ -43,6 +39,7 @@ daemon_pane_programs = rule(
             cfg = "exec",
             allow_single_file = True,
         ),
+        "_manifests": go_build_manifests_attr(default = True),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],

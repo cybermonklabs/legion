@@ -23,6 +23,7 @@ files private to it, and an internal package private to that module, but Bazel c
 on direct dependencies alone, so a dep that imports the package reaches its files.
 """
 
+load(":build_inputs.bzl", "go_build_manifests_attr", "go_build_manifests_label", "go_build_source_map")
 load(":inner_archive.bzl", "go_archive", "inner_archive")
 
 def _go_srcs_impl(ctx):
@@ -80,22 +81,24 @@ def _go_source_tree_impl(ctx):
     for file in files:
         if file.owner.workspace_name:
             fail("%s: %s is a file of the repository @%s, which a host go reads from its module proxy" % (ctx.label, file.short_path, file.owner.workspace_name))
+    sources = go_build_source_map(files, ctx.attr.manifests)
     tree = ctx.actions.declare_directory(ctx.label.name)
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join(["%s\t%s\n" % (file.path, file.short_path) for file in files]))
+    ctx.actions.write(listing, "".join(["%s\t%s\n" % (file.path, path) for path, file in sources.items()]))
     ctx.actions.run_shell(
         command = _TREE_COMMAND,
         arguments = [tree.path, listing.path],
-        inputs = files + [listing],
+        inputs = sources.values() + [listing],
         outputs = [tree],
         mnemonic = "GoSourceTree",
         progress_message = "Laying out the Go sources of %{label}",
     )
     return [DefaultInfo(files = depset([tree]), runfiles = ctx.runfiles(files = [tree]))]
 
-go_source_tree = rule(
+_go_source_tree = rule(
     implementation = _go_source_tree_impl,
     attrs = {
+        "manifests": go_build_manifests_attr(),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
@@ -110,3 +113,12 @@ envoy-dispatch with migrations edited) and builds in a copy of it in real files:
 link, and the files a sandbox stages are links. One directory, so the action holds these files alone.
 """,
 )
+
+def go_source_tree(name, srcs, **kwargs):
+    """Lay out build inputs; only a full workspace uses the projected manifests."""
+    _go_source_tree(
+        name = name,
+        srcs = srcs,
+        manifests = go_build_manifests_label() if "//:go_work" in srcs else None,
+        **kwargs
+    )

@@ -26,11 +26,10 @@ modules emits the go list mapping of every non-standard dependency to its module
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
 """
 
+load(":build_inputs.bzl", "go_build_manifests_attr", "go_build_source_map")
+
 def _resources(_os, _inputs_size):
     return {"cpu": 4, "memory": 8500}
-
-def _source_pair(src):
-    return "%s\t%s" % (src.path, src.short_path)
 
 def _go_coverage_test_binary_impl(ctx):
     modules = ctx.outputs.modules
@@ -41,6 +40,7 @@ def _go_coverage_test_binary_impl(ctx):
     for src in ctx.files.srcs:
         if src.owner.workspace_name or src.short_path.startswith("../"):
             fail("%s: %s is a file of another repository; the action copies each src to its workspace path in the main repository" % (ctx.label, src.short_path))
+    workspace = go_build_source_map(ctx.files.srcs, ctx.attr._manifests)
     binary = ctx.actions.declare_file(ctx.label.name)
     args = ctx.actions.args()
     args.add("coverage")
@@ -56,11 +56,11 @@ def _go_coverage_test_binary_impl(ctx):
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")
     sources.use_param_file("%s", use_always = True)
-    sources.add_all(ctx.files.srcs, map_each = _source_pair)
+    sources.add_all(["%s\t%s" % (file.path, path) for path, file in workspace.items()])
     ctx.actions.run(
         executable = ctx.executable._runner,
         outputs = [binary, modules] if modules else [binary],
-        inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        inputs = depset(workspace.values() + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         tools = [sdk.go],
         arguments = [args, sources],
         env = {
@@ -81,6 +81,7 @@ go_coverage_test_binary = rule(
         "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
+        "_manifests": go_build_manifests_attr(default = True),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
         "_runner": attr.label(default = Label("//bazel/go/internal/actionrunner"), executable = True, cfg = "exec"),
     },
