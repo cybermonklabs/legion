@@ -1,9 +1,6 @@
 package rolelease
 
-import (
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/sessiontiming"
-)
+import "github.com/sjawhar/envoy/listenerwire/native"
 
 // Standing says whether a session may act as the holder of a role.
 type Standing uint8
@@ -59,7 +56,7 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	none := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
 	if by.Kind != CallerSession {
 		by.SeesAll = true
-		if f.Now.Sub(f.LeasesLostAt) < sessiontiming.LiveWindow {
+		if f.justLost() {
 			none = later
 		}
 	}
@@ -72,7 +69,7 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 		return later
 	case !by.seesSession(*h.Holder):
 		return none
-	case h.State == "":
+	case h.shown() == "":
 		return later
 	default:
 		return native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: f.tell(h, by), HolderEpoch: h.Epoch}

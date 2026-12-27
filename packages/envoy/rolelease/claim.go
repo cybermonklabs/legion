@@ -68,7 +68,8 @@ func Claim(in ClaimInput) ClaimDecision {
 }
 
 func (in ClaimInput) replaces(h *Holder) bool {
-	return h != nil && h.Session == in.Ask.PreviousSessionID && h.Session != in.By.Session && h.Principal == in.By.Principal
+	return h != nil && h.Session == in.Ask.PreviousSessionID && h.Session != in.By.Session &&
+		h.Principal == in.By.Principal && in.By.Principal != ""
 }
 
 func (in ClaimInput) goesOn(h Holder) bool {

@@ -1,13 +1,10 @@
-package frameprojects
+package roleframe
 
 import (
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"unicode"
-
-	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 // ErrAmbiguousKey identifies a message that two readers can read differently.
@@ -20,7 +17,7 @@ var ErrPrototypeKey = errors.New(`a frame holds a "__proto__" key, whose fields 
 // It reports false for a field that is absent, empty or no text, and for a message that is no
 // JSON object.
 func Field(data []byte, key string) (string, bool, error) {
-	return JSONString(roleframe.TrimBOM(data), key)
+	return JSONString(TrimBOM(data), key)
 }
 
 // Payload reads the JSON document that a message's payload field holds as text.
@@ -55,8 +52,8 @@ func JSONString(doc []byte, key string) (string, bool, error) {
 func JSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 	var value json.RawMessage
 	found, ambiguous, prototype := false, false, false
-	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
-		name := roleframe.JSONKey(token)
+	_, err := TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return
@@ -81,12 +78,14 @@ func JSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 	return value, found, nil
 }
 
-func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
+// JSONObject reads every top-level field of a JSON object. It returns nil for a document that is
+// none. The values borrow from doc.
+func JSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	folded := map[string]bool{}
 	ambiguous, prototype := false, false
-	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
-		name := roleframe.JSONKey(token)
+	_, err := TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return
@@ -119,19 +118,11 @@ func foldedKey(key string) string {
 	}, key)
 }
 
-func jsonText(raw json.RawMessage) string {
+// JSONText returns the text that raw holds, or nothing where raw is absent or no text.
+func JSONText(raw json.RawMessage) string {
 	var text string
 	if raw == nil || json.Unmarshal(raw, &text) != nil {
 		return ""
 	}
 	return text
-}
-
-func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
-	for name := range fields {
-		if !slices.Contains(keys, name) {
-			return false
-		}
-	}
-	return true
 }

@@ -185,7 +185,9 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 	bob := session("s2", "ACME")
 	bob.Principal = "bob"
-	ann := session("s2", "ACME")
+	ann, nameless := session("s2", "ACME"), session("s2", "ACME")
+	nameless.Principal = ""
+	ofNobody := heldBy(func(l *rolelease.Lease) { l.Holder.Principal = "" })
 	for _, row := range []struct {
 		what     string
 		f        rolelease.Facts
@@ -198,6 +200,10 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 	}{
 		{"a holder that has gone", facts(heldBy()), ann, "p2", soft, "s1", true, true},
 		{"of another person", facts(heldBy()), bob, "p2", soft, "s1", true, false},
+		{"of a person that its sign-in did not name", facts(ofNobody), ann, "p2", soft, "s1", true, false},
+		{"by a session whose sign-in names nobody", facts(heldBy()), nameless, "p2", soft, "s1", true, false},
+		{"where neither sign-in names anybody", facts(ofNobody), nameless, "p2", soft, "s1", true, false},
+		{"a live one in the same process, where neither sign-in names anybody", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Principal = "" }), seen(0)), nameless, "p1", soft, "s1", false, false},
 		{"that no claim names", facts(heldBy()), ann, "p2", soft, "", true, false},
 		{"another session than the holder", facts(heldBy()), ann, "p2", soft, "s0", true, false},
 		{"a live one in the same process", facts(heldBy(), seen(0)), ann, "p1", soft, "s1", true, true},

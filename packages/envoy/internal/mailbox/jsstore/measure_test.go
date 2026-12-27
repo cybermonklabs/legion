@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,7 +58,7 @@ func TestMeasureOneMailboxAmongMany(t *testing.T) {
 		}
 	}
 	testwait.Receive(t, "the other copies to be stored", js.PublishAsyncComplete())
-	if last := lastSequence(t, js, stream); last != uint64(others) {
+	if last := streamState(t, js, stream).LastSeq; last != uint64(others) {
 		t.Fatalf("the stream holds %d of %d other copies", last, others)
 	}
 	t.Logf("stored %d other copies in %s", others, time.Since(began))
@@ -67,12 +68,17 @@ func TestMeasureOneMailboxAmongMany(t *testing.T) {
 		Store: store, Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: 1 << 20,
 		Fits: func(c mailbox.Copy) int { return len(c.Body) },
 	}
-	of := mailbox.Name(prefix + "one.box")
+	of := mailbox.Name(prefix + "ACME.legion-acme-acme-12-architect")
+	record := map[string]string{"Envoy-Role-Copy": strings.Repeat("r", 500)}
+	before := streamState(t, js, stream)
 	for i := range 100 {
-		if _, err := box.Put(t.Context(), of, mailbox.New{ID: mailbox.ID(fmt.Sprintf("%064d", i)), Body: body}); err != nil {
+		if _, err := box.Put(t.Context(), of, mailbox.New{ID: mailbox.ID(fmt.Sprintf("%064d", i)), Meta: record, Body: body}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	after := streamState(t, js, stream)
+	t.Logf("a copy with a body of %d bytes and a record of 500 on a subject of %d takes %d bytes in the stream",
+		len(body), len(of)+65, (after.Bytes-before.Bytes)/(after.Msgs-before.Msgs))
 
 	writes := make(chan time.Duration, 1<<20)
 	stop := make(chan struct{})

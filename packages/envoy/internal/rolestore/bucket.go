@@ -1,11 +1,12 @@
 // Package rolestore holds the records of the role service on NATS. It has the stores that
-// internal/roleservice asks for, over one connection each.
+// internal/roleservice asks for, all over one connection.
 package rolestore
 
 import (
 	"context"
 	"fmt"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -17,22 +18,33 @@ const unreadableWriter = "role_service"
 
 // Bucket is a roleservice.Bucket on a KV bucket.
 type Bucket struct {
-	client *bus.Client
-	kv     bus.KeyValue
+	conn *nats.Conn
+	kv   bus.KeyValue
 }
 
 // OpenBucket opens a bucket that exists, over the connection that client has now. It makes none.
 func OpenBucket(ctx context.Context, client *bus.Client, bucket string) (*Bucket, error) {
-	conn := client.Connection()
-	js, err := bus.JetStreamOn(conn)
+	return openBucket(ctx, client.Connection(), bucket)
+}
+
+func openBucket(ctx context.Context, conn *nats.Conn, bucket string) (*Bucket, error) {
+	kv, err := atLeader(ctx, func(ctx context.Context) (bus.KeyValue, error) {
+		js, err := bus.JetStreamOn(conn)
+		if err != nil {
+			return bus.KeyValue{}, err
+		}
+		return bus.OpenKeyValue(ctx, conn, js, bucket)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open bucket %s: %w", bucket, err)
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, bucket)
-	if err != nil {
-		return nil, fmt.Errorf("open bucket %s: %w", bucket, err)
-	}
-	return &Bucket{client: client, kv: kv}, nil
+	return &Bucket{conn: conn, kv: kv}, nil
+}
+
+func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
+
+func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
+	return streamInfo(ctx, b.conn, b.stream())
 }
 
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
@@ -58,8 +70,8 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 // listed asks the leader's index, since the server says "not found" also for a record in a block that it
 // cannot open.
 func (b *Bucket) listed(ctx context.Context, key string) (bus.SubjectRead, error) {
-	return bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: b.client.APIRequester()},
-		"KV_"+b.kv.Bucket(), "$KV."+b.kv.Bucket()+"."+key, unreadableWriter)
+	return bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: onConn{b.conn}},
+		b.stream(), "$KV."+b.kv.Bucket()+"."+key, unreadableWriter)
 }
 
 func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
@@ -67,11 +79,15 @@ func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
 }
 
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	defer cancel()
 	_, err := b.kv.UpdateWithin(ctx, key, value, read)
 	return landed(err)
 }
 
 func (b *Bucket) Delete(ctx context.Context, key string, read uint64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	defer cancel()
 	return landed(b.kv.DeleteWithin(ctx, key, jetstream.LastRevision(read)))
 }
 

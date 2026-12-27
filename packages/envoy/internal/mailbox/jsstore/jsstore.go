@@ -20,7 +20,9 @@ import (
 // Store keeps the copies of one stream. It uses the requests that only the stream's leader
 // answers, and never the direct get, which a server that is behind answers too. The stream must
 // refuse new messages when it is full, and must end none by age. The connection needs the right
-// to purge the stream.
+// to purge the stream. A stream can stand still for some seconds while its server deletes, so no
+// call fails because one answer took longer than a second. A write is sent once and waits. A read
+// is sent again after a try, since its answer may be lost.
 type Store struct {
 	conn   *nats.Conn
 	stream string
@@ -32,9 +34,11 @@ func New(conn *nats.Conn, stream string) *Store {
 }
 
 const (
-	callLimit = time.Second
-	listLimit = 10 * time.Second
-	shortTry  = 200 * time.Millisecond
+	writeLimit = 5 * time.Second
+	readTry    = time.Second
+	readLimit  = 5 * time.Second
+	listTry    = 5 * time.Second
+	listLimit  = 10 * time.Second
 )
 
 const (
@@ -112,12 +116,17 @@ func (s *Store) request(api string, body any) *nats.Msg {
 	return &nats.Msg{Subject: "$JS.API." + api + "." + s.stream, Data: data}
 }
 
-func (s *Store) ask(ctx context.Context, msg *nats.Msg) (answer, error) {
+func (s *Store) write(ctx context.Context, msg *nats.Msg) (answer, error) {
+	ctx, cancel := context.WithTimeout(ctx, writeLimit)
+	defer cancel()
+	return s.send(ctx, msg)
+}
+
+func (s *Store) ask(ctx context.Context, try time.Duration, msg *nats.Msg) (answer, error) {
 	for {
-		deadline, _ := ctx.Deadline()
-		try, cancel := context.WithTimeout(ctx, max(time.Until(deadline)/2, shortTry))
-		a, err := s.send(try, msg)
-		silent := err != nil && try.Err() != nil
+		trying, cancel := context.WithTimeout(ctx, try)
+		a, err := s.send(trying, msg)
+		silent := err != nil && trying.Err() != nil
 		cancel()
 		if !silent || ctx.Err() != nil {
 			return a, err
@@ -125,15 +134,21 @@ func (s *Store) ask(ctx context.Context, msg *nats.Msg) (answer, error) {
 	}
 }
 
+const wholeStream = ">"
+
 type infoRequest struct {
 	Subjects string `json:"subjects_filter,omitempty"`
 	Offset   int    `json:"offset,omitempty"`
 }
 
-func (s *Store) info(ctx context.Context, limit time.Duration, request infoRequest) (answer, error) {
+func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
+	try, limit := readTry, readLimit
+	if request.Subjects == wholeStream {
+		try, limit = listTry, listLimit
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	a, err := s.ask(ctx, s.request("STREAM.INFO", request))
+	a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
 	if err != nil {
 		return answer{}, err
 	}
@@ -145,7 +160,7 @@ func (s *Store) info(ctx context.Context, limit time.Duration, request infoReque
 
 // Identity implements mailbox.Store.
 func (s *Store) Identity(ctx context.Context) (string, error) {
-	a, err := s.info(ctx, callLimit, infoRequest{})
+	a, err := s.info(ctx, infoRequest{})
 	if err != nil {
 		return "", err
 	}
@@ -159,9 +174,7 @@ func (s *Store) Identity(ctx context.Context) (string, error) {
 // Put implements mailbox.Store. It lists the subject before it writes: a leader that cannot open
 // the block of a stored copy takes the subject for empty, and would store a second one.
 func (s *Store) Put(ctx context.Context, subject string, header map[string]string, body []byte) (mailbox.Stored, error) {
-	ctx, cancel := context.WithTimeout(ctx, callLimit)
-	defer cancel()
-	listed, err := s.info(ctx, callLimit, infoRequest{Subjects: subject})
+	listed, err := s.info(ctx, infoRequest{Subjects: subject})
 	if err != nil {
 		return mailbox.Stored{}, err
 	}
@@ -173,7 +186,7 @@ func (s *Store) Put(ctx context.Context, subject string, header map[string]strin
 		msg.Header[name] = []string{value}
 	}
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
-	stored, err := s.send(ctx, msg)
+	stored, err := s.write(ctx, msg)
 	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
 		return s.found(ctx, subject)
 	}
@@ -185,7 +198,7 @@ func (s *Store) Put(ctx context.Context, subject string, header map[string]strin
 }
 
 func (s *Store) found(ctx context.Context, subject string) (mailbox.Stored, error) {
-	c, err := s.read(ctx, subject)
+	c, err := s.Read(ctx, subject)
 	if errors.Is(err, mailbox.ErrGone) {
 		return mailbox.Stored{}, fmt.Errorf("%w: the copy on %s ended during the put", mailbox.ErrTryAgain, subject)
 	}
@@ -194,24 +207,20 @@ func (s *Store) found(ctx context.Context, subject string) (mailbox.Stored, erro
 
 // Read implements mailbox.Store.
 func (s *Store) Read(ctx context.Context, subject string) (mailbox.Copy, error) {
-	ctx, cancel := context.WithTimeout(ctx, callLimit)
+	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
-	return s.read(ctx, subject)
-}
-
-func (s *Store) read(ctx context.Context, subject string) (mailbox.Copy, error) {
 	get := s.request("STREAM.MSG.GET", struct {
 		Last string `json:"last_by_subj"`
 	}{subject})
 	for range 2 {
-		a, err := s.ask(ctx, get)
+		a, err := s.ask(ctx, readTry, get)
 		if err == nil {
 			return copyOf(a)
 		}
 		if !refusedWith(err, nats.JSErrCodeMessageNotFound) {
 			return mailbox.Copy{}, err
 		}
-		listed, err := s.info(ctx, callLimit, infoRequest{Subjects: subject})
+		listed, err := s.info(ctx, infoRequest{Subjects: subject})
 		if err != nil {
 			return mailbox.Copy{}, err
 		}
@@ -246,19 +255,19 @@ func copyOf(a answer) (mailbox.Copy, error) {
 }
 
 // Subjects implements mailbox.Store. One answer holds at most 100,000 subjects. A copy that ends
-// between two answers can hide another one, which the next call lists. The list of a whole stream
-// is large, so it may take longer than a second once a leader has answered.
+// between two answers can hide another one, which the next call lists. Before the list of a whole
+// stream it asks for a small answer, so that a missing leader shows within the limit of a read.
 func (s *Store) Subjects(ctx context.Context, of mailbox.Name) ([]string, error) {
-	filter, limit := string(of)+".*", callLimit
+	filter := string(of) + ".*"
 	if of == "" {
-		if _, err := s.info(ctx, callLimit, infoRequest{}); err != nil {
+		if _, err := s.info(ctx, infoRequest{}); err != nil {
 			return nil, err
 		}
-		filter, limit = ">", listLimit
+		filter = wholeStream
 	}
 	var subjects []string
 	for {
-		listed, err := s.info(ctx, limit, infoRequest{filter, len(subjects)})
+		listed, err := s.info(ctx, infoRequest{filter, len(subjects)})
 		if err != nil {
 			return nil, err
 		}
@@ -277,16 +286,14 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 	if _, _, ok := mailbox.Parse(subject); !ok || sequence == 0 {
 		return fmt.Errorf("%w: a delete of %q at %d", mailbox.ErrInvalid, subject, sequence)
 	}
-	ctx, cancel := context.WithTimeout(ctx, callLimit)
-	defer cancel()
-	a, err := s.send(ctx, s.request("STREAM.PURGE", struct {
+	a, err := s.write(ctx, s.request("STREAM.PURGE", struct {
 		Subject string `json:"filter"`
 		Below   uint64 `json:"seq"`
 	}{subject, sequence + 1}))
 	if err != nil || a.Purged > 0 {
 		return err
 	}
-	left, err := s.read(ctx, subject)
+	left, err := s.Read(ctx, subject)
 	switch {
 	case err != nil:
 		return err

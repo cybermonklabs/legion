@@ -67,11 +67,11 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 			want := rolelease.Nudge{Kind: n.Kind, ID: n.ID}
 			switch n.Kind {
 			case rolelease.NudgePush:
-				want.Role, want.Epoch, want.Session, want.Context = architect.Key(), oldEpoch, "s1", ctxA
+				want.Role, want.Epoch, want.Session, want.Context = architect, oldEpoch, "s1", ctxA
 			case rolelease.NudgeOwner:
 				want.Session, want.Lane, want.Since = "s1", f.Mark.Lane, ago(7*minute)
 			case rolelease.NudgeRole:
-				want.Role = architect.Key()
+				want.Role = architect
 			}
 			if n != want || (n.ID == "") != (n.Kind == rolelease.NudgePush) || n.Kind == rolelease.NudgeOwner && !strings.HasPrefix(n.ID, "envoy-roles:") {
 				t.Errorf("%+v, want %+v", n, want)

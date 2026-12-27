@@ -28,8 +28,8 @@ func (o Outcome) repeat() SendAnswer {
 
 // EndOutcome is the outcome of a message that has ended. A copy without an outcome, or with a refusal,
 // is one whose answer was lost: the copy itself shows that it was stored.
-func EndOutcome(prev *Outcome, mailbox string, e End) Outcome {
-	o := Outcome{Answer: SendAnswer{Result: SendStored}, Mailbox: mailbox, Ended: e.Reason}
+func EndOutcome(prev *Outcome, mailbox, reason string) Outcome {
+	o := Outcome{Answer: SendAnswer{Result: SendStored}, Mailbox: mailbox, Ended: reason}
 	if prev != nil && prev.Mailbox == mailbox && prev.Answer.Result != SendRefused {
 		o.Answer = prev.Answer
 	}

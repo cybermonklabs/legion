@@ -129,7 +129,7 @@ func (in SendInput) await(held Held) SendAnswer {
 	switch {
 	case in.Copy.From.Kind != CallerDaemon && in.Mode == ModeOrdinary && !in.Copy.From.nobody():
 		return SendAnswer{Result: SendStored}
-	case held.takes() == Unknown:
+	case held.takes() == Unknown, held.Holds == No && in.justLost():
 		return sendLater()
 	case in.Copy.From.nobody():
 		return refuseSend(SendNoSourceSession, nil)

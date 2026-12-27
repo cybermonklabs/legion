@@ -1,0 +1,282 @@
+package rolestore_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+var errNobodyKnows = errors.New("nobody can say whether the project is public")
+
+func public(ctx context.Context, stores roleservice.Stores, project string) error {
+	if stores.Projects.Public(ctx, project) == rolelease.Unknown {
+		return errNobodyKnows
+	}
+	return nil
+}
+
+// The server says "not found" for a record in a block that it cannot open. A role whose lease is read that
+// way has a holder, and the same holds for each other record. The byte limit gives small blocks, so that
+// four fillers close the one with the records.
+func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	const broken = 2
+	r := start(t)
+	streams := []string{leasesStream, claimsStream, presenceStream, marksStream, projectsStream}
+	for _, stream := range streams {
+		small := rolestoretest.Configs()[stream]
+		small.MaxBytes = 100_000
+		rolestoretest.Delete(t, r.conn, stream)
+		rolestoretest.Make(t, r.cluster, r.conn, small)
+	}
+	r.reconciled(t, 0)
+	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", []byte("held"))
+	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
+	r.seen(t, "ses_1", "p1")
+	rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, 1, nil)
+	rolestoretest.Resume(t, r.conn, "ses_1", moved)
+	r.put(t, bus.PrivateProjectsBucket, "ACME", []byte("private"))
+
+	var blocks []string
+	for _, stream := range streams {
+		bucket := stream[len("KV_"):]
+		for range 4 {
+			r.put(t, bucket, "filler", make([]byte, 10_000))
+		}
+		if stream == projectsStream {
+			r.put(t, bucket, bus.PrivateProjectsSyncedKey, nil)
+		}
+		blocks = append(blocks, filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk"))
+	}
+	stored := func() {
+		js := r.cluster.JetStream(t)
+		for _, stream := range streams {
+			info, err := js.StreamInfo(stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.cluster.AwaitStreamStored(t, "$G", stream, 3, info.State.LastSeq)
+		}
+	}
+	chmod := func(mode os.FileMode) {
+		for _, block := range blocks {
+			if err := os.Chmod(block, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	stored()
+	r.cluster.Servers[broken].Stop(t)
+	chmod(0)
+	r.cluster.Servers[broken].Start(t)
+	r.cluster.AwaitReady(t)
+	stored()
+	for _, stream := range streams {
+		r.cluster.MoveStreamLeader(t, stream, broken)
+	}
+
+	stores := r.open(t, r.client(t, r.cluster.URL()))
+	reads := map[string]func(ctx context.Context) error{
+		"the lease": func(ctx context.Context) error {
+			record, err := stores.Leases.Read(ctx, "ACME.reviewer")
+			if err == nil && string(record.Value) != "held" {
+				t.Errorf("the lease is read as %+v", record)
+			}
+			return err
+		},
+		"the groups": func(ctx context.Context) error { _, err := stores.Groups.Read(ctx); return err },
+		"the presence": func(ctx context.Context) error {
+			answer, err := stores.Presence.Read(ctx, "ses_1", "p1")
+			if err == nil && answer.Seen.IsZero() {
+				t.Errorf("the presence is read as %+v", answer)
+			}
+			return err
+		},
+		"the mark":           func(ctx context.Context) error { _, err := stores.Marks.Read(ctx, "ses_1"); return err },
+		"the standing marks": func(ctx context.Context) error { _, err := stores.Marks.Standing(ctx); return err },
+		"the project":        func(ctx context.Context) error { return public(ctx, stores, "ACME") },
+	}
+	for name, read := range reads {
+		if err := read(testwait.Context(t)); !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, errNobodyKnows) {
+			t.Errorf("%s in a block that does not open: %v", name, err)
+		}
+	}
+	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
+		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
+	}
+	chmod(0o640)
+	for name, read := range reads {
+		if err := read(testwait.Context(t)); err != nil {
+			t.Errorf("%s once its block opens again: %v", name, err)
+		}
+	}
+}
+
+// Without a leader each call ends within its limit, and it works again once there is one. The leader stops
+// last: with another follower still there it could hand its lead to the server that is left, which would
+// lead on until it notices that it is alone.
+func TestAStreamWithoutALeader(t *testing.T) {
+	r := start(t)
+	rolestoretest.Private(t, r.conn)
+	var opened []roleservice.Stores
+	for _, server := range r.cluster.Servers {
+		opened = append(opened, r.open(t, r.client(t, server.URL())))
+	}
+	info := testnats.AwaitStreamCopies(t, r.js, leasesStream, 3)
+	stopped := []int{r.cluster.Member(info.Cluster.Replicas[0].Name), r.cluster.Member(info.Cluster.Leader)}
+	kept := r.cluster.Member(info.Cluster.Replicas[1].Name)
+	left, stores := r.cluster.MemberJetStream(t, kept), opened[kept]
+	for _, member := range stopped {
+		r.cluster.Servers[member].Stop(t)
+	}
+	testwait.Until(t, "the server that is left to have no leader", func() (string, bool) {
+		info, err := left.StreamInfo(leasesStream, nats.MaxWait(200*time.Millisecond))
+		if err != nil {
+			return err.Error(), true
+		}
+		return info.Cluster.Leader, info.Cluster.Leader == ""
+	})
+
+	calls := map[string]func(ctx context.Context) error{
+		"read a lease":  func(ctx context.Context) error { _, err := stores.Leases.Read(ctx, "ACME.reviewer"); return err },
+		"list the keys": func(ctx context.Context) error { _, err := stores.Leases.Keys(ctx, ">"); return err },
+		"write a lease": func(ctx context.Context) error {
+			_, err := stores.Leases.Write(ctx, "ACME.architect", nil, 0)
+			return err
+		},
+		"read the copy": func(ctx context.Context) error { _, err := stores.Held.All(ctx); return err },
+		"store a notice": func(ctx context.Context) error {
+			return stores.Notices.Store(ctx, storetest.NoticeSubject, "notice.role.1", nil)
+		},
+	}
+	// The server that is left can still lead another stream than the leases' for some seconds, and answers.
+	others := map[string]func(ctx context.Context) error{
+		"read the groups":         func(ctx context.Context) error { _, err := stores.Groups.Read(ctx); return err },
+		"read a presence":         func(ctx context.Context) error { _, err := stores.Presence.Read(ctx, "ses_1", "p1"); return err },
+		"list the presences":      func(ctx context.Context) error { _, err := stores.Presence.Known(ctx); return err },
+		"read a mark":             func(ctx context.Context) error { _, err := stores.Marks.Read(ctx, "ses_1"); return err },
+		"list the standing marks": func(ctx context.Context) error { _, err := stores.Marks.Standing(ctx); return err },
+		"judge a project":         func(ctx context.Context) error { return public(ctx, stores, "ACME") },
+	}
+	started, ended := time.Now(), make(chan string, len(calls)+len(others))
+	for name, call := range calls {
+		go func() {
+			if err := call(testwait.Context(t)); err == nil {
+				t.Errorf("%s: it worked without a leader", name)
+			}
+			ended <- name
+		}()
+	}
+	for name, call := range others {
+		go func() { _ = call(testwait.Context(t)); ended <- name }()
+	}
+	for range len(calls) + len(others) {
+		testwait.Receive(t, "a call without a leader to end", ended)
+	}
+	if took := time.Since(started); took > 15*time.Second {
+		t.Errorf("without a leader the calls took %s", took)
+	}
+	for _, member := range stopped {
+		r.cluster.Servers[member].Start(t)
+	}
+	r.cluster.AwaitReady(t)
+	maps.Copy(calls, others)
+	for name, call := range calls {
+		testwait.Until(t, name+": to work once there is a leader", func() (error, bool) {
+			err := call(testwait.Context(t))
+			return err, err == nil
+		})
+	}
+	testwait.Until(t, "the copy to be whole again", func() (error, bool) {
+		all, err := stores.Held.All(testwait.Context(t))
+		if _, there := all["ACME.architect"]; err == nil && !there {
+			t.Fatalf("the copy says that it is whole, and has %q", all)
+		}
+		return err, err == nil
+	})
+}
+
+// Deletes can make a stream stand still for seconds, and an answer can be lost. A read asks again, and a
+// write is sent once and waits.
+func TestAStreamThatStandsStill(t *testing.T) {
+	const still = 3 * time.Second
+	r := start(t)
+	info, err := r.js.StreamInfo(leasesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	away := r.cluster.Servers[(r.cluster.Member(info.Cluster.Leader)+1)%3]
+	stores := r.open(t, r.client(t, away.URL()))
+	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", []byte("held"))
+
+	type result struct {
+		what string
+		took time.Duration
+		err  error
+	}
+	ended := make(chan result, 2)
+	started := time.Now()
+	thaw := r.cluster.FreezeRoutes(t)
+	t.Cleanup(thaw)
+	go func() {
+		record, err := stores.Leases.Read(testwait.Context(t), "ACME.reviewer")
+		if err == nil && string(record.Value) != "held" {
+			err = fmt.Errorf("the lease is read as %+v", record)
+		}
+		ended <- result{"the read", time.Since(started), err}
+	}()
+	go func() {
+		landed, err := stores.Leases.Write(testwait.Context(t), "ACME.architect", []byte("one"), 0)
+		if err == nil && !landed {
+			err = errors.New("another write came first")
+		}
+		ended <- result{"the write", time.Since(started), err}
+	}()
+	testwait.Span(t, still, "no server hears another one for so long")
+	thaw()
+	for range 2 {
+		if got := testwait.Receive(t, "a call that met the standstill to end", ended); got.err != nil || got.took < still {
+			t.Errorf("%s ended after %s: %v", got.what, got.took, got.err)
+		}
+	}
+	if after, err := r.js.StreamInfo(leasesStream); err != nil || after.State.LastSeq != 2 {
+		t.Errorf("the stream has taken %+v (%v), want one lease of each write", after, err)
+	}
+
+	lost := func(subject string, requests int) (*testnats.UnansweredRelay, roleservice.Bucket) {
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), subject)
+		leases := r.open(t, r.client(t, relay.URL())).Leases
+		relay.Arm(requests)
+		return relay, leases
+	}
+	relay, leases := lost("$JS.API.STREAM.MSG.GET."+leasesStream, 1)
+	if record, err := leases.Read(testwait.Context(t), "ACME.reviewer"); err != nil || string(record.Value) != "held" || relay.Sent() != 2 {
+		t.Errorf("a read whose first request was lost is %+v (%v) after %d requests", record, err, relay.Sent())
+	}
+	relay, leases = lost("$JS.API.STREAM.MSG.GET."+leasesStream, 1000)
+	started = time.Now()
+	if _, err := leases.Read(testwait.Context(t), "ACME.reviewer"); err == nil || time.Since(started) > 10*time.Second {
+		t.Errorf("a read that nobody answers ended after %s and %d requests: %v", time.Since(started), relay.Sent(), err)
+	}
+	relay, leases = lost("$KV."+bus.RoleLeasesBucket+".ACME.tester", 1)
+	if landed, err := leases.Write(testwait.Context(t), "ACME.tester", []byte("one"), 0); err == nil || landed || relay.Sent() != 1 {
+		t.Errorf("a write that was lost is %t (%v) after it was sent %d times", landed, err, relay.Sent())
+	}
+}

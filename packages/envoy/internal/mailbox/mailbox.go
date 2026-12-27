@@ -157,7 +157,8 @@ type Reader interface {
 }
 
 // Ender does what has to happen before a copy without a receipt is deleted. An error keeps the
-// copy. Each method can be called more than once for one copy. Neither writes into the stream
+// copy. An error that is ErrUnreadable says that the owner cannot read its own record of the copy.
+// Each method can be called more than once for one copy. Neither writes into the stream
 // whose copies it ends: once that stream is full, nothing could end there any more, and only an
 // end makes room.
 type Ender interface {
@@ -167,8 +168,9 @@ type Ender interface {
 	NoteGap(ctx context.Context, c Copy) error
 }
 
-// Store is the stream that holds the copies. Every answer comes from its leader, and a request
-// ends within a second while there is none. mailboxtest holds the cases that each Store passes.
+// Store is the stream that holds the copies. Every answer comes from its leader, and a call ends
+// within five seconds while there is none. A stream that stands still for three seconds makes a
+// call late and does nothing twice. mailboxtest holds the cases that each Store passes.
 type Store interface {
 	// Identity is the random value that names the stream since it was made or restored.
 	Identity(ctx context.Context) (string, error)
@@ -251,14 +253,10 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 	if err := r.MayAct(ctx, Read); err != nil {
 		return Page{}, err
 	}
-	subjects, err := b.list(ctx, of)
-	if err != nil {
-		return Page{}, err
-	}
 	page := Page{Next: after}
 	var lowest []Copy
-	err = b.readEach(ctx, subjects, func(_ string, c Copy, err error) {
-		if err != nil {
+	err := b.Each(ctx, of, func(c Copy, unreadable error) {
+		if unreadable != nil {
 			page.Unreadable++
 			return
 		}
@@ -294,6 +292,17 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 		page.Next = c.Sequence
 	}
 	return page, nil
+}
+
+// Each gives every copy of a mailbox once, in no order, or the error of one that cannot be read. It
+// calls take for one copy at a time. After an error, take may have missed copies. It is for the
+// owner of the box, so it asks no Reader.
+func (b *Box) Each(ctx context.Context, of Name, take func(c Copy, unreadable error)) error {
+	subjects, err := b.list(ctx, of)
+	if err != nil {
+		return err
+	}
+	return b.readEach(ctx, subjects, func(_ string, c Copy, err error) { take(c, err) })
 }
 
 func (b *Box) list(ctx context.Context, of Name) ([]string, error) {
@@ -383,11 +392,11 @@ func (b *Box) settle(ctx context.Context, of Name, r Reader, do Act, c Ref, end 
 
 func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End) error {
 	if err := e.Tell(ctx, c, how); err != nil {
-		return fmt.Errorf("%w: the sender of copy %s was not told: %v", ErrTryAgain, c.ID, err)
+		return fmt.Errorf("%w: the sender of copy %s was not told: %w", ErrTryAgain, c.ID, err)
 	}
 	if how.Expired {
 		if err := e.NoteGap(ctx, c); err != nil {
-			return fmt.Errorf("%w: the gap of copy %s was not noted: %v", ErrTryAgain, c.ID, err)
+			return fmt.Errorf("%w: the gap of copy %s was not noted: %w", ErrTryAgain, c.ID, err)
 		}
 	}
 	return b.Store.End(ctx, subject, c.Sequence)
@@ -395,7 +404,7 @@ func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End)
 
 // Expire ends each copy of a mailbox that has reached MaxAge: it tells the sender, notes the gap,
 // then deletes. It goes on after a copy that fails, and returns the first error at the end. A copy
-// that cannot be read stays, since nobody knows its age or its sender.
+// that the store or its owner cannot read stays and counts as unreadable: nobody knows whom to tell.
 func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable int, err error) {
 	subjects, err := b.list(ctx, of)
 	if err != nil {

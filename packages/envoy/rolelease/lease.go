@@ -48,7 +48,7 @@ func (l Lease) None() bool { return l.Epoch == 0 }
 type holderWire struct {
 	Session      string    `json:"session"`
 	Process      string    `json:"process"`
-	Principal    string    `json:"principal"`
+	Principal    *string   `json:"principal"`
 	Context      string    `json:"context"`
 	Sees         *[]string `json:"sees"`
 	ClaimedAt    *int64    `json:"claimed_at"`
@@ -109,7 +109,7 @@ func (l Lease) check() error {
 	case h.Context != "" && !native.ValidContextID(h.Context):
 		return fmt.Errorf("%q is no context", h.Context)
 	default:
-		return errors.Join(checkSession(h.Session, h.Process, h.Principal), checkProjects(h.Sees.Projects),
+		return errors.Join(checkSession(h.Session, h.Process), checkProjects(h.Sees.Projects),
 			checkTimes(l.GapAt, l.GoneAt, h.ClaimedAt, h.HandedBackAt))
 	}
 }
@@ -122,7 +122,7 @@ func EncodeLease(l Lease) ([]byte, error) {
 	}
 	if h := l.Holder; h != nil {
 		wire.Holder = &holderWire{
-			Session: h.Session, Process: h.Process, Principal: h.Principal, Context: h.Context,
+			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context,
 			ClaimedAt: millis(h.ClaimedAt), HandedBackAt: millis(h.HandedBackAt),
 		}
 		if h.Sees.Known {
@@ -141,7 +141,7 @@ func DecodeLease(role Role, raw []byte) (Lease, error) {
 		}
 		if h := wire.Holder; h != nil {
 			l.Holder = &Holder{
-				Session: h.Session, Process: h.Process, Principal: h.Principal, Context: h.Context,
+				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context,
 				Sees:      native.Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees)},
 				ClaimedAt: instant(h.ClaimedAt), HandedBackAt: instant(h.HandedBackAt),
 			}

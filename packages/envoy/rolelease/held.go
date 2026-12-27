@@ -26,12 +26,14 @@ type Mark struct {
 	Stands Answer
 	// EndedAt is when the last mark ended, zero if no trace of one is left.
 	EndedAt time.Time
-	// The rest is that of a standing mark: its number, which starts again with each actor, the projects
-	// that it lists, and the subject where the session's owner reads.
-	Number uint64
-	Actor  string
-	Lane   string
-	Sees   native.Visibility
+	// The rest is that of a standing mark: its number, which starts again with each actor and with each
+	// binding of the session to one, the projects that it lists, and the subject where the session's owner
+	// reads.
+	Number  uint64
+	Actor   string
+	Binding uint64
+	Lane    string
+	Sees    native.Visibility
 }
 
 // Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown.
@@ -44,8 +46,8 @@ type Facts struct {
 	// Mark and Presence are those of the session and the process that Named names.
 	Mark     Mark
 	Presence Presence
-	// LeasesLostAt is when the leases of the role's group were last lost, zero for never. ReadHolder
-	// alone looks at it.
+	// LeasesLostAt is when the leases of the role's group were last lost, zero for never. A claim and
+	// an act of the holder do not look at it.
 	LeasesLostAt time.Time
 	Now          time.Time
 }
@@ -67,7 +69,8 @@ type Held struct {
 	ByKey bool
 }
 
-func (p Presence) state(now time.Time) native.HolderState {
+// State is how the process counts at this time, empty if nobody can say.
+func (p Presence) State(now time.Time) native.HolderState {
 	switch age := now.Sub(p.Seen); {
 	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow:
 		return ""
@@ -98,7 +101,7 @@ func (f Facts) Named() *Holder {
 // Held weighs the lease, the key of a suspended role, the suspend mark and the presence. A standing
 // mark comes first: neither a hand-back nor a missing presence frees the role then.
 func (f Facts) Held() Held {
-	h := Held{Holds: Yes, Holder: f.Named(), State: f.Presence.state(f.Now), Suspended: f.Mark.Stands}
+	h := Held{Holds: Yes, Holder: f.Named(), State: f.Presence.State(f.Now), Suspended: f.Mark.Stands}
 	switch {
 	case h.Holder == nil:
 		h.Holds = No
@@ -117,12 +120,31 @@ func (f Facts) Held() Held {
 	return h
 }
 
+// justLost says that a role without a lease can still have a holder: the agents at work claim again
+// within one live window after the leases were lost.
+func (f Facts) justLost() bool {
+	return f.Lease.None() && f.Now.Sub(f.LeasesLostAt) < sessiontiming.LiveWindow
+}
+
+// shown is the state that an answer gives, empty if nobody can say. A suspended session comes back, so it
+// is never called gone.
+func (h Held) shown() native.HolderState {
+	switch {
+	case h.State != native.HolderGone || h.Suspended == No:
+		return h.State
+	case h.Suspended == Yes:
+		return native.HolderUnresponsive
+	}
+	return ""
+}
+
 func (f Facts) tell(h Held, by Caller) *native.RoleLeaseHolder {
-	if h.State == "" || !by.seesSession(*h.Holder) {
+	state := h.shown()
+	if state == "" || !by.seesSession(*h.Holder) {
 		return nil
 	}
 	return &native.RoleLeaseHolder{
-		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: h.State,
+		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: state,
 		LastSeen: millis(f.Presence.Seen), HandedBack: !h.Holder.HandedBackAt.IsZero(),
 	}
 }

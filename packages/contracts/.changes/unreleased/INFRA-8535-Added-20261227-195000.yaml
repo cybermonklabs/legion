@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The owner's lane of a suspended session has one more kind of message, `nonewaits`
+  (`src/envoy-native-marks.ts`): Envoy's role service tells the owner that no role message waits
+  which the session's mark may see. It names the mark by its session, its actor, its binding
+  generation and its number. `noneWaitsMsgId` gives its message id, and `parseRoleLaneMsgId` reads an
+  id of the role service, `envoy-roles:nonewaits:…` or `envoy-roles:wake:…`. `parseLaneMsgId` goes on
+  taking the ids of fan-out alone.
+time: 2026-12-27T19:50:00Z
+custom:
+  Issue: INFRA-8535

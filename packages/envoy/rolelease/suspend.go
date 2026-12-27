@@ -69,14 +69,14 @@ func NoneWaits(mark Mark, mail []Unread, public Public) Answer {
 }
 
 type suspendedWire struct {
-	V         int    `json:"v"`
-	Project   string `json:"project"`
-	Role      string `json:"role"`
-	Session   string `json:"session"`
-	Process   string `json:"process"`
-	Principal string `json:"principal"`
-	Epoch     uint64 `json:"epoch"`
-	Mark      uint64 `json:"mark"`
+	V         int     `json:"v"`
+	Project   string  `json:"project"`
+	Role      string  `json:"role"`
+	Session   string  `json:"session"`
+	Process   string  `json:"process"`
+	Principal *string `json:"principal"`
+	Epoch     uint64  `json:"epoch"`
+	Mark      uint64  `json:"mark"`
 }
 
 func (s SuspendedRole) check() error {
@@ -86,13 +86,13 @@ func (s SuspendedRole) check() error {
 	if s.Epoch == 0 || s.Epoch > maxEpoch || s.Mark == 0 || s.Mark > maxEpoch {
 		return errors.New("it has no epoch or no mark")
 	}
-	return checkSession(s.Session, s.Process, s.Principal)
+	return checkSession(s.Session, s.Process)
 }
 
 // EncodeSuspendedRole is the stored text of s.
 func EncodeSuspendedRole(s SuspendedRole) ([]byte, error) {
 	return encodeRecord("the key of a suspended role", s.check(), suspendedWire{
-		V: recordVersion, Project: s.Role.Project, Role: s.Role.Name, Session: s.Session, Process: s.Process, Principal: s.Principal, Epoch: s.Epoch, Mark: s.Mark,
+		V: recordVersion, Project: s.Role.Project, Role: s.Role.Name, Session: s.Session, Process: s.Process, Principal: orNull(s.Principal), Epoch: s.Epoch, Mark: s.Mark,
 	})
 }
 
@@ -101,7 +101,7 @@ func EncodeSuspendedRole(s SuspendedRole) ([]byte, error) {
 func DecodeSuspendedRole(role Role, raw []byte) (SuspendedRole, error) {
 	return decodeRecord("the key of the suspended role "+role.Key(), raw, func(wire suspendedWire) SuspendedRole {
 		return SuspendedRole{
-			Role: Role{Project: wire.Project, Name: wire.Role}, Session: wire.Session, Process: wire.Process, Principal: wire.Principal, Epoch: wire.Epoch, Mark: wire.Mark,
+			Role: Role{Project: wire.Project, Name: wire.Role}, Session: wire.Session, Process: wire.Process, Principal: orZero(wire.Principal), Epoch: wire.Epoch, Mark: wire.Mark,
 		}
 	}, func(s SuspendedRole) ([]byte, error) {
 		if s.Role != role {
