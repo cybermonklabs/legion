@@ -145,7 +145,7 @@ export function PaneFrame({
             />
           )}
           {}
-          <div className="pl-3" data-inbox-pane-content="" ref={content}>
+          <div className={sectionBar === undefined ? undefined : "pl-3"} data-inbox-pane-content="" ref={content}>
             {children}
           </div>
         </div>

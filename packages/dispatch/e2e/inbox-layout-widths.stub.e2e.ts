@@ -584,9 +584,7 @@ function headControls(page: Page) {
 // title a reader sees, the search box and the Inbox's controls stand on one row with the Blocked
 // line a control in it, each control takes a press of at least 44 by 44 px under a finger, and
 // the list's first row starts within 176 px of the window's top, under the first band's heading
-// (`FIRST_ROW_AT_MOST`). The opened item's card starts under the reading pane's own head strip,
-// which `t-card-head` takes away, so the card's 128 px bound is that task's row (the plan's
-// hardening ledger).
+// (`FIRST_ROW_AT_MOST`). Row 8 measures the opened card separately.
 // SLOW(>=2s): two windows, each with an item open and every control of the head read. A step of
 // the merged row with touch below.
 async function row27(page: Page, scene: LayoutItems, testInfo: TestInfo): Promise<void> {
@@ -737,13 +735,6 @@ async function cardTop(within: Locator, named: string): Promise<number> {
   return Math.round((await boxOf(card, `${named}: the opened item's card`)).y);
 }
 
-/**
- * Row 8 beside the column: in each window the reader opens the third item, and the list and the
- * item stand side by side, the item in the pane and its row still shown and selected. The card's
- * top is recorded here and not held: the reading pane's own head strip (`ReadingPane.tsx`) stands
- * over the card until `t-card-head` takes it away, so its 128 px bound is that task's (the plan's
- * row 8 and its hardening ledger).
- */
 async function sideBySideInEachWindow(
   page: Page,
   press: Press,
@@ -764,7 +755,9 @@ async function sideBySideInEachWindow(
         `${named}: the opened item's row is shown in the list beside the pane`
       )
       .toHaveCount(1);
-    numbers[`card top ${named}`] = await cardTop(inboxPane(page), named);
+    const top = await cardTop(inboxPane(page), named);
+    numbers[`card top ${named}`] = top;
+    expect.soft(top, `${named}: the opened item's card top`).toBeLessThanOrEqual(CARD_AT_MOST);
   }
 }
 

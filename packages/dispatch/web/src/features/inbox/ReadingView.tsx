@@ -1,5 +1,6 @@
-import { type RefObject, useLayoutEffect, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
+import { focusLost } from "../../components/focus-place";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
@@ -58,6 +59,80 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
       return option === null ? scroller() : { press: option };
     }
   }
+}
+
+export function useAnswerFocusAcrossInboxSplit(
+  columns: boolean,
+  openId: string | undefined,
+  viewRef: RefObject<HTMLElement | null>
+): void {
+  const lastColumns = useRef(columns);
+  const pending = useRef<{
+    readonly openId: string;
+    readonly source: HTMLTextAreaElement;
+    readonly selector: string;
+    readonly start: number;
+    readonly end: number;
+    readonly direction: "backward" | "forward" | "none";
+  } | undefined>(undefined);
+
+  if (lastColumns.current !== columns) {
+    lastColumns.current = columns;
+    const source = document.activeElement;
+    pending.current = undefined;
+    if (
+      source instanceof HTMLTextAreaElement &&
+      viewRef.current?.contains(source) === true &&
+      openId !== undefined
+    ) {
+      const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
+      const selector =
+        card !== undefined && card !== null && source.matches("[data-ask-answer]")
+          ? `[data-ask-card="${CSS.escape(card)}"] [data-ask-answer]`
+          : source.matches(INBOX_REPLY_BOX)
+            ? INBOX_REPLY_BOX
+            : undefined;
+      if (selector !== undefined) {
+        pending.current = {
+          direction: source.selectionDirection,
+          end: source.selectionEnd,
+          openId,
+          selector,
+          source,
+          start: source.selectionStart,
+        };
+      }
+    }
+  }
+
+  useLayoutEffect(() => {
+    const held = pending.current;
+    if (held === undefined) return;
+    if (held.openId !== openId || held.source.isConnected) {
+      pending.current = undefined;
+      return;
+    }
+    const view = viewRef.current;
+    if (view === null) return;
+    const land = () => {
+      if (!focusLost() && !document.activeElement?.matches(PANE_SCROLLER_SELECTOR)) {
+        pending.current = undefined;
+        return true;
+      }
+      const answer = view.querySelector<HTMLTextAreaElement>(held.selector);
+      if (answer === null) return false;
+      pending.current = undefined;
+      answer.focus({ preventScroll: true });
+      answer.setSelectionRange(held.start, held.end, held.direction);
+      return true;
+    };
+    if (land()) return;
+    const observer = new MutationObserver(() => {
+      if (land()) observer.disconnect();
+    });
+    observer.observe(view, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  });
 }
 
 export function useReadingViewLanding({

@@ -8,6 +8,7 @@
  */
 import { chromium } from "@playwright/test";
 
+import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions } from "./inbox-layout-widths";
 import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
@@ -75,7 +76,8 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
     await expectOpen(page, fourth, "the fourth item after the window narrows again");
 
     await test.step("the desktop search fits its query without pushing controls offscreen", async () => {
-      await page.setViewportSize({ height: HEIGHT, width: SPLIT_WIDTH });
+      const wide = 1440;
+      await page.setViewportSize({ height: HEIGHT, width: wide });
       await page.goto("/?priority=P0,P1,P2,P3,none&type=question,decision,approval,reply");
       const box = page.getByRole("searchbox", { name: "Search asks" });
       const chips = page.locator("[data-inbox-head] [data-chip-strip] > *");
@@ -99,10 +101,10 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
       await box.fill(longQuery);
       await expect(box).toBeFocused();
       await expect(box).toHaveValue(longQuery);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(SPLIT_WIDTH);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(wide);
       const trailing = await page.getByRole("button", { name: "New message" }).boundingBox();
       if (trailing === null) throw new Error("The Inbox did not draw its New message button");
-      expect(trailing.x + trailing.width).toBeLessThanOrEqual(SPLIT_WIDTH);
+      expect(trailing.x + trailing.width).toBeLessThanOrEqual(wide);
     });
   } finally {
     await alice.close();
@@ -151,6 +153,50 @@ test("resizing from Search hands focus to the visible reading or selection view"
       await expect(search).toBeFocused();
     });
   }
+});
+
+// SLOW(>=2s): serve a real question and type through the split in both directions.
+test("resizing across the split preserves the draft, focus and selected answer text", async ({
+  page,
+}) => {
+  const { asks: [item] } = await seedQuestions(1);
+  if (item === undefined) throw new Error("the Inbox needs a seeded question");
+  await page.setViewportSize({ height: 768, width: SPLIT_WIDTH - 1 });
+  await page.goto(`/?item=${item}`);
+  const answer = paneScroller(page).getByRole("textbox", { name: "Your answer", exact: true });
+  await answer.fill("Keep the ledger open.");
+  await answer.press("Home");
+  await answer.press("ArrowRight");
+  await answer.press("Shift+ArrowRight");
+
+  for (const width of [SPLIT_WIDTH, 1279, 1280, 1279, SPLIT_WIDTH, SPLIT_WIDTH - 1]) {
+    await page.setViewportSize({ height: 768, width });
+    await nextFrames(page);
+    await expectOpen(page, item, "the question being answered");
+    await expect(answer).toBeFocused();
+    await expect(answer).toHaveValue("Keep the ledger open.");
+    expect(await answer.evaluate((box: HTMLTextAreaElement) => [box.selectionStart, box.selectionEnd]))
+      .toEqual([1, 2]);
+  }
+  await page.keyboard.type("a");
+  await expect(answer).toHaveValue("Kaep the ledger open.");
+});
+
+// SLOW(>=2s): start on a plain Inbox, without explicitly choosing an item.
+test("a draft started in the automatic first pane stays open when the phone folds", async ({ page }) => {
+  const { asks: [id] } = await seedQuestions(1);
+  if (id === undefined) throw new Error("the Inbox needs a seeded question");
+  await page.setViewportSize({ height: 768, width: SPLIT_WIDTH });
+  await page.goto("/");
+  const answer = paneScroller(page).getByRole("textbox", { name: "Your answer", exact: true });
+  await answer.click();
+  await page.keyboard.type("Keep this");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.setViewportSize({ height: 768, width: SPLIT_WIDTH - 1 });
+  await expectOpen(page, id, "the automatic item being answered");
+  await expect(answer).toBeFocused();
+  await page.keyboard.type("n");
+  await expect(answer).toHaveValue("Keep thin");
 });
 
 // SLOW(>=2s): seed the real list, then drag the divider from both sides in a touch viewport.
@@ -208,7 +254,8 @@ function wideQuestion(name: string): string {
 // The headless Chromium shell cannot exercise the browser's own overscroll back gesture.
 const SWIPE_WINDOWS = [
   { height: 844, width: 390 },
-  { height: 768, width: SPLIT_WIDTH - 2 },
+  { height: 768, width: 1022 },
+  { height: 768, width: SPLIT_WIDTH - 1 },
 ] as const;
 
 /** Swipes one finger `way` across the middle of the opened item, from one side to the other. */
@@ -225,7 +272,7 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // it - a swipe to the left the next, to the right the previous - as the strip's Previous and
 // Next do; one swipe is one navigation, to that item, and never the browser's own back gesture;
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
-// SLOW(>=2s): five questions and two threads seeded, then two windows, each swiped through four
+// SLOW(>=2s): five questions and two threads seeded, then three windows, each swiped through four
 // times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
 test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
   test.slow();
@@ -491,4 +538,153 @@ test("row 29: j and k do in the Inbox what they do on main @phone", async ({ bro
   } finally {
     await alice.close();
   }
+});
+
+test.describe("the middle-width Inbox", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): native touch on a grouped Inbox in the three reported windows.
+  test("the card starts within 128px and the grouped list within 176px, with 44px toolbar targets", async ({
+    page,
+  }) => {
+    const { asks } = await seedQuestions(3);
+    expect(asks).toHaveLength(3);
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    for (const size of [
+      { height: 768, width: 1023 },
+      { height: 768, width: 1024 },
+      { height: 820, width: 1180 },
+    ]) {
+      await page.setViewportSize(size);
+      await page.goto("/?group=type");
+      const list = page.getByTestId("inbox-list");
+      const rows = list.locator("[data-inbox-row]");
+      await expect(rows).toHaveCount(asks.length);
+      const first = rows.first();
+      const id = await first.getAttribute("data-inbox-row");
+      if (id === null) throw new Error("The first Inbox row has no address");
+      const source = list.locator(`[data-inbox-row="${id}"]`);
+      const fold = list.getByRole("button", { exact: true, name: "Questions (3)" });
+      await expect(fold).toBeVisible();
+      const firstTop = (await boxOf(first, "first row")).y;
+      expect(firstTop, `${size.width}px: first row under its group heading`).toBeLessThanOrEqual(176);
+      await fold.tap();
+      await expect(source).toHaveCount(0);
+      await fold.tap();
+      await expect(source).toBeVisible();
+      const toolbar = size.width < SPLIT_WIDTH ? "[data-inbox-phone-bar]" : "[data-inbox-head]";
+      expect(await designFindings(page, toolbar, "presses"), `${size.width}px toolbar`).toEqual([]);
+      await first.locator("time").first().tap();
+      const scroller = paneScroller(page);
+      const card = scroller
+        .locator(":is([data-ask-card], [data-ask-record], [data-inbox-approval-question])")
+        .filter({ visible: true })
+        .first();
+      await expect(card).toBeVisible();
+      expect((await boxOf(card, "open item")).y, `${size.width}px: card top`).toBeLessThanOrEqual(128);
+      if (size.width >= SPLIT_WIDTH) {
+        await expect(list).toBeVisible();
+        const listBox = await boxOf(list, "list");
+        const paneBox = await boxOf(inboxPane(page), "reader");
+        expect(listBox.x + listBox.width).toBeLessThanOrEqual(paneBox.x);
+      } else {
+        const strip = readingView(page).locator("[data-inbox-reading-bar]");
+        expect((await boxOf(strip, "reading bar")).height).toBe(44);
+        await expect(strip.getByRole("button", { name: "Next item", exact: true })).toBeEnabled();
+        await strip.getByRole("button", { name: "Back to the Inbox list", exact: true }).tap();
+        await expect(source).toBeFocused();
+      }
+    }
+  });
+
+  // SLOW(>=2s): seed a real Inbox, exercise the compressed toolbar and minimum divider at both widths.
+  test("Search, active filters and compose fit the split list at its minimum width", async ({
+    page,
+  }, info) => {
+    const { asks } = await seedQuestions(3);
+    const [item] = asks;
+    if (item === undefined) throw new Error("the Inbox needs a seeded question");
+    for (const size of [{ height: 768, width: 1024 }, { height: 820, width: 1180 }]) {
+      await page.setViewportSize(size);
+      await page.goto(`/?item=${item}&priority=P0,P1,P2,P3,none&type=question,decision,approval,reply`);
+      await expectOpen(page, item, "the filtered item");
+      const divider = page.getByRole("separator", { name: "Resize the list" });
+      await divider.dblclick();
+      const head = page.locator("[data-inbox-head]");
+      const search = head.getByRole("searchbox", { exact: true, name: "Search asks" });
+      const filter = head.getByRole("button", { exact: true, name: "Filter · 9" });
+      const compose = head.getByRole("button", { exact: true, name: "New message" });
+      const more = head.getByRole("button", { exact: true, name: "More" });
+
+      const taps = await page.evaluateHandle(() => {
+        const events: string[] = [];
+        for (const type of ["pointerdown", "pointerup", "pointercancel", "touchend", "click"]) {
+          document.addEventListener(type, (event) => {
+            const target = event.target;
+            if (!(target instanceof Element)) return;
+            const control = target.closest("button, hr");
+            if (control === null) return;
+            events.push(`${event.isTrusted ? "native" : "synthetic"} ${event.type} ${control.getAttribute("aria-label")}`);
+          }, { capture: true, passive: true });
+        }
+        return events;
+      });
+      for (const narrow of [false, true]) {
+        if (narrow) {
+          const start = await centerOf(divider);
+          await touchDrag(page, start, { x: start.x - 320, y: start.y }, 0);
+          await expect(divider).toHaveAttribute("aria-valuenow", "320");
+        }
+        await expect(search).toBeVisible();
+        const placeholderRoom = await search.evaluate((input: HTMLInputElement) => {
+          const style = getComputedStyle(input);
+          const canvas = document.createElement("canvas").getContext("2d");
+          if (canvas === null) throw new Error("Cannot measure the Search placeholder");
+          canvas.font = style.font;
+          const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+          return input.clientWidth - padding - canvas.measureText(input.placeholder).width;
+        });
+        expect(placeholderRoom, `${size.width}px viewport, ${narrow ? "320 px list" : "default list"}`)
+          .toBeGreaterThanOrEqual(0);
+        const trailing = await boxOf(compose, "New message");
+        const dividing = await boxOf(divider, "list divider");
+        expect(dividing.x - trailing.x - trailing.width).toBeGreaterThanOrEqual(12);
+        expect(await designFindings(page, "[data-inbox-head]", "presses")).toEqual([]);
+        await nextFrames(page);
+        await page.screenshot({
+          animations: "disabled",
+          path: info.outputPath(`${size.width}-${narrow ? "minimum" : "default"}-filters.png`),
+        });
+
+        await filter.tap();
+        const events = await taps.evaluate((seen) => seen.splice(0));
+        await info.attach(`${size.width}-${narrow ? "minimum" : "default"}-touch`, {
+          body: JSON.stringify(events),
+          contentType: "application/json",
+        });
+        expect(events).toContain("native pointerup Filter · 9");
+        expect(events).toContain("native click Filter · 9");
+        await expect(filter).toHaveAttribute("aria-expanded", "true");
+        const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
+        await expect(panel.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(9);
+        await expect(panel.getByRole("group", { name: "Inbox section" })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(panel).toHaveCount(0);
+        await more.tap();
+        await expect(page.getByRole("menuitemcheckbox", { name: "Done" })).toBeVisible();
+        await page.keyboard.press("Escape");
+        if (narrow) {
+          await compose.tap();
+          const message = page.getByRole("dialog", { exact: true, name: "New message" });
+          await expect(message).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(message).toHaveCount(0);
+        }
+      }
+      await taps.dispose();
+      await search.fill("The mirror replays the ledger");
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("The mirror replays the ledger");
+    }
+  });
 });

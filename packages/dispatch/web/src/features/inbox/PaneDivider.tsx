@@ -34,9 +34,16 @@ export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNo
       setWidest(Math.max(LIST_MIN_WIDTH, Math.floor(grid.clientWidth - track - PANE_MIN_WIDTH)));
     };
     measure();
+    const resize = (event: TouchEvent) => {
+      if (drag.current !== undefined && event.cancelable) event.preventDefault();
+    };
+    own.addEventListener("touchmove", resize, { passive: false });
     const observer = new ResizeObserver(measure);
     observer.observe(grid);
-    return () => observer.disconnect();
+    return () => {
+      own.removeEventListener("touchmove", resize);
+      observer.disconnect();
+    };
   }, []);
   const drawn = clampListWidth(width, widest);
   const setWidth = (next: number) => onWidthChange(clampListWidth(next, widest));
@@ -49,7 +56,7 @@ export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNo
       aria-valuemin={LIST_MIN_WIDTH}
       aria-valuenow={drawn}
       aria-valuetext={`List ${drawn} px wide`}
-      className={`mx-3 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`col-start-2 row-start-2 mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       data-testid="inbox-pane-divider"
       onDoubleClick={() => setWidth(DEFAULT_LIST_WIDTH)}
       onKeyDown={(event) => {

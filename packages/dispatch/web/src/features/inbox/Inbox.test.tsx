@@ -361,9 +361,7 @@ test("Inbox puts every ask waiting on the viewer under Waiting on you", async ()
 
   try {
     await screen.findByText("Which approach?");
-    expect(
-      screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
-    ).toEqual(["Waiting on you (2)"]);
+    expect(headings()).toEqual(["Waiting on you (2)"]);
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -6213,7 +6211,7 @@ test("from the split width the Inbox is two columns: short rows in the list, the
   try {
     const list = await screen.findByTestId("inbox-list");
     const pane = await screen.findByTestId("inbox-pane");
-    expect(list.parentElement).toBe(pane.parentElement?.parentElement ?? null);
+    expect(screen.getByRole("separator", { name: "Resize the list" })).toBeVisible();
     expect(list.compareDocumentPosition(pane) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(list).queryByTestId("ask-ask-a")).not.toBeInTheDocument();
     expect(within(pane).getByTestId("ask-ask-a")).toBeTruthy();

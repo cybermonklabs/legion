@@ -348,6 +348,10 @@ export function ControlRow<TData = unknown>({
     ? (action: BarActionProps) => action.checked !== undefined
     : keptInMore;
   const inMore = narrowControls ? actions : actions.filter(goesInMore);
+  const moreActions =
+    clear !== undefined && trigger !== undefined && (narrowControls || inPhone)
+      ? [...inMore, { icon: null, label: "Clear filters", onPress: clear }]
+      : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
   const displayNow = useRef(display);
@@ -547,7 +551,7 @@ export function ControlRow<TData = unknown>({
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
     const tinted = trigger.count !== undefined && trigger.count > 0;
-    const clearShown = clear !== undefined && !narrowBar;
+    const clearShown = clear !== undefined && !narrowBar && !inPhone;
     const fields = trigger.children;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
@@ -632,10 +636,10 @@ export function ControlRow<TData = unknown>({
       </span>
     );
   }
-  if (inMore.length > 0 || displayInMore) {
+  if (moreActions.length > 0 || displayInMore) {
     end.push(
       <MoreMenu
-        actions={inMore}
+        actions={moreActions}
         display={displayInMore ? display : undefined}
         key="more"
         size={size}

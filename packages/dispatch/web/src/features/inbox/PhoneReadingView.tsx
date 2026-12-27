@@ -83,24 +83,26 @@ export function PhoneReadingView({
   onBack,
   row,
   selectionShown,
+  strip = true,
   steps,
   viewRef,
 }: {
   children: ReactNode;
   itemControlsHost: HTMLSpanElement | null;
   more: RefObject<PhoneMore | null>;
-  onBack: () => void;
+  onBack?: () => void;
   row: InboxListRow;
   selectionShown: boolean;
+  strip?: boolean;
   steps: ReadingViewSteps;
-  viewRef: RefCallback<HTMLDivElement>;
+  viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const id = rowId(row);
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
-  const menuOpen = menuFor === id;
+  const menuOpen = strip && menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id && !menuOpen;
   const openMenu = useCallback(() => {
@@ -109,11 +111,11 @@ export function PhoneReadingView({
   }, [id]);
   const closeMenu = useCallback(() => setMenuFor(undefined), []);
   useLayoutEffect(() => {
-    if (selectionShown) {
+    if (!strip || selectionShown) {
       closeMenu();
       setStripHiddenFor(undefined);
     }
-  }, [closeMenu, selectionShown]);
+  }, [closeMenu, selectionShown, strip]);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -156,9 +158,9 @@ export function PhoneReadingView({
     then();
   }, [menuOpen]);
   const body = useRef<HTMLDivElement>(null);
-  useKeyboardFrame(body, true, keepTypingInView);
+  useKeyboardFrame(body, strip, keepTypingInView);
   useEffect(() => {
-    if (selectionShown) return;
+    if (!strip || selectionShown) return;
     const element = body.current;
     if (element === null) return;
     let last = element.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.scrollTop ?? 0;
@@ -185,7 +187,7 @@ export function PhoneReadingView({
       element.removeEventListener("scroll", onScroll, { capture: true });
       element.removeEventListener("focusin", onFocus);
     };
-  }, [id, selectionShown]);
+  }, [id, selectionShown, strip]);
   const step = (go: ((event: Event) => void) | undefined) =>
     go === undefined
       ? undefined
@@ -234,24 +236,24 @@ export function PhoneReadingView({
   );
   return (
     <div
-      className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
-      data-inbox-reading-row={id}
-      data-testid="inbox-reading-view"
+      className={strip ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden" : "contents"}
+      data-inbox-reading-row={strip ? id : undefined}
+      data-testid={onBack === undefined ? undefined : "inbox-reading-view"}
       ref={viewRef}
     >
-      {selectionShown ? null : (
+      {!strip || selectionShown ? null : (
         <div
           className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
-          <PhoneBackButton onBack={onBack} />
+          {onBack === undefined ? null : <PhoneBackButton onBack={onBack} />}
           <ReadingViewTitle row={row} />
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           {itemControls}
         </div>
       )}
-      {selectionShown && itemControlsHost !== null
+      {strip && selectionShown && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
       {}
@@ -264,10 +266,10 @@ export function PhoneReadingView({
         tabIndex={-1}
       />
       <div
-        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        className={!strip ? "contents" : `min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
         ref={body}
       >
-        <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
+        <ReadingViewSlotsContext value={strip ? slots : null}>{children}</ReadingViewSlotsContext>
       </div>
     </div>
   );
