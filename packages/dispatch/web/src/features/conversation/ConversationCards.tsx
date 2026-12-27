@@ -133,7 +133,7 @@ export function AvatarTurn({
 }
 
 function commentReplyTarget(
-  comment: CommentWithTrees,
+  { replies, root: comment }: Extract<Conversation, { kind: "comment" }>,
   text: Pick<AgentText, "sessionText">,
   issueKey: string
 ): ReplyTarget {
@@ -147,7 +147,7 @@ function commentReplyTarget(
     questionDocument: comment.question_document,
     to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
   };
-  const thread = agentThreadOf(comment);
+  const thread = agentThreadOf(comment, [comment, ...replies]);
   if (thread !== undefined) return { ...base, thread };
   const targets = author.kind === "session" ? [`session:${author.id}`] : replyTargets(comment);
   const mentions = [...new Set(targets)].map((target) => {
@@ -425,7 +425,7 @@ export function CommentTurn({
   };
   const quoteReply = (blocks: readonly string[]) => {
     if (isPhone) {
-      if (onReply(commentReplyTarget(item.root, agentText, issueKey))) {
+      if (onReply(commentReplyTarget(item, agentText, issueKey))) {
         quoteInto(phoneThreadComposerKey(sendKey), blocks);
       }
       return;
@@ -512,7 +512,7 @@ export function CommentTurn({
             comment={item.root.id}
             disabled={replyDisabled}
             onClick={() => {
-              if (onReply(commentReplyTarget(item.root, agentText, issueKey)) && !isPhone) {
+              if (onReply(commentReplyTarget(item, agentText, issueKey)) && !isPhone) {
                 setExpanded(true);
               }
             }}

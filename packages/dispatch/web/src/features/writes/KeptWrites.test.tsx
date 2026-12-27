@@ -104,6 +104,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
       enqueueBroadcast(writes, {
         input: { body: "Status, everyone", delivery: "btw", session_ids: ["planner-session"] },
         key: "broadcast-1",
+        picked: false,
         selected: ["planner-session"],
       });
     });

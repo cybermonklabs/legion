@@ -2634,7 +2634,7 @@ test("a document comment on an agent's row names its document, and a reply to it
         artifact.id,
         {
           body: "Looks right.",
-          delivery: "aside",
+          delivery: "btw",
           mentions: [{ target: "session:planner-session" }],
           reply_to: root.id,
         },
@@ -2710,7 +2710,7 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
         "planner-session",
         {
           body: "Ship it.",
-          delivery: "aside",
+          delivery: "btw",
           reply_to: "message-2",
         },
         keyedAttempt,
@@ -2774,7 +2774,7 @@ test("Agents marks read and clears through the newest reply even within one mill
   }
 });
 
-test("a plain reply takes no mode from the exchange's newest attempt: it goes as its session takes a plain message", async () => {
+test("a reply inherits the mode of the exchange's newest attempt even within one millisecond", async () => {
   const user = userEvent.setup();
   const attempt = (
     delivery: MessageDeliveryMode,
@@ -2831,7 +2831,7 @@ test("a plain reply takes no mode from the exchange's newest attempt: it goes as
         "planner-session",
         {
           body: "Ship it.",
-          delivery: "aside",
+          delivery: "btw",
           reply_to: "message-2",
         },
         keyedAttempt,

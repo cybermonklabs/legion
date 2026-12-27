@@ -18,6 +18,7 @@ import {
   noDeliveryLine,
   plainDelivery,
   queuedParts,
+  replyDelivery,
   resendable,
   rowAnsweredWithError,
   safeRetryGuidance,
@@ -201,4 +202,16 @@ test("a list with no delivery mode does not decide a plain message's or a broadc
   expect(broadcastDelivery([claude, unknown])).toBe(broadcastDelivery([claude]));
   expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
   expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
+});
+
+// If this test fails because it is brittle, delete it.
+test("a reply keeps its exchange's last mode, but for a Send its session refuses", () => {
+  const omp = ["aside", "btw", "steer"];
+  expect(replyDelivery("btw", omp)).toBe("btw");
+  expect(replyDelivery("aside", omp)).toBe("aside");
+  expect(replyDelivery("steer", omp)).toBe("steer");
+  expect(replyDelivery("btw", ["aside"])).toBe("btw");
+  expect(replyDelivery("steer", ["aside", "btw"])).toBe("btw");
+  expect(replyDelivery("steer", ["aside"])).toBe("aside");
+  expect(replyDelivery("steer", [])).toBe("steer");
 });

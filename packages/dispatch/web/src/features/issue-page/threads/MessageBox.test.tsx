@@ -110,7 +110,7 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
           KEY,
           {
             body: WORDS,
-            delivery: "steer",
+            delivery: ROOT.deliveries?.[0]?.delivery,
             mentions: [{ target: ROOT.target }],
             reply_to: ROOT.id,
           },
@@ -128,10 +128,11 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
 
   const SILENT: readonly (readonly [string, (client: QueryClient) => Promise<void> | void])[] = [
     [
-      "the session that holds the thread's role advertises Send",
+      "the session that holds the thread's role advertises the mode the thread last went in",
       (client) => {
-        seedTarget(client, [plannerAgent()]);
-        states.mockImplementation(statesOf([plannerAgent()]));
+        const holder = plannerAgent({ capabilities: ["aside", "steer"] });
+        seedTarget(client, [holder]);
+        states.mockImplementation(statesOf([holder]));
       },
     ],
     [

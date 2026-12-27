@@ -68,7 +68,12 @@ import {
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, guidanceSurface, MODE_LABELS } from "../conversation/delivery";
+import {
+  attemptsToSession,
+  deliveryModesOf,
+  guidanceSurface,
+  MODE_LABELS,
+} from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
@@ -119,7 +124,6 @@ import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import {
   agentReplyTo,
   answeredId,
-  attemptsToSession,
   type PostDocument,
   retryTargetOf,
   rowPosts,

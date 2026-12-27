@@ -621,7 +621,7 @@ describe("the boxes and the send (R9, R11)", () => {
           KEY_OF_REMARK,
           {
             body: "Under the root.",
-            delivery: "steer",
+            delivery: root?.deliveries?.[0]?.delivery,
             mentions: [{ target: root?.target }],
             reply_to: root?.id,
           },

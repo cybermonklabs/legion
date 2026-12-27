@@ -418,7 +418,7 @@ function CommentThreadBody({
               excerpt: "",
               id: root.id,
               parentKind: "comment",
-              thread: agentThreadOf(root),
+              thread: agentThreadOf(root, [root, ...(comments.data.replies ?? [])]),
               questionDocument: root.question_document,
             }}
             standing

@@ -4,7 +4,7 @@ import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
 import type { DraftParties } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
-import { deliveryModesOf, plainDelivery } from "./delivery";
+import { deliveryModesOf, plainDelivery, replyDelivery } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
 
 export function oneOrMany(named: readonly unknown[]): "many" | "one" {
@@ -38,7 +38,9 @@ export function resolvePlainDelivery(
   }
   const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
   const own = replyTo?.thread?.delivery;
-  return { plainMode, targetOptions, threadMode: own === "steer" ? plainMode : own };
+  const threadMode =
+    own === undefined ? undefined : replyDelivery(own, targetOptions[0]?.capabilities ?? []);
+  return { plainMode, targetOptions, threadMode };
 }
 
 /** `replyTo` with its thread in `mode`, as the request of a reply keeps it. */

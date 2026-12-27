@@ -96,7 +96,7 @@ export interface MarkPlacement {
 }
 
 export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries"> &
-  Partial<Pick<CommentWithTrees, "mentions">>;
+  Partial<Pick<CommentWithTrees, "mentions" | "deliveries">>;
 
 export interface Thread {
   anchor: Anchor | null;

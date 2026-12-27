@@ -190,6 +190,46 @@ test("an expanded comment thread renders flat replies and posts an inline reply 
   }
 });
 
+// If this test fails because it is brittle, delete it.
+test("a plain margin reply in an agent's thread goes in the mode of the newest delivery between the two", async () => {
+  const user = userEvent.setup();
+  const target = "session:planner";
+  const delivered = (delivery: string, created_at: string) => [
+    { attempt: 1, created_at, delivery, session_id: "planner", state: "sent", target } as never,
+  ];
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const view = renderCard(
+    thread({
+      replies: [{ ...reply, deliveries: delivered("btw", reply.created_at) }],
+      root: {
+        comment: {
+          ...root,
+          deliveries: delivered("steer", root.created_at),
+          mentions: [{ delivery: "steer", session_id: "planner", target }],
+        },
+        kind: "comment",
+      },
+    })
+  );
+  try {
+    await user.click(screen.getByLabelText("Reply"));
+    await user.paste("Ship it.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      delivery: "btw",
+      mentions: [{ target }],
+      reply_to: root.id,
+    });
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
 test("a margin reply that names a passage quotes it as its author's, or says it was removed", async () => {
   const bob = { id: "bob", kind: "user" } as const;
   const passage = {

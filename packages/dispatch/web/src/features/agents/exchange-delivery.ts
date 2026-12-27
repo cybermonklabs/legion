@@ -1,5 +1,6 @@
 import type { AgentComment, AgentCommentRow, CommentDelivery } from "../../api/types";
-import type { ComposerOwner } from "../conversation/composer-model";
+import { type ComposerOwner, threadWith } from "../conversation/composer-model";
+import { attemptsToSession } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
 import type { AgentReply } from "./AgentMessageComposer";
 
@@ -9,15 +10,6 @@ export function rowPosts(row: AgentCommentRow): readonly AgentComment[] {
 
 export function answeredId(post: Pick<AgentComment, "answers" | "reply_to">): string | null {
   return post.answers ?? post.reply_to;
-}
-
-export function attemptsToSession(
-  deliveries: readonly CommentDelivery[] | null | undefined,
-  sessionId: string
-): readonly CommentDelivery[] {
-  return (deliveries ?? []).filter(
-    (attempt) => attempt.session_id === sessionId || attempt.target === `session:${sessionId}`
-  );
 }
 
 export function retryTargetOf(
@@ -48,7 +40,7 @@ export function replyOwnerOf(
 
 export function agentReplyTo(
   agent: { readonly session_id: string },
-  row: Pick<AgentComment, "artifact_id" | "issue_key">,
+  row: AgentCommentRow,
   node: AgentComment,
   document?: PostDocument
 ): AgentReply | undefined {
@@ -63,9 +55,7 @@ export function agentReplyTo(
       id: node.id,
       parentKind: "comment",
       questionDocument: node.question_document,
-      ...(owner.kind === "session"
-        ? {}
-        : { thread: { delivery: "steer" as const, target: `session:${agent.session_id}` } }),
+      thread: threadWith(`session:${agent.session_id}`, rowPosts(row)),
       ...(node.issue_key === null
         ? {}
         : { to: buildIssuePath({ id: node.id, key: node.issue_key, kind: "comment" }) }),

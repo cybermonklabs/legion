@@ -555,7 +555,7 @@ export function ThreadCard({
             excerpt: "",
             id: root.id,
             parentKind: "comment",
-            thread: agentThreadOf(root),
+            thread: agentThreadOf(root, [root, ...thread.replies]),
             questionDocument: root.question_document,
           }}
         />

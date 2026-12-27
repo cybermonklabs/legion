@@ -15,6 +15,7 @@ import { agentCommentsQuery, inboxThreadsQuery, issueQuery } from "../../api/que
 import type {
   Agent,
   Comment,
+  CommentDelivery,
   CommentWithTrees,
   IssueDetails,
   Message,
@@ -1194,6 +1195,97 @@ test("a reply in an Inbox agent thread that begins with /btw goes as BTW to the 
     },
   ]);
 });
+
+function deliveredTo(delivery: string, created_at: string): CommentDelivery {
+  return {
+    attempt: 1,
+    comment_id: "comment-1",
+    created_at,
+    delivery,
+    duplicate: false,
+    envelope_id: "envelope-1",
+    error: null,
+    reply_id: null,
+    resolve_error: null,
+    session_id: "planner",
+    state: "sent",
+    target: "session:planner",
+  } as CommentDelivery;
+}
+
+/** The newest delivery to the session, what the session takes, and the mode a plain reply goes in. */
+const REPLY_MODES = [
+  ["btw", ["aside", "btw", "steer"], "btw"],
+  ["aside", ["aside", "btw", "steer"], "aside"],
+  ["steer", ["aside", "btw", "steer"], "steer"],
+  ["steer", ["aside", "btw"], "btw"],
+  ["steer", ["aside"], "aside"],
+] as const;
+
+// If this test fails because it is brittle, delete it.
+test.each(REPLY_MODES)(
+  "a plain reply in an Inbox issue thread after a %s to a session taking %j goes as %s",
+  async (last, capabilities, delivery) => {
+    const user = userEvent.setup();
+    listed([{ ...session, capabilities: [...capabilities] }]);
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    serveCommentThread([
+      comment("comment-1", "The retry budget is too small.", {
+        deliveries: [deliveredTo("aside", "2026-10-12T00:00:00Z")],
+        mentions: [{ delivery: "aside", session_id: "planner", target: "session:planner" }],
+      }),
+      comment("comment-2", "And the timeout.", {
+        created_at: "2026-10-12T01:00:00Z",
+        deliveries: [deliveredTo(last, "2026-10-12T01:00:00Z")],
+        reply_to: "comment-1",
+      }),
+    ]);
+    const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+    restores.push(createComment);
+    renderCard(commentRow());
+    const thread = await screen.findByTestId("inbox-thread-comment");
+    await user.click(await within(thread).findByRole("textbox", { name: "Reply" }));
+    await user.paste("Ship it.");
+    await user.click(within(thread).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      delivery,
+      mentions: [{ target: "session:planner" }],
+      reply_to: "comment-1",
+    });
+  }
+);
+
+// If this test fails because it is brittle, delete it.
+test.each(REPLY_MODES)(
+  "a plain reply in an Inbox Agent card after a %s to a session taking %j goes as %s",
+  async (last, capabilities, delivery) => {
+    const user = userEvent.setup();
+    listed([{ ...session, capabilities: [...capabilities] }]);
+    restores.push(
+      spyOn(api, "listAgentComments").mockResolvedValue([
+        {
+          ...agentCommentRow({ message: message("message-1", "Have a look"), replies: [] }),
+          deliveries: [deliveredTo(last, "2026-10-12T00:00:00Z")],
+        },
+      ])
+    );
+    const createDirectPost = spyOn(api, "createDirectPost").mockReturnValue(new Promise(() => {}));
+    restores.push(createDirectPost);
+    renderCard(plannerAgentRow());
+    const body = await screen.findByTestId("inbox-thread-agent");
+    await user.click(await within(body).findByRole("textbox", { name: "Comment" }));
+    await user.paste("Ship it.");
+    await user.click(within(body).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(1));
+    expect(createDirectPost.mock.calls[0]?.slice(0, 2)).toEqual([
+      "planner",
+      { body: "Ship it.", delivery, reply_to: "message-1" },
+    ]);
+  }
+);
+
 test("a comment thread whose root is deleted draws no box, and keeps the reply typed there", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);

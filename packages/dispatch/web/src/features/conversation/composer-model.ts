@@ -3,6 +3,7 @@ import type { QueryKey } from "@tanstack/react-query";
 import type { Actor, DeliveryCapability, DisplayTree } from "../../api/types";
 import type { RecordMarkPlacement } from "../doc/editor";
 import type { DeletablePost } from "../refs/post-marks";
+import { type DeliveredPost, newestDelivery } from "./delivery";
 
 export type ComposerOwner =
   | { readonly kind: "issue"; readonly issueKey: string }
@@ -80,10 +81,21 @@ export function replyTargets(post: Mentioning): readonly string[] {
   );
 }
 
-/** Whom a reply in the thread of `root` goes to when it names nobody. */
-export function agentThreadOf(root: Mentioning): ReplyTarget["thread"] {
+/** The thread with `target` that holds `posts`, in the mode of the newest delivery to it. */
+export function threadWith(
+  target: string,
+  posts: readonly DeliveredPost[]
+): NonNullable<ReplyTarget["thread"]> {
+  return { delivery: newestDelivery(posts, target) ?? "steer", target };
+}
+
+/** Whom a reply in the thread of `root`, which holds `posts`, goes to when it names nobody. */
+export function agentThreadOf(
+  root: Mentioning,
+  posts: readonly DeliveredPost[]
+): ReplyTarget["thread"] {
   const [target, ...others] = replyTargets(root);
-  return target === undefined || others.length > 0 ? undefined : { delivery: "steer", target };
+  return target === undefined || others.length > 0 ? undefined : threadWith(target, posts);
 }
 
 export type ListedReplies = ReadonlyMap<string, ListedReply>;

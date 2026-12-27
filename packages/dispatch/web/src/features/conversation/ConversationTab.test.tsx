@@ -2196,6 +2196,61 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
   }
 });
 
+// If this test fails because it is brittle, delete it.
+test("a plain reply into an agent thread goes in the mode of the newest delivery between the two", async () => {
+  const user = userEvent.setup();
+  const target = "session:planner-session";
+  const delivered = (delivery: string, created_at: string) => [
+    {
+      attempt: 1,
+      created_at,
+      delivery,
+      session_id: "planner-session",
+      state: "sent",
+      target,
+    } as never,
+  ];
+  const stub = stubLists({
+    comments: [
+      comment("comment-a", {
+        body: "Run the checks.",
+        created_at: "2026-09-20T00:00:00Z",
+        deliveries: delivered("steer", "2026-09-20T00:00:00Z"),
+        mentions: [{ delivery: "steer", session_id: "planner-session", target }],
+      }),
+      comment("comment-b", {
+        body: "The slow ones too.",
+        created_at: "2026-09-20T01:00:00Z",
+        deliveries: delivered("btw", "2026-09-20T01:00:00Z"),
+        reply_to: "comment-a",
+      }),
+    ],
+  });
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await screen.findByText("Run the checks.");
+    const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+    if (turn === null) throw new Error("expected comment-a's turn");
+    await user.click(within(turn).getAllByRole("button", { name: "Reply" })[0] as HTMLElement);
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    await user.click(within(composer).getByRole("textbox", { name: "Comment" }));
+    await user.paste("Ship it.");
+    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      delivery: "btw",
+      mentions: [{ target }],
+      reply_to: "comment-a",
+    });
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+    stub.restore();
+  }
+});
+
 test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
