@@ -34,6 +34,7 @@ fn record(store: &mut Store, unit: &str, place: usize, notes: Vec<Notes>) -> Rec
     let lists = std::iter::once(Notes::from([may, asks])).chain(notes);
     Record {
         id: String::new(),
+        of: None,
         unit: unit.to_owned(),
         maker: Rc::default(),
         at_ms: 0,

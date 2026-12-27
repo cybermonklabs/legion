@@ -3,7 +3,7 @@
 //! The first line has the format and the SHA-256 of all that follows. Then come numbers, seven bits to a byte with the
 //! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
 
-use crate::facts::{Facts, Note, NoteNo, Notes, QuestionNo};
+use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
 use crate::message::{Answer, Complete, Ended, Kept, Question};
 use crate::store::{Maker, Record};
 use crate::today::{Back, Found, Key, Layer};
@@ -103,6 +103,11 @@ impl Writer {
     }
 }
 
+/// The other way of [`Writer::step`].
+fn step(number: u64) -> i64 {
+    (number >> 1).cast_signed() ^ -(number & 1).cast_signed()
+}
+
 /// Bytes that are not read yet. Each method gives `None` where they are not what it reads.
 struct Reader<'a>(&'a [u8]);
 
@@ -141,12 +146,6 @@ impl<'a> Reader<'a> {
         None
     }
 
-    fn step(&mut self) -> Option<i64> {
-        let step = self.number()?;
-        let step = (step >> 1).cast_signed() ^ -(step & 1).cast_signed();
-        (step.unsigned_abs() <= u64::from(u32::MAX)).then_some(step)
-    }
-
     fn bytes(&mut self) -> Option<&'a [u8]> {
         let size = usize::try_from(self.number()?).ok()?;
         let (bytes, rest) = self.0.split_at_checked(size)?;
@@ -170,9 +169,18 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// As many as a number says. One that is larger than what is left cannot be right.
+    /// The number that comes next, which counts what comes after it. One that is larger than what is left cannot be right.
+    fn ahead(&self) -> Option<usize> {
+        Reader(self.0).count()
+    }
+
+    fn count(&mut self) -> Option<usize> {
+        usize::try_from(self.number()?).ok().filter(|count| *count <= self.0.len())
+    }
+
+    /// As many as a number says.
     fn all<T>(&mut self, mut read: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
-        let count = usize::try_from(self.number()?).ok().filter(|count| *count <= self.0.len())?;
+        let count = self.count()?;
         let mut all = Vec::with_capacity(count);
         for _ in 0..count {
             all.push(read(self)?);
@@ -180,19 +188,24 @@ impl<'a> Reader<'a> {
         Some(all)
     }
 
-    /// A list of notes. Most steps have one byte.
+    /// A list of notes. Most steps have one byte or two.
     fn list(&mut self, notes: &[NoteNo]) -> Option<Notes> {
-        let count = usize::try_from(self.number()?).ok().filter(|count| *count <= self.0.len())?;
-        let mut place = 0;
+        let count = self.count()?;
+        let mut place: i64 = 0;
         let mut whole = true;
         let mut next = || {
-            place += match self.0.split_first() {
-                Some((byte, rest)) if *byte < 0x80 => {
+            let step = match self.0 {
+                [one, rest @ ..] if *one < 0x80 => {
                     self.0 = rest;
-                    i64::from(byte >> 1) ^ -i64::from(byte & 1)
+                    step(u64::from(*one))
                 }
-                _ => self.step()?,
+                [one, two, rest @ ..] if *two < 0x80 => {
+                    self.0 = rest;
+                    step(u64::from(one & 0x7f) | u64::from(*two) << 7)
+                }
+                _ => step(self.number()?),
             };
+            place = i64::checked_add(place, step)?;
             notes.get(usize::try_from(place).ok()?).copied()
         };
         let list = (0..count).map(|_| {
@@ -248,7 +261,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The questions, notes and texts of one file, numbered from 0 on in the order in which they are first used.
+/// The questions, notes and texts of one file, with their places in it.
 struct Table<'a> {
     facts: &'a Facts,
     questions: Vec<QuestionNo>,
@@ -261,9 +274,22 @@ struct Table<'a> {
 const NONE: u32 = u32::MAX;
 
 impl<'a> Table<'a> {
-    fn new(facts: &'a Facts) -> Self {
+    /// A table with these notes, which are in it in the order of their numbers. Then a list of notes that were made one
+    /// after the other has small steps.
+    fn new(facts: &'a Facts, notes: impl Iterator<Item = NoteNo>) -> Self {
         let (question_at, note_at) = (vec![NONE; facts.questions.len()], vec![NONE; facts.notes.len()]);
-        Self { facts, questions: Vec::new(), question_at, notes: Vec::new(), note_at }
+        let mut table = Self { facts, questions: Vec::new(), question_at, notes: Vec::new(), note_at };
+        for note in notes {
+            table.note_at[note as usize] = 0;
+        }
+        for (note, place) in (0..).zip(&mut table.note_at).filter(|(_, place)| **place != NONE) {
+            *place = table.notes.len() as u32;
+            table.notes.push(note);
+        }
+        for place in 0..table.notes.len() {
+            table.question(facts.notes.get(table.notes[place]).question);
+        }
+        table
     }
 
     fn question(&mut self, question: QuestionNo) -> usize {
@@ -275,12 +301,7 @@ impl<'a> Table<'a> {
         *place as usize
     }
 
-    fn note(&mut self, note: NoteNo) -> usize {
-        if self.note_at[note as usize] == NONE {
-            self.question(self.facts.notes.get(note).question);
-            self.note_at[note as usize] = self.notes.len() as u32;
-            self.notes.push(note);
-        }
+    fn note(&self, note: NoteNo) -> usize {
         self.note_at[note as usize] as usize
     }
 
@@ -306,13 +327,14 @@ impl<'a> Table<'a> {
     }
 
     fn read(from: &mut Reader, facts: &mut Facts) -> Option<(Vec<QuestionNo>, Vec<NoteNo>)> {
-        let questions = from.all(Reader::question)?;
-        let questions: Vec<QuestionNo> = questions.into_iter().map(|one| facts.questions.number(one)).collect();
+        facts.questions.reserve(from.ahead()?);
+        let questions = from.all(|from| from.question().map(|one| facts.questions.number(one)))?;
+        facts.notes.reserve(from.ahead()?);
         let notes = from.all(|from| {
             let question = from.one_of(&questions)?;
-            Some(Note { question, answer: from.answer()?, for_all: from.maybe(Reader::answer)? })
+            let note = Note { question, answer: from.answer()?, for_all: from.maybe(Reader::answer)? };
+            Some(facts.notes.number(note))
         })?;
-        let notes: Vec<NoteNo> = notes.into_iter().map(|one| facts.notes.number(one)).collect();
         for (note, text) in from.all(|from| Some((from.one_of(&notes)?, from.string()?)))? {
             let Note { question, answer, .. } = facts.notes.get(note).clone();
             facts.say(question, answer, text);
@@ -323,13 +345,16 @@ impl<'a> Table<'a> {
 
 /// These records as a file, with its name.
 pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record]) -> (String, Vec<u8>) {
-    let mut table = Table::new(facts);
+    let all =
+        records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()).chain(&record.standpoint));
+    let mut table = Table::new(facts, all.copied());
     let mut lists: Vec<&Notes> = Vec::new();
     let mut list_at: HashMap<*const NoteNo, usize> = HashMap::new();
     let mut rest = Writer::default();
     rest.count(records.len());
     for record in records {
         rest.text(&record.unit);
+        rest.maybe(record.of.as_deref(), Writer::text);
         rest.maybe(record.standpoint, |to, note| to.count(table.note(note)));
         rest.number(record.under);
         rest.number(record.took_ms);
@@ -399,7 +424,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
     from.all(|from| {
         let id = format!("{name}:{place}");
         place += 1;
-        let unit = from.string()?;
+        let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
         let standpoint = from.maybe(|from| from.one_of(&notes))?;
         let (under, took_ms) = (from.number()?, from.number()?);
         let ended = match from.byte()? {
@@ -421,13 +446,13 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             return None;
         }
         let maker = maker.clone();
-        Some(Record { id, unit, maker, at_ms, standpoint, under, took_ms, ended, word, complete, outputs, notes })
+        Some(Record { id, of, unit, maker, at_ms, standpoint, under, took_ms, ended, word, complete, outputs, notes })
     })
 }
 
 /// These layers as a file.
-pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers: &HashMap<Key, Layer>) -> Vec<u8> {
-    let mut table = Table::new(facts);
+pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Vec<u8> {
+    let mut table = Table::new(facts, layers.values().flat_map(|layer| layer.notes.iter().copied()));
     let mut rest = Writer::default();
     let mut order: Vec<(&Key, &Layer)> = layers.iter().collect();
     order.sort_by_key(|(key, _)| **key);
@@ -464,12 +489,12 @@ pub fn read_layers(
     maker: &Maker,
     asker_no: impl FnMut(String) -> u32,
     bytes: &[u8],
-) -> Result<HashMap<Key, Layer>> {
+) -> Result<Map<Key, Layer>> {
     let mut from = Reader::open(LAYERS, None, bytes)?;
     let wrong = || Error::new("it is not written as this version says");
     let of = from.maker().ok_or_else(wrong)?;
     if (&of.plugin, &of.version) != (&maker.plugin, &maker.version) {
-        return Ok(HashMap::new());
+        return Ok(Map::default());
     }
     layers(&mut from, facts, asker_no).filter(|_| from.0.is_empty()).ok_or_else(wrong)
 }
@@ -486,11 +511,7 @@ pub fn values_of_layers(facts: &mut Facts, bytes: &[u8]) -> Result<Vec<String>> 
     Ok(files.collect())
 }
 
-fn layers(
-    from: &mut Reader,
-    facts: &mut Facts,
-    mut asker_no: impl FnMut(String) -> u32,
-) -> Option<HashMap<Key, Layer>> {
+fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String) -> u32) -> Option<Map<Key, Layer>> {
     let (questions, notes) = Table::read(from, facts)?;
     let layers = from.all(|from| {
         let asker = from.maybe(Reader::string)?.map(&mut asker_no);

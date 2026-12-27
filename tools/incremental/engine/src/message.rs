@@ -366,13 +366,13 @@ pub enum Asked<Q = Question> {
     Alone(Question),
 }
 
-/// A file that a process opened and used only in part.
+/// Files that a process opened and used only in part.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part<Q = Question> {
-    /// Its path.
-    pub file: String,
-    /// The questions that stand for it. They count for the unit, and the content of the file as a whole does not.
+    /// Their paths.
+    pub files: Vec<String>,
+    /// The questions that stand for them all. They count for the unit, and the content of a file as a whole does not.
     pub asked: Vec<Asked<Q>>,
 }
 

@@ -1,13 +1,14 @@
 //! Records, outputs and withdrawals in a plain directory. A file in it is written once, under the digest of its content,
 //! and checked when it is read.
 
-use crate::facts::{Facts, NoteNo, Notes};
+use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
 use crate::message::{Answer, Complete, Ended, Kept};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -40,6 +41,8 @@ pub struct Maker {
 pub struct Record {
     /// Its name in the store: the digest of its file, and its place there.
     pub id: String,
+    /// The record of the run, where this one only states anew what that rested on.
+    pub of: Option<String>,
     /// The unit.
     pub unit: String,
     /// Who made it.
@@ -66,13 +69,20 @@ pub struct Record {
     pub notes: Vec<Notes>,
 }
 
+impl Record {
+    /// The name of the record of the run.
+    pub fn first(&self) -> &str {
+        self.of.as_deref().unwrap_or(&self.id)
+    }
+}
+
 /// What raises the withdrawal number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Withdrawal {
-    /// This record is never used again.
+    /// The result of this record is never used again.
     Record {
-        /// [`Record::id`].
+        /// [`Record::first`].
         id: String,
         /// Why.
         why: String,
@@ -107,6 +117,7 @@ impl Withdrawn {
 pub struct Store {
     dir: PathBuf,
     records: HashMap<String, Vec<Rc<Record>>>,
+    withdrawn: RefCell<Rc<Withdrawn>>,
     /// The questions and notes of all that was read.
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
@@ -120,7 +131,13 @@ impl Store {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let dir = dir.canonicalize().on(dir.display())?;
-        let mut store = Self { dir, records: HashMap::new(), facts: Facts::default(), refused: Vec::new() };
+        let mut store = Self {
+            dir,
+            records: HashMap::new(),
+            withdrawn: RefCell::default(),
+            facts: Facts::default(),
+            refused: Vec::new(),
+        };
         for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
             let path = entry.on(store.dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -135,6 +152,12 @@ impl Store {
 
     fn add(&mut self, record: Record) {
         let of_unit = self.records.entry(record.unit.clone()).or_default();
+        if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
+            if (of_unit[place].at_ms, &of_unit[place].id) > (record.at_ms, &record.id) {
+                return;
+            }
+            of_unit.remove(place);
+        }
         let place = of_unit.partition_point(|other| (other.at_ms, &other.id) > (record.at_ms, &record.id));
         of_unit.insert(place, Rc::new(record));
     }
@@ -191,7 +214,7 @@ impl Store {
     }
 
     /// The layers that were kept last.
-    pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<HashMap<Key, Layer>> {
+    pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<Map<Key, Layer>> {
         self.read("layers", |facts, bytes| file::read_layers(facts, maker, asker_no, bytes))
     }
 
@@ -206,7 +229,7 @@ impl Store {
     }
 
     /// Keeps these layers in place of those before.
-    pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &HashMap<Key, Layer>) -> Result<()> {
+    pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Result<()> {
         self.replace(&self.dir.join("layers"), &file::write_layers(&self.facts, maker, askers, layers))
     }
 
@@ -239,17 +262,19 @@ impl Store {
         Ok(time)
     }
 
-    /// The withdrawals as they are now.
-    pub fn withdrawn(&self) -> Result<Withdrawn> {
-        let mut withdrawn = Withdrawn::default();
+    /// The withdrawals as they are now. Only those that came since the last look are read, because none ever changes.
+    pub fn withdrawn(&self) -> Result<Rc<Withdrawn>> {
+        let mut seen = self.withdrawn.borrow_mut();
         loop {
-            let path = self.withdrawal(withdrawn.number + 1);
+            let path = self.withdrawal(seen.number + 1);
             let bytes = match fs::read(&path) {
                 Ok(bytes) => bytes,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(withdrawn),
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(seen.clone()),
                 Err(error) => return Err(error).on(path.display()),
             };
-            match serde_json::from_slice(&bytes).on(path.display())? {
+            let withdrawal = serde_json::from_slice(&bytes).on(path.display())?;
+            let withdrawn = Rc::make_mut(&mut seen);
+            match withdrawal {
                 Withdrawal::Record { id, why } => {
                     withdrawn.records.insert(id, why);
                 }

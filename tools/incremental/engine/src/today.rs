@@ -1,14 +1,14 @@
 //! What is found today, and the layers: answers that are kept with what they rest on.
 
 use crate::decide::holds;
-use crate::facts::{NoteNo, Numbers, QuestionNo};
+use crate::facts::{Map, NoteNo, Numbers, QuestionNo, Set};
 use crate::message::{Answer, Complete, Full, Given, Handed, Kept, Question};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
 use crate::world::{World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -67,8 +67,8 @@ pub struct Counts {
 /// The answers of one attempt, and the layers of all.
 #[derive(Default)]
 pub struct Today {
-    found: HashMap<Key, Found>,
-    layers: HashMap<Key, Layer>,
+    found: Map<Key, Found>,
+    layers: Map<Key, Layer>,
     askers: Numbers<String>,
     /// What the layers did.
     pub counts: Counts,
@@ -142,7 +142,7 @@ impl Today {
 
     /// Finds the answers for one asker, or for all.
     pub fn find(&mut self, from: &mut Sources, asker: Option<AskerNo>, questions: &[QuestionNo]) -> Result<()> {
-        self.settle(from, asker, questions, &mut HashSet::new())
+        self.settle(from, asker, questions, &mut Set::default())
     }
 
     fn settle(
@@ -150,7 +150,7 @@ impl Today {
         from: &mut Sources,
         asker: Option<AskerNo>,
         questions: &[QuestionNo],
-        open: &mut HashSet<Key>,
+        open: &mut Set<Key>,
     ) -> Result<()> {
         let keys = loop {
             let (keys, for_all) = self.below(from, asker, questions, open);
@@ -159,7 +159,7 @@ impl Today {
             }
             self.settle(from, None, &for_all, open)?;
         };
-        let mut layered = HashSet::new();
+        let mut layered = Set::default();
         let mut ask = Vec::new();
         for key in keys {
             if self.layers.contains_key(&key) {
@@ -223,9 +223,9 @@ impl Today {
         from: &Sources,
         asker: Option<AskerNo>,
         questions: &[QuestionNo],
-        open: &HashSet<Key>,
+        open: &Set<Key>,
     ) -> (Vec<Key>, Vec<QuestionNo>) {
-        let mut seen = HashSet::new();
+        let mut seen = Set::default();
         let mut keys = Vec::new();
         let mut for_all = Vec::new();
         let mut next: Vec<QuestionNo> = questions.iter().rev().copied().collect();
@@ -250,7 +250,7 @@ impl Today {
         from: &mut Sources,
         asker: Option<AskerNo>,
         mut asks: Vec<Ask>,
-        open: &mut HashSet<Key>,
+        open: &mut Set<Key>,
     ) -> Result<()> {
         while !asks.is_empty() {
             let moment = from.store.moment()?;
@@ -305,7 +305,7 @@ impl Today {
 
     /// Asks the plug-in, with the values that it needs.
     fn say(&self, from: &mut Sources, asker: Option<AskerNo>, asks: &[Ask]) -> Result<Vec<Given>> {
-        let mut once = HashSet::new();
+        let mut once = Set::default();
         let with = asks.iter().flat_map(|(_, with)| with).filter(|rest| once.insert(**rest));
         let values = with.filter_map(|rest| {
             let question = from.store.facts.questions.get(*rest).clone();

@@ -6,9 +6,9 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Before, Ended, Full, Given, Question, Unit, Verdict, Why};
+use incremental::message::{Answer, Asked, Before, Complete, Ended, Full, Given, Question, Unit, Verdict, Why};
 use incremental::plugin::{Plugin, Program};
-use incremental::store::Maker;
+use incremental::store::{Maker, Withdrawal};
 use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -116,12 +116,11 @@ fn a_value_comes_back_while_its_layer_holds() {
                 let path = format!("{of}/one");
                 let (value, file) =
                     if of == "a" { (Some(json!({"sum": of})), None) } else { (None, Some(path.clone().into())) };
-                Given::Full(Full { value, file, rests_on: vec![file_of(&path)], complete: Yes, ..full() })
+                Given::Full(Full { value, file, rests_on: vec![file_of(&path)], complete: Complete::Yes, ..full() })
             }
             _ => Given::First { first: vec![own("package", "a"), own("package", "b")] },
         }
     };
-    use incremental::message::Complete::Yes;
     fn file_of(path: &str) -> Question {
         Question::File(path.to_owned())
     }
@@ -162,9 +161,39 @@ fn a_standpoint_spares_the_questions_of_an_asker() {
     all.set("x y z");
     assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept);
     assert_eq!(of_asker(&plugin), 1, "the answer for all changed, and the one for the asker did not");
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept);
+    assert_eq!(of_asker(&plugin), 1, "the record has today's answer for all since it was kept");
+    let count = || names(&scratch.store_dir().join("records")).len();
+    assert_eq!((count(), scratch.store().records("u").len()), (2, 1));
     view.set("x z");
     assert!(ran_for(&scratch.drive(&mut plugin)["u"], &question));
     assert_eq!(of_asker(&plugin), 2);
+}
+
+#[test]
+fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
+    let scratch = Scratch::new();
+    let all = Cell::new("1");
+    let question = own("who gives", "C");
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
+        (Question::Own(..), None) => {
+            Given::Full(Full { answer: Some(Answer::Found(all.get().to_owned())), by_asker: true, ..full() })
+        }
+        (Question::Own(..), Some(_)) => found("x"),
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "x")]);
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    scratch.drive(&mut plugin);
+    let first = scratch.store().records("u")[0].id.clone();
+    all.set("2");
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept);
+    let again = scratch.store().records("u")[0].clone();
+    assert_eq!((again.first(), again.id == first, again.took_ms), (first.as_str(), false, 1));
+    scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "a doubt"));
 }
 
 #[test]
@@ -443,4 +472,71 @@ fn collecting_removes_what_nothing_names_and_no_more() {
     fs::remove_file(scratch.store_dir().join("records/later")).unwrap();
     scratch.store().collect(Duration::ZERO).unwrap();
     assert_eq!((count("records"), count("objects")), (0, 0));
+}
+
+#[test]
+fn a_file_that_changes_within_one_tick_or_keeps_its_time_is_read_again() {
+    let scratch = Scratch::new();
+    let world = World::new(scratch.path(""));
+    let answer = || world.answer(&file("in")).unwrap();
+    for _ in 0..50 {
+        scratch.write("in", "a");
+        let first = answer();
+        scratch.write("in", "b");
+        assert_ne!(first, answer(), "the second text came within the same tick");
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    let first = answer();
+    let time = fs::metadata(scratch.path("in")).unwrap().modified().unwrap();
+    scratch.write("in", "c");
+    fs::File::options().write(true).open(scratch.path("in")).unwrap().set_modified(time).unwrap();
+    assert_ne!(first, answer(), "the file has its old time and size");
+}
+
+#[test]
+fn a_standpoint_that_is_not_known_spares_nothing() {
+    let scratch = Scratch::new();
+    let question = own("who gives", "C");
+    let view = Cell::new("x");
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => Given::Answer(Answer::Unknown),
+        (Question::Own(..), None) => {
+            Given::Full(Full { answer: Some(Answer::Found("x y".to_owned())), by_asker: true, ..full() })
+        }
+        (Question::Own(..), Some(_)) => found(view.get()),
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), view.get())]);
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    view.set("y");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &question), "{ends:?}");
+}
+
+#[test]
+fn collecting_leaves_the_file_that_holds_a_value() {
+    let scratch = Scratch::new();
+    scratch.write("large", "a value");
+    let question = own("large", "value");
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked != question {
+            return yes(asked);
+        }
+        Given::Full(Full { file: Some("large".into()), complete: Complete::Yes, ..full() })
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "another")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    let objects = scratch.store_dir().join("objects");
+    assert_eq!(names(&objects).len(), 1);
+    let object = fs::File::options().write(true).open(objects.join(&names(&objects)[0])).unwrap();
+    object.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    scratch.store().collect(Duration::ZERO).unwrap();
+    assert_eq!(names(&objects).len(), 1, "the layer names it");
+    fs::remove_file(scratch.store_dir().join("layers")).unwrap();
+    scratch.store().collect(Duration::ZERO).unwrap();
+    assert_eq!(names(&objects).len(), 0);
 }

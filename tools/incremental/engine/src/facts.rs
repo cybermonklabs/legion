@@ -1,9 +1,57 @@
 //! Questions and notes by their numbers, because one of them can count for a hundred thousand units.
 
 use crate::message::{Answer, Question};
-use std::collections::HashMap;
-use std::hash::Hash;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::rc::Rc;
+
+/// A map for millions of keys that nobody chooses in order to make it slow.
+pub type Map<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
+
+/// A set of such keys.
+pub type Set<K> = HashSet<K, BuildHasherDefault<Mix>>;
+
+/// Mixes eight bytes at a time.
+#[derive(Default)]
+pub struct Mix(u64);
+
+impl Mix {
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+impl Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        words.iter().for_each(|word| self.mix(u64::from_le_bytes(*word)));
+        if !rest.is_empty() {
+            let mut word = [0; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.mix(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u8(&mut self, number: u8) {
+        self.mix(number.into());
+    }
+
+    fn write_u32(&mut self, number: u32) {
+        self.mix(number.into());
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        self.mix(number);
+    }
+
+    fn write_usize(&mut self, number: usize) {
+        self.mix(number as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+}
 
 /// The number of a question in [`Facts`].
 pub type QuestionNo = u32;
@@ -16,17 +64,23 @@ pub type Notes = Rc<[NoteNo]>;
 
 /// Each value once, with its number.
 pub struct Numbers<T> {
-    by_value: HashMap<Rc<T>, u32>,
+    by_value: Map<Rc<T>, u32>,
     all: Vec<Rc<T>>,
 }
 
 impl<T> Default for Numbers<T> {
     fn default() -> Self {
-        Self { by_value: HashMap::new(), all: Vec::new() }
+        Self { by_value: Map::default(), all: Vec::new() }
     }
 }
 
 impl<T: Hash + Eq> Numbers<T> {
+    /// Makes room for so many more.
+    pub fn reserve(&mut self, count: usize) {
+        self.by_value.reserve(count);
+        self.all.reserve(count);
+    }
+
     /// The number of this value.
     pub fn number(&mut self, value: T) -> u32 {
         if let Some(number) = self.by_value.get(&value) {
@@ -83,7 +137,7 @@ pub struct Facts {
     pub questions: Numbers<Question>,
     /// The notes.
     pub notes: Numbers<Note>,
-    texts: HashMap<(QuestionNo, Answer), String>,
+    texts: Map<(QuestionNo, Answer), String>,
 }
 
 impl Facts {

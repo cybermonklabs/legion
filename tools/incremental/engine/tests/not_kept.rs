@@ -251,7 +251,8 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     let run = |name: &str| {
         let mut ran = done(name, Vec::new());
         if name != "whole" {
-            ran.parts = vec![Part { file: "module".to_owned(), asked: vec![got(own("part", name), &part(name))] }];
+            ran.parts =
+                vec![Part { files: vec!["module".to_owned()], asked: vec![got(own("part", name), &part(name))] }];
         }
         ran
     };
@@ -337,12 +338,14 @@ fn an_output_that_was_edited_by_hand() {
     scratch.write("out/more", "");
     assert_eq!(scratch.drive(&mut plugin)["u"], End::Restored);
     assert_eq!((scratch.read("out/text").as_str(), names(&scratch.path("out")).len()), ("made", 1));
-    for only_the_file in [true, false] {
+    for of_the_file in [true, false] {
         fs::remove_dir_all(scratch.path("out")).unwrap();
         for object in fs::read_dir(scratch.store_dir().join("objects")).unwrap() {
             let object = object.unwrap().path();
-            if fs::read(&object).unwrap() == b"made" || !only_the_file {
-                fs::write(object, "damaged").unwrap();
+            match fs::read(&object).unwrap() == b"made" {
+                true if of_the_file => fs::write(object, "damaged").unwrap(),
+                false if !of_the_file => fs::write(object, "").unwrap(),
+                _ => {}
             }
         }
         assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::OutputLost("all".to_owned()), None));

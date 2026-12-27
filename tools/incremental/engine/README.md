@@ -103,7 +103,8 @@ Your program lives until the engine ends, so it can keep workers warm between re
 - `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
   They count for each unit that names them.
 
-- `parts` names a file that the process opened and used only in part, with the questions that stand for it.
+- `parts` names files that the process opened and used only in part, with one list of questions that stand for them all: `[{"files": ["words.idx"], "asked": [0, 1]}]`.
+  These questions count, and the files as a whole do not.
 
 - If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
 
