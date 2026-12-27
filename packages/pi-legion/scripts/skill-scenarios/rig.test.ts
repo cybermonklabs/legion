@@ -784,10 +784,11 @@ test("controller-p0 prebuilt inputs: the rig runs a caller's own program only un
   );
   const script = [
     "set -euo pipefail",
+    treeKeyFunctions,
     fn("current_prebuilt"),
     fn("rig_program"),
     'root=$(cd "$1" && pwd -P)',
-    'program=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$2" ./cmd/listener)',
+    'rig_program program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$2" ./cmd/listener',
     '"$program"',
   ].join("\n");
   const consume = (env: Readonly<Record<string, string | undefined>>, output: string) => {
