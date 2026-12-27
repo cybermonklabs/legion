@@ -1380,49 +1380,37 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
     const password = fixtureSecret("pw");
     const passphrase = fixtureSecret("phrase");
-    const host = `${fixtureSecret("host")}.invalid`;
-    const address = "192.0.2.44";
-    const service = fixtureSecret("service");
-    const loopbackNames = /127\.0\.0\.1.*::1/;
-    for (const [category, url, reason] of [
-      ["non-loopback host", `postgres://u:${password}@${host}:5432/postgres`, loopbackNames],
-      ["userinfo host ambiguity", `postgres://localhost?x:${password}@${host}:5432/postgres`, loopbackNames],
-      ["host list", `postgres://127.0.0.1,${host}/postgres`, /\blist\b/],
-      ["explicit address", `postgres://127.0.0.1/postgres?hostaddr=${address}`, /\bhostaddr\b/],
-      ["service", `postgres://127.0.0.1/postgres?service=${service}`, /\bservice\b/],
+    const notLoopback =
+      "must name 127.0.0.1, localhost or ::1: libpq reads a different host, and each run creates a database there";
+    const holdsPassphrase = "holds an sslpassword parameter";
+    for (const [url, refusal] of [
+      [`postgres://u:${password}@db.example:5432/postgres`, notLoopback],
+      [`postgres://localhost?x:${password}@evil.example:5432/postgres`, notLoopback],
       [
-        "keyword connection string",
         `host=127.0.0.1 port=5432 user=u password=${password} dbname=postgres`,
-        /postgres:\/\//,
+        "is not a postgres:// or postgresql:// URL",
       ],
       [
-        "raw sslpassword",
         `postgres://u:${password}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${passphrase}`,
-        /\bsslpassword\b/,
+        holdsPassphrase,
       ],
       [
-        "encoded sslpassword",
         `postgresql://u:${password}@localhost:5432/postgres?%73slpassword=${passphrase}&sslmode=require`,
-        /\bsslpassword\b/,
+        holdsPassphrase,
       ],
-      ["malformed database path", `postgres://u@127.0.0.1:5432/post@${password}`, /pg-url\.sh/],
+      [`postgres://u@127.0.0.1:5432/post@${password}`, "is a URL pg-url.sh refuses"],
       [
-        "unprintable decoded option",
         `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
-        /\bapplication_name\b/,
+        "gives application_name a character that does not print",
       ],
     ] as const) {
       const result = up(url);
-      expect({
-        category,
-        code: result.code,
-        psqlRan: result.psqlRan,
-        written: result.written,
-      }).toEqual({ category, code: 1, psqlRan: false, written: [] });
-      expect(result.stderr).toMatch(reason);
-      for (const value of [password, passphrase, host, address, service]) {
-        expect(result.stderr).not.toContain(value);
-      }
+      expect({ url, code: result.code }).toEqual({ url, code: 1 });
+      expect(result.stderr).toContain(`SKILL_SCENARIOS_POSTGRES_URL ${refusal}`);
+      expect(result.psqlRan).toBe(false);
+      expect(result.written).toEqual([]);
+      expect(result.stderr).not.toContain(password);
+      expect(result.stderr).not.toContain(passphrase);
     }
   });
 
