@@ -26,6 +26,7 @@ import CipherProof.Proof.PolicyRow
 import CipherProof.Proof.PolicyDuplicate
 import CipherProof.Proof.PolicyRowEnds
 import CipherProof.Proof.PolicyLoop
+import CipherProof.Proof.CompileRetains
 import CipherProof.Proof.Covers
 import CipherProof.Proof.AddBoundsLoops
 import CipherProof.Controls.Decide

@@ -44,7 +44,7 @@ def policyLoopInv (own : GoTree → IProp GF) (reads : GoString → GoInterface 
   iprop(∃ (policies : GMap GoPolicyID Loc) (before : GoResourceKey → GMap GoPolicyID Loc)
       (scopesOf : Loc → GoInterface × GoInterface) (trees : GoPolicyID → GoTree) (m : GoMap)
       (lims : GMap GoEntityUID bounds) (old : PolicyRow),
-    ⌜rowsKept reads (rowPairs (rows.take k)) views policies before scopesOf⌝ ∗
+    ⌜rowsKept reads (rowPairs (rows.take k)) views policies before scopesOf trees⌝ ∗
     c_ptr ↦ cl ∗ cl ↦ ({ cv with principalIdentities' := m } : Compiled) ∗ ownNames m ∗ row_ptr ↦ old ∗
     revision_ptr ↦ rev ∗ res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗ ownMap cv.policies' (DFrac.own 1) policies ∗
     limits_ptr ↦ mref ∗ ownMap mref (DFrac.own 1) lims ∗ ownMap cv.credentials' dqc creds ∗

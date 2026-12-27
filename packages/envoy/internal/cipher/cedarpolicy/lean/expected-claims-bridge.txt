@@ -132,7 +132,7 @@ Perennial.CipherBridge.errorf_revision_wraps
 Perennial.CipherBridge.errorf_policy_wraps
 Perennial.CipherBridge.errorf_text_control
 
-# For the loop over the policies, which is not proved. ParsesAs is a premise about ParsePolicy, and nothing
+# For the loop over the policies. ParsesAs is a premise about ParsePolicy, and nothing
 # here says that cedar-go's parser meets it. parseAll_parsesAs shows only that some function does. The others
 # carry the result from one row to the next when the parser chooses the pointer: a new policy is at no stored
 # policy's address, and with an old address the step is false.
@@ -146,9 +146,9 @@ Perennial.CipherBridge.scopeTyped_of_covers
 Perennial.CipherBridge.allTree_typed
 Perennial.CipherBridge.parseAll_parsesAs
 # One row through the loop over the views, given what ParsePolicy returned for it: what holds of the rows
-# before holds with it. After the last row that is CompileRetainsExactly. That compile runs the loop so is
-# not proved.
+# before holds with it. After the last row that is CompileRetainsExactly.
 Perennial.CipherBridge.rowsKept_empty
+Perennial.CipherBridge.scopesStored_step
 Perennial.CipherBridge.ownStored_insert
 Perennial.CipherBridge.wp_policy_row_views
 Perennial.CipherBridge.rowsKept_retainsExactly
@@ -160,9 +160,13 @@ Perennial.CipherBridge.wp_policy_body_error_duplicate
 Perennial.CipherBridge.wp_literal_uid
 Perennial.CipherBridge.wp_policy_row_ends
 # That loop, for every list of rows and under the same premises: every row kept, or nil, nil and an error, not
-# saying for which row. That compile runs it, and what follows it, are not proved.
+# saying for which row.
 Perennial.CipherBridge.rowPairs_take
 Perennial.CipherBridge.wp_policy_loop_ends
+# compile itself, for every revision: nil, nil and an error, or a value that meets CompileRetainsExactly. It rests on
+# premises about eight functions that compile calls and one about a policy's memory. None is shown of the Go, and
+# nothing here shows that all of them can hold at once.
+Perennial.CipherBridge.wp_compile_retains
 
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.

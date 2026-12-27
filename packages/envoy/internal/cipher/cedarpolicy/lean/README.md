@@ -216,25 +216,20 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
 - That cedar-go's parser builds, from a policy's text, the AST that the Go-to-Cedar relation maps.
 - Anything about the compiled binary. That bridge names the Go toolchain, the module versions, the
   embedded schema and request table, and the image digest, and is checked separately.
-- **`CompileRetainsExactly` (`CipherProof/Statements/Compile.lean`) is stated and not proved.** No
-  proof of it exists in this project, and nothing listed in `expected-claims-bridge.txt` entails
-  it. A reader who sees the statement and the passing gates together should read the gates as
-  saying nothing about it.
-- **The Go-side gate covers parts of `compile`, not `compile`.** `expected-claims-bridge.txt` lists
-  what it checks: `scopeCanMatch` and the facts that tie its Boolean to Cedar's `canMatch`; the loop
-  over the views, for one row; five functions that `compile` uses, `scopeCovers` among them; and the two
-  loops that fill the maps of credentials and profiles, for every list of rows, with each error they
-  return. It has one theorem about the whole of `compile`: for a revision with an empty or repeated name among
-  its credentials or its profiles, or a profile whose credential is missing, it returns nil, nil and an
-  error. Of the loop over the policies it checks one row, to each way out of the loop's body: the error for an id
-  that an earlier row has, with nothing assumed, and for a new id the other errors or the next row, given what
-  seven functions that the row calls do (`CipherProof/Proof/PolicyRowEnds.lean`). Under the same premises it checks
-  that loop for every list of rows (`CipherProof/Proof/PolicyLoop.lean`). Nothing shows that the Go meets
-  those premises, or that they can all hold at once. Of `addBounds` it checks
-  the two loops, given what the closure `add` does. That `compile` runs the loop over the policies, what it does
-  after it, `addBounds` as a whole, and the other functions that it calls are outside every claim. A
-  theorem's premises are part of what it says: those about a scope ask that it holds a value of the Go type
-  that it says, which Go's type system gives and nothing here proves.
+- **`CompileRetainsExactly` (`CipherProof/Statements/Compile.lean`) is proved of the translated `compile` under
+  premises, and not without them.** `wp_compile_retains` (`CipherProof/Proof/CompileRetains.lean`) is for every
+  revision: `compile` returns nil, nil and an error, or a nil error and a value whose stored policies and views
+  meet the statement, the views' contents and the policies' scopes being what the memory holds. The premises are
+  about eight functions that `compile` calls: `ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`,
+  `groupAddress`, cedar-go's `NewNode` and `Inspect`, and `slices.SortFunc` with the comparison that `compile`
+  writes. One more is about a policy's memory. **None of them is shown of the Go. Nothing shows that they can all
+  hold at once, and a theorem under premises that cannot hold says nothing.**
+- What `wp_compile_retains` leaves out: when `compile` returns an error, which only `wp_compile_refuses_setup`
+  says and for the credentials and profiles alone, with no premise; and what the limits, the groups and the
+  principal names are.
+- Of `addBounds` the gate checks the two loops, given what the closure `add` does, and not `addBounds` as a
+  whole. A theorem's premises are part of what it says: those about a scope ask that it holds a value of the
+  Go type that it says, which Go's type system gives and nothing here proves.
 - **What `ParsePolicy` returns is a premise.** `ParsesAs` (`CipherProof/Proof/PolicyPremises.lean`) states it
   for the loop over the policies, the honest types of all three scopes (`TreeTyped`) with it. The gate checks
   that some function meets it, so that a theorem under it is

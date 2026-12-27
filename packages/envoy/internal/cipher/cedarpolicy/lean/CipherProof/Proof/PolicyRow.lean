@@ -17,23 +17,45 @@ namespace Perennial.CipherBridge
 open Iris Iris.BI Iris.ProgramLogic Iris.Std Iris.ProofMode
 open github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 
-/-- What `CompileRetainsExactly` says after `rows`: the stored policies are the rows', and each view holds
-those that its key keeps. `scopesOf` gives the scopes of the stored pointers. -/
-def rowsKept [GooseExts] [GoGlobalContext] (reads : GoString → GoInterface × GoInterface → Prop)
-    (rows : List (GoPolicyID × GoString)) (views : GMap GoResourceKey Loc) (policies : GMap GoPolicyID Loc)
-    (inner : GoResourceKey → GMap GoPolicyID Loc) (scopesOf : Loc → GoInterface × GoInterface) : Prop :=
-  PoliciesAreRows (fun text m => reads text (scopesOf m)) rows policies ∧
-    ∀ k, (views !! k).isSome → RetainsExactlyGo k scopesOf policies (inner k)
-
-/-- Before the first row nothing is stored and each view is empty. -/
-theorem rowsKept_empty [GooseExts] [GoGlobalContext] (reads : GoString → GoInterface × GoInterface → Prop)
-    (views : GMap GoResourceKey Loc) (scopesOf : Loc → GoInterface × GoInterface) :
-    rowsKept reads [] views ∅ (fun _ => ∅) scopesOf :=
-  ⟨policiesAreRows_empty _, fun k _ => retains_empty k scopesOf⟩
-
 /-- `trees` with the tree `t` at the policy id `id`. -/
 def treesWith [GooseExts] (trees : GoPolicyID → GoTree) (id : GoPolicyID) (t : GoTree) : GoPolicyID → GoTree :=
   fun j => if j = id then t else trees j
+
+/-- What `CompileRetainsExactly` says after `rows`: the stored policies are the rows', and each view holds
+those that its key keeps. `scopesOf` gives the scopes of the stored pointers, and they are the ones that the policy
+stored there has, `trees` being the stored policies' trees. -/
+def rowsKept [GooseExts] [GoGlobalContext] (reads : GoString → GoInterface × GoInterface → Prop)
+    (rows : List (GoPolicyID × GoString)) (views : GMap GoResourceKey Loc) (policies : GMap GoPolicyID Loc)
+    (inner : GoResourceKey → GMap GoPolicyID Loc) (scopesOf : Loc → GoInterface × GoInterface)
+    (trees : GoPolicyID → GoTree) : Prop :=
+  PoliciesAreRows (fun text m => reads text (scopesOf m)) rows policies ∧
+    (∀ k, (views !! k).isSome → RetainsExactlyGo k scopesOf policies (inner k)) ∧
+      ∀ id m, policies !! id = some m → scopesOf m = ((trees id).Action', (trees id).Resource')
+
+/-- Before the first row nothing is stored and each view is empty. -/
+theorem rowsKept_empty [GooseExts] [GoGlobalContext] (reads : GoString → GoInterface × GoInterface → Prop)
+    (views : GMap GoResourceKey Loc) (scopesOf : Loc → GoInterface × GoInterface) (trees : GoPolicyID → GoTree) :
+    rowsKept reads [] views ∅ (fun _ => ∅) scopesOf trees :=
+  ⟨policiesAreRows_empty _, fun k _ => retains_empty k scopesOf, fun id m h => by simp at h⟩
+
+/-- The scopes of the stored pointers stay those of the policies stored there when a new one joins. -/
+theorem scopesStored_step [GooseExts] {scopesOf : Loc → GoInterface × GoInterface} {policies : GMap GoPolicyID Loc}
+    {trees : GoPolicyID → GoTree} {id : GoPolicyID} {l : Loc} {t : GoTree}
+    (hfresh : ∀ j m, policies !! j = some m → m ≠ l)
+    (h : ∀ j m, policies !! j = some m → scopesOf m = ((trees j).Action', (trees j).Resource')) :
+    ∀ j m, (<[id := l]> policies : GMap GoPolicyID Loc) !! j = some m →
+      scopesWith scopesOf l (t.Action', t.Resource') m =
+        ((treesWith trees id t j).Action', (treesWith trees id t j).Resource') := by
+  intro j m hm
+  by_cases hj : j = id
+  · subst hj
+    have : l = m := by simpa [GMap.lookup_insert_eq_iff] using hm
+    subst this
+    simp [scopesWith, treesWith]
+  · have hj' : ¬ id = j := fun e => hj e.symm
+    have hold : policies !! j = some m := by simpa [GMap.lookup_insert_eq_iff, hj'] using hm
+    rw [scopesWith_other scopesOf _ (hfresh j m hold), h j m hold]
+    simp [treesWith, hj]
 
 section join
 variable [GooseExts] [GooseSemantics] [GooseInterp]
@@ -69,7 +91,7 @@ theorem wp_policy_row_views (own : GoTree → IProp GF) (reads : GoString → Go
     (policies : GMap GoPolicyID Loc) (before : GoResourceKey → GMap GoPolicyID Loc)
     (scopesOf : Loc → GoInterface × GoInterface) (trees : GoPolicyID → GoTree)
     (view_ptr key_ptr p_ptr id_ptr : Loc) (pv : Policy) (id : GoPolicyID) (text : GoString) (t : GoTree)
-    (hnew : policies !! id = none) (hkept : rowsKept reads rows views policies before scopesOf)
+    (hnew : policies !! id = none) (hkept : rowsKept reads rows views policies before scopesOf trees)
     (hreads : reads text (t.Action', t.Resource')) (h₁ : ScopeTyped t.Action') (h₂ : ScopeTyped t.Resource')
     (Φ : val → IProp GF) :
     ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
@@ -79,7 +101,8 @@ theorem wp_policy_row_views (own : GoTree → IProp GF) (reads : GoString → Go
           (∃ w : Loc, view_ptr ↦ w) ∗ (∃ w : GoResourceKey, key_ptr ↦ w) ∗ id_ptr ↦ id ∗ p_ptr ↦ pv ∗
           ∃ (after : GoResourceKey → GMap GoPolicyID Loc) (scopesOf' : Loc → GoInterface × GoInterface),
             ownViews views after ∗
-            ⌜rowsKept reads (rows ++ [(id, text)]) views (<[id := pv.cedar']> policies) after scopesOf'⌝) -∗
+            ⌜rowsKept reads (rows ++ [(id, text)]) views (<[id := pv.cedar']> policies) after scopesOf'
+              (treesWith trees id t)⌝) -∗
         Φ executeVal) -∗
       WP (App (App (Val (map.forRange resourceKey.ty github_com.cedar_policy.cedar_go.PolicyMap.ty)) (Val #mref))
         (Val #(viewBody view_ptr key_ptr p_ptr id_ptr))) {{ Φ }} := by
@@ -94,7 +117,7 @@ theorem wp_policy_row_views (own : GoTree → IProp GF) (reads : GoString → Go
   icases Hpol with ⟨%tl, Hast, Heff, Hann, Hprin, Hact, Hres, Hcond, Hoff, Hown⟩
   iapply (wp_compile_view_loop_retains mref views dq before
     (scopesWith scopesOf pv.cedar' (t.Action', t.Resource')) policies view_ptr key_ptr p_ptr id_ptr tl pv id hnew
-    (fun k hk => retains_scopesWith _ hfresh (hkept.2 k hk)) (by rw [hs]; exact h₁) (by rw [hs]; exact h₂) Φ)
+    (fun k hk => retains_scopesWith _ hfresh (hkept.2.1 k hk)) (by rw [hs]; exact h₁) (by rw [hs]; exact h₂) Φ)
     $$ [Hm Hviews Hv Hk Hid Hp Hast Hact Hres]
   · rw [hs]
     unfold bodyOwns
@@ -115,7 +138,7 @@ theorem wp_policy_row_views (own : GoTree → IProp GF) (reads : GoString → Go
   iexists (scopesWith scopesOf pv.cedar' (t.Action', t.Resource'))
   iframe Hviews
   ipureintro
-  refine ⟨policiesAreRows_step hnew ?_ (policiesAreRows_scopesWith _ hfresh hkept.1), hafter⟩
+  refine ⟨policiesAreRows_step hnew ?_ (policiesAreRows_scopesWith _ hfresh hkept.1), hafter, scopesStored_step hfresh hkept.2.2⟩
   show reads text (scopesWith scopesOf pv.cedar' (t.Action', t.Resource') pv.cedar')
   rw [hs]
   exact hreads
@@ -126,12 +149,12 @@ there is not said here. -/
 theorem rowsKept_retainsExactly {reads : GoString → GoInterface × GoInterface → Prop}
     {rows : List (GoPolicyID × GoString)} {views : GMap GoResourceKey Loc} {policies : GMap GoPolicyID Loc}
     {inner : GoResourceKey → GMap GoPolicyID Loc} {scopesOf : Loc → GoInterface × GoInterface}
-    (h : rowsKept reads rows views policies inner scopesOf) :
+    {trees : GoPolicyID → GoTree} (h : rowsKept reads rows views policies inner scopesOf trees) :
     ownViews (GF := GF) views inner ⊢
       ⌜∃ contents : Loc → GMap GoPolicyID Loc,
         CompileRetainsExactly interface.nil (fun text l => reads text (scopesOf l)) rows scopesOf views contents
           policies⌝ := by
-  refine (ownViews_retains views inner scopesOf policies h.2).trans (pure_mono ?_)
+  refine (ownViews_retains views inner scopesOf policies h.2.1).trans (pure_mono ?_)
   rintro ⟨contents, -, hc⟩
   exact ⟨contents, fun _ => ⟨h.1, hc⟩⟩
 

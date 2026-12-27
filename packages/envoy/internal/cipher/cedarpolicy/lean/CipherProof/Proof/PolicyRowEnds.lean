@@ -171,7 +171,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
     (old row : PolicyRow) (v0 : Loc) (v1 : GoMap) (v2 : GoInterface) (policies : GMap GoPolicyID Loc)
     (rows : List (GoPolicyID × GoString)) (views : GMap GoResourceKey Loc) (dqv : DFrac)
     (before : GoResourceKey → GMap GoPolicyID Loc) (scopesOf : Loc → GoInterface × GoInterface)
-    (trees : GoPolicyID → GoTree) (hkept : rowsKept reads rows views policies before scopesOf)
+    (trees : GoPolicyID → GoTree) (hkept : rowsKept reads rows views policies before scopesOf trees)
     (mref : GoMap) (lims : GMap GoEntityUID bounds) (creds : GMap GoString CredentialRow) (dqc : DFrac)
     (profs : GMap GoString ProfileRow) (dqp : DFrac) (remember : GoFunc) (Groups : IProp GF)
     (hrem : RemembersGroups remember Groups) (Nodes : List Condition → IProp GF) (hconds : GivesConditions own Nodes)
@@ -190,7 +190,8 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
         ownMap cv.policies' (DFrac.own 1) policies : IProp GF) -∗ Φ (returnVal #()))) -∗
       (∀ (l : Loc) (t : GoTree) (m : GoMap) (lims' : GMap GoEntityUID bounds)
           (after : GoResourceKey → GMap GoPolicyID Loc) (scopesOf' : Loc → GoInterface × GoInterface),
-        ⌜rowsKept reads (rows ++ [(row.ID', row.Text')]) views (<[row.ID' := l]> policies) after scopesOf'⌝ -∗
+        ⌜rowsKept reads (rows ++ [(row.ID', row.Text')]) views (<[row.ID' := l]> policies) after scopesOf'
+            (treesWith trees row.ID' t)⌝ -∗
         ((c_ptr ↦ cl ∗ cl ↦ ({ cv with principalIdentities' := m } : Compiled) ∗ ownNames m ∗ row_ptr ↦ row ∗
           revision_ptr ↦ rev ∗ res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗
           ownMap cv.policies' (DFrac.own 1) (<[row.ID' := l]> policies) ∗ limits_ptr ↦ mref ∗
