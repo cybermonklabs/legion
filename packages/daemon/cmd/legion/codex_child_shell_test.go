@@ -364,6 +364,7 @@ func startCodexFixtureWorker(t *testing.T, ctx context.Context, worker *exec.Cmd
 			t.Fatal(err)
 		}
 	}
+	worker.Env = append(worker.Env, "GIT_ALLOW_PROTOCOL=file")
 	worker.WaitDelay = 2 * time.Second
 	var diagnostics bytes.Buffer
 	worker.Stdout, worker.Stderr = bridge, &diagnostics
