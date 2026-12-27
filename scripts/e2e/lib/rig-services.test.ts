@@ -3,25 +3,24 @@ import path from "node:path";
 import { calls, daemon, namesCallAndBound, rigScript, run, scenes } from "./rig-docker-harness";
 import { scriptFunctions } from "./script-functions";
 
-// The rig's services (rig-services.sh, tmux-deployment.sh, workflow.sh) on the backend the run
-// chose: their Docker calls always go through rig_docker, and a call the daemon does not answer is
-// never read as success.
+// The rig's services (rig-services.sh, tmux-deployment.sh, workflow.sh): the tmux rig starts no
+// container, and every Docker call of start_docker_postgres goes through rig_docker, where a call
+// the daemon does not answer is never read as success.
 
 const scene = scenes("rig-services");
 const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
-test("host services the run chose stay its services when a Docker daemon starts answering", () => {
+test("the tmux rig's Postgres and NATS start no container even where the run chose Docker", () => {
   const dir = scene(daemon);
   const ran = run(
     dir,
     rigScript(
       dir,
-      `choose_rig_backend
+      `touch "$STATE/up"
+choose_rig_backend
 start_postgres
 start_nats
-echo '-- answers' >>"$LOG"; touch "$STATE/up"
 db_value 'select 1' >/dev/null
-rig_psql -i legion -X <<<'select 1' >/dev/null
 stop_rig_services`
     )
   );
@@ -33,8 +32,6 @@ stop_rig_services`
       "legion-testpg ensure",
       "psql -X",
       "start_process nats",
-      "-- answers",
-      "psql -X",
       "psql -X",
       "legion-testpg stop",
       "stop_tree 4242",
@@ -43,7 +40,7 @@ stop_rig_services`
   });
 });
 
-test("a run that chose no backend stops no container and refuses its database reads", () => {
+test("a run that chose no backend stops no container and rig_psql refuses its database reads", () => {
   const dir = scene(daemon);
   const ran = run(
     dir,
@@ -51,7 +48,7 @@ test("a run that chose no backend stops no container and refuses its database re
       dir,
       `touch "$STATE/up"
 stop_rig_services
-db_value 'select 1'`
+rig_psql legion -X -c 'select 1'`
     )
   );
   expect({
@@ -65,55 +62,62 @@ db_value 'select 1'`
 
 // until_true (lib/rig.sh) silences each poll, so a Docker call its bound ends must stop the wait
 // itself: the next poll would wait on the same daemon, up to rig_service_wait.
-for (const [what, start, silentCall] of [
-  ["Postgres's readiness", "start_postgres", "exec"],
-  ["NATS's readiness", "start_nats", "logs"],
-] as const) {
-  test(`the wait for ${what} stops at the first docker ${silentCall} its bound ends, naming it`, () => {
-    const dir = scene(`case $1 in
-  ${silentCall}) exec sleep 600 ;;
+test("the wait for Postgres's readiness stops at the first docker exec its bound ends, naming it", () => {
+  const dir = scene(`case $1 in
+  exec) exec sleep 600 ;;
+  context) echo unix:///var/run/docker.sock ;;
   run) echo cid ;;
-  port) echo 127.0.0.1:5432 ;;
 esac`);
-    // The answered docker port shares rig_docker_wait with the silent poll, so the bound leaves a
-    // loaded host's process start room.
-    const ran = run(dir, rigScript(dir, `rig_backend=docker\n${untilTrue}\n${start}`, "5"));
-    const failed = ran.lines.filter((line) => line.startsWith("fail:")).join("\n");
-    const readinessCalls = ran.lines.filter((line) => line.startsWith(`docker ${silentCall} `));
-    expect({
-      code: ran.code,
-      calls: readinessCalls.length,
-      deadline: /\bdeadline\b/.test(failed) && /\b137\b/.test(failed),
-      namesIt: namesCallAndBound(failed, `docker ${silentCall}`, "5"),
-    }).toEqual({ code: 1, calls: 1, deadline: true, namesIt: true });
-  });
-}
+  // The answered calls share rig_docker_wait with the silent poll, so the bound leaves a loaded
+  // host's process start room.
+  const ran = run(
+    dir,
+    rigScript(dir, `rig_backend=docker\n${untilTrue}\nstart_docker_postgres`, "5")
+  );
+  const failed = ran.lines.filter((line) => line.startsWith("fail:")).join("\n");
+  const readinessCalls = ran.lines.filter((line) => line.startsWith("docker exec "));
+  expect({
+    code: ran.code,
+    calls: readinessCalls.length,
+    deadline: /\bdeadline\b/.test(failed) && /\b137\b/.test(failed),
+    namesIt: namesCallAndBound(failed, "docker exec", "5"),
+  }).toEqual({ code: 1, calls: 1, deadline: true, namesIt: true });
+});
 
-for (const [start, readiness] of [
-  ["start_postgres", "docker exec"],
-  ["start_nats", "docker logs"],
+// start_docker_postgres reads two answers it acts on: the Docker context's endpoint, which decides
+// whether the run may reach the container at all, and the container's bridge address, which the
+// run dials and names in every DSN.
+for (const [read, call, answer, next] of [
+  ["the Docker context's endpoint", "docker context", "unix:///var/run/docker.sock", "docker run"],
+  ["the bridge address", "docker inspect", "172.17.0.2", "dial"],
 ] as const) {
   for (const [how, end, bound] of [
     ["exit", "exit 137", "5"],
     ["signal", '(kill -KILL "$$")', "5"],
     ["deadline", "exec sleep 600", "2"],
   ] as const) {
-    test(`${start} rejects the same port with status 137 from ${how}`, () => {
+    test(`start_docker_postgres rejects ${read} with status 137 from ${how}`, () => {
+      const verb = call.split(" ")[1];
       const dir = scene(`case $1 in
   run) echo cid ;;
-  port) echo 127.0.0.1:5432; echo port-written >>"$LOG"; ${end} ;;
-  logs) echo 'Server is ready' ;;
+  exec) exit 0 ;;
+  context) ${verb === "context" ? `echo ${answer}; echo answer-written >>"$LOG"; ${end}` : `echo unix:///var/run/docker.sock`} ;;
+  inspect) ${verb === "inspect" ? `echo ${answer}; echo answer-written >>"$LOG"; ${end}` : "echo 172.17.0.2"} ;;
 esac`);
       const ran = run(
         dir,
-        rigScript(dir, `rig_backend=docker\nif ${start}; then echo accepted >>"$LOG"; fi`, bound)
+        rigScript(
+          dir,
+          `rig_backend=docker\nif start_docker_postgres; then echo accepted >>"$LOG"; fi`,
+          bound
+        )
       );
       expect({
         code: ran.code,
-        wrotePort: ran.lines.includes("port-written"),
-        reachedReadiness: calls(ran.lines).includes(readiness),
-        namesTheBound: namesCallAndBound(ran.lines.join("\n"), "docker port", bound),
-      }).toEqual({ code: 1, wrotePort: true, reachedReadiness: false, namesTheBound: true });
+        wroteAnswer: ran.lines.includes("answer-written"),
+        reachedNext: ran.lines.some((line) => line.startsWith(`${next} `)),
+        namesTheBound: namesCallAndBound(ran.lines.join("\n"), call, bound),
+      }).toEqual({ code: 1, wroteAnswer: true, reachedNext: false, namesTheBound: true });
       expect(ran.lines.find((line) => line.startsWith("fail:"))).toContain(`137 (${how},`);
     });
   }

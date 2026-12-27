@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
@@ -66,19 +66,20 @@ export function run(
   };
 }
 
-// scenes makes a directory per row with the fake docker client, legion-testpg and psql on PATH.
+// scenes makes a directory per row with the fake docker client and psql on PATH, and the fake
+// checkout `root` whose packages/daemon/docker/legion-testpg the tmux rig's start_postgres runs.
 export function scenes(prefix: string): (fakeDocker: string) => string {
   const scratch = temporaryDirectories(prefix);
   return (fakeDocker) => {
     const dir = scratch();
-    for (const sub of ["bin", "state", "work/evidence/logs"])
+    for (const sub of ["bin", "state", "work/evidence/logs", "root/packages/daemon/docker"])
       mkdirSync(path.join(dir, sub), { recursive: true });
     writeFileSync(path.join(dir, "work/postgres-password"), "p\n");
-    const tool = (name: string, body: string) =>
-      writeFileSync(path.join(dir, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    tool("docker", `printf 'docker %s\\n' "$*" >>"$LOG"\n${fakeDocker}`);
-    tool("legion-testpg", `printf 'legion-testpg %s\\n' "$1" >>"$LOG"`);
-    tool("psql", `printf 'psql %s\\n' "$*" >>"$LOG"`);
+    const tool = (file: string, body: string) =>
+      writeFileSync(path.join(dir, file), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    tool("bin/docker", `printf 'docker %s\\n' "$*" >>"$LOG"\n${fakeDocker}`);
+    tool("bin/psql", `printf 'psql %s\\n' "$*" >>"$LOG"`);
+    tool("root/packages/daemon/docker/legion-testpg", `printf 'legion-testpg %s\\n' "$1" >>"$LOG"`);
     return dir;
   };
 }
@@ -104,17 +105,15 @@ export const daemon = `[ ! -e "$STATE/silent" ] || exec sleep 600
 [ -e "$STATE/up" ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
 case $1 in
   version) echo 29.1.0 ;;
+  context) echo unix:///var/run/docker.sock ;;
   run) echo cid ;;
-  port) echo 127.0.0.1:5432 ;;
-  logs) echo 'Server is ready' ;;
+  inspect) echo 172.17.0.2 ;;
 esac`;
 
 // A rig script that starts and stops the run's services with the fakes on PATH; WAIT is
-// rig_docker_wait.
+// rig_docker_wait. start_docker_postgres's dial of the container's address is logged, not made.
 export function rigScript(dir: string, body: string, wait = "2"): string {
-  // Give the functions the same sibling layout as their source files.
   const functions = path.join(dir, "rig-functions.sh");
-  copyFileSync(path.join(import.meta.dir, "nats-image.sh"), path.join(dir, "nats-image.sh"));
   writeFileSync(
     functions,
     [
@@ -123,9 +122,9 @@ export function rigScript(dir: string, body: string, wait = "2"): string {
       "rig_on_docker",
       "rig_docker",
       "rig_psql",
+      "pg_dsn",
       "start_docker_postgres",
       "start_postgres",
-      "rig_nats_ready",
       "start_nats",
       "stop_rig_services",
       "db_value",
@@ -136,10 +135,11 @@ export function rigScript(dir: string, body: string, wait = "2"): string {
   return `${rigAssignment("rig_service_wait")}
 ${rigAssignment("rig_docker_wait")}
 ${rigAssignment("rig_backend")}
+${rigAssignment("pg_query")}
 rig_docker_wait=${wait}
-root=${shellQuote(path.join(import.meta.dir, "../../.."))} work=${shellQuote(path.join(dir, "work"))}
+root=${shellQuote(path.join(dir, "root"))} work=${shellQuote(path.join(dir, "work"))}
 evidence=$work/evidence deployment_tag=legion-e2etest
-pg_container=pg-test nats_container=nats-test pg_url= testpg_dir= nats_pid= nats_host=127.0.0.2
+pg_container=pg-test pg_url= testpg_dir= nats_pid= nats_host=127.0.0.2
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; exit 1; }
 note() { :; }
 until_true() { shift 2; "$@"; }
@@ -150,6 +150,7 @@ start_process() { printf 'start_process %s\\n' "$1" >>"$LOG"; nats_pid=4242; }
 await_start() { :; }
 report_port() { echo 4222; }
 stop_tree() { [ -z "$1" ] || printf 'stop_tree %s\\n' "$1" >>"$LOG"; }
+address_answers() { printf 'dial %s %s\\n' "$1" "$2" >>"$LOG"; }
 . ${shellQuote(functions)}
 ${body}
 echo end >>"$LOG"`;

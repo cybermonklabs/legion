@@ -17,49 +17,37 @@ drop_role_environment() {
   [ "${#role_environment_dropped[@]}" = 0 ] || unset "${role_environment_dropped[@]}"
 }
 
-start_postgres() {
-  if rig_on_docker; then
-    start_docker_postgres
-    rig_postgres="container $pg_container"
-    return 0
-  fi
-  testpg_dir=$work/testpg
-  port_pg=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') ||
-    fail "python3 could not pick a loopback port for legion-testpg's cluster"
-  pg_url="postgres://${deployment_tag//-/_}@127.0.0.1:$port_pg"
-  # shellcheck disable=SC2094 # legion-testpg writes this log in place; nothing here reads it
-  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$pg_url/legion?sslmode=disable" \
-    legion-testpg ensure >>"$evidence/logs/postgres.log" 2>&1 ||
-    fail "legion-testpg could not serve the run's Postgres from $testpg_dir; see $evidence/logs/postgres.log"
-  psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
-    fail "could not create the dispatch database on legion-testpg's cluster; see $evidence/logs/postgres.log"
-  rig_postgres="legion-testpg's cluster in $testpg_dir as ${deployment_tag//-/_}"
+require_postgres() {
+  local LC_ALL=C
+  # Each reader of the DSN decodes its query differently, and legion-testpg decodes %2F alone, so no
+  # encoding of another character reaches all of them.
+  [[ $work =~ ^/[A-Za-z0-9/._-]+$ ]] ||
+    fail "the run's directory $work cannot be part of a PostgreSQL URL: set TMPDIR to an absolute path of letters, digits, / . _ and - alone"
+  command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on the run's cluster and reads the daemon's database there"
+  "$root/packages/daemon/docker/legion-testpg" check >/dev/null ||
+    fail "legion-testpg check found no PostgreSQL to start the run's private cluster with (above): a Legion pod has one under /usr/lib/postgresql; elsewhere, set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
 }
 
-# NATS reports readiness on stderr. A grep that closes the pipe early can cut off docker logs.
-rig_nats_ready() {
-  rig_docker logs "$nats_container" >"$work/nats-ready.log" 2>&1 &&
-    [[ $rig_docker_complete == yes && $(<"$work/nats-ready.log") == *'Server is ready'* ]]
+# legion-testpg checks no password, so over TCP any account of the machine could write the databases
+# a run's verdict is read from. The cluster listens on a socket alone, in a directory only this user
+# can enter: legion-testpg would make that directory with the caller's umask.
+start_postgres() {
+  testpg_dir=$work/testpg
+  mkdir -m 0700 "$testpg_dir" || fail "could not make $testpg_dir for the run's Postgres"
+  pg_url="postgres://${deployment_tag//-/_}@"
+  pg_query="host=$testpg_dir/sockets&port=5432"
+  # shellcheck disable=SC2094 # legion-testpg writes this log in place; nothing here reads it
+  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$(pg_dsn legion)" \
+    "$root/packages/daemon/docker/legion-testpg" ensure >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "legion-testpg could not serve the run's Postgres from $testpg_dir; see $evidence/logs/postgres.log"
+  psql -X -w -tAq "$(pg_dsn legion)" -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "could not create the dispatch database on the run's cluster; see $evidence/logs/postgres.log"
+  rig_postgres="legion-testpg's cluster as ${deployment_tag//-/_}, on the socket in $testpg_dir/sockets alone"
 }
 
 start_nats() {
-  local nats_version port_status=0
+  local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
-  if rig_on_docker; then
-    # shellcheck source-path=SCRIPTDIR source=nats-image.sh
-    . "$root/scripts/e2e/lib/nats-image.sh" || return
-    rig_docker --within "$rig_service_wait" run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null ||
-      fail "docker could not start $nats_container within $rig_service_wait s"
-    local rig_docker_complete=no rig_docker_reason=
-    rig_docker port "$nats_container" 4222/tcp >"$work/nats-port" || port_status=$?
-    [[ $rig_docker_complete == yes && $port_status == 0 ]] ||
-      fail "docker port for NATS returned $port_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s)"
-    port_nats=$(sed -n '1s/.*://p' "$work/nats-port")
-    [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-    until_true "$rig_service_wait" "NATS to be ready" rig_nats_ready
-    rig_nats="container $nats_container ($nats_image)"
-    return 0
-  fi
   nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
@@ -74,13 +62,8 @@ start_nats() {
 }
 
 stop_rig_services() {
-  if [ "$rig_backend" = docker ]; then
-    rig_docker rm -f -v "$pg_container" "$nats_container" >/dev/null ||
-      printf 'docker did not confirm that %s and %s are gone, so they may be left: docker rm -f -v %s %s\n' \
-        "$pg_container" "$nats_container" "$pg_container" "$nats_container" >&2
-  fi
   if [ -n "$testpg_dir" ]; then
-    LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||
+    LEGION_TESTPG_DIR="$testpg_dir" "$root/packages/daemon/docker/legion-testpg" stop >>"$evidence/logs/postgres.log" 2>&1 ||
       printf "legion-testpg could not stop the run's Postgres in %s; see %s\n" "$testpg_dir" "$evidence/logs/postgres.log" >&2
   fi
   stop_tree "$nats_pid" || true

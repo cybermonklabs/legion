@@ -48,8 +48,6 @@ profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo="sjawhar/legion-smoke"
 deployment_tag="legion-e2ewp"
 deployment_label="the workflow production proof (scripts/e2e/workflow-production.sh), $operation"
-pg_container="legion-e2ewp-pg-$$"
-nats_container="legion-e2ewp-nats-$$"
 proof_name="workflow production $operation"
 [ "$operation" = controls ] || proof_name+=" rehearsal"
 release_variable=WORKFLOW_PRODUCTION_RELEASE_TREE
@@ -330,7 +328,7 @@ operations() {
   {
     for file in "$profile_agent"/sessions/*/*.jsonl "$profile_agent"/sessions/*.jsonl; do
       [ -f "$file" ] || continue
-      session=$(jq -R -r 'fromjson? | select(.type == "session") | .id // empty' "$file" | head -n1)
+      session=$(jq -R -r 'fromjson? | objects | select(.type == "session") | .id // empty' "$file" | head -n1)
       jq -R -s -c --arg session "${session:-$(basename "$file" .jsonl)}" '
         [split("\n")[] | fromjson? | objects | .message? // empty] as $m
         | [$m[] | select(.role == "assistant") | .content[]? | select(.type == "toolCall" and .name == "legion"
@@ -353,7 +351,9 @@ project_issues() {
   dispatch_get "issues?project=$project&limit=200" |
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
-scratch_psql() { rig_psql -i "$1" -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted"; }
+scratch_psql() {
+  psql -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted" "$(pg_dsn "$1")"
+}
 
 subset_receipts() {
   scratch_psql dispatch <<'SQL'
@@ -686,7 +686,7 @@ composed_controls() {
     access-bypass 'subset access: an unauthorized contributor started the task'
 }
 controls_mode() {
-  local control assertion controls dsn status control_evidence receipt log tool row checked_host
+  local control assertion controls status control_evidence receipt log tool row checked_host
   local -a rows
   begin prerequisites
   [ -d "$release" ] || fail "$release_variable names $release, which is no directory"
@@ -703,18 +703,10 @@ controls_mode() {
   note "the identity control reads the capture that WORKFLOW_PRODUCTION_IDENTITY_CAPTURE names"
   pass
   begin postgres
-  if [ -n "${LEGION_TEST_PG_DSN:-}" ]; then
-    require_loopback_env checked_host LEGION_TEST_PG_DSN 'the controls create and drop their own databases' ||
-      fail "$checked_host"
-    dsn=$LEGION_TEST_PG_DSN
-  else
-    choose_rig_backend
-    [ "$rig_backend" = docker ] || command -v legion-testpg >/dev/null ||
-      fail "the controls need an isolated LEGION_TEST_PG_DSN, a Docker daemon or legion-testpg"
-    (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-    start_postgres
-    dsn="$pg_url/postgres?sslmode=disable"
-  fi
+  [ -n "${LEGION_TEST_PG_DSN:-}" ] ||
+    fail "LEGION_TEST_PG_DSN is unset, so there is no PostgreSQL to run the controls against: set it to an isolated loopback server whose role can create and drop databases. A process of a Legion role drops the variable (drop_role_environment), so run the controls in a build Job"
+  require_loopback_env checked_host LEGION_TEST_PG_DSN 'the controls create and drop their own databases' ||
+    fail "$checked_host"
   pass
   for row in "${rows[@]}"; do
     IFS=$'\t' read -r control assertion <<<"$row"
@@ -730,7 +722,7 @@ controls_mode() {
     else
       (
         cd "$release" && unset GOWORK &&
-          LEGION_TEST_PG_DSN=$dsn bash "$release/scripts/e2e/composed-workflows.sh" --control "$control" \
+          bash "$release/scripts/e2e/composed-workflows.sh" --control "$control" \
             --evidence-dir "$control_evidence"
       ) >"$log" 2>&1 || status=$?
     fi

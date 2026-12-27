@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Clarify the bundled skills and task-agent instructions without changing which
+  skills or agents the plugins expose.
+time: 2026-12-23T00:25:36Z
+custom:
+  Issue: INFRA-6331

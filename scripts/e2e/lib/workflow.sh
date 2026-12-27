@@ -59,7 +59,9 @@ issue_worker_live() {
       and ($not_pane == "" or ($claim.locator.tmux.pane // "") != $not_pane)'
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
-db_value() { rig_psql legion -X -w -tAq -c "$1"; }
+db_value() {
+  psql -X -w -tAq "$(pg_dsn legion)" -c "$1"
+}
 
 
 phase_seconds=600

@@ -35,6 +35,7 @@ psql_env() {
 empty_public_schema() {
   local -
   set +x
+  local schema_url=$1
   local reset_sql="do \$\$
 declare object record;
 begin
@@ -68,7 +69,7 @@ begin
   end loop;
 end
 \$\$;"
-  psql "$1" -X -q -v ON_ERROR_STOP=1 -c 'set client_min_messages = warning' \
+  psql_env schema_url -X -q -v ON_ERROR_STOP=1 -c 'set client_min_messages = warning' \
     -c "$reset_sql" >/dev/null
 }
 

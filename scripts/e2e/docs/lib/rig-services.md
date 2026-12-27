@@ -1,9 +1,10 @@
 # lib/rig-services.sh
 
-[`single-node-acceptance.sh`](../single-node-acceptance.md) and [`lib/tmux-deployment.sh`](tmux-deployment.md) share the PostgreSQL container and Dispatch starts.
+[`single-node-acceptance.sh`](../single-node-acceptance.md) and [`lib/tmux-deployment.sh`](tmux-deployment.md) share the Dispatch start, and `single-node-acceptance.sh` and [`claude-backend-tmux.sh`](../claude-backend-tmux.md) the daemon configuration.
+Only `single-node-acceptance.sh` starts the PostgreSQL container; `lib/tmux-deployment.sh` starts a `legion-testpg` cluster of its own.
 The callers keep their own daemon routes, App routes and Envoy settings.
 
-- `rig_service_wait`, 300: the seconds a container started here is given to serve, since a loaded docker daemon takes minutes to start one.
+- `rig_service_wait`, 300: the seconds `start_docker_postgres`'s container and `single-node-acceptance.sh`'s compose project are given to serve, since a loaded docker daemon takes minutes to start one.
   Each `docker run` that starts one ends at this bound.
 
 - `rig_docker_wait`, 30: the seconds any other call to the Docker daemon may take, so a daemon that stops answering ends the call, not the run.
@@ -41,8 +42,8 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   The skill-scenario `rig` and `docker-daemon` suites cover the skill batch and controller preflight.
   The separate `judge_docker` target covers the judge's Docker routes with stand-ins; the shell adapter suites do not run the judge.
 
-- `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_url` where the run chose host services.
-  It is the one place a rig's query branches on `rig_backend`.
+- `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_dsn DATABASE` where the run chose host services.
+  It is the one place a rig's query branches on `rig_backend`; `single-node-acceptance.sh`'s `counter_db` reads the daemon's database through it.
 
 - `docker_daemon SECONDS` succeeds only when `docker version` exits successfully with a complete, nonempty server version within `SECONDS`.
   A client on `PATH` alone does not qualify.
@@ -51,15 +52,25 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   The controller test preflight uses the same bounded adapter and refuses output whose writer is still open when the bound ends.
 
 - `choose_rig_backend` asks `docker_daemon` once, within `rig_docker_wait`, and sets `rig_backend` to `docker` or `host`.
-  Every later step reads `rig_backend`, never the daemon: a daemon that starts answering after the run chose host services, or stops after it chose containers, does not move the run's queries or cleanup to services it never started.
+  Every later step reads `rig_backend`, never the daemon: a daemon that starts answering after the run chose `host` gets no call through `rig_docker`, and one that stops answering after the run chose `docker` ends each call at its bound.
+  `single-node-acceptance.sh` refuses to start on `host`, since its services are containers.
+  The tmux rigs ([`lib/tmux-deployment.sh`](tmux-deployment.md)) start no container, and run it only so that [`refuse_leftovers`](./leftovers.md) lists the containers an earlier run may have left.
   `rig_on_docker` succeeds for `docker`, fails for `host`, and stops the run through `fail` when no backend was chosen.
-  The rigs that choose between containers and host services run `choose_rig_backend` in their prerequisites, never `command -v docker`.
+  A rig runs `choose_rig_backend` in its prerequisites, never `command -v docker`.
 
 - `session_environment_names` prints the exported names of an Oh My Pi session's own environment that a rig's processes must not inherit: `PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs (`LEGION_E2E_*`, `LEGION_OMP_PATH`), `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST` and `GIT_CONFIG_*`.
   `single-node-acceptance.sh` keeps them in the driver for its proof human's `gh` and starts the daemon without them.
 
-- `start_docker_postgres` starts the run's Postgres as the container `pg_container` names, the pg_textsearch image CI's Postgres services run, with its data on a tmpfs, `--cpus 2 --memory 2g --shm-size 1g` and its password in an `--env-file`, and makes the daemon's database `legion` beside Dispatch's.
-  It sets `rig_postgres_creating` before the create and clears it once docker answers an id, which it keeps in `rig_postgres_id`, so a teardown knows a create docker answered no id for; then `port_pg` and `pg_url`.
+- `start_docker_postgres` starts the run's Postgres as the container `pg_container` names, from the pinned pgvector-textsearch image, with its data on a tmpfs, `--cpus 2 --memory 2g --shm-size 1g` and its password in an `--env-file`, and makes the daemon's database `legion` beside Dispatch's.
+  It sets `rig_postgres_creating` before the create and clears it once docker answers an id, which it keeps in `rig_postgres_id`, so a teardown knows a create docker answered no id for; then `pg_url`.
+  The container runs on Docker's default bridge network and publishes no host port, so Docker chooses none.
+  `pg_url` names the container's address there (`docker inspect`) and Postgres's own port, 5432, which the run's clients, all processes of this machine, dial.
+  So the start refuses a `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, and a context whose endpoint it cannot read; it dials that address once before it makes the daemon's database, and fails naming the address where this machine cannot reach it, as with a rootless Docker or one on another machine.
+
+- `pg_dsn DATABASE` prints the URL of one database of the run's Postgres, from `pg_url` and the query `pg_query`.
+  Sourcing this file sets `pg_query` to `sslmode=disable`, which `start_postgres` replaces with its socket, and unsets `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, which libpq would follow in place of the URL.
+
+- `address_answers HOST PORT` succeeds when `HOST:PORT` accepts a TCP connection from this machine within 10 seconds: `start_docker_postgres`'s dial, bounded because a connect to an address nothing routes waits out the kernel's retries, minutes.
 
 - `start_scratch_dispatch BINARY [VAR=VALUE...]` starts a Dispatch built with `-tags testhooks` on a held port, on the run's Postgres, NATS and listener (`listener_host` and `port_listener`, the caller's), trusting `X-Dispatch-User` as a scratch Dispatch does.
   The server gets a scratch home, `rig_path` and each optional assignment, but receives none of `app_key_unsets`; the helper sets `dispatch_base`.
