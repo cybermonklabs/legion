@@ -170,3 +170,50 @@ func TestAnAskedRetryOfAStoppedClaimStartsItAndReleasesTheStop(t *testing.T) {
 		})
 	}
 }
+
+func TestADeliverToAStoppedClaimIsRefusedUntilAStartIsHandedOverAfterTheStop(t *testing.T) {
+	t.Parallel()
+	const task = "Carry the phase work on."
+	for _, tc := range []struct {
+		name    string
+		stopped int64
+		row     int64
+		refused bool
+	}{
+		{name: "the operator's deliver", stopped: stopRow, refused: true},
+		{name: "a deliver carried by a start of the stop's own row", stopped: stopRow, row: stopRow, refused: true},
+		{name: "a deliver carried by a start queued after the stop", stopped: stopRow, row: 41},
+		{name: "control: no stop, the operator's deliver"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := stoppedAt(t, tc.stopped, StateQueued, false)
+			deliver := RequestDeliver{Claim: h.token, Task: task, Reason: "operator task"}
+			if tc.row != 0 {
+				deliver.ID, deliver.Row = fmt.Sprintf("outbox:%d", tc.row), tc.row
+				if err := h.m.StartedBy(h.ctx, tc.row, &deliver); err != nil {
+					t.Fatalf("hand start row %d over: %v", tc.row, err)
+				}
+			}
+
+			err := h.handle(deliver)
+
+			var refused *RefusedError
+			if got := errors.As(err, &refused); got != tc.refused || (!tc.refused && err != nil) {
+				t.Fatalf("the deliver to the claim stopped at row %d, last handed start row %d, answered %v; want refused %t",
+					tc.stopped, h.claim().LastStartRow, err, tc.refused)
+			}
+			if refused != nil && (refused.State != StateQueued || refused.Request != "deliver") {
+				t.Fatalf("the refusal = %+v, want one of the deliver to a queued claim", *refused)
+			}
+			for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
+				if queued := got.Pending != nil && got.Pending.Task == task; queued == tc.refused {
+					t.Fatalf("%s holds the pending task %+v after the deliver; want it queued %t", where, got.Pending, !tc.refused)
+				}
+			}
+
+			wantRefusedOrNone(t, h.handle(RequestSpawn{Claim: h.token}))
+			h.wantStarts(h.token, map[bool]int{false: 1, true: 0}[tc.refused])
+		})
+	}
+}

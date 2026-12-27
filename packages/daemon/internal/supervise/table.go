@@ -2230,6 +2230,9 @@ func (m *Machine) end(ctx context.Context, kind endKind) error {
 }
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {
+	if m.claim.State == StateQueued && m.claim.StopFenced() {
+		return m.stopFenceRefusal("deliver")
+	}
 	return m.queue(ctx, ev.(RequestDeliver))
 }
 

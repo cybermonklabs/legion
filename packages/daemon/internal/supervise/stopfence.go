@@ -6,8 +6,14 @@ import (
 	"fmt"
 )
 
-func (c Claim) stopFenced() bool {
+// StopFenced reports whether a stop released the claim's session and no start has been handed to it since: its
+// last start row is at or below the stop's row, so no launch of it may run.
+func (c Claim) StopFenced() bool {
 	return c.StoppedStartRow != 0 && c.LastStartRow <= c.StoppedStartRow
+}
+
+func (c Claim) stopFenced() bool {
+	return c.StopFenced()
 }
 
 func (m *Machine) stopFenceRefusal(request string) error {

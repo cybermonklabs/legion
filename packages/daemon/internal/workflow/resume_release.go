@@ -81,6 +81,13 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		if !run.Claim.ProjectReleased() {
 			continue
 		}
+		fenced, err := e.leftToItsStop(ctx, tx, "boot", stopped.issue.Key, stopped.held.Token, stopped.held.Role)
+		if err != nil {
+			return err
+		}
+		if fenced {
+			continue
+		}
 		if !stopped.out.Starts() {
 			if err := e.startStoppedClaim(ctx, tx, project, stopped, run); err != nil {
 				return err

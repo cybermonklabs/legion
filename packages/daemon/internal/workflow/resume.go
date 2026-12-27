@@ -107,6 +107,13 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.queued {
 		issue, at := owner.scope.issue, owner.scope.at()
+		fenced, err := e.leftToItsStop(ctx, tx, by, issue.Key, owner.token, owner.role)
+		if err != nil {
+			return err
+		}
+		if fenced {
+			continue
+		}
 		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(owner.token) {
 			e.logOnCommit(ctx, "workflow: the "+by+" leaves a queued claim that owns its issue's phase to the boot's relaunch of its unfinished launch",
 				"issue", issue.Key, "role", owner.role, "phase", at)
@@ -132,6 +139,16 @@ func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseO
 			"phase", at)
 	}
 	return nil
+}
+
+func (e *Engine) leftToItsStop(ctx context.Context, tx pgx.Tx, by, issue string, token claim.Token, role claim.Role) (bool, error) {
+	held, err := store.ClaimTx(ctx, tx, token)
+	if err != nil || !held.StopFenced() {
+		return false, err
+	}
+	e.logOnCommit(ctx, "workflow: the "+by+" starts no claim a stop released; only a start queued after the stop, or a retry, starts it",
+		"issue", issue, "role", role, "claim", token, "stoppedStartRow", held.StoppedStartRow, "lastStartRow", held.LastStartRow)
+	return true, nil
 }
 
 func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {

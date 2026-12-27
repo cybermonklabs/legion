@@ -3,6 +3,7 @@ package workflowcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, f workflow.Effect) error {
@@ -595,11 +597,18 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		if r.on.issue, err = e.core.issue(ctx, tx, issue); err != nil {
 			return err
 		}
+		o := r.owe.Owe
+		fenced, err := e.core.workerStopFenced(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role))
+		if err != nil {
+			return err
+		}
+		if fenced {
+			continue
+		}
 		s, err := e.core.owedStart(ctx, tx, issue, r.owe, r.on, r.identity, false)
 		if err != nil {
 			return err
 		}
-		o := r.owe.Owe
 		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
 			r.identity.ref, r.identity.generation, awaitSince(r.owe), o.Fresh)
 		if err != nil {
@@ -616,6 +625,20 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		}
 	}
 	return nil
+}
+
+func (c Core) workerStopFenced(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (bool, error) {
+	worker, err := c.flow.TaskWorker(ctx, tx, issue, task, role)
+	if err != nil || worker == "" {
+		return false, err
+	}
+	var held supervise.Claim
+	err = tx.QueryRow(ctx, `select last_start_row, stopped_start_row from claims where token = $1`, string(worker)).
+		Scan(&held.LastStartRow, &held.StoppedStartRow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && held.StopFenced(), err
 }
 
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
