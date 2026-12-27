@@ -59,12 +59,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import {
-  readReceivedDeliveries,
-  recordReceivedDelivery,
-  recordTakenMessage,
-  type TakenMessage,
-} from "../src/taken-messages"
+import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -3170,63 +3165,3 @@ for (const outcome of ["taken", "stored", "failed"] as const) {
     }
   })
 }
-
-for (const frame of ["comment", "base message"] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a ${frame} frame writes its received-delivery marker under the post id`, async () => {
-    const stateDirectory = scratchState()
-    const recipient = "received-recipient"
-    const writes: Promise<void>[] = []
-    const delivery = createChannelDelivery({
-      identity: new SessionIdentity(recipient, "/tmp"),
-      notifier: { notification: async () => "taken" as const },
-      received: (receipt) => {
-        writes.push(recordReceivedDelivery(stateDirectory, receipt))
-      },
-      reply: async () => undefined,
-      stderr: () => undefined,
-    })
-    const post = frame === "comment" ? DIRECT_POST : FIRST_SEND
-    const raw =
-      frame === "comment"
-        ? personPostFrame({
-            session: recipient,
-            eventId: "evt-received-comment",
-            postId: post,
-            body: "Look at CORE-7.",
-            mode: "aside",
-            owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
-          })
-        : listenerSend("received-message", { recipient, messageId: post, issueKey: "CORE-1" })
-    await delivery.enqueue({ subject: legacyAgentSubject(recipient), raw }, openDelivery)
-    await Promise.all(writes)
-    expect(
-      await readReceivedDeliveries(stateDirectory, recipient, new Set([post, "other-post"])),
-    ).toEqual(new Set([post]))
-  })
-}
-
-// If this test fails because it is brittle, delete it.
-test("a late BTW that the session passes over writes no received-delivery marker, so the answers list keeps it", async () => {
-  const received: TakenMessage[] = []
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity("ses_claude", "/tmp"),
-    notifier: new FakeNotifier(),
-    received: (receipt) => received.push(receipt),
-    reply: async () => undefined,
-    stderr: () => undefined,
-  })
-  const raw = personPostFrame({
-    session: "ses_claude",
-    eventId: "evt-late-btw",
-    postId: DIRECT_POST,
-    body: "Which file?",
-    mode: "btw",
-    owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
-  })
-
-  expect(await delivery.enqueue({ subject: directSubject, raw, late: true }, openDelivery)).toBe(
-    "passed over",
-  )
-  expect(received).toEqual([])
-})

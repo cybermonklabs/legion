@@ -23,12 +23,7 @@ import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
-import {
-  recordReceivedDelivery,
-  recordTakenMessage,
-  takenMarkerName,
-  takenMessagesDirectory,
-} from "../src/taken-messages"
+import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import { openDelivery, shellQuote } from "./channel-session-harness"
 import { KEPT_ON_SECOND_SEND, keptLogin, loginRefreshedOnSecondSend } from "./device-login-hooks"
@@ -1553,7 +1548,7 @@ for (const host of ["claude", "codex"] as const) {
   })
 }
 
-function issueMention(id: string, extra: Partial<SessionAnswer> = {}): SessionAnswer {
+function issueMention(id: string): SessionAnswer {
   return {
     kind: "comment",
     relation: "mentioned_you",
@@ -1564,14 +1559,11 @@ function issueMention(id: string, extra: Partial<SessionAnswer> = {}): SessionAn
     owner: { issue: { key: "CORE-7", title: "The work" } },
     ref: `dispatch://CORE-7/comment/${id}`,
     href: `/issues/CORE-7#comment-${id}`,
-    ...extra,
+    targeted: true,
   }
 }
 
-function mentionCard(
-  pluginData: string,
-  postId: string,
-): { readonly received: () => Promise<void>; readonly take: () => Promise<void> } {
+function mentionCard(pluginData: string, postId: string): () => Promise<void> {
   const taking = Promise.withResolvers<void>()
   const writes: Promise<void>[] = []
   const delivery = createChannelDelivery({
@@ -1584,9 +1576,6 @@ function mentionCard(
     },
     taken: (take) => {
       writes.push(recordTakenMessage(pluginData, take))
-    },
-    received: (receipt) => {
-      writes.push(recordReceivedDelivery(pluginData, receipt))
     },
     reply: async () => undefined,
     stderr: () => undefined,
@@ -1609,15 +1598,10 @@ function mentionCard(
     taking.resolve()
     await shown.catch(() => undefined)
   })
-  return {
-    received: async () => {
-      await Promise.all(writes)
-    },
-    take: async () => {
-      taking.resolve()
-      await shown
-      await Promise.all(writes)
-    },
+  return async () => {
+    taking.resolve()
+    await shown
+    await Promise.all(writes)
   }
 }
 
@@ -1633,47 +1617,16 @@ test("a card's take of an issue mention is recorded and read", async () => {
     DISPATCH_TOKEN,
     CLAUDE_PLUGIN_DATA: pluginData,
   }
-  const mention = issueMention("33333333-3333-4333-8333-333333333333", { targeted: true })
+  const mention = issueMention("33333333-3333-4333-8333-333333333333")
   const items = [mention, answer("ask-kept", "untouched answer", 1)]
   dispatch.route = { kind: "list", items }
   await answersRead(state, dispatch.base, items)
-  const card = mentionCard(pluginData, mention.id)
-  await card.received()
+  const take = mentionCard(pluginData, mention.id)
   const before = await runHook(env, sessionStart("resume", home))
   expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
     "failure",
   )
-  await card.take()
-  const after = await runHook(env, sessionStart("resume", home))
-  expect(allowedOutcome(contextOf(after, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
-  expect(after.stderr).not.toContain("could not read")
-  expectWithinDeadline(after)
-})
-
-// If this test fails because it is brittle, delete it.
-test("its received-delivery marker holds an unmarked item until its take", async () => {
-  const dispatch = standinDispatch()
-  const { home, state } = await scratch()
-  const pluginData = join(home, "plugin-data")
-  const env = {
-    HOME: home,
-    DISPATCH_STATE_DIR: state,
-    DISPATCH_URL: dispatch.base,
-    DISPATCH_TOKEN,
-    CLAUDE_PLUGIN_DATA: pluginData,
-  }
-  const mention = issueMention("44444444-4444-4444-8444-444444444444")
-  const notReceived = issueMention("55555555-5555-4555-8555-555555555555")
-  const items = [mention, notReceived, answer("ask-kept", "untouched answer", 1)]
-  dispatch.route = { kind: "list", items }
-  await answersRead(state, dispatch.base, items)
-  const card = mentionCard(pluginData, mention.id)
-  await card.received()
-  const before = await runHook(env, sessionStart("resume", home))
-  expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
-    "failure",
-  )
-  await card.take()
+  await take()
   const after = await runHook(env, sessionStart("resume", home))
   expect(allowedOutcome(contextOf(after, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
   expect(after.stderr).not.toContain("could not read")

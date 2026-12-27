@@ -85,12 +85,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
   and continues the turn once when any is due (below, "Turn-end stale-ask check").
-- The answers hook leaves two kinds of item out until this session has taken them: one with
-  `targeted: true`, and one whose delivery this session received though Dispatch did not mark it.
+- The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
   It adds no network call or wait for delivery and keeps the print deadline above.
-  All other items keep their words, order, window and cut.
+  Items without the flag keep their words, order, window and cut.
   Claude terminal takes are the actual rows in `turns/<encoded-session>.json`, including rows
   written before this release; a prompt delivery that returns no row is not evidence by itself.
   Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
@@ -108,10 +107,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `PLUGIN_DATA` is unset or blank), which every reader and writer resolves one way.
   Independent hook and server writers cannot overwrite each other's ids or the turns JSON.
   A marker is on disk when its writer's call returns, so nothing answered after a take precedes it.
-  The server writes each received Dispatch delivery as such a file too, at
-  `turns/<encoded-session>.received/<encoded-post>.received`.
-  The hook looks up only the markers of the items the list prints: the received markers of those
-  without the flag, and the take markers of targeted ones without a final command outcome.
+  The hook looks up only the markers of listed targeted items without a final command outcome.
   A detached refresher from an earlier release kept no structured list: the hook carries its list
   only where this session's local cache re-renders that whole list exactly, its read line's
   failure included, and otherwise reads the cached list with no network call and a reason saying

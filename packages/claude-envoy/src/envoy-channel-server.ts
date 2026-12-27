@@ -222,7 +222,7 @@ import {
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
-import { recordReceivedDelivery, recordTakenMessage, type TakenMessage } from "./taken-messages"
+import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
@@ -569,7 +569,6 @@ export function createChannelDelivery(input: {
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
-  readonly received?: (delivery: TakenMessage) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
   readonly unreadPersonMessages?: () => Promise<readonly string[]>
@@ -822,9 +821,6 @@ export function createChannelDelivery(input: {
         return tail.then(() => false)
       }
       if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
-      if (rendered.delivery !== undefined) {
-        input.received?.({ sessionId: recipient, messageId: rendered.delivery.id })
-      }
       const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
@@ -1199,19 +1195,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
-  const received = (receipt: TakenMessage): Promise<void> =>
-    landing.track(
-      recordReceivedDelivery(options.stateDirectory, receipt).catch((error: unknown) => {
-        sessionStderr(
-          `envoy-channel: could not record a received delivery — ${messageFor(error)}\n`,
-        )
-      }),
-    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
     taken,
-    received,
     reply: (target, result, recipient) =>
       postDispatchReply(
         { id: recipient, directory: identity.directory },
