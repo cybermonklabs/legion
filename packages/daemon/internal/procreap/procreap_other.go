@@ -35,6 +35,12 @@ func StartTime(int) (uint64, bool) { return 0, false }
 
 // Alive answers false rather than true: a caller that cannot read the process tree must not be
 // told a process it may not even own is alive.
+//
+// That is the safe answer to "may I signal this?" and the UNSAFE answer to "is it gone?", which is
+// the question a drain asks — a containment check that cannot look must bias to not-ended. It is
+// safe here only because no portable caller asks a containment question: every caller of Alive,
+// Descendants and the Signal/Reap/Kill functions is in a _linux.go file, and the one portable
+// caller, the executor's forker, uses StartTime alone. A new portable caller must not ask this.
 func Alive(int, uint64) bool { return false }
 
 func Descendants(int) ([]Descendant, error) { return nil, ErrNotLinux }
