@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, shape func(*record.Issue)) {
+func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, shape func(*record.Issue), opts ...seedOption) {
 	t.Helper()
-	seedSlottedInPhase(t, pool, testProject, key, key, at, shape)
+	seedSlottedInPhase(t, pool, testProject, key, key, at, shape, opts...)
 }
 
 func TestAWaitingIssueKeepsItsSlotMarkedWaiting(t *testing.T) {

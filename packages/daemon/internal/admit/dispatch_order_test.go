@@ -89,15 +89,19 @@ func TestDispatchsEligibilityDecidesWhetherAStartingIssueTakesASlot(t *testing.T
 			pool := migratedPool(t)
 			var logged bytes.Buffer
 			admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
-			seedWaiting(t, pool, judged, "a")
+			if tc.observed.Eligible == nil {
+				seedWaiting(t, pool, judged, "a", withNoDispatchAnswer())
+			} else {
+				seedWaiting(t, pool, judged, "a")
+			}
 			seedWaiting(t, pool, ready, "b")
 
 			observedTick(t, pool, admission, "the-pass", tc.observed, readyIssue, finishedIssue)
 
 			assertRowHolders(t, pool, tc.holders...)
 			if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, []passRecord{tc.moved}) {
-				t.Fatalf("the record lines of the pass = %+v, want %+v: Dispatch's report of whether %s is eligible alone decides whether it waits",
-					got, tc.moved, judged)
+				t.Fatalf("the record lines of the pass = %+v, want %+v: Dispatch's report of whether %s is eligible alone decides whether it "+
+					"waits, and with no report it waits for one (R48)", got, tc.moved, judged)
 			}
 			assertMirrorHoldsNoBlockerKeys(t, pool)
 		})
@@ -108,7 +112,8 @@ func TestDispatchsEligibilityDecidesWhetherAStartingIssueTakesASlot(t *testing.T
 		var logged bytes.Buffer
 		admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
 		putIssue(t, pool, record.Issue{Key: judged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: testProject, Title: judged, Tree: judged, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "a", HandedOver: true})
+			Project: testProject, Title: judged, Tree: judged, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "a", HandedOver: true},
+			withNoDispatchAnswer())
 		seedWaiting(t, pool, ready, "b")
 
 		observedTick(t, pool, admission, "the-pass", readyIssue, finishedIssue)
@@ -124,7 +129,7 @@ func TestDispatchsEligibilityDecidesWhetherAStartingIssueTakesASlot(t *testing.T
 	t.Run("an issue the committed order placed before Dispatch reported it waits until an event reports it eligible", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
-		seedWaiting(t, pool, judged, "a")
+		seedWaiting(t, pool, judged, "a", withNoDispatchAnswer())
 		applyAsTheDaemon(t, pool, admission, "dispatch", "the-order", intake.RankOrder{Project: testProject, Seq: 1, Revision: 1,
 			Keys: []string{judged}}, engineStub{})
 		observedTick(t, pool, admission, "the-first-pass")
@@ -161,6 +166,10 @@ func TestABlockedIssueFirstInDispatchsOrderHidesNothingBehindIt(t *testing.T) {
 			var logged bytes.Buffer
 			admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
 			for _, key := range []string{blocked, behind, unplaced} {
+				if key == blocked && !tc.reading.Eligible.Carried {
+					seedWaiting(t, pool, key, key, withNoDispatchAnswer())
+					continue
+				}
 				seedWaiting(t, pool, key, key)
 			}
 			inTx(t, pool, func(tx pgx.Tx) {

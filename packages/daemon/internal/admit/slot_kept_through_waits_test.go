@@ -103,7 +103,7 @@ func TestASlotHolderKeepsItsSlotThroughEveryWait(t *testing.T) {
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
-		seedStarted(t, pool, holder, phase.Implementing, nil)
+		seedStarted(t, pool, holder, phase.Implementing, nil, withNoDispatchAnswer())
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: holder, Project: testProject, Seq: 1,
 				Status: record.Carry("in_progress"), Parent: record.Carry("")}); err != nil {
