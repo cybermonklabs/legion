@@ -1,0 +1,15 @@
+# nats-read-ignores-failed-pod-read: the barrier read passes over a hub pod it cannot read.
+# package: ./infra/barrierread/
+# must fail: TestTheReadRefusesWhenAReadFails/pod
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -394,8 +394,7 @@
+ 			continue
+ 		}
+ 		if err != nil {
+-			return &Refusal{Rule: RuleUnreadable, Pods: []string{name}, Err: err,
+-				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
++			continue
+ 		}
+ 		if pod.Phase != "Running" {
+ 			return &Refusal{Rule: RuleHubPodNotRunning, Pods: []string{name},
