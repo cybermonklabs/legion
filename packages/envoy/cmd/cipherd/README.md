@@ -83,8 +83,6 @@ The auth service refuses a missing, empty, malformed or inconsistent list before
 With the auth service off, it reads neither list.
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
-It also logs `auth service denied families` at its start and every minute.
-That record's `denied_families` lists the [protected subject families](../../infra/docs/nats-permissions.md#permission-sets) that the grants of this build deny to every client but their writers.
 Render both variables before deploying a release that requires them; an older release ignores them.
 
 **Introspection and strict readers**

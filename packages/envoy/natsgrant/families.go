@@ -1,11 +1,8 @@
 package natsgrant
 
 import (
-	"bytes"
-	"encoding/json"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -248,33 +245,4 @@ func DeniedFamilies(families []ProtectedFamily, builders []Builder) []string {
 		}
 	}
 	return denied
-}
-
-const (
-	DeniedFamiliesRecordMessage  = "auth service denied families"
-	DeniedFamiliesRecordInterval = time.Minute
-	DeniedFamiliesRecordKey      = "denied_families"
-)
-
-// ParseDeniedFamilies is the list of the newest denied-families record in a broker pod's log, its last
-// one, and an empty list where the log holds none.
-func ParseDeniedFamilies(log []byte) []string {
-	for len(log) != 0 {
-		start := bytes.LastIndexByte(log, '\n') + 1
-		line := log[start:]
-		log = log[:max(start-1, 0)]
-		if !bytes.Contains(line, []byte(DeniedFamiliesRecordMessage)) {
-			continue
-		}
-		var record map[string]json.RawMessage
-		var message string
-		var families []string
-		if json.Unmarshal(line, &record) != nil || json.Unmarshal(record["message"], &message) != nil || message != DeniedFamiliesRecordMessage {
-			continue
-		}
-		if json.Unmarshal(record[DeniedFamiliesRecordKey], &families) == nil && families != nil {
-			return families
-		}
-	}
-	return []string{}
 }

@@ -38,7 +38,6 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -616,7 +615,6 @@ func main() {
 		}, deps)
 		fatal(err)
 		callout.Store(service)
-		go recordDeniedFamilies(ctx, clock.Real(), slog.Default())
 		go func() {
 			if err := service.Ready(ctx); err == nil {
 				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services))

@@ -212,7 +212,6 @@ The three share one module, which pins their dependency versions, and one image;
   Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
-  An auth service reports the families its own binary denies in its log alone, because `GET /healthz` also answers callers on the internet.
 
 - The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
   For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
