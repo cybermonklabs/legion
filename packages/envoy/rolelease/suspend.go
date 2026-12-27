@@ -58,7 +58,7 @@ func NoneWaits(mark Mark, mail []Unread, public Public) Answer {
 	}
 	none := Yes
 	for _, u := range mail {
-		switch markSees(u.Copy, mark.Sees, public) {
+		switch markSees(u.Mentions, mark.Sees, public) {
 		case Yes:
 			return No
 		case Unknown:

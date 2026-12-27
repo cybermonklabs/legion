@@ -171,7 +171,7 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	if x.Outcome != "none" || is.Said == rolelease.SendRefused {
 		return
 	}
-	nudges := rolelease.Nudges(f, []rolelease.Unread{{ID: m, First: f.Now, Copy: in.Copy}}, private, []byte("secret"))
+	nudges := rolelease.Nudges(f, []rolelease.Unread{{ID: m, First: f.Now, Mentions: in.Copy.Mentions}}, private, []byte("secret"))
 	pushes := len(nudges) == 1 && nudges[0].Kind == rolelease.NudgePush &&
 		nudges[0].Session == was.Now.Lease.Holder && nudges[0].Epoch == f.Lease.Epoch
 	what := "push: none"
@@ -190,7 +190,7 @@ func (r *replay) noneWaits(was, is step) {
 	var mail []rolelease.Unread
 	for m, x := range was.Now.Mail {
 		if x.Copy {
-			mail = append(mail, rolelease.Unread{ID: m, Copy: sending(rolelease.Facts{}, m).Copy})
+			mail = append(mail, rolelease.Unread{ID: m, Mentions: sending(rolelease.Facts{}, m).Copy.Mentions})
 		}
 	}
 	says, rules := "no", "no"
@@ -208,7 +208,7 @@ func (r *replay) end(was, is step) {
 	if slices.Contains(is.Picks.A.Todo, noteGap) {
 		reason = rolelease.EndExpired
 	}
-	o := rolelease.EndOutcome(recorded(was.Now.Mail[m].Outcome), mailbox, rolelease.End{Reason: reason})
+	o := rolelease.EndOutcome(recorded(was.Now.Mail[m].Outcome), mailbox, reason)
 	again := sending(was.Now.facts(false, false), m)
 	again.Recorded = &o
 	answer := rolelease.Send(again).Answer

@@ -14,7 +14,7 @@ type Unread struct {
 	ID string
 	// First is when the message was first stored.
 	First time.Time
-	Copy  CopyRecord
+	Mentions
 }
 
 // NudgeKind is whom the service tells that mail waits.
@@ -63,15 +63,15 @@ const (
 // could take an id first, and the wake would be dropped as a repeat.
 func Nudges(f Facts, mail []Unread, public Public, key []byte) []Nudge {
 	held := f.Held()
-	first := func(sees func(c CopyRecord) bool) *Unread {
+	first := func(sees func(m Mentions) bool) *Unread {
 		for i := range mail {
-			if mail[i].Copy.Placed && sees(mail[i].Copy) {
+			if mail[i].Placed && sees(mail[i].Mentions) {
 				return &mail[i]
 			}
 		}
 		return nil
 	}
-	notHidden := func(c CopyRecord) bool { return held.Holder == nil || holderSees(c, *held.Holder, public) != No }
+	notHidden := func(m Mentions) bool { return held.Holder == nil || holderSees(m, *held.Holder, public) != No }
 	id := func(prefix string, u *Unread) string {
 		return prefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), u.ID,
 			strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))
@@ -79,7 +79,7 @@ func Nudges(f Facts, mail []Unread, public Public, key []byte) []Nudge {
 	var nudges []Nudge
 	marked := held.Holds == Yes && held.Suspended == Yes
 	if marked {
-		if u := first(func(c CopyRecord) bool { return markSees(c, f.Mark.Sees, public) == Yes }); u != nil {
+		if u := first(func(m Mentions) bool { return markSees(m, f.Mark.Sees, public) == Yes }); u != nil {
 			nudges = append(nudges, Nudge{Kind: NudgeOwner, ID: id(ownerWakePrefix, u), Session: held.Holder.Session, Lane: f.Mark.Lane, Since: u.First})
 		}
 	}

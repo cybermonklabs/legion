@@ -201,7 +201,7 @@ func sending(f rolelease.Facts, message string) rolelease.SendInput {
 	return rolelease.SendInput{
 		Facts: f, By: by, Mode: rolelease.ModeOrdinary, KnowsStored: true, Mailbox: mailbox, Public: private,
 		Copy: rolelease.CopyRecord{
-			Projects: sight.Projects, Placed: true, From: rolelease.Sender{Kind: by.Kind, Principal: by.Principal, Session: by.Session},
+			Mentions: rolelease.Mentions{Projects: sight.Projects, Placed: true}, From: rolelease.Sender{Kind: by.Kind, Principal: by.Principal, Session: by.Session},
 		},
 	}
 }

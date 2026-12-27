@@ -159,7 +159,7 @@ func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m
 		f, err = e.read(ctx, group, role, false)
 	}
 	if err == nil {
-		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, First: stored.First, Copy: m.record}})
+		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, First: stored.First, Mentions: m.record.Mentions}})
 	}
 	if err != nil && !errors.Is(err, rolemailbox.ErrGone) {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)

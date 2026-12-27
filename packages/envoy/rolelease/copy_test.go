@@ -24,7 +24,7 @@ var (
 
 func message(from rolelease.Sender, projects ...string) rolelease.Message {
 	return rolelease.Message{
-		To: architect, From: from, ID: "m1", Origin: origin, Projects: projects, Placed: true,
+		To: architect, From: from, ID: "m1", Origin: origin, Mentions: rolelease.Mentions{Projects: projects, Placed: true},
 		NoticeID: nonce, NoticeEventID: event, DaemonLane: "notifications.legion.ACME.reports",
 	}
 }
@@ -154,7 +154,7 @@ func TestWhoSeesACopy(t *testing.T) {
 		{"one is private, and nobody can say of the other", []string{"CORE", "ZED"}, session("s1"), map[string]rolelease.Answer{"ZED": rolelease.No}, rolelease.No},
 		{"a service", []string{"CORE", "ZED"}, service, nil, rolelease.Yes},
 	} {
-		c := rolelease.CopyRecord{Projects: row.names, Placed: true}
+		c := rolelease.Mentions{Projects: row.names, Placed: true}
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != row.want {
 			t.Errorf("%s: %v, want %v", row.what, got, row.want)
 		}

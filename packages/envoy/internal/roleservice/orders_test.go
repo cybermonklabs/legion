@@ -464,7 +464,7 @@ func (r *orders) inMailbox(subject string) bool {
 
 // keepsMarked says whether the suspended session has kept the role since before its mark.
 func (r *orders) keepsMarked() bool {
-	return r.mark.Stands == rolelease.Yes && r.holder() == r.agents[0].by.Session && r.heldSince < r.markedAt
+	return r.mark.Stands == rolelease.Yes && r.holder() == r.agents[0].by.Session && r.heldSince <= r.markedAt
 }
 
 // judgeNoneWaits holds the word to the owner to what lay in the mailbox when the mark was made.
@@ -669,6 +669,9 @@ func (r *orders) claim(a *client, mode string) {
 			}
 			a.epoch = got.HolderEpoch
 			r.epochs = append(r.epochs, answeredEpoch{a.by.Session, got.HolderEpoch, r.step})
+			if a == r.agents[0] && r.mark.Stands != rolelease.Yes && r.rng.IntN(2) == 0 {
+				r.ownerActs()
+			}
 		}
 	})
 }

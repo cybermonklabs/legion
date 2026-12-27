@@ -178,7 +178,7 @@ func (e *Engine) unread(ctx context.Context, role rolelease.Role, box rolemailbo
 			unreadable++
 			continue
 		}
-		mail = append(mail, rolelease.Unread{ID: string(c.ID), First: c.First, Copy: record})
+		mail = append(mail, rolelease.Unread{ID: string(c.ID), First: c.First, Mentions: record.Mentions})
 	}
 	return mail, unreadable
 }

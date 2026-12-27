@@ -59,7 +59,7 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	if err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	answer := rolelease.MaySee(record, r.by, r.public(ctx))
+	answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx))
 	if answer != rolelease.Yes || r.page == nil {
 		return rolemailbox.Answer(answer)
 	}

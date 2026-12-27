@@ -83,7 +83,7 @@ func TestTheWakeOfAnOwnerHasAnIDOfThisService(t *testing.T) {
 		Lease: rolelease.Lease{Role: rolelease.Role{Project: "ACME", Name: "reviewer"}, Holder: &rolelease.Holder{Session: "ses_a"}, Epoch: 1},
 		Mark:  mark, Now: now,
 	}
-	mail := []rolelease.Unread{{ID: "c1", First: now, Copy: rolelease.CopyRecord{Placed: true}}}
+	mail := []rolelease.Unread{{ID: "c1", First: now, Mentions: rolelease.Mentions{Placed: true}}}
 	wakes := rolelease.Nudges(facts, mail, func(string) rolelease.Answer { return rolelease.Yes }, []byte("the service's own key"))
 	if len(wakes) == 0 || wakes[0].Kind != rolelease.NudgeOwner {
 		t.Fatalf("the wakes are %+v", wakes)

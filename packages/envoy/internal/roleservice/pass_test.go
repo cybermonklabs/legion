@@ -104,7 +104,7 @@ func (s *passScene) stores(role, id string, projects ...string) string {
 	s.Helper()
 	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: "person-1", Session: "ses_sender"}
 	record, err := rolelease.NewCopy(rolelease.Message{
-		To: acme(role), From: from, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Projects: projects, Placed: true,
+		To: acme(role), From: from, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Mentions: rolelease.Mentions{Projects: projects, Placed: true},
 		NoticeID: randomID(role + id), NoticeEventID: randomID(role + id + "event"),
 	})
 	if err != nil {

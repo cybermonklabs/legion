@@ -30,6 +30,14 @@ type Sender struct {
 
 func (s Sender) nobody() bool { return s.Kind == CallerOperator && s.Session == "" }
 
+// Mentions are the projects that a message names, by the listener's rule for a frame. NewCopy adds the
+// role's own.
+type Mentions struct {
+	Projects []string
+	// Placed is false for a message that this rule cannot place in any project.
+	Placed bool
+}
+
 // Message is what a send brings about its message.
 type Message struct {
 	To   Role
@@ -38,10 +46,7 @@ type Message struct {
 	ID string
 	// Origin is the subject on which the message was sent.
 	Origin string
-	// Projects are those that the message names, by the listener's rule for a frame. The role's own is
-	// added to them. Placed is false for a message that this rule cannot place in any project.
-	Projects []string
-	Placed   bool
+	Mentions
 	// NoticeID and NoticeEventID are random ids of 32 lowercase hexadecimal characters.
 	NoticeID      string
 	NoticeEventID string
@@ -54,10 +59,9 @@ type Message struct {
 type CopyRecord struct {
 	Origin string
 	// Digest is the publication digest of a page.
-	Digest   string
-	Projects []string
-	Placed   bool
-	From     Sender
+	Digest string
+	Mentions
+	From Sender
 	// NoticeTo is the subject where the sender reads notices, empty for an operator that named no session:
 	// there is nobody to tell.
 	NoticeTo string
@@ -83,11 +87,9 @@ func NewCopy(m Message) (CopyRecord, error) {
 		return CopyRecord{}, err
 	}
 	c := CopyRecord{
-		Origin: m.Origin, Digest: digest.String(), Placed: m.Placed, From: m.From,
-		Projects: slices.DeleteFunc(distinct(append(slices.Clone(m.Projects), m.To.Project)), func(project string) bool {
-			return project == contracts.NoProject
-		}),
-		NoticeID: m.NoticeID, NoticeEventID: m.NoticeEventID,
+		Origin: m.Origin, Digest: digest.String(), From: m.From, NoticeID: m.NoticeID, NoticeEventID: m.NoticeEventID,
+		Mentions: Mentions{Placed: m.Placed, Projects: slices.DeleteFunc(
+			distinct(append(slices.Clone(m.Projects), m.To.Project)), func(project string) bool { return project == contracts.NoProject })},
 	}
 	switch {
 	case m.From.Kind == CallerDispatch:
@@ -178,7 +180,7 @@ func EncodeCopy(c CopyRecord) ([]byte, error) {
 func DecodeCopy(raw []byte) (CopyRecord, error) {
 	return decodeRecord("the record of a copy", raw, func(wire copyWire) CopyRecord {
 		return CopyRecord{
-			Origin: wire.Origin, Digest: wire.Digest, Projects: wire.Projects, Placed: wire.Placed,
+			Origin: wire.Origin, Digest: wire.Digest, Mentions: Mentions{wire.Projects, wire.Placed},
 			From:     Sender{Kind: wire.Kind, Principal: orZero(wire.Principal), Session: orZero(wire.Session)},
 			NoticeTo: orZero(wire.NoticeTo), NoticeID: wire.NoticeID, NoticeEventID: wire.NoticeEventID,
 		}
