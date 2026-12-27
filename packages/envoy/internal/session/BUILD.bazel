@@ -129,6 +129,8 @@ go_test(
     name = "session_memory_test",
     size = "small",
     srcs = ["known_memory_test.go"],
+    # Name each test of the file here: no other target builds it, and no check
+    # refuses a test that this list leaves out, which would never run.
     args = [
         "-test.run",
         anchored(["TestKnownSessionsMemoryForAHundredThousandRecords"]),
