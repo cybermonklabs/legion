@@ -43,7 +43,7 @@ import type {
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { FIRST_BACKOFF_MS, stoppedWriteNote } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SendExpiredError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { DismissControl, RowDismissContext } from "./DismissControl";
@@ -679,11 +679,8 @@ test.each(["replayed", "expired"] as const)("keeps an unconfirmed Mute (%s)", as
         const expired = writes.rows().find((write) => write.key === key);
         if (expired === undefined)
           throw new Error("the expired Mute is missing from Pending changes");
-        expect(
-          pending.getByText(
-            "The mute is still unconfirmed. Its request key expired. Check Done before trying again from the current thread."
-          )
-        ).toBeInTheDocument();
+        expect(expired).toMatchObject({ refusal: expect.any(SendExpiredError), status: "refused" });
+        expect(pending.getByText(/expired/i)).toBeVisible();
         expect(pending.queryByRole("button", { name: /^Retry$/ })).toBeNull();
         act(() => writes.retry(expired.id));
         await tick(0);

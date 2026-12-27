@@ -354,7 +354,8 @@ test("legacy Done warns that it cannot show mute status until a capable refetch"
   const replies = spyOn(api, "listMyReplies");
   const { queryClient, unmount } = renderInbox("/?show=done");
   try {
-    await screen.findByText("This server cannot show mute status.");
+    const warning = await screen.findByText(/mute/i, { selector: '[role="status"]' });
+    expect(warning).toBeVisible();
     const ordinary = within(row("reply:c1"));
     expect(ordinary.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
     expect(ordinary.getByRole("button", { name: "Move to Inbox: Replay window" })).toBeEnabled();
@@ -364,7 +365,7 @@ test("legacy Done warns that it cannot show mute status until a capable refetch"
       await queryClient.invalidateQueries({ queryKey: dismissedThreadsQuery().queryKey });
     });
     await waitFor(() =>
-      expect(screen.queryByText("This server cannot show mute status.")).toBeNull()
+      expect(screen.queryByText(/mute/i, { selector: '[role="status"]' })).toBeNull()
     );
     expect(ordinary.getByRole("button", { name: "Mute: Replay window" })).toBeEnabled();
   } finally {
@@ -376,7 +377,8 @@ test("legacy Done warns about unavailable mute status even when there are no row
   doneReads({ answers: () => answersPage([]) });
   const { unmount } = renderInbox("/?show=done");
   try {
-    await screen.findByText("This server cannot show mute status.");
+    const warning = await screen.findByText(/mute/i, { selector: '[role="status"]' });
+    expect(warning).toBeVisible();
     expect(rowIds()).toEqual([]);
   } finally {
     unmount();
