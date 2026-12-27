@@ -33,8 +33,13 @@ go_test(
         "main_test.go",
     ],
     deadline = 30,  # keep
+    data = ["//tests/models:matrix-leg.sh"],  # keep
     embed = [":models_lib"],
-    tools = ["go"],  # keep
+    tools = [
+        "bash",
+        "go",
+        "jq",
+    ],  # keep
     deps = [
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
