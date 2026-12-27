@@ -106,28 +106,22 @@ func (u *oldestUnsent) value() (int64, bool) {
 	return int64(max(now.Sub(*u.oldest), 0) / time.Second), true
 }
 
-func observeBusDeliveries(deps Deps, settled []*batchEvent, acked time.Time) commitToAck {
+func observeBusDeliveries(deps Deps, settled []*batchEvent) commitToAck {
 	var out commitToAck
 	delivery := deps.Broker.Delivery()
 	if delivery == nil {
 		return out
 	}
 	for _, event := range settled {
-		if event.outcome.state != published || len(event.outcome.reached) == 0 {
+		if event.outcome.state != published || event.acked.IsZero() {
 			continue
 		}
-		took, stamped := delivery.Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, acked)
+		took, stamped := delivery.Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, event.acked)
 		if !stamped {
 			out.unstamped++
 			continue
 		}
-		out.add(commitToAck{slowest: took, slowestID: event.event.ID, stamped: 1})
-		for _, send := range event.sends {
-			if send.sent() {
-				out.sentStamped++
-				break
-			}
-		}
+		out.add(commitToAck{slowest: took, slowestID: event.event.ID, stamped: 1, sentStamped: 1})
 	}
 	return out
 }
