@@ -53,7 +53,7 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 			for _, option := range row.options {
 				option(tuning)
 			}
-			durable := newHeldDurable(tuning, nil, stalledHolds{}, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
+			durable := newHeldDurable(tuning, nil, nil, stalledHolds{}, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 
 			holdClock := fakeIntakeClock()
 			durable.holdClock = holdClock

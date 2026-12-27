@@ -10,10 +10,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,22 +28,28 @@ func TestEveryPushIntakeUsesItsConnectionsInboxAndKeepsAnOldDurable(t *testing.T
 	admin := testnats.Connect(t, hub.AdminURL)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	_, err = js.AddStream(&nats.StreamConfig{Name: envoybus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err)
+	previous, err := publishertest.Dial([]string{hub.AdminURL})
+	require.NoError(t, err)
+	t.Cleanup(func() { publishertest.Close(t, previous) })
 	environment := testnats.SeedOnly(seed)
-	client := bustest.Client(t, hub.URL(), bus.WithEnvironment(environment), bus.WithInboxPrefix(prefix))
-	legionConfig := func(*intakeTuning) nats.ConsumerConfig {
-		return nats.ConsumerConfig{Durable: bus.DispatchLegionStateDurable, AckPolicy: nats.AckExplicitPolicy}
+	client, err := publishertest.Dial([]string{hub.URL()}, publishertest.WithName(t.Name()), publishertest.WithEnvironment(environment), publishertest.WithInboxPrefix(prefix))
+	require.NoError(t, err)
+	t.Cleanup(func() { publishertest.Close(t, client) })
+	legionConfig := func(*intakeTuning) envoybus.ConsumerConfig {
+		return envoybus.ConsumerConfig{Durable: envoybus.DispatchLegionStateDurable, AckPolicy: envoybus.AckExplicitPolicy}
 	}
 	for _, row := range []struct {
 		label      string
-		factory    func(*intakeTuning) nats.ConsumerConfig
+		factory    func(*intakeTuning) envoybus.ConsumerConfig
+		consumer   *envoybus.PushConsumer
 		generation string
 	}{
-		{label: "delivery", factory: deliveryConsumerConfig},
-		{label: "jobs", factory: jobConsumerConfig},
-		{label: "legion", factory: legionConfig},
-		{label: "newer", factory: deliveryConsumerConfig, generation: strconv.Itoa(consumerConfigGeneration + 1)},
+		{label: "delivery", factory: deliveryConsumerConfig, consumer: client.DeliveryConsumer()},
+		{label: "jobs", factory: jobConsumerConfig, consumer: client.JobConsumer()},
+		{label: "legion", factory: legionConfig, consumer: client.LegionStateConsumer()},
+		{label: "newer", factory: deliveryConsumerConfig, consumer: client.DeliveryConsumer(), generation: strconv.Itoa(consumerConfigGeneration + 1)},
 	} {
 		name := row.factory(tuningFor(t)).Durable
 		t.Run(row.label, func(t *testing.T) {
@@ -51,15 +57,15 @@ func TestEveryPushIntakeUsesItsConnectionsInboxAndKeepsAnOldDurable(t *testing.T
 			config := row.factory(tuningFor(t))
 			config.FilterSubject = "notifications.proof." + row.label
 			config.FilterSubjects = nil
-			config.DeliverPolicy, config.DeliverSubject, config.MaxAckPending = nats.DeliverAllPolicy, admin.NewInbox(), 64
+			config.DeliverPolicy, config.DeliverSubject, config.MaxAckPending = envoybus.DeliverAllPolicy, admin.NewInbox(), 64
 			deployed := config
 			if row.generation != "" {
 				deployed.Metadata = map[string]string{consumerGenerationKey: row.generation}
 			}
-			info, err := js.AddConsumer(bus.Stream, &deployed)
+			info, err := publishertest.AddConsumer(previous, deployed)
 			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, js.DeleteConsumer(bus.Stream, name)) })
-			old, err := js.SubscribeSync(config.FilterSubject, nats.Bind(bus.Stream, name), nats.ManualAck())
+			t.Cleanup(func() { require.NoError(t, publishertest.DeleteConsumer(previous, name)) })
+			old, err := js.SubscribeSync(config.FilterSubject, nats.Bind(envoybus.Stream, name), nats.ManualAck())
 			require.NoError(t, err)
 			for i := range 8 {
 				_, err = js.Publish(config.FilterSubject, []byte(strconv.Itoa(i)))
@@ -76,12 +82,12 @@ func TestEveryPushIntakeUsesItsConnectionsInboxAndKeepsAnOldDurable(t *testing.T
 				}
 			}
 			require.NoError(t, old.Unsubscribe())
-			before, err := js.ConsumerInfo(bus.Stream, name)
+			before, err := publishertest.ConsumerInfo(previous, name)
 			require.NoError(t, err)
 			require.Equal(t, uint64(1), before.AckFloor.Consumer)
 			received := make(chan string, 8)
-			d := newHeldDurable(tuningFor(t), client, deliveryTestLeases(t, pool), func(*intakeTuning) nats.ConsumerConfig { return config },
-				func(*nats.Msg) (string, *contracts.Envelope, bool) { return "proof", nil, true },
+			d := newHeldDurable(tuningFor(t), client, row.consumer, deliveryTestLeases(t, pool), func(*intakeTuning) envoybus.ConsumerConfig { return config },
+				func(*envoybus.DurableMessage) (string, *contracts.Envelope, bool) { return "proof", nil, true },
 				func(delivery *intakeDelivery, message intakeMessage) {
 					received <- string(message.msg.Data)
 					delivery.acknowledge(message.msg)
@@ -90,7 +96,7 @@ func TestEveryPushIntakeUsesItsConnectionsInboxAndKeepsAnOldDurable(t *testing.T
 			require.True(t, d.holds())
 			defer d.stop(context.Background())
 			d.takeOver(ctx)
-			after, err := js.ConsumerInfo(bus.Stream, name)
+			after, err := publishertest.ConsumerInfo(previous, name)
 			require.NoError(t, err)
 			require.True(t, strings.HasPrefix(after.Config.DeliverSubject, prefix+"."), after.Config.DeliverSubject)
 			require.Equal(t, info.Created, after.Created)
@@ -110,7 +116,7 @@ func TestEveryPushIntakeUsesItsConnectionsInboxAndKeepsAnOldDurable(t *testing.T
 			require.ElementsMatch(t, []string{"1", "2", "3", "4", "5", "6", "7"}, delivered)
 		})
 	}
-	control, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(environment), bus.WithConnectInBackground())
+	control, err := publishertest.Dial([]string{hub.URL()}, publishertest.WithEnvironment(environment), publishertest.WithConnectInBackground())
 	require.NoError(t, err)
 	defer control.Close()
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)

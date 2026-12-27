@@ -6,7 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -19,7 +22,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	answers := durableAnswers(t, publisher)
+	answers := durableAnswers(t)
 
 	const unsettled = 1
 	last := 1 + 3*intakeMaxAckPending
@@ -42,7 +45,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 				return false
 			}
 		}
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream == sequences[unsettled]-1 &&
 			info.Delivered.Stream == sequences[last] && info.NumAckPending == 1
 	}, func() string {
@@ -135,7 +138,7 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 				return false
 			}
 		}
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream == sequences[acknowledged] &&
 			info.Delivered.Stream == sequences[last] && info.NumAckPending == 1
 	}, func() string {
@@ -161,12 +164,12 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	passLossMargin(t, holderTries.clock, holder.intake, deadline)
 	lapseHoldRow(t, pool, holder.intake.holder)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the row is not arranged: the killed holder's closed connection is still push-bound: " + consumerState(publisher)
 	})
-	before, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	before, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the kill: %v", err)
 	}
@@ -182,7 +185,7 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 		return fmt.Sprintf("the standby never fetched pull request %d, which the killed holder left awaiting an ack: %s", unsettled, consumerState(publisher))
 	})
 	awaitReplayHandled(t, publisher, standby.intakeProcess)
-	after, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	after, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the take-over: %v", err)
 	}
@@ -223,23 +226,23 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	}
 }
 
-func awaitReplayHandled(t *testing.T, publisher *bus.Client, standby *intakeProcess) {
+func awaitReplayHandled(t *testing.T, publisher *envoybus.Publisher, standby *intakeProcess) {
 	t.Helper()
 	awaitEverythingAcknowledged(t, publisher)
-	conn := standby.client.Connection()
-	reconnects := conn.Stats().Reconnects
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	conn := publishertest.ConnectionOf(standby.client)
+	reconnects := conn.Reconnects()
+	if err := conn.Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the standby's replay connection: %v", err)
 	}
 	delivery := subscribedDelivery(standby.intake)
-	draining, err := standby.client.DrainSubscription(delivery.sub)
+	draining, err := standby.client.DeliveryConsumer().Drain(delivery.sub)
 	if err != nil || draining == nil {
 		t.Fatalf("drain the standby's replay callbacks: subscription %v, error %v", draining, err)
 	}
 	waitFor(t, func() bool { return !draining.IsValid() && keyedRunnerIdle(standby.intake) }, func() string {
 		return "the standby's replay callbacks, handlers or their answers to NATS have not returned: " + consumerState(publisher)
 	})
-	if standby.client.Connection() != conn || !conn.IsConnected() || conn.Stats().Reconnects != reconnects {
+	if !conn.Held() || conn.Status() != natsgo.CONNECTED.String() || conn.Reconnects() != reconnects {
 		t.Fatal("the standby's replay connection was lost while draining, so buffered deliveries may have been dropped")
 	}
 }

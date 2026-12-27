@@ -10,9 +10,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -316,18 +314,11 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 		publishWorkflowEnvelope(t, natsClient, owner, repo, workflowPath, int64(7000+i))
 	}
 
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	var lastSeq uint64
 	waitFor(t, func() bool {
-		stream, err := natsClient.JS().StreamInfo(bus.Stream)
-		if err != nil {
-			t.Fatalf("read stream info: %v", err)
-		}
-		info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		if err != nil {
-			t.Fatalf("read consumer info: %v", err)
-		}
-		lastSeq = stream.State.LastSeq
+		lastSeq = streamLastSeq(t, natsClient)
+		info = deliveryConsumerInfo(t, natsClient)
 		return info.AckFloor.Stream >= lastSeq && info.NumPending == 0
 	}, func() string {
 		return fmt.Sprintf("the intake did not acknowledge every envelope it discarded\n%s", intakeStateReport(t, natsClient))

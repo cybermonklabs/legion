@@ -1,14 +1,15 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -18,70 +19,70 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		deployed *natsgo.ConsumerInfo
+		deployed *envoybus.ConsumerInfo
 		recorded uint64
 		ends     streamEnds
 		want     startPlan
 	}{
 		{
 			name: "a durable with no start of its own whose own counts are 0, created after the stream's first messages aged out, starts after the stream's last",
-			deployed: &natsgo.ConsumerInfo{
-				AckFloor: natsgo.SequenceInfo{Stream: 49}, Delivered: natsgo.SequenceInfo{Stream: 49},
+			deployed: &envoybus.ConsumerInfo{
+				AckFloor: envoybus.ConsumerSequence{Stream: 49}, Delivered: envoybus.ConsumerSequence{Stream: 49},
 			},
 			ends: streamEnds{first: 50, last: 100},
 			want: startPlan{start: 101},
 		},
 		{
 			name:     "a durable with no start of its own whose own counts are 0, on an empty stream, starts at 1",
-			deployed: &natsgo.ConsumerInfo{},
+			deployed: &envoybus.ConsumerInfo{},
 			want:     startPlan{start: 1},
 		},
 		{
 			name: "a DeliverNew durable with no start of its own that was never delivered a message starts after its floor",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{DeliverPolicy: natsgo.DeliverNewPolicy},
-				AckFloor: natsgo.SequenceInfo{Stream: 41}, Delivered: natsgo.SequenceInfo{Stream: 41},
+			deployed: &envoybus.ConsumerInfo{
+				Config:   envoybus.ConsumerConfig{DeliverPolicy: envoybus.DeliverNewPolicy},
+				AckFloor: envoybus.ConsumerSequence{Stream: 41}, Delivered: envoybus.ConsumerSequence{Stream: 41},
 			},
 			ends: streamEnds{first: 1, last: 100},
 			want: startPlan{start: 42},
 		},
 		{
 			name: "a durable created at start 42 that was never delivered a message starts at 42",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
-				AckFloor: natsgo.SequenceInfo{Stream: 41}, Delivered: natsgo.SequenceInfo{Stream: 41},
+			deployed: &envoybus.ConsumerInfo{
+				Config:   envoybus.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: envoybus.ConsumerSequence{Stream: 41}, Delivered: envoybus.ConsumerSequence{Stream: 41},
 			},
 			ends: streamEnds{first: 1, last: 100},
 			want: startPlan{start: 42},
 		},
 		{
 			name: "a durable that reports no ack floor and was delivered up to the sequence before its start 42 starts at 42",
-			deployed: &natsgo.ConsumerInfo{
-				Config:    natsgo.ConsumerConfig{OptStartSeq: 42},
-				Delivered: natsgo.SequenceInfo{Stream: 41},
+			deployed: &envoybus.ConsumerInfo{
+				Config:    envoybus.ConsumerConfig{OptStartSeq: 42},
+				Delivered: envoybus.ConsumerSequence{Stream: 41},
 			},
 			ends: streamEnds{first: 1, last: 100},
 			want: startPlan{start: 42},
 		},
 		{
 			name:     "a durable created at start 1 that was never delivered a message starts at 1",
-			deployed: &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{OptStartSeq: 1}},
+			deployed: &envoybus.ConsumerInfo{Config: envoybus.ConsumerConfig{OptStartSeq: 1}},
 			ends:     streamEnds{first: 1, last: 12},
 			want:     startPlan{start: 1},
 		},
 		{
 			name: "a durable with no start of its own that was delivered messages it did not acknowledge starts at the first of them",
-			deployed: &natsgo.ConsumerInfo{
-				Delivered: natsgo.SequenceInfo{Stream: 3, Consumer: 3}, NumAckPending: 3,
+			deployed: &envoybus.ConsumerInfo{
+				Delivered: envoybus.ConsumerSequence{Stream: 3, Consumer: 3}, NumAckPending: 3,
 			},
 			ends: streamEnds{first: 1, last: 12},
 			want: startPlan{start: 1},
 		},
 		{
 			name: "a durable with an ack floor and messages awaiting an ack starts right after the floor",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
-				AckFloor: natsgo.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: natsgo.SequenceInfo{Stream: 33, Consumer: 13},
+			deployed: &envoybus.ConsumerInfo{
+				Config:   envoybus.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: envoybus.ConsumerSequence{Stream: 30, Consumer: 10}, Delivered: envoybus.ConsumerSequence{Stream: 33, Consumer: 13},
 				NumAckPending: 3,
 			},
 			ends: streamEnds{first: 1, last: 100},
@@ -89,18 +90,18 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		},
 		{
 			name: "a durable whose stream lost data starts right after the floor it reports, below its start",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
-				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 5}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 5},
+			deployed: &envoybus.ConsumerInfo{
+				Config:   envoybus.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: envoybus.ConsumerSequence{Stream: 20, Consumer: 5}, Delivered: envoybus.ConsumerSequence{Stream: 20, Consumer: 5},
 			},
 			ends: streamEnds{first: 1, last: 20},
 			want: startPlan{start: 21},
 		},
 		{
 			name: "a durable whose floor lies past the stream's end starts at the first message the stream holds",
-			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 21},
-				AckFloor: natsgo.SequenceInfo{Stream: 20}, Delivered: natsgo.SequenceInfo{Stream: 20},
+			deployed: &envoybus.ConsumerInfo{
+				Config:   envoybus.ConsumerConfig{OptStartSeq: 21},
+				AckFloor: envoybus.ConsumerSequence{Stream: 20}, Delivered: envoybus.ConsumerSequence{Stream: 20},
 			},
 			ends: streamEnds{first: 1, last: 2},
 			want: startPlan{start: 1, pastEnd: 21},
@@ -129,7 +130,7 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			if row.deployed != nil {
 				got = takeOverStart(row.deployed, row.ends)
 				created := takeOverConfig(row.deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
-				if created.DeliverPolicy != natsgo.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
+				if created.DeliverPolicy != envoybus.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
 					t.Fatalf("the take-over creates the durable with deliver policy %v at start %d, want an explicit start at %d",
 						created.DeliverPolicy, created.OptStartSeq, got.start)
 				}
@@ -152,15 +153,13 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 
 	const agedOut, beforeCreate, afterCreate, afterTakeOver = 6200, 6201, 6202, 6203
 	purged := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", agedOut, openedForKey(agedOut, key, "6200620062006200620062006200620062006200"))
-	if err := natsClient.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: purged + 1}); err != nil {
-		t.Fatalf("purge the stream's first message: %v", err)
-	}
+	publishertest.StreamOf(t, natsClient).PurgeBefore(t, purged+1)
 	first := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", beforeCreate, openedForKey(beforeCreate, key, "6201620162016201620162016201620162016201"))
-	old, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable:        bus.DispatchDeliveryDurable,
+	old, err := publishertest.AddConsumer(natsClient, envoybus.ConsumerConfig{
+		Durable:        envoybus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  previousGitHubIntakeSubject,
-		AckPolicy:      natsgo.AckExplicitPolicy,
+		AckPolicy:      envoybus.AckExplicitPolicy,
 	})
 	if err != nil {
 		t.Fatalf("create the generation-1 durable at DeliverAll: %v", err)
@@ -195,16 +194,16 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 63)
 	srv, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	connect := func(options ...bus.ConnectOption) *bus.Client {
-		client, err := bus.Connect([]string{uri}, options...)
+	publishertest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	connect := func(options ...publishertest.ConnectOption) *envoybus.Publisher {
+		client, err := publishertest.Dial([]string{uri}, options...)
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
 		t.Cleanup(client.Close)
 		return client
 	}
-	publisher := connect(bus.WithPromptReconnect())
+	publisher := connect(publishertest.WithPromptReconnect())
 
 	const before = 20
 	for i := range before {
@@ -217,13 +216,15 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	stopFirst()
 
-	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
+	srv.CutStream(t, envoybus.Stream, func(int64) int64 { return 0 })
 	testwait.Eventually(t, "the publisher to reconnect", publisher.Connected)
 	var stored uint64
 	testwait.Until(t, "the stream to answer a state read after the cut and the restart", func() (string, bool) {
-		stream, err := publisher.JS().StreamInfo(bus.Stream)
+		bounded, cancel := context.WithTimeout(ctx, envoybus.RequestTimeout)
+		defer cancel()
+		stream, err := publisher.NotificationStreamInfo(bounded)
 		if err == nil {
-			stored = stream.State.LastSeq
+			stored = stream.LastSeq
 		}
 		return fmt.Sprint(err), err == nil
 	})
@@ -233,7 +234,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	const firstAfter, secondAfter = 6321, 6322
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", firstAfter, openedForKey(firstAfter, key, "6321632163216321632163216321632163216321"))
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", secondAfter, openedForKey(secondAfter, key, "6322632263226322632263226322632263226322"))
-	cut, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	cut, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the cut: %v", err)
 	}
@@ -254,7 +255,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	said := false
 	for _, record := range logs() {
-		if record["level"] == "ERROR" && record["name"] == bus.DispatchDeliveryDurable && record["created_at"] == float64(1) {
+		if record["level"] == "ERROR" && record["name"] == envoybus.DispatchDeliveryDurable && record["created_at"] == float64(1) {
 			said = true
 		}
 	}

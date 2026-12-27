@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -684,16 +685,16 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 		return queued, queued >= 1
 	})
 
-	replaced := rig.client.Connection()
+	replaced := publishertest.ConnectionOf(rig.client)
 	replaced.Close()
 	testwait.Until(t, "the intake's client to bind its subscription again on a new connection, at the same deliver subject", func() (string, bool) {
 		info := rig.consumerInfo()
-		bound := rig.client.Connection() != replaced && rig.client.SubOK() && rig.client.SubSubject() == rig.subject &&
+		bound := !replaced.Held() && publishertest.Bound(rig.client) && publishertest.BoundAt(rig.client) == rig.subject &&
 			info.PushBound && info.Config.DeliverSubject == rig.subject
 		return fmt.Sprintf("the client's subscription delivers on %q (ok %t), the durable is bound %t to %q, want %q",
-			rig.client.SubSubject(), rig.client.SubOK(), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
+			publishertest.BoundAt(rig.client), publishertest.Bound(rig.client), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
 	})
-	if err := rig.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+	if err := publishertest.ConnectionOf(rig.client).Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the intake's new connection: %v", err)
 	}
 	if taken := takeOvers.Load(); taken != 1 {
@@ -767,8 +768,8 @@ func TestATakeOverByTheSameIntakeStartsTheCountsOfItsNewSubscriptionAgain(t *tes
 	rig.intake.mu.Lock()
 	counted, earlier := len(rig.intake.waiting.keyed), map[string]int{}
 	for msg := range rig.intake.waiting.keyed {
-		if msg.Sub.Subject != rig.subject {
-			earlier[msg.Sub.Subject]++
+		if subject := publishertest.DeliveredAt(msg); subject != rig.subject {
+			earlier[subject]++
 		}
 	}
 	rig.intake.mu.Unlock()

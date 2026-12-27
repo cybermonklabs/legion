@@ -10,8 +10,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,7 +48,7 @@ func TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes(t *
 				rig.start()
 			}
 
-			var info *natsgo.ConsumerInfo
+			var info *envoybus.ConsumerInfo
 			if !rig.runUntil(func() bool {
 				info = rig.consumerInfo()
 				return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
@@ -119,7 +118,7 @@ func TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinut
 				withheld.release()
 			}
 
-			var info *natsgo.ConsumerInfo
+			var info *envoybus.ConsumerInfo
 			acknowledged := func() bool {
 				info = rig.consumerInfo()
 				return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
@@ -368,7 +367,7 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadBeforeItIsDueDefersNoCall(t *
 
 func requireHoldEndedWithinElevenMinutes(t *testing.T, rig *intakeRig, holder uint64, from time.Time, why string) {
 	t.Helper()
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	if !rig.runUntil(func() bool {
 		info = rig.consumerInfo()
 		return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0

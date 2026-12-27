@@ -9,30 +9,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type takeOverAttempt struct {
 	intake *Intake
-	client *bus.Client
+	client *envoybus.Publisher
 }
 
 func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOverAttempt {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	leases := deliveryTestLeases(t, second.Pool)
-	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
+	client, err := publishertest.Dial([]string{natsURL}, publishertest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { publishertest.Close(t, client) })
 	intake := newIntake(tuningFor(t), client, second.Pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(),
 		loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
 	t.Cleanup(func() { intake.stop(testwait.Context(t)) })
@@ -78,7 +78,7 @@ func TestTwoProcessesPollingOneDurableNeverBothBindIt(t *testing.T) {
 	})
 }
 
-func requireOneBinder(t *testing.T, publisher *bus.Client, first, second *takeOverAttempt) {
+func requireOneBinder(t *testing.T, publisher *envoybus.Publisher, first, second *takeOverAttempt) {
 	t.Helper()
 	bound := []string{}
 	for _, subject := range []string{first.delivers(), second.delivers()} {
@@ -140,7 +140,7 @@ func TestADurableLookupAfterHoldLossEndsBeforeTheConnectionReturns(t *testing.T)
 		returned <- err
 	}()
 	err = testwait.Receive(t, "the late durable lookup to return at the lost hold, with NATS still cut and the hold clock unmoved", returned)
-	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, bus.ErrReconnecting) {
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, envoybus.ErrReconnecting) {
 		t.Fatalf("the late durable lookup answered %v, want the hold's deadline ending its wait for the connection", err)
 	}
 	if err := lookup.Err(); err != nil {
@@ -160,7 +160,7 @@ func TestATakeOverReadMadeWhileDisconnectedReleasesItsConsumerLease(t *testing.T
 	seedDeliverySettings(t, ctx, pool)
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
-		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable)
+		"$JS.API.CONSUMER.INFO."+envoybus.Stream+"."+envoybus.DispatchDeliveryDurable)
 	proxy := testnats.StartProxy(t, relay.URL())
 	process := newTakeOverProcess(t, pool, proxy.URL())
 	intake := process.intake
@@ -194,7 +194,7 @@ func TestATakeOverReadMadeWhileDisconnectedReleasesItsConsumerLease(t *testing.T
 		returned <- answer{ran: ran, err: readErr}
 	}()
 	got := testwait.Receive(t, "the disconnected take-over read to release its consumer lease before reconnect", returned)
-	if !got.ran || !errors.Is(got.err, bus.ErrReconnecting) || errors.Is(got.err, bus.ErrRequestLostWithConnection) {
+	if !got.ran || !errors.Is(got.err, envoybus.ErrReconnecting) || errors.Is(got.err, envoybus.ErrLostWithConnection) {
 		t.Fatalf("the disconnected take-over read ran=%t error=%v, want the lease taken and a native reconnect refusal", got.ran, got.err)
 	}
 	if call.Err() != nil || process.client.Connected() || !intake.holds() {
@@ -226,7 +226,7 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 	seedDeliverySettings(t, ctx, pool)
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
-		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable)
+		"$JS.API.CONSUMER.INFO."+envoybus.Stream+"."+envoybus.DispatchDeliveryDurable)
 	process := newTakeOverProcess(t, pool, relay.URL())
 	intake := process.intake
 	relay.PassThenDrop(1, 1)
@@ -247,10 +247,10 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 	if held, err := duty.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || !held {
 		t.Fatalf("control: the interrupted consumer read holds no lease: held=%t error=%v", held, err)
 	}
-	conn := process.client.Connection()
-	before := conn.Stats().Reconnects
+	conn := publishertest.ConnectionOf(process.client)
+	before := conn.Reconnects()
 	relay.Drop()
-	waitFor(t, func() bool { return conn.Stats().Reconnects > before }, func() string {
+	waitFor(t, func() bool { return conn.Reconnects() > before }, func() string {
 		return "the interrupted take-over's connection did not reconnect through the relay"
 	})
 	testwait.Receive(t, "the interrupted take-over attempt to release its consumer lease without retrying", returned)
@@ -348,7 +348,7 @@ func TestATakeOverWhoseCreateNeverLandsGivesItsSubscriptionUp(t *testing.T) {
 		return fmt.Sprintf("the take-over whose create never landed kept its subscription: creates=%d; %s; logs %v",
 			attempts.Load(), consumerState(publisher), logs())
 	})
-	if _, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); err == nil {
+	if _, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable); err == nil {
 		t.Fatalf("the durable exists, so the create the test failed did land: %s", consumerState(publisher))
 	}
 	if !createGivenUp(logs) {

@@ -7,7 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -24,7 +24,9 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 	deployed := deliveryConsumerInfo(t, natsClient).Config
 	stop()
 
-	js, err := jetstream.New(natsClient.Conn, testnats.RequestTimeout(t))
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the jetstream API: %v", err)
 	}
@@ -50,7 +52,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		publishSubject(t, js, subject)
 	}
 
-	probe, err := js.CreateConsumer(t.Context(), bus.Stream, jetstream.ConsumerConfig{
+	probe, err := js.CreateConsumer(t.Context(), envoybus.Stream, jetstream.ConsumerConfig{
 		Durable:        "probe-delivery-filters",
 		FilterSubject:  deployed.FilterSubject,
 		FilterSubjects: deployed.FilterSubjects,

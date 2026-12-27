@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -121,7 +120,7 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 		t.Fatalf("connect the repair's publisher: %v", err)
 	}
 	t.Cleanup(pub.Close)
-	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: pub, Readers: cievents.Readers(), Now: rig.clock.Now, RawStream: bus.Stream}
+	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: pub, Readers: cievents.Readers(), Now: rig.clock.Now, RawStream: envoybus.Stream}
 	rig.step = rig.newStep()
 	return rig
 }
@@ -219,9 +218,9 @@ func (rig *repairRig) pass(at time.Time) {
 
 func (rig *repairRig) settle() {
 	rig.t.Helper()
-	info, err := rig.js.StreamInfo(bus.Stream)
+	info, err := rig.js.StreamInfo(envoybus.Stream)
 	if err != nil {
-		rig.t.Fatalf("read %s: %v", bus.Stream, err)
+		rig.t.Fatalf("read %s: %v", envoybus.Stream, err)
 	}
 	if info.State.LastSeq > 0 {
 		rig.awaitAckFloor(info.State.LastSeq)
@@ -232,7 +231,7 @@ func (rig *repairRig) deliver(kind, id, body string) time.Time {
 	rig.t.Helper()
 	seq := rig.publishDelivery(kind, id, body)
 	rig.awaitAckFloor(seq)
-	msg, err := rig.js.GetMsg(bus.Stream, seq)
+	msg, err := rig.js.GetMsg(envoybus.Stream, seq)
 	if err != nil {
 		rig.t.Fatalf("read message %d: %v", seq, err)
 	}
@@ -396,13 +395,13 @@ func (rig *repairRig) answerCount(need, result string) string {
 
 func (rig *repairRig) repairMessages() []map[string]json.RawMessage {
 	rig.t.Helper()
-	info, err := rig.js.StreamInfo(bus.Stream)
+	info, err := rig.js.StreamInfo(envoybus.Stream)
 	if err != nil {
-		rig.t.Fatalf("read %s: %v", bus.Stream, err)
+		rig.t.Fatalf("read %s: %v", envoybus.Stream, err)
 	}
 	var payloads []map[string]json.RawMessage
 	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && info.State.LastSeq > 0; seq++ {
-		msg, err := rig.js.GetMsg(bus.Stream, seq)
+		msg, err := rig.js.GetMsg(envoybus.Stream, seq)
 		if err != nil || msg.Subject != contracts.GithubCIRepairSubject("octo-org", "octo-repo") {
 			continue
 		}

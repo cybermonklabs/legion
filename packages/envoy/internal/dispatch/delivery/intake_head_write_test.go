@@ -13,12 +13,12 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,7 +45,7 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 		"merge_commit_sha": "2222222222222222222222222222222222222222",
 	})
 
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	waitFor(t, func() bool {
 		info = deliveryConsumerInfo(t, natsClient)
 		return info.Delivered.Consumer-before >= 2
@@ -76,11 +76,11 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	leasePool := deliveryTestLeases(t, second.Pool)
-	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
+	client, err := publishertest.Dial([]string{natsURL}, publishertest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { publishertest.Close(t, client) })
 	process := &headWriteProcess{leases: &cuttableLeases{pool: leasePool}}
 
 	held := make(chan struct{})
@@ -111,24 +111,23 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	return process
 }
 
-func durableAnswers(t *testing.T, client *bus.Client) func() []string {
+func durableAnswers(t *testing.T) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var answers []string
-	sub, err := client.SubscribeCore("$JS.ACK."+bus.Stream+"."+bus.DispatchDeliveryDurable+".>",
+	observer := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(observer.Close)
+	if _, err := observer.Subscribe("$JS.ACK."+envoybus.Stream+"."+envoybus.DispatchDeliveryDurable+".>",
 		func(msg *natsgo.Msg) {
 			mu.Lock()
 			answers = append(answers, string(msg.Data))
 			mu.Unlock()
-		})
-	if err != nil {
+		}); err != nil {
 		t.Fatalf("subscribe to the delivery durable's answers: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := sub.Unsubscribe(); err != nil {
-			t.Logf("unsubscribe from the delivery durable's answers: %v", err)
-		}
-	})
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to the delivery durable's answers: %v", err)
+	}
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -158,7 +157,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	restoreBranchCommits := withoutBranchCommits(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	answers := durableAnswers(t, publisher)
+	answers := durableAnswers(t)
 
 	ackWaitPastTheRun(t)
 	holdClock := fakeIntakeClock()
@@ -193,7 +192,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	holder.release()
 
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the holder has not let the durable go: " + consumerState(publisher)

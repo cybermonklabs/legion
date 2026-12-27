@@ -10,7 +10,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -113,20 +113,22 @@ func skipWithoutStreamSignal(t *testing.T) {
 func holdSignals(t *testing.T, rig *intakeRig) (signal *testnats.Hold, let func()) {
 	t.Helper()
 	hooks := testnats.Hook(t)
-	js, err := jetstream.New(rig.publisher.Connection())
+	conn := testnats.Connect(t, rig.url)
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
 	if err != nil {
-		t.Fatalf("open JetStream on the rig's publisher: %v", err)
+		t.Fatalf("open JetStream to pause the intake's durable: %v", err)
 	}
-	paused, err := js.PauseConsumer(testwait.Context(t), bus.Stream, bus.DispatchLegionStateDurable, time.Now().Add(24*time.Hour))
+	paused, err := js.PauseConsumer(testwait.Context(t), envoybus.Stream, envoybus.DispatchLegionStateDurable, time.Now().Add(24*time.Hour))
 	if err != nil || !paused.Paused {
 		t.Fatalf("pause the intake's durable: %+v, %v", paused, err)
 	}
 	stored := rig.storedSeq()
-	signal = hooks.Hold(streamSignal, testnats.Stream(bus.Stream), testnats.Subject(contracts.LegionStateSubject("infra")),
+	signal = hooks.Hold(streamSignal, testnats.Stream(envoybus.Stream), testnats.Subject(contracts.LegionStateSubject("infra")),
 		testnats.Where(fmt.Sprintf("stream sequence after %d", stored), func(e testnats.Event) bool { return e.Seq > stored }))
 	let = func() {
 		t.Helper()
-		resumed, err := js.ResumeConsumer(testwait.Context(t), bus.Stream, bus.DispatchLegionStateDurable)
+		resumed, err := js.ResumeConsumer(testwait.Context(t), envoybus.Stream, envoybus.DispatchLegionStateDurable)
 		if err != nil || resumed.Paused {
 			t.Fatalf("resume the intake's durable: %+v, %v", resumed, err)
 		}

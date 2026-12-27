@@ -11,7 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,8 +33,8 @@ func (r *ciRig) publishOutsideFilters(n int) {
 
 func (r *ciRig) purge(seq uint64) {
 	r.t.Helper()
-	if err := r.js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: seq}); err != nil {
-		r.t.Fatalf("purge %s below %d: %v", bus.Stream, seq, err)
+	if err := r.js.PurgeStream(envoybus.Stream, &natsgo.StreamPurgeRequest{Sequence: seq}); err != nil {
+		r.t.Fatalf("purge %s below %d: %v", envoybus.Stream, seq, err)
 	}
 }
 
@@ -49,7 +49,7 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 func (r *ciRig) awaitStreamFirst(first uint64) {
 	r.t.Helper()
 	testwait.Until(r.t, fmt.Sprintf("the stream's first sequence to reach %d", first), func() (uint64, bool) {
-		info, err := r.js.StreamInfo(bus.Stream)
+		info, err := r.js.StreamInfo(envoybus.Stream)
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func newDurableFirstBind(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	r.publishOutsideFilters(999)
 	r.purge(1000)
-	if info, err := r.js.StreamInfo(bus.Stream); err != nil || info.State.FirstSeq != 1000 {
+	if info, err := r.js.StreamInfo(envoybus.Stream); err != nil || info.State.FirstSeq != 1000 {
 		t.Fatalf("the stream after the purge = %+v, %v; want its first sequence 1,000", info, err)
 	}
 	r.makeDurable()
@@ -105,14 +105,14 @@ func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	for range 10 {
-		info, err := r.js.StreamInfo(bus.Stream)
+		info, err := r.js.StreamInfo(envoybus.Stream)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if info.Created.Nanosecond()%1000 != 0 {
 			break
 		}
-		if err := r.js.DeleteStream(bus.Stream); err != nil {
+		if err := r.js.DeleteStream(envoybus.Stream); err != nil {
 			t.Fatal(err)
 		}
 		r.makeStream()
@@ -159,7 +159,7 @@ func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
 		values ($1, 5, 5, now(), now())`, epochA); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
+	if err := r.js.DeleteStream(envoybus.Stream); err != nil {
 		t.Fatal(err)
 	}
 	r.makeStream()
@@ -216,7 +216,7 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		r.awaitAckFloor(last)
 		oldEpoch := r.streamEpoch()
 		stop()
-		if err := r.js.DeleteStream(bus.Stream); err != nil {
+		if err := r.js.DeleteStream(envoybus.Stream); err != nil {
 			t.Fatal(err)
 		}
 		r.makeStream()
@@ -358,7 +358,7 @@ func recreatedWhileRunning(t *testing.T) {
 	}
 	r.awaitApplied(last)
 	oldEpoch := r.streamEpoch()
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
+	if err := r.js.DeleteStream(envoybus.Stream); err != nil {
 		t.Fatal(err)
 	}
 	r.makeStream()
@@ -404,7 +404,7 @@ func oldDurableFirstBind(t *testing.T) {
 	if delivered := r.consumer().Delivered.Stream; delivered != 0 {
 		t.Fatalf("the durable's delivered sequence is %d, want 0: the control that it trails the stream's first", delivered)
 	}
-	info, err := r.js.StreamInfo(bus.Stream)
+	info, err := r.js.StreamInfo(envoybus.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const deployListing = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
@@ -352,7 +353,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	redeliveryPub, err := envoybus.ConnectCommand(t.Name(), []string{natsClient.Connection().ConnectedUrl()}, func(string) (string, bool) { return "", false }, "")
+	redeliveryPub, err := envoybus.ConnectCommand(t.Name(), []string{testnats.URL(t)}, func(string) (string, bool) { return "", false }, "")
 	if err != nil {
 		t.Fatalf("connect redelivery publisher: %v", err)
 	}

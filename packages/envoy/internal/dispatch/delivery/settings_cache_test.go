@@ -13,12 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,8 +121,8 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	tuning.clock = intakesClock
 
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+	stop, err := startIntakes(runCtx, tuning, func(name string) (*envoybus.Publisher, error) {
+		return publishertest.Dial([]string{natsURL}, publishertest.WithName(name))
 	}, counted, deliveryTestIntakeLeases(t, counted), newFakeGitHub(t).newTestClient(), events.NewBroker(), wake, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
@@ -133,7 +134,7 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	})
 	awaitBoundDurable(t, publisher)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+		info, err := publishertest.ConsumerInfo(publisher, envoybus.DispatchJobDurable)
 		return err == nil && info.PushBound
 	}, func() string { return "the job intake never bound its durable" })
 	waitFor(t, func() bool { return counter.reads.Load() >= 2 }, func() string {

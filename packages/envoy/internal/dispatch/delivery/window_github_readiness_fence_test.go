@@ -17,9 +17,8 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -862,7 +861,7 @@ func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	const topic = "notifications.github.acme.widgets.readiness"
-	msg := &natsgo.Msg{Subject: topic, Data: raw}
+	msg := &envoybus.DurableMessage{Subject: topic, Data: raw}
 	key, _, wanted := intakeKey(msg, []string{"acme/widgets"}, nil)
 	if !wanted || key != "readiness acme/widgets" || e.Topic != topic {
 		t.Fatalf("readiness publication=%q, intake key=%q, wanted=%t; want the dedicated repository readiness lane", e.Topic, key, wanted)

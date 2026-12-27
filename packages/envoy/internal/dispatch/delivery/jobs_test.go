@@ -15,14 +15,13 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,7 +109,7 @@ func TestAJobOfATrackedDeployRunRecordsItsJobsWhileItRuns(t *testing.T) {
 		testwait.Receive(t, "the job intake's Run to return once its context ended", done)
 	})
 	waitFor(t, func() bool {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+		info, err := publishertest.ConsumerInfo(natsClient, envoybus.DispatchJobDurable)
 		return err == nil && info.PushBound
 	}, func() string { return "the job intake never bound its durable" })
 
@@ -695,25 +694,25 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	jobs.ctx = runCtx
 
 	wanted := jobConsumerConfig(tuningFor(t))
-	wanted.DeliverSubject = natsClient.Connection().NewInbox()
+	wanted.DeliverSubject = natsClient.JobConsumer().NewInbox()
 	wanted.AckWait = 24 * time.Hour
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if err := publishertest.DeleteConsumer(natsClient, wanted.Durable); err != nil && !errors.Is(err, envoybus.ErrConsumerNotFound) {
 		t.Fatalf("delete the job durable: %v", err)
 	}
-	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := publishertest.AddConsumer(natsClient, wanted); err != nil {
 		t.Fatalf("create the job durable: %v", err)
 	}
 	sub, err := jobs.subscribe(wanted.DeliverSubject)
 	if err != nil {
 		t.Fatalf("subscribe to the job durable: %v", err)
 	}
-	t.Cleanup(func() { _, _ = natsClient.DrainSubscription(sub) })
+	t.Cleanup(func() { _, _ = natsClient.JobConsumer().Drain(sub) })
 	delivery := delivering(&jobs.heldDurable)
-	consumer := func() *natsgo.ConsumerInfo {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, wanted.Durable)
+	consumer := func() *envoybus.ConsumerInfo {
+		info, err := publishertest.ConsumerInfo(natsClient, wanted.Durable)
 		if err != nil {
 			t.Errorf("read the job durable: %v", err)
-			return &natsgo.ConsumerInfo{}
+			return &envoybus.ConsumerInfo{}
 		}
 		return info
 	}
@@ -728,8 +727,8 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	})
 
 	nextHolder := intakeTestClient(t)
-	handedOver := make(chan *natsgo.Msg, 1)
-	next, err := subscribeDurable(nextHolder, wanted, wanted.DeliverSubject, func(msg *natsgo.Msg) {
+	handedOver := make(chan *envoybus.DurableMessage, 1)
+	next, err := nextHolder.JobConsumer().Bind(wanted.FilterSubject, wanted.DeliverSubject, func(msg *envoybus.DurableMessage) {
 		if err := msg.Ack(); err != nil {
 			t.Errorf("acknowledge the job event handed to the next holder: %v", err)
 		}
@@ -741,7 +740,7 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	if err != nil {
 		t.Fatalf("subscribe the next holder to the job durable: %v", err)
 	}
-	t.Cleanup(func() { _, _ = nextHolder.DrainSubscription(next) })
+	t.Cleanup(func() { _, _ = nextHolder.JobConsumer().Drain(next) })
 
 	endRun()
 	if delivery.stopping.Load() {

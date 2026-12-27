@@ -8,28 +8,30 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool) *atomic.Int32 {
+func resumeFirstCreate(t *testing.T, resuming func() bool) *atomic.Int32 {
 	t.Helper()
+	observer := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(observer.Close)
 	creates := &atomic.Int32{}
 	tuning := tuningFor(t)
 	create := tuning.createDurable
-	tuning.createDurable = func(ctx context.Context, durable *bus.DispatchDurable, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
+	tuning.createDurable = func(ctx context.Context, durable *envoybus.PushConsumer, config *envoybus.ConsumerConfig) (*envoybus.ConsumerInfo, error) {
 		if !resuming() || creates.Add(1) > 1 {
 			return create(ctx, durable, config)
 		}
-		fail := func(format string, args ...any) (*natsgo.ConsumerInfo, error) {
+		fail := func(format string, args ...any) (*envoybus.ConsumerInfo, error) {
 			err := fmt.Errorf(format, args...)
 			t.Errorf("control: the stub could not answer the take-over's first create with a resumed durable: %v", err)
 			return nil, err
 		}
 		resumed := *config
 		resumed.DeliverSubject = natsgo.NewInbox()
-		sub, err := observer.Connection().SubscribeSync(resumed.DeliverSubject)
+		sub, err := observer.SubscribeSync(resumed.DeliverSubject)
 		if err != nil {
 			return fail("subscribe the resumed durable's deliver subject: %w", err)
 		}
@@ -60,7 +62,7 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	var resuming atomic.Bool
-	creates := resumeFirstCreate(t, publisher, resuming.Load)
+	creates := resumeFirstCreate(t, resuming.Load)
 
 	const inFlight = 130
 	var holderTried <-chan struct{}

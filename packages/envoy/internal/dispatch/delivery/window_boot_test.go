@@ -9,18 +9,17 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func publishWindowBody(t *testing.T, natsClient *bus.Client, kind, event string, body map[string]any) uint64 {
+func publishWindowBody(t *testing.T, natsClient *envoybus.Publisher, kind, event string, body map[string]any) uint64 {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -104,7 +103,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			stop()
 
 			if row.lose {
-				if err := observer.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+				if err := publishertest.DeleteConsumer(observer, envoybus.DispatchDeliveryDurable); err != nil {
 					t.Fatalf("delete the durable while no intake runs: %v", err)
 				}
 			}
@@ -175,13 +174,13 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	}
 	start()
 	testwait.Eventually(t, "the durable to hold four deliveries outstanding", func() bool {
-		info, err := observer.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publishertest.ConsumerInfo(observer, envoybus.DispatchDeliveryDurable)
 		return err == nil && info.NumAckPending == 4
 	})
 	if got := windowGapsRecorded(t, ctx, pool); got != 0 {
 		t.Fatalf("control: %d gaps recorded before the purge, want none", got)
 	}
-	if err := observer.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.8"}); err != nil {
+	if err := publishertest.PurgeSubject(observer, contracts.GithubTopicPrefix+"acme.widgets.pr.8"); err != nil {
 		t.Fatalf("purge #8's events: %v", err)
 	}
 	if err := lock.Rollback(ctx); err != nil {
@@ -228,10 +227,7 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 
 	publishWindowBody(t, observer, "pr.7.review", "pull_request_review", windowReviewBody(7, 701, "bob", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z"))
 	awaitAcknowledged(t, observer)
-	other, err := observer.JS().Publish(bus.DispatchTopicPrefix+"window.probe", []byte(`{}`))
-	if err != nil {
-		t.Fatalf("publish a message of another lane: %v", err)
-	}
+	other := publishertest.StreamOf(t, observer).PublishRaw(t, envoybus.DispatchTopicPrefix+"window.probe", []byte(`{}`), "")
 	stream, err := feed.Stream(ctx)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
@@ -240,9 +236,9 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 	if err != nil {
 		t.Fatalf("read the delivery durable: %v", err)
 	}
-	if !consumer.Bound || stream.LastSeq < other.Sequence || consumer.AckFloor >= stream.LastSeq {
+	if !consumer.Bound || stream.LastSeq < other || consumer.AckFloor >= stream.LastSeq {
 		t.Fatalf("control: the feed reads bound=%t floor %d and the stream's last sequence %d (the other lane's message %d), want a bound durable whose floor lies below the stream's last sequence",
-			consumer.Bound, consumer.AckFloor, stream.LastSeq, other.Sequence)
+			consumer.Bound, consumer.AckFloor, stream.LastSeq, other)
 	}
 
 	if err := r.Repair(ctx); err != nil {

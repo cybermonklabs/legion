@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -145,7 +145,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 				failingCommits(r)
 			}
 			seq := r.publishDelivery(ciTestKind, "unworked", `{}`)
-			stored, err := r.js.GetMsg(bus.Stream, seq)
+			stored, err := r.js.GetMsg(envoybus.Stream, seq)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -367,12 +367,12 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	r.awaitBound()
 	stop()
 	const otherCI = "notifications.github.*.*.ci.merge_group.>"
-	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(envoybus.Stream, &natsgo.ConsumerConfig{
 		Durable: "other-ci", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: otherCI,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := r.js.PullSubscribe(otherCI, "other-ci", natsgo.Bind(bus.Stream, "other-ci"))
+	sub, err := r.js.PullSubscribe(otherCI, "other-ci", natsgo.Bind(envoybus.Stream, "other-ci"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,14 +390,14 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 		if err := msg.AckSync(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.js.GetMsg(bus.Stream, meta.Sequence.Stream); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		if _, err := r.js.GetMsg(envoybus.Stream, meta.Sequence.Stream); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("acknowledged CI message %d is retained: %v", meta.Sequence.Stream, err)
 		}
 	}
 	kept := ciEnvelope("check_run", "kept-non-ci", `{}`)
 	kept.Topic = "notifications.github.octo-org.octo-repo.pr.7.opened"
 	keptSeq := r.publish(kept)
-	if _, err := r.js.GetMsg(bus.Stream, keptSeq); err != nil {
+	if _, err := r.js.GetMsg(envoybus.Stream, keptSeq); err != nil {
 		t.Fatalf("retention keeper did not retain a non-CI message: %v", err)
 	}
 	r.start()
@@ -442,7 +442,7 @@ func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 			for i := range 2 {
 				r.publishDelivery(ciTestKind, fmt.Sprintf("before-loss-%d", i), `{}`)
 			}
-			if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil {
+			if err := r.js.DeleteConsumer(envoybus.Stream, ciRigDurable); err != nil {
 				t.Fatal(err)
 			}
 			var last uint64
@@ -492,7 +492,7 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			})
 			r.awaitBound()
 			seq := r.publishDelivery(ciTestKind, "pending", `{}`)
-			sub, err := r.js.PullSubscribe(standInFilter, "stand-in", natsgo.Bind(bus.Stream, "stand-in"))
+			sub, err := r.js.PullSubscribe(standInFilter, "stand-in", natsgo.Bind(envoybus.Stream, "stand-in"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -509,10 +509,10 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			close(release)
 			stop()
 			if mutant {
-				if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil {
+				if err := r.js.DeleteConsumer(envoybus.Stream, ciRigDurable); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+				if _, err := r.js.AddConsumer(envoybus.Stream, &natsgo.ConsumerConfig{
 					Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy,
 					DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: floor + 1,
 					FilterSubjects: ciDurableFilters, MaxDeliver: -1,

@@ -9,9 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -143,8 +142,8 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 	tuning.stopArmed.Store(&armed)
 	client := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuning)
-	wanted.DeliverSubject = client.Connection().NewInbox()
-	durable := newHeldDurable(tuning, client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
+	wanted.DeliverSubject = client.DeliveryConsumer().NewInbox()
+	durable := newHeldDurable(tuning, client, client.DeliveryConsumer(), nil, func(*intakeTuning) envoybus.ConsumerConfig { return wanted },
 		intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.clock, durable.holdClock = stopClock, fakeIntakeClock()
 	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {

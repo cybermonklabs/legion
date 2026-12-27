@@ -14,11 +14,10 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,9 +119,9 @@ func mergedPullRequest(number int) map[string]string {
 	}
 }
 
-func deliveryConsumerInfo(t *testing.T, natsClient *bus.Client) *natsgo.ConsumerInfo {
+func deliveryConsumerInfo(t *testing.T, natsClient *envoybus.Publisher) *envoybus.ConsumerInfo {
 	t.Helper()
-	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	info, err := publishertest.ConsumerInfo(natsClient, envoybus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the delivery consumer: %v", err)
 	}
@@ -166,7 +165,7 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 2, mergedPullRequest(2))
 
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	waitFor(t, func() bool {
 		info = deliveryConsumerInfo(t, natsClient)
 		return slices.Equal(held.of("2"), []string{"start 2", "end 2"}) &&
@@ -246,7 +245,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	firstSeq := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	held.awaitEntered(t)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	waitFor(t, func() bool {
 		info = deliveryConsumerInfo(t, natsClient)
 		return info.Delivered.Consumer-before == 2 && info.NumAckPending == 2
@@ -312,7 +311,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	firstSeq := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	held.awaitEntered(t)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	waitFor(t, func() bool {
 		info = deliveryConsumerInfo(t, natsClient)
 		return info.Delivered.Consumer-before == 2 && info.NumAckPending == 2
@@ -379,7 +378,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 		t.Fatalf("the durable reports %d message(s) outstanding while the stopping intake's handler of pull request 1 waits on GitHub, want both of its messages",
 			outstanding)
 	}
-	if err := natsClient.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+	if err := publishertest.ConnectionOf(natsClient).Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stopping intake's connection: %v", err)
 	}
 	if n := handBacks(); n != 0 {
@@ -529,7 +528,7 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 	delivery := intake.delivering
 	intake.mu.Unlock()
 	waitFor(t, func() bool {
-		buffered, _, err := delivery.sub.Pending()
+		buffered, err := publishertest.Buffered(delivery.sub)
 		return err == nil && buffered >= 2
 	}, func() string { return "the pull request's message never reached the client's buffer" })
 
@@ -603,12 +602,12 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuningFor(t))
-	wanted.DeliverSubject = natsClient.Connection().NewInbox()
-	wanted.DeliverPolicy = natsgo.DeliverNewPolicy
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	wanted.DeliverSubject = natsClient.DeliveryConsumer().NewInbox()
+	wanted.DeliverPolicy = envoybus.DeliverNewPolicy
+	if err := publishertest.DeleteConsumer(natsClient, wanted.Durable); err != nil && !errors.Is(err, envoybus.ErrConsumerNotFound) {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
-	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := publishertest.AddConsumer(natsClient, wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -638,20 +637,16 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
-	hooked := make(chan struct{}, 8)
-	natsClient.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
-		hooked <- struct{}{}
-		return nil
-	})
-	recreate := func() natsgo.ConsumerConfig {
+	hooked := publishertest.ReconnectHooks(natsClient)
+	recreate := func() envoybus.ConsumerConfig {
 		t.Helper()
 		wanted := deliveryConsumerConfig(tuningFor(t))
-		wanted.DeliverSubject = natsClient.Connection().NewInbox()
-		wanted.DeliverPolicy = natsgo.DeliverNewPolicy
-		if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		wanted.DeliverSubject = natsClient.DeliveryConsumer().NewInbox()
+		wanted.DeliverPolicy = envoybus.DeliverNewPolicy
+		if err := publishertest.DeleteConsumer(natsClient, wanted.Durable); err != nil && !errors.Is(err, envoybus.ErrConsumerNotFound) {
 			t.Fatalf("delete the delivery durable: %v", err)
 		}
-		if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+		if _, err := publishertest.AddConsumer(natsClient, wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
 		}
 		return wanted
@@ -679,14 +674,14 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 			info.NumPending, info.Delivered.Consumer, info.PushBound)
 	})
 
-	if err := natsClient.Conn.ForceReconnect(); err != nil {
+	if err := publishertest.ConnectionOf(natsClient).Reconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
 	testwait.Receive(t, "the client's reconnect hooks to run", hooked)
-	if err := natsClient.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := publishertest.ConnectionOf(natsClient).Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("a round trip on the reconnected connection: %v", err)
 	}
-	if listed := testnats.Subscriptions(t, natsClient.Conn, stoppedDurable.DeliverSubject); len(listed) != 0 {
+	if listed := publishertest.Subscriptions(t, natsClient, stoppedDurable.DeliverSubject); len(listed) != 0 {
 		t.Fatalf("the reconnect bound the stopped intake's subscription again: the server lists %v on the stopped durable's deliver subject", listed)
 	}
 	if info := deliveryConsumerInfo(t, natsClient); info.PushBound || info.Delivered.Consumer != 0 || info.NumPending != 1 {
@@ -715,12 +710,8 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newHoldingClient()
-	natsClient := intakeTestClient(t, bus.WithLogger(logger))
-	hooked := make(chan struct{}, 8)
-	natsClient.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
-		hooked <- struct{}{}
-		return nil
-	})
+	natsClient := intakeTestClient(t, publishertest.WithLogger(logger))
+	hooked := publishertest.ReconnectHooks(natsClient)
 	ackWaitPastTheRun(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.clock = fakeIntakeClock()
@@ -739,9 +730,9 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 		t.Fatalf("flush the subscription keeping interest across the connection replacement: %v", err)
 	}
 
-	natsClient.Conn.Close()
+	publishertest.ConnectionOf(natsClient).Close()
 	testwait.Receive(t, "the client's reconnect hooks to run", hooked)
-	if err := natsClient.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+	if err := publishertest.ConnectionOf(natsClient).Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the client's restored subscription: %v", err)
 	}
 	if err := keepInterest.Unsubscribe(); err != nil {
@@ -750,7 +741,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the unsubscribe after the connection replacement: %v", err)
 	}
-	waitFor(t, func() bool { return natsClient.SubOK() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
+	waitFor(t, func() bool { return publishertest.Bound(natsClient) && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
 		return "the client never bound the intake's subscription again on its new connection"
 	})
 	intake.mu.Lock()
@@ -774,7 +765,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	})
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 2, mergedPullRequest(2))
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	waitFor(t, func() bool {
 		info = deliveryConsumerInfo(t, natsClient)
 		return info.NumPending > 0 || info.Delivered.Consumer != before
@@ -800,7 +791,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 		}
 	}
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, publishertest.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("2"), []string{"start 2", "end 2"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 2's events = %q, want %q: the next process handles the message published during the stop", events, want)
@@ -819,7 +810,7 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 	return data
 }
 
-func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+func intakeKeyWithoutWindow(msg *envoybus.DurableMessage) (string, *contracts.Envelope, bool) {
 	return intakeKey(msg, nil, nil)
 }
 
@@ -984,7 +975,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			if tc.windowOff {
 				repos = nil
 			}
-			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data}, repos, nil)
+			key, envelope, wanted := intakeKey(&envoybus.DurableMessage{Subject: tc.subject, Data: data}, repos, nil)
 			if wanted != tc.wanted || key != tc.key {
 				t.Fatalf("intakeKey(%s) = key %q, wanted %t; want key %q, wanted %t", tc.subject, key, wanted, tc.key, tc.wanted)
 			}
@@ -1027,7 +1018,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the envelope of %s: %v", item.Topic, err)
 		}
-		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}, nil, nil); wanted {
+		if key, _, wanted := intakeKey(&envoybus.DurableMessage{Subject: item.Topic, Data: data}, nil, nil); wanted {
 			keys[key]++
 		}
 	}

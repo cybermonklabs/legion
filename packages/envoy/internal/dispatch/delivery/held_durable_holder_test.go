@@ -5,8 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -14,15 +13,17 @@ func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecor
 	t.Parallel()
 	for _, built := range []struct {
 		name    string
-		durable func(t *testing.T, leases DurableLeases, config natsgo.ConsumerConfig) *heldDurable
+		durable func(t *testing.T, leases DurableLeases, config envoybus.ConsumerConfig) *heldDurable
 	}{
-		{"an intake's durable", func(t *testing.T, leases DurableLeases, config natsgo.ConsumerConfig) *heldDurable {
-			d := newHeldDurable(tuningFor(t), intakeTestClient(t), leases, func(*intakeTuning) natsgo.ConsumerConfig { return config },
+		{"an intake's durable", func(t *testing.T, leases DurableLeases, config envoybus.ConsumerConfig) *heldDurable {
+			client := intakeTestClient(t)
+			d := newHeldDurable(tuningFor(t), client, client.DeliveryConsumer(), leases, func(*intakeTuning) envoybus.ConsumerConfig { return config },
 				intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 			return &d
 		}},
-		{"the Legion state intake's durable", func(t *testing.T, leases DurableLeases, config natsgo.ConsumerConfig) *heldDurable {
-			held := NewHeldDurable(intakeTestClient(t), leases, func() natsgo.ConsumerConfig { return config },
+		{"the Legion state intake's durable", func(t *testing.T, leases DurableLeases, config envoybus.ConsumerConfig) *heldDurable {
+			client := intakeTestClient(t)
+			held := NewHeldDurable(client, client.DeliveryConsumer(), leases, func() envoybus.ConsumerConfig { return config },
 				intakeKeyWithoutWindow, func(HeldMessage) {}, nil, nil)
 			return &held.heldDurable
 		}},

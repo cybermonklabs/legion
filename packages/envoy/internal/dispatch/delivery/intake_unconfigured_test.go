@@ -6,8 +6,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -110,7 +109,7 @@ func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *te
 		<-firstDone
 	})
 	bound := awaitPushBound(t, publisher, "", "the first bind did not bind the durable")
-	if bound.Config.DeliverPolicy != natsgo.DeliverByStartSequencePolicy || bound.Config.OptStartSeq != stored+1 {
+	if bound.Config.DeliverPolicy != envoybus.DeliverByStartSequencePolicy || bound.Config.OptStartSeq != stored+1 {
 		t.Fatalf("the first bind created the durable with deliver policy %v at start %d, want an explicit start at %d, the message after the one the stream held",
 			bound.Config.DeliverPolicy, bound.Config.OptStartSeq, stored+1)
 	}

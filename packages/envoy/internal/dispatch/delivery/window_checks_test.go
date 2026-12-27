@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -297,7 +297,7 @@ func (w *eventWindowTest) apply(e contracts.Envelope, seq uint64, published time
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	cieventstest.Apply(w.t, w.pool, cievents.Raw{Stream: bus.Stream, Subject: e.Topic, Data: data, StreamEpoch: w.epoch,
+	cieventstest.Apply(w.t, w.pool, cievents.Raw{Stream: envoybus.Stream, Subject: e.Topic, Data: data, StreamEpoch: w.epoch,
 		StreamSeq: seq, PublishedAt: published})
 }
 

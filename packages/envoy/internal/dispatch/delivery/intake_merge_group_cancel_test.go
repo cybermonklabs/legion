@@ -10,9 +10,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -220,7 +218,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			if row.window != nil {
 				cancels = nil
 			}
-			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: row.subject, Data: data}, row.window, cancels); key != row.want || wanted != (row.want != "") {
+			if key, _, wanted := intakeKey(&envoybus.DurableMessage{Subject: row.subject, Data: data}, row.window, cancels); key != row.want || wanted != (row.want != "") {
 				t.Errorf("%s: intakeKey = %q, wanted %t; want %q", row.name, key, wanted, row.want)
 			}
 		}
@@ -281,7 +279,7 @@ func TestMergeGroupCancelIntakeRedeliversARefusedWrite(t *testing.T) {
 	if err := natsClient.Publish(*envelope); err != nil {
 		t.Fatalf("publish the merge group: %v", err)
 	}
-	var info *natsgo.ConsumerInfo
+	var info *envoybus.ConsumerInfo
 	waitFor(t, func() bool {
 		info = deliveryConsumerInfo(t, natsClient)
 		return info.Delivered.Consumer-before >= 2
@@ -300,13 +298,10 @@ func TestMergeGroupCancelIntakeRedeliversARefusedWrite(t *testing.T) {
 		t.Fatalf("the intake logged no hand-back naming delivery %s: %v", envelope.SourceEventID, logs())
 	}
 
-	stream, err := natsClient.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
+	last := streamLastSeq(t, natsClient)
 	waitFor(t, func() bool {
 		info = deliveryConsumerInfo(t, natsClient)
-		return info.AckFloor.Stream >= stream.State.LastSeq && info.NumAckPending == 0
+		return info.AckFloor.Stream >= last && info.NumAckPending == 0
 	}, func() string {
 		return fmt.Sprintf("the envelope handed back was never acknowledged after the failed write: %+v", info)
 	})
