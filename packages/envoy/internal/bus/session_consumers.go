@@ -1327,6 +1327,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 }
 
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, state sessionStreamState) (uint64, error) {
+	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
 	floor, err := s.floors.Floor(ctx, sessionFloorReads{client: s.client, state: state}, s.readFloorBounds, time.Now())
 	if err != nil {
 		return 0, fmt.Errorf("bus: read the read floor for session %s's first own message: %w", sessionID, err)

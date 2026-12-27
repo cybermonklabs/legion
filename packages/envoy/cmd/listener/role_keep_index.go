@@ -226,7 +226,7 @@ func storedAtStands(ctx context.Context, client *bus.Client, seq uint64, at time
 	if seq == 0 {
 		return false, nil
 	}
-	stored, err := client.StoredMessageAt(ctx, seq)
+	stored, err := client.StoredMessageAtOn(ctx, bus.KeptTopicPrefix+">", seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return false, nil
 	}
@@ -428,7 +428,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		return drainLaneRead(ctx, cfg, stream, lane, swept, max(after, index.through)+1, nil)
 	}
 	seq := named[0]
-	stored, err := cfg.client.StoredMessageAt(ctx, seq)
+	stored, err := cfg.client.StoredMessageAtOn(ctx, subject, seq)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return keptNext{}, &keptGap{stream: stream, start: seq, to: seq, reason: bus.KeptGivenUpMissing, cover: swept}

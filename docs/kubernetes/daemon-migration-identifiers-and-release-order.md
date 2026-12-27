@@ -7,8 +7,10 @@ A timestamp sorts after every number, so a fresh database applies the numbered m
 
 `schemaVersion` is the highest version applied, not proof that every version below it is applied:
 `Migrate` applies every version `schema_version` lacks, in version order, so a migration that merges below one a database already has still runs there, once.
-A deployed database applies each migration as the release carrying it deploys, so it can apply two migrations written on branches open at the same time in the other order than a fresh database does;
-a migration must not depend on that order, and one that needs another's effect is written after that one has merged.
+A deployed database applies new migrations after the migrations it already ran.
+The pull-request check requires each new daemon migration to sort above the highest version in the comparison base, so a fresh database applies them in the same order.
+If the base gains a stamp above a branch's stamp before the branch merges, read the UTC clock again with `date -u +%Y%m%d%H%M%S` and rename the branch's migration to a stamp above the base's highest version.
+A migration that needs another migration's effect is written after that one has merged.
 
 The release that reads the version cast to `bigint` goes out before any release that carries a timestamped migration:
 the release before it reads `max(version)` uncast, so a deployment that skips it costs the daemon it replaces one failed state read on each connection that prepared the uncast read, which pgx then drops.

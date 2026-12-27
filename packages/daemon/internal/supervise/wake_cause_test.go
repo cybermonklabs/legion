@@ -154,11 +154,11 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.mustPostTo(paused, RequestSpawn{Claim: pausedToken})
 	pausedJoin := h.wantJoinLine(paused, "other", 0, 0, 0, 1)
 	flag.set(pause)
-	h.mustPostTo(paused, pauseStop(pausedToken, pause))
+	h.mustPostTo(paused, pauseEnd(pausedToken, pause))
 	flag.set(0)
-	dropped := h.oneLineOf(pausedToken, "the drop line of the pause's stop", dropFields...)
+	dropped := h.oneLineOf(pausedToken, "the drop line of the pause's end", dropFields...)
 	wantTime(t, dropped, "due", field(t, pausedJoin, "due").Time())
-	wantCause(t, dropped, string(onSuspend))
+	wantCause(t, dropped, string(onEnd))
 
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
 	h.mustPostTo(refused, RequestSpawn{Claim: refusedToken})
@@ -178,9 +178,9 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.mustPostTo(other, RequestSpawn{Claim: otherToken})
 	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
 	messageWake := func(token claim.Token) *Machine {
-		m := h.machineFor(wakeClaim(token, StateSuspended))
+		m := h.machineFor(endedClaim(token))
 		h.markMessage(m, h.clock.Now())
-		h.mustPostTo(m, RequestRuleResume{Claim: token, Reason: "an Envoy message waits for its role"})
+		h.mustPostTo(m, RequestSpawn{Claim: token})
 		return m
 	}
 	first := messageWake(firstMessage)
@@ -191,7 +191,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.mustPostTo(behind, RequestSpawn{Claim: behindToken})
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
-	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByOperator})
+	h.mustPostTo(first, RequestEnd{Claim: firstMessage, Reason: "the daemon drains it"})
 
 	h.clock.Advance(waitingAt(t, second).Sub(h.clock.Now()))
 	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
@@ -318,7 +318,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
 	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
 	h.clock.Advance(wakeInterval / 4)
-	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: SuspendedByOperator})
+	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: AskedByOperator})
 	h.wantStarts(pulledToken, 1)
 	ran := h.ranLineOf(pulledToken)
 	wantTime(t, ran, "dueAtJoin", pulledDue)
@@ -367,11 +367,11 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	testwait.Returns(t, "the held machine's decisions in flight to end", held.Wait)
 	flag.set(0)
 	h.wantStarts(heldToken, 0)
-	if got := held.Claim(); got.State != StateSuspended || held.View().WakeWaiting != nil {
-		t.Fatalf("the launch the pause met at its turn left its claim %s with wake %+v, want it suspended by the gate's stop with no wake",
+	if got := held.Claim(); got.State != StateQueued || held.View().WakeWaiting != nil {
+		t.Fatalf("the launch the pause met at its turn left its claim %s with wake %+v, want it queued by the gate's end with no wake",
 			got.State, held.View().WakeWaiting)
 	}
-	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's stop abandoned", dropFields...)
+	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's end abandoned", dropFields...)
 	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
 	wantCause(t, dropped, string(onPauseTimer))
 
@@ -447,7 +447,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	t.Parallel()
 	const (
-		forgotToken claim.Token = "legion-LEGION-209-forgot"
+		taskedToken claim.Token = "legion-LEGION-209-tasked"
 		heldToken   claim.Token = "legion-LEGION-209-held-then-let-out"
 		gatedToken  claim.Token = "legion-LEGION-209-gated-then-paced"
 	)
@@ -464,13 +464,13 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 		wantTime(t, h.ranLineOf(token), "dueAtJoin", field(t, join, "due").Time())
 	}
 
-	forgot := h.machineFor(wakeClaim(forgotToken, StateSuspended))
-	h.mustPostTo(forgot, RequestRuleResume{Claim: forgotToken, Reason: "it owns its issue's phase"})
-	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
-	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
-	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
-	testwait.Returns(t, "the forgot machine's decisions in flight to end", forgot.Wait)
-	ranOnce(forgotToken, forgotJoin)
+	tasked := h.machineFor(wakeClaim(taskedToken, StateQueued))
+	h.mustPostTo(tasked, RequestSpawn{Claim: taskedToken})
+	taskedJoin := h.wantJoinLine(tasked, "other", 0, 0, 0, 1)
+	h.mustPostTo(tasked, RequestDeliver{Claim: taskedToken, Task: "look at the production check"})
+	h.clock.Advance(waitingAt(t, tasked).Sub(h.clock.Now()))
+	testwait.Returns(t, "the tasked machine's decisions in flight to end", tasked.Wait)
+	ranOnce(taskedToken, taskedJoin)
 
 	held := h.machineFor(wakeClaim(heldToken, StateQueued))
 	h.mustPostTo(held, RequestSpawn{Claim: heldToken})

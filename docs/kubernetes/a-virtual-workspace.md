@@ -52,6 +52,10 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 - `/vws/commits/<40-hex commit>` is a read-only view of the lower layer's root, in which a lookup of a default-branch commit's id loads that commit's tree.
 
+The daemon requires `LEGION_VIRTUAL_METADATA_DENIAL_LABEL` when its configuration selects virtual workspaces.
+Set it to the qualified Kubernetes label key your admission and network policies use to deny virtual pods access to the node's metadata server, such as `example.org/metadata`.
+Legion sets the label to `denied`.
+
 ## The cache
 
 A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS (INFRA-4651), and from no repository cache:
@@ -176,7 +180,7 @@ The daemon takes a ready warm pod's launch turn and:
 The launcher refuses an adoption of another issue, writing nothing.
 The daemon sends the adoption again whenever it rewrites one of those Secrets: at a role's launch and at the minute refresh of the GitHub tokens.
 
-From its adoption on, the warm pod is the issue's pod: every launch of the issue's roles, the update round, the idle release and the close find it through its issue label.
+From its adoption on, the warm pod is the issue's pod: every launch of the issue's roles, the update round and the close find it through its issue label.
 The release deletes it as it deletes an issue's own Sandbox, so it never returns to the pool.
 A launch that cannot complete an adoption replaces the pod with an issue pod of its own shape in the same Sandbox.
 

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -20,6 +22,12 @@ const (
 	reapStoredReadBudget = 5 * time.Second
 )
 
+const (
+	reaperAgeWarning     = "session reaper could not settle the session bucket's maximum age"
+	reaperDeleteWarning  = "session reaper kept a record it could not delete"
+	reaperDeletedWarning = "session reaper deleted the record of a session that reached the gone horizon with no clean stop"
+)
+
 type SessionReaper struct {
 	Client              *bus.Client
 	Reaped              *metrics.Counter
@@ -28,6 +36,7 @@ type SessionReaper struct {
 	KnownWrites         bus.Sent
 	DeleteConsumer      func(ctx context.Context, sessionID string)
 	FloorBounds         streamfloor.Bounds
+	clock               envoyclock.Clock
 }
 
 type goneCandidate struct {
@@ -63,11 +72,12 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 }
 
 func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper) int {
+	reaper.clock = cmp.Or[envoyclock.Clock](reaper.clock, envoyclock.Real())
 	ageCtx, cancelAge := context.WithTimeout(ctx, bus.RequestTimeout)
 	err := r.applyMaxAge(ageCtx)
 	cancelAge()
 	if err != nil {
-		r.logger().Warn("session reaper could not settle the session bucket's maximum age", slog.String("error", err.Error()))
+		r.logger().Warn(reaperAgeWarning, slog.String("error", err.Error()))
 	}
 	now := r.now()
 	candidates := r.goneCandidates(now)
@@ -75,14 +85,14 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		return 0
 	}
 	stream := reaper.streamState(ctx)
-	deadline := time.Now().Add(reapStoredReadBudget)
+	readsEnd := reaper.clock.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
 			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.lastSeen, reaper.KnownWrites)
 		})
 		if err != nil {
-			r.logger().Warn("session reaper kept a record it could not delete",
+			r.logger().Warn(reaperDeleteWarning,
 				slog.String("session_id", candidate.sessionID),
 				slog.String("error", err.Error()),
 			)
@@ -93,10 +103,10 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		}
 		reaped++
 		reaper.deleteConsumer(ctx, candidate.sessionID)
-		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, deadline)
+		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, readsEnd)
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
-		r.logger().Warn("session reaper deleted the record of a session that reached the gone horizon with no clean stop",
+		r.logger().Warn(reaperDeletedWarning,
 			slog.String("session_id", candidate.sessionID),
 			slog.Int64("last_seen", candidate.lastSeen),
 			slog.String("age", now.Sub(time.UnixMilli(candidate.lastSeen)).String()),
@@ -208,20 +218,27 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 	return info.State
 }
 
-func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, deadline time.Time) (count int, bounded bool) {
+func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
-	readCtx, cancel := context.WithDeadline(ctx, deadline)
+	reaper.clock = cmp.Or[envoyclock.Clock](reaper.clock, envoyclock.Real())
+	if !reaper.clock.Now().Before(readsEnd) || ctx.Err() != nil {
+		return 0, true
+	}
+	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
+	readCtx, cancel := reaper.clock.WithDeadline(ctx, readsEnd)
 	defer cancel()
-	from, _, err := reaper.Client.SequenceAt(readCtx, time.UnixMilli(lastSeen).Add(time.Nanosecond))
+	shown, release := envoyclock.WithShownDeadline(readCtx)
+	defer release()
+	from, _, err := reaper.Client.SequenceAt(shown, time.UnixMilli(lastSeen).Add(time.Nanosecond))
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false
 	}
 	if err != nil {
 		return 0, true
 	}
-	floor, err := reaper.Client.CachedReadFloor(readCtx, reaper.FloorBounds)
+	floor, err := reaper.Client.CachedReadFloor(shown, reaper.FloorBounds)
 	if err != nil {
 		return 0, true
 	}
@@ -229,8 +246,8 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 		from, bounded = floor.Seq, true
 	}
 	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
-		walk := &storedWalk{reaper: reaper, subject: subject, floor: floor, last: stream.LastSeq, deadline: deadline}
-		stored, partial := walk.count(ctx, from)
+		walk := &storedWalk{reaper: reaper, subject: subject, floor: floor, last: stream.LastSeq, readsEnd: readsEnd}
+		stored, partial := walk.count(shown, from)
 		count += stored
 		if partial {
 			return count, true
@@ -244,7 +261,7 @@ type storedWalk struct {
 	subject  string
 	floor    streamfloor.Floor
 	last     uint64
-	deadline time.Time
+	readsEnd time.Time
 	reads    int
 }
 
@@ -269,13 +286,15 @@ func (w *storedWalk) count(ctx context.Context, from uint64) (count int, partial
 }
 
 func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
-	if w.reads >= reapStoredMessageCap || time.Now().After(w.deadline) || ctx.Err() != nil {
+	if w.reads >= reapStoredMessageCap || w.reaper.clock.Now().After(w.readsEnd) || ctx.Err() != nil {
 		return bus.StoredMessage{}, storedStopped
 	}
 	w.reads++
-	readCtx, cancel := context.WithDeadline(ctx, w.deadline)
+	readCtx, cancel := w.reaper.clock.WithDeadline(ctx, w.readsEnd)
 	defer cancel()
-	stored, err := w.reaper.Client.NextStoredMessageAbove(readCtx, w.floor, w.subject, seq)
+	shown, release := envoyclock.WithShownDeadline(readCtx)
+	defer release()
+	stored, err := w.reaper.Client.NextStoredMessageAbove(shown, w.floor, w.subject, seq)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return bus.StoredMessage{}, storedNone

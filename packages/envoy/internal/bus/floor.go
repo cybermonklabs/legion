@@ -31,18 +31,20 @@ func (e *BelowFloorError) Error() string {
 func (e *BelowFloorError) Is(target error) bool { return target == ErrBelowFloor }
 
 // NextStoredMessageAbove is the first message the notification stream holds on subject at or after
-// start, nats.ErrMsgNotFound when it holds none. It is the one read of the stream by subject: the
-// server walks every block from start to the subject's next message under the stream's read lock,
-// and every publish waits behind it, so a start floor does not admit is refused with
-// *BelowFloorError and nothing is sent.
+// start. The server walks blocks from start under the stream's read lock, so a start floor
+// does not admit returns *BelowFloorError without sending a request. On a miss, the read checks
+// the leader's subject index. If it still lists a match after one retry, the read returns
+// ErrUnreadableSubject.
 func (c *Client) NextStoredMessageAbove(ctx context.Context, floor streamfloor.Floor, subject string, start uint64) (StoredMessage, error) {
 	if !floor.Admits(start) {
 		return StoredMessage{}, &BelowFloorError{Subject: subject, Start: start, Floor: floor}
 	}
-	return c.storedMessage(ctx, struct {
-		Seq     uint64 `json:"seq"`
-		NextFor string `json:"next_by_subj"`
-	}{Seq: start, NextFor: subject})
+	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: start}, func() (StoredMessage, error) {
+		return c.storedMessage(ctx, struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{Seq: start, NextFor: subject})
+	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= start })
 }
 
 // SequenceAt is the sequence and store time of the first message the notification stream stored
