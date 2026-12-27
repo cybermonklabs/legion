@@ -158,11 +158,9 @@ def run(args):
             raise ValueError(f"Go producer query failed: {query.stderr}")
         natives = sorted({producer["native"] for producer in go_graph(args.output, request["labels"]).values()})
         expression = (
-            'json.encode({"label":str(target.label),"archives":['
-            '{"label":str(a.data.label),"name":a.data.name,"importpath":a.data.importpath}'
+            'json.encode({"label":str(target.label),"importpaths":[a.data.importpath'
             ' for k,v in providers(target).items() if k.endswith("//go/private:providers.bzl%GoArchive")'
-            ' for a in v.direct'
-            ' if a.data.label == target.label and a.data.name == target.label.name]})'
+            ' for a in v.direct if a.source.testfilter == "exclude"]})'
         )
         provider_command = [
             "bazel", "cquery", "--config=ci", "--lockfile_mode=error", "--output=starlark",
@@ -294,13 +292,10 @@ def go_producers(output, labels):
         label = canonical(row["label"])
         if label in effective:
             raise ValueError(f"{label}: repeated configured Go producer")
-        archives = row.get("archives", [])
-        if (
-            len(archives) != 1 or canonical(archives[0].get("label", "")) != label
-            or archives[0].get("name") != label.split(":")[1] or not archives[0].get("importpath")
-        ):
+        importpaths = row.get("importpaths", [])
+        if len(importpaths) != 1 or not importpaths[0]:
             raise ValueError(f"{label}: missing or ambiguous effective Go producer importpath")
-        effective[label] = archives[0]["importpath"]
+        effective[label] = importpaths[0]
     for producer in producers.values():
         native = producer["native"]
         if native not in effective:
