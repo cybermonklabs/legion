@@ -275,6 +275,9 @@ type ProcessesEnded struct {
 	Scope      string `json:"scope,omitempty"`
 	CgroupID   uint64 `json:"cgroup_id,omitempty"`
 	RequestSeq int64  `json:"request_seq,omitempty"`
+	// DrainID names the challenge a drained observation answers. Evidence taken after a
+	// retirement drains the session's fork rights carries it; older evidence has none.
+	DrainID *uuid.UUID `json:"drain_id,omitempty"`
 }
 
 type ProcessesLost struct {

@@ -233,3 +233,35 @@ func TestCgroupEvidenceRoundTrip(t *testing.T) {
 		t.Fatalf("tool start = %+v, %v; want %+v", got, err, start)
 	}
 }
+
+func TestProcessesEndedDrainIDRoundTrip(t *testing.T) {
+	t.Parallel()
+	zero := uuid.Nil
+	valid := uuid.MustParse("518fac97-2f9e-4f91-b729-6d2af6698b24")
+	for _, tc := range []struct {
+		name string
+		id   *uuid.UUID
+	}{
+		{"legacy absent", nil},
+		{"explicit zero", &zero},
+		{"new drain", &valid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := Encode(ProcessesEnded{DrainID: tc.id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, exists := fields["drain_id"]; exists != (tc.id != nil) {
+				t.Fatalf("drain_id presence in %s", body)
+			}
+			got, err := Decode[ProcessesEnded](body)
+			if err != nil || (got.DrainID == nil) != (tc.id == nil) || (tc.id != nil && *got.DrainID != *tc.id) {
+				t.Fatalf("drain_id = %v, %v; want %v", got.DrainID, err, tc.id)
+			}
+		})
+	}
+}
