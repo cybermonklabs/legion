@@ -267,12 +267,20 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id, &updated)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
+			// ci-purge records its loss as a closed operator row before it deletes the copies, so
+			// a prefix that row covers is that recorded loss, not another one.
 			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-				values ($1, $2, $3, $4, $5) returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
-			if err == nil {
+				select $1::bigint, $2::bigint, $3::bigint, $4::timestamptz, $5::timestamptz
+				where not ($6 and exists (select 1 from ci_event_gaps
+					where stream_epoch = $1 and operator_purge and first_seq <= $2 and last_seq >= $3))
+				returning id`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id)
+			switch {
+			case err == nil:
 				inserted[id] = gap.reason
 				updated = true
+			case errors.Is(err, pgx.ErrNoRows):
+				err = nil
 			}
 		case err == nil && gap.reason != ciGapOldestUncommitted && gap.reason != ciGapRetentionPrefix:
 			counted = append(counted, gap)
