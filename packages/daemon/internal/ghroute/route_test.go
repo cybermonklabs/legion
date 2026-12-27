@@ -1033,3 +1033,69 @@ func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetQualificationUsesTheCanonicalCommandAndAPIExpansionRules(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want bool
+	}{
+		{"explicit endpoint", []string{"api", "repos/acme/widgets"}, nil, true},
+		{"capability viewer", []string{"api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"}, nil, true},
+		{"tree pagination", []string{"api", "--method", "GET", "repos/acme/widgets/actions/runs", "--paginate", "--slurp"}, nil, true},
+		{"raw field is not expanded", []string{"api", "graphql", "-f", "query={owner}"}, nil, true},
+		{"typed constant", []string{"api", "graphql", "-f", "query={viewer{login}}", "-F", "count=3"}, nil, true},
+		{"typed file", []string{"api", "repos/acme/widgets/issues", "-F", "body=@body.md"}, nil, false},
+		{"request file", []string{"api", "repos/acme/widgets/issues", "--input", "request.json"}, nil, false},
+		{"request stdin", []string{"api", "repos/acme/widgets/issues", "--input", "-"}, nil, false},
+		{"endpoint checkout", []string{"api", "repos/{owner}/{repo}"}, map[string]string{"GH_REPO": "acme/widgets"}, false},
+		{"typed checkout", []string{"api", "graphql", "-F", "owner={owner}", "-f", "query=q"}, map[string]string{"GH_REPO": "acme/widgets"}, false},
+		{"branch checkout", []string{"api", "repos/acme/widgets/commits/{branch}"}, map[string]string{"GH_REPO": "acme/widgets"}, false},
+		{"clone", []string{"repo", "clone", "acme/widgets"}, nil, false},
+		{"checkout", []string{"pr", "checkout", "1", "-R", "acme/widgets"}, nil, false},
+		{"read not qualified", []string{"pr", "list", "-R", "acme/widgets"}, nil, false},
+		{"api help", []string{"api", "--help"}, nil, true},
+		{"global help", []string{"--help", "api"}, nil, true},
+		{"root help", []string{"--help"}, nil, true},
+		{"help command", []string{"help", "api"}, nil, true},
+		{"version", []string{"--version"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := maps.Clone(tc.env)
+			if env == nil {
+				env = make(map[string]string)
+			}
+			env["GH_CONFIG_DIR"] = t.TempDir()
+			target, err := TargetOf(tc.args, env, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = BudgetRefusal(target)
+			if (err == nil) != tc.want {
+				t.Fatalf("BudgetRefusal(%q) = %v, want admitted=%t", tc.args, err, tc.want)
+			}
+			if err != nil && !strings.Contains(err.Error(), "interface") {
+				t.Fatalf("refusal did not name the missing interface: %v", err)
+			}
+		})
+	}
+}
+
+func TestBudgetQualificationDoesNotBypassCanonicalGlobalFlagRefusals(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{"-R", "acme/widgets", "api", "repos/acme/widgets/issues"},
+		{"--hostname", "github.com", "api", "repos/acme/widgets/issues"},
+		{"--version", "api"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			if _, err := TargetOf(args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil {
+				t.Fatalf("canonical parser accepted %q before budget qualification", args)
+			}
+		})
+	}
+}

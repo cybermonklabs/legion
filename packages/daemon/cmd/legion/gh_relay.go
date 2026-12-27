@@ -48,15 +48,18 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr io.Writer
-	cache  *ghRelayCache
-	call   *ghCallRecord
-	writes *ghKeyedWrites
+	stderr   io.Writer
+	cache    *ghRelayCache
+	call     *ghCallRecord
+	writes   *ghKeyedWrites
+	deadline time.Time
 
 	mu       sync.Mutex
 	dir      string
 	children []*ghRelay
 	closed   bool
+	closedAt time.Time
+	spent    bool
 	failures []string
 }
 
@@ -74,8 +77,161 @@ type ghRelay struct {
 	conns     sync.WaitGroup
 }
 
+type ghRelayConnKey struct{}
+type ghRelayDeliveryKey struct{}
+
+type ghRelayListener struct {
+	net.Listener
+}
+
+func (l ghRelayListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &ghRelayConn{Conn: conn}, nil
+}
+
+type ghRelayConn struct {
+	net.Conn
+	mu        sync.Mutex
+	cancelled time.Time
+	delivery  *ghRelayDelivery
+}
+
+type ghRelayDelivery struct {
+	conn      *ghRelayConn
+	owner     *ghRelays
+	request   *http.Request
+	returned  bool
+	failed    bool
+	completed time.Time
+}
+
+func (c *ghRelayConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	var failure net.Error
+	if err != nil && !(errors.As(err, &failure) && failure.Timeout()) {
+		c.mu.Lock()
+		if c.cancelled.IsZero() {
+			c.cancelled = time.Now()
+		}
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+func (c *ghRelayConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil || n != len(p) {
+		c.mu.Lock()
+		delivery := c.delivery
+		if delivery != nil {
+			delivery.failed = true
+		}
+		if c.cancelled.IsZero() {
+			c.cancelled = time.Now()
+		}
+		c.mu.Unlock()
+		if delivery != nil {
+			delivery.owner.noteSpent(delivery.request, false)
+		}
+	}
+	return n, err
+}
+
+func (c *ghRelayConn) SetWriteDeadline(deadline time.Time) error {
+	err := c.Conn.SetWriteDeadline(deadline)
+	if deadline.IsZero() {
+		c.mu.Lock()
+		delivery := c.delivery
+		if delivery != nil && delivery.returned && !delivery.failed && delivery.completed.IsZero() && err == nil {
+			delivery.completed = time.Now()
+		}
+		c.mu.Unlock()
+		if delivery != nil {
+			delivery.owner.noteSpent(delivery.request, false)
+		}
+	}
+	return err
+}
+
+func (c *ghRelayConn) Close() error {
+	err := c.Conn.Close()
+	c.mu.Lock()
+	delivery := c.delivery
+	c.mu.Unlock()
+	if delivery != nil {
+		delivery.owner.noteSpent(delivery.request, false)
+	}
+	return err
+}
+
+func ghRelayFlushed(request *http.Request, complete bool) {
+	delivery, _ := request.Context().Value(ghRelayDeliveryKey{}).(*ghRelayDelivery)
+	if delivery == nil || !complete {
+		return
+	}
+	delivery.conn.mu.Lock()
+	if !delivery.failed && delivery.completed.IsZero() {
+		delivery.completed = time.Now()
+	}
+	delivery.conn.mu.Unlock()
+}
+
+func (r *ghRelay) observe(request *http.Request) *http.Request {
+	conn, _ := request.Context().Value(ghRelayConnKey{}).(*ghRelayConn)
+	if conn == nil {
+		return request
+	}
+	delivery := &ghRelayDelivery{conn: conn, owner: r.owner}
+	request = request.WithContext(context.WithValue(request.Context(), ghRelayDeliveryKey{}, delivery))
+	delivery.request = request
+	conn.mu.Lock()
+	conn.delivery = delivery
+	conn.mu.Unlock()
+	return request
+}
+
+func (r *ghRelays) budgetIncomplete(request *http.Request, answered bool) bool {
+	if r.deadline.IsZero() {
+		return false
+	}
+	now := time.Now()
+	r.mu.Lock()
+	closedAt := r.closedAt
+	r.mu.Unlock()
+	if !closedAt.IsZero() && closedAt.Before(r.deadline) {
+		return false
+	}
+	if delivery, _ := request.Context().Value(ghRelayDeliveryKey{}).(*ghRelayDelivery); delivery != nil {
+		delivery.conn.mu.Lock()
+		completed, cancelled := delivery.completed, delivery.conn.cancelled
+		delivery.conn.mu.Unlock()
+		if !completed.IsZero() && !completed.After(r.deadline) {
+			return false
+		}
+		if !cancelled.IsZero() && cancelled.Before(r.deadline) {
+			return false
+		}
+	} else if answered {
+		return false
+	}
+	return !now.Before(r.deadline) || errors.Is(request.Context().Err(), context.DeadlineExceeded)
+}
+
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
 	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
+}
+
+func (r *ghRelays) setBudget(deadline time.Time) {
+	r.deadline = deadline
+	r.cache.finalizeContext = func(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithDeadline(parent, deadline)
+	}
+	if r.writes != nil {
+		r.writes.deadline = deadline
+	}
 }
 
 func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
@@ -113,14 +269,16 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := ghRelayBase(r.deadline)
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{
-		Handler:     child,
-		BaseContext: func(net.Listener) context.Context { return ctx },
-		ErrorLog:    log.New(io.Discard, "", 0),
+		Handler: child,
+		BaseContext: func(net.Listener) context.Context {
+			return ctx
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
 		ConnState: func(_ net.Conn, state http.ConnState) {
 			switch state {
 			case http.StateNew:
@@ -131,6 +289,15 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		},
 	}
 	r.children = append(r.children, child)
+	if !r.deadline.IsZero() {
+		child.server.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+			if observed, ok := conn.(*ghRelayConn); ok {
+				return context.WithValue(ctx, ghRelayConnKey{}, observed)
+			}
+			return ctx
+		}
+		listener = ghRelayListener{Listener: listener}
+	}
 	go func() {
 		defer close(child.done)
 		_ = child.server.Serve(listener)
@@ -141,6 +308,13 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 func (r *ghRelay) environment() []string {
 	return append(slices.Clone(r.environ),
 		ghRoutedDirVar+"="+envValue(r.environ, "GH_CONFIG_DIR"), "GH_CONFIG_DIR="+r.configDir)
+}
+
+func ghRelayBase(deadline time.Time) (context.Context, context.CancelFunc) {
+	if deadline.IsZero() {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), deadline)
 }
 
 func ghRelayDirectory() (string, error) {
@@ -216,19 +390,40 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 }
 
 func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	request = r.observe(request)
+	responseWritten := false
+	defer func() {
+		if delivery, _ := request.Context().Value(ghRelayDeliveryKey{}).(*ghRelayDelivery); delivery != nil {
+			delivery.conn.mu.Lock()
+			delivery.returned = responseWritten
+			delivery.conn.mu.Unlock()
+		}
+		r.owner.noteSpent(request, responseWritten)
+	}()
 	upstream := request.Clone(request.Context())
 	upstream.RequestURI = ""
 	upstream.URL.Scheme, upstream.URL.Host = "https", request.Host
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
+	controller := http.NewResponseController(w)
+	if !r.owner.deadline.IsZero() {
+		if err := controller.SetReadDeadline(r.owner.deadline); err != nil {
+			r.failed(upstream, fmt.Errorf("bound gh's incoming request body: %w", err))
+			panic(http.ErrAbortHandler)
+		}
+		if err := controller.SetWriteDeadline(r.owner.deadline); err != nil {
+			r.failed(upstream, fmt.Errorf("bound gh's response writes: %w", err))
+			panic(http.ErrAbortHandler)
+		}
+	}
 	if err := ghRelayReplayable(upstream); err != nil {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
 	}
 	write := r.owner.writes.prepare(r, upstream)
 	defer write.done()
-	if write.recover(r, w, upstream) {
+	if write.recover(r, w, upstream, &responseWritten) {
 		return
 	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
@@ -259,7 +454,6 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	w.WriteHeader(response.StatusCode)
 	streaming := response.ContentLength < 0 || strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")
-	controller := http.NewResponseController(w)
 	if streaming {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
@@ -290,17 +484,19 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			break
 		}
 	}
-	if write != nil {
+	if write != nil || capture != nil && !streaming || !r.owner.deadline.IsZero() {
+		if !r.owner.deadline.IsZero() {
+			write.answered(upstream.Context(), response.StatusCode)
+		}
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
+	}
+	ghRelayFlushed(upstream, len(response.Trailer) == 0 && (w.Header().Get("Content-Length") != "" || request.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified))
+	if r.owner.deadline.IsZero() {
 		write.answered(upstream.Context(), response.StatusCode)
 	}
-	if capture != nil && !streaming {
-		if err := controller.Flush(); err != nil {
-			panic(http.ErrAbortHandler)
-		}
-	}
+	responseWritten = true
 	capture.store()
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
@@ -365,7 +561,11 @@ func (r *ghRelay) failed(request *http.Request, err error) {
 		return
 	}
 	if tlstimeout.IsTimeout(err) {
-		ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
+		if r.owner.deadline.IsZero() {
+			ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
+		} else {
+			fmt.Fprintln(r.owner.stderr, "legion gh: TLS handshake timeout; neither optional diagnostic probe was run under the caller's cooperative budget")
+		}
 	}
 	if r.kind == ghKindGuardRead {
 		return
@@ -421,6 +621,7 @@ func (r *ghRelays) close() {
 		return
 	}
 	r.closed = true
+	r.closedAt = time.Now()
 	children, dir := r.children, r.dir
 	r.mu.Unlock()
 	for _, child := range children {
@@ -435,6 +636,26 @@ func (r *ghRelays) close() {
 	if dir != "" {
 		_ = os.RemoveAll(dir)
 	}
+}
+
+func (r *ghRelays) noteSpent(request *http.Request, answered bool) {
+	if !r.budgetIncomplete(request, answered) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.spent {
+		return
+	}
+	r.spent = true
+	outcome := "a read, so gh's answer is incomplete"
+	switch {
+	case request.Method == http.MethodPost && request.URL.Path == "/graphql":
+		outcome = "a GraphQL request; if it was a mutation it may or may not have taken effect"
+	case request.Method != http.MethodGet && request.Method != http.MethodHead:
+		outcome = "a write, so gh's answer is incomplete, and it may or may not have taken effect"
+	}
+	r.failures = append(r.failures, fmt.Sprintf("legion gh: %s passed before a complete answer was observed for a request to %s: %s", ghDeadlineVar, request.Host, outcome))
 }
 
 func (r *ghRelays) reportFailures() {
