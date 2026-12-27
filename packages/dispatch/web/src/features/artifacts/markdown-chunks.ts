@@ -5,9 +5,8 @@ const CONTINUES_A_BLOCK = /^(?:\s|>|\||[-*+] |\d+[.)] )/u;
 /**
  * A chunk ends only where the next line starts a block that cannot continue the
  * one before it, so a list, a quote, a table or a fenced block stays in one
- * chunk and renders as its author wrote it. A paragraph longer than one chunk
- * is the single exception: its lines keep their order, and the cut reads as a
- * paragraph break.
+ * chunk and renders as its author wrote it. A paragraph is never cut, so the
+ * drawn document holds the paragraph breaks of the file and no others.
  */
 export function markdownChunks(text: string): string[] {
   const lines = text.split("\n");
@@ -19,7 +18,7 @@ export function markdownChunks(text: string): string[] {
     const line = lines[index] ?? "";
     size += line.length + 1;
     if (FENCE.test(line)) fenced = !fenced;
-    if (fenced || size < CHUNK_BYTES) continue;
+    if (fenced || size < CHUNK_BYTES || line.trim() !== "") continue;
     const next = lines[index + 1];
     if (next === undefined || next.trim() === "" || CONTINUES_A_BLOCK.test(next)) continue;
     chunks.push(lines.slice(start, index + 1).join("\n"));

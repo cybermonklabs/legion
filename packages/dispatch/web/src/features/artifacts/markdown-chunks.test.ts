@@ -53,11 +53,8 @@ test("a split at every blank line breaks the blocks this one keeps", () => {
   ).toBe(true);
 });
 
-test("a paragraph longer than a chunk splits at its line breaks", () => {
+test("a paragraph longer than a chunk stays one chunk", () => {
   const line = "a generated line of a text file, numbered at its end: 0000000";
-  const text = `${`${line}\n`.repeat(2_000)}`;
-  const chunks = markdownChunks(text);
-  expect(chunks.length).toBeGreaterThan(2);
-  expect(chunks.join("\n")).toBe(text);
-  for (const chunk of chunks) expect(chunk.length).toBeLessThan(26 * 1024);
+  const text = `${line}\n`.repeat(2_000);
+  expect(markdownChunks(text)).toEqual([text]);
 });
