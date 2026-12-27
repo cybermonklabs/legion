@@ -320,39 +320,59 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 0)
+	holdCutScenario(t, false, cutReadsCasesOf(0)...)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 20)
+	holdCutScenario(t, false, cutReadsCase{every: 20})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadsCase{every: 20, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 2)
+	holdCutScenario(t, false, cutReadsCase{every: 2})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, cutReadsCase{every: 2, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 0)
+	holdCutScenario(t, true, cutReadsCasesOf(0)...)
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 20)
+	holdCutScenario(t, true, cutReadsCase{every: 20})
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 20, few: true})
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 2)
+	holdCutScenario(t, true, cutReadsCase{every: 2})
 }
 
-func holdCutScenario(t *testing.T, crossing bool, every int) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesForAReaderOfFew(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, cutReadsCase{every: 2, few: true})
+}
+
+func holdCutScenario(t *testing.T, crossing bool, cases ...cutReadsCase) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
-		for _, c := range cutReadsCasesOf(every) {
+		for _, c := range cases {
 			t.Run(c.name(), func(t *testing.T) {
 				holdCutCase(t, crossing, c, rawByProject)
 			})
