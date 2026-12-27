@@ -149,6 +149,7 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
 	candidates := map[string]*followsCandidate{}
 	var ordered []*followsCandidate
+	indexed := false
 	for filter, topic := range filters {
 		list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
 		var listing bus.StreamStatus
@@ -200,6 +201,10 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 			if !matches {
 				continue
 			}
+			indexed = true
+			if sid <= request.Cursor {
+				continue
+			}
 			ckey, _ := native.ContextCkey(sid, cid)
 			candidate := candidates[ckey]
 			if candidate == nil {
@@ -212,7 +217,7 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 		}
 	}
 	var opening evidenceOpening
-	if len(ordered) != 0 {
+	if indexed {
 		opening.read(ctx, conn)
 		if opening.failure != nil {
 			return nil, opening.failure
@@ -239,7 +244,7 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 	}); err != nil {
 		return nil, err
 	}
-	if len(ordered) != 0 {
+	if indexed {
 		notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
 		if err != nil {
 			return nil, err
@@ -282,9 +287,6 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 		return false
 	}
 	for sid, topics := range sessions {
-		if sid <= request.Cursor {
-			continue
-		}
 		entry := listenerwire.CatchupDispatchFollower{SessionID: sid, Topics: make([]string, 0, len(topics))}
 		for topic := range topics {
 			entry.Topics = append(entry.Topics, topic)

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Reads no head of a session that an earlier page of a followers read
+  has already named, so a list of several pages takes fewer reads.
+time: 2026-12-27T17:00:00Z
+custom:
+  Issue: INFRA-8632

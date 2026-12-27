@@ -48,6 +48,24 @@ func parallelFollowersReads(t *testing.T, heads bool) {
 			name = "unreadable before cursor"
 		}
 		t.Run(name, func(t *testing.T) {
+			request := followsRequest(followsForms...)
+			if unreadable {
+				request.Cursor = "ses_parallel_z"
+			}
+			if heads && unreadable {
+				var reads atomic.Int64
+				defer answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+					if read.Stream != catchuptest.ContextRecordsStream || !subjects[read.Subject] {
+						return leader()
+					}
+					reads.Add(1)
+					return bus.SubjectMessage{}, bus.ErrNoMessage
+				})()
+				if page := followsPage(t, followers(t, d, request)); len(page.Followers) != 0 || page.Cursor != "" || reads.Load() != 0 {
+					t.Errorf("the page after every follower read %d of their heads and named %+v, want no head read and no follower", reads.Load(), page)
+				}
+				return
+			}
 			ctx, cancel := context.WithTimeout(testnats.Context(t), 5*time.Second)
 			defer cancel()
 			release := make(chan struct{})
@@ -82,16 +100,8 @@ func parallelFollowersReads(t *testing.T, heads bool) {
 				return msg, err
 			})
 			defer restore()
-			missReader := catchup.ReadMissEnumeration
-			if heads {
-				missReader = catchup.ReadMissKey
-			}
-			beforeMisses := counter(t, d.a.service, readMissSample(missReader, catchup.ReadMissPersisting))
+			beforeMisses := counter(t, d.a.service, readMissSample(catchup.ReadMissEnumeration, catchup.ReadMissPersisting))
 			beforeKeyMisses := counter(t, d.a.service, readMissSample(catchup.ReadMissKey, catchup.ReadMissPersisting))
-			request := followsRequest(followsForms...)
-			if unreadable {
-				request.Cursor = "ses_parallel_z"
-			}
 			answer := followers(t, d, request)
 			select {
 			case <-release:
@@ -100,13 +110,11 @@ func parallelFollowersReads(t *testing.T, heads bool) {
 			}
 			if unreadable {
 				followsUnavailable(t, answer)
-				if got := counter(t, d.a.service, readMissSample(missReader, catchup.ReadMissPersisting)); got != beforeMisses+1 {
-					t.Fatalf("persisting %s misses = %d, want %d", missReader, got, beforeMisses+1)
+				if got := counter(t, d.a.service, readMissSample(catchup.ReadMissEnumeration, catchup.ReadMissPersisting)); got != beforeMisses+1 {
+					t.Fatalf("persisting %s misses = %d, want %d", catchup.ReadMissEnumeration, got, beforeMisses+1)
 				}
-				if !heads {
-					if got := counter(t, d.a.service, readMissSample(catchup.ReadMissKey, catchup.ReadMissPersisting)); got != beforeKeyMisses {
-						t.Fatalf("index read changed persisting key misses from %d to %d", beforeKeyMisses, got)
-					}
+				if got := counter(t, d.a.service, readMissSample(catchup.ReadMissKey, catchup.ReadMissPersisting)); got != beforeKeyMisses {
+					t.Fatalf("index read changed persisting key misses from %d to %d", beforeKeyMisses, got)
 				}
 			} else {
 				want := &listenerwire.CatchupDispatchFollowsPage{Followers: []listenerwire.CatchupDispatchFollower{

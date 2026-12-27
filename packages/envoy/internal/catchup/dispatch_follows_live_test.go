@@ -569,14 +569,45 @@ func TestAFollowersReadThatEndsWhileItPutsTheSharedSyncStoresIt(t *testing.T) {
 	followsPage(t, followers(t, d, followsRequest(topic)))
 }
 
+// A followers read of three pages names each session once, each page the largest prefix that fits,
+// and a page reads the head of no session at or before its cursor. A page that holds the last
+// session names no cursor.
 func TestAFollowersReadPagesAtMost524288Bytes(t *testing.T) {
 	d, forms, want := largeFollowersCase(t, replicaConfig{env: []string{catchup.FollowsRateSetting + "=1000"}})
+	var mu sync.Mutex
+	headsRead := map[string]bool{}
+	headPrefix := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "."
+	answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if key, head := strings.CutPrefix(read.Subject, headPrefix); head {
+			sid, _, _ := strings.Cut(key, ".")
+			mu.Lock()
+			headsRead[sid] = true
+			mu.Unlock()
+		}
+		return leader()
+	})
 	var got []string
+	var pageSessions int
 	request := followsRequest(forms...)
 	pages := 0
 	for {
 		answer := followers(t, d, request)
 		page := followsPage(t, answer)
+		mu.Lock()
+		passed := 0
+		for sid := range headsRead {
+			if sid <= request.Cursor {
+				passed++
+			}
+		}
+		if passed != 0 || len(headsRead) < len(page.Followers) {
+			t.Errorf("page %d of %d sessions read the heads of %d sessions, %d of them at or before its cursor, want none of those", pages+1, len(page.Followers), len(headsRead), passed)
+		}
+		clear(headsRead)
+		mu.Unlock()
+		if pages == 0 {
+			pageSessions = len(page.Followers)
+		}
 		raw := encode(t, answer)
 		if len(raw) > 524288 {
 			t.Fatalf("page has %d bytes, want at most 524288", len(raw))
@@ -602,6 +633,17 @@ func TestAFollowersReadPagesAtMost524288Bytes(t *testing.T) {
 	}
 	if !slices.Equal(got, want) || pages != 3 {
 		t.Fatalf("%d pages listed %d sessions, want %d once across three pages", pages, len(got), len(want))
+	}
+	last := want[len(want)-pageSessions:]
+	request = followsRequest(forms...)
+	request.Cursor = want[len(want)-pageSessions-1]
+	page := followsPage(t, followers(t, d, request))
+	got = nil
+	for _, entry := range page.Followers {
+		got = append(got, entry.SessionID)
+	}
+	if !slices.Equal(got, last) || page.Cursor != "" {
+		t.Errorf("the page of the last %d sessions named %d and the cursor %.12q, want them all and no cursor", len(last), len(got), page.Cursor)
 	}
 }
 
