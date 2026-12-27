@@ -1756,11 +1756,7 @@ func TestAParentCreatedAfterAPatchReadItIsRefusedAndLeftUnlinked(t *testing.T) {
 		},
 	})
 	key := createTestIssue(t, handler, "LATE", "Child")
-	var next int64
-	if err := database.Pool.QueryRow(t.Context(), `select next_number from projects where key = 'LATE'`).Scan(&next); err != nil {
-		t.Fatalf("read LATE's next issue number: %v", err)
-	}
-	unborn := fmt.Sprintf("LATE-%d", next)
+	unborn := nextIssueKey(t, database, "LATE")
 	var created string
 	hookMu.Lock()
 	onLoad = func(loaded string) {
