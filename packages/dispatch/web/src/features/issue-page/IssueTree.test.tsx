@@ -8852,33 +8852,40 @@ test("the shell's landing on main for a page drawn again gives way to a blur, no
   }
 });
 
-test("a read that draws the outline again while the focus is on main opens nothing, whether the reader acted or not", async () => {
+async function mainRedrawOpensNothing(before: "no act" | "a key"): Promise<void> {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  let page: ReturnType<typeof renderBodyUnderFallback> | undefined;
   try {
-    for (const before of ["no act", "a key"] as const) {
-      const page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
-      const { main } = page;
-      await waitFor(() => expect(focusedRow(main), "the page opened on no row").toBe("head-a"));
-      if (before === "a key") await user.keyboard("{Shift}");
-      act(() => main.focus());
+    page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
+    const { client, main } = page;
+    await waitFor(() => expect(focusedRow(main), "the page opened on no row").toBe("head-a"));
+    if (before === "a key") await user.keyboard("{Shift}");
+    act(() => main.focus());
 
-      const later = readComment("head-c", 9);
-      await act(async () => page.client.setQueryData(["comments", KEY], [...TWO_THREADS, later]));
-      await waitFor(() =>
-        expect(rowsFor(main, later.id).length, "the read drew no row of its own").toBe(1)
-      );
-      await framesPass();
-      expect(
-        document.activeElement,
-        `a read drawn after ${before}, with the focus on main, took the focus from main`
-      ).toBe(main);
-      page.view.unmount();
-    }
+    const later = readComment("head-c", 9);
+    await act(async () => client.setQueryData(["comments", KEY], [...TWO_THREADS, later]));
+    await waitFor(() =>
+      expect(rowsFor(main, later.id).length, "the read drew no row of its own").toBe(1)
+    );
+    await framesPass();
+    expect(
+      document.activeElement,
+      `a read drawn after ${before}, with the focus on main, took the focus from main`
+    ).toBe(main);
   } finally {
+    page?.view.unmount();
     names.mockRestore();
   }
+}
+
+test("a read that draws the outline again while the focus is on main opens nothing, the reader having made no act", async () => {
+  await mainRedrawOpensNothing("no act");
+});
+
+test("a read that draws the outline again while the focus is on main opens nothing after the reader's Shift", async () => {
+  await mainRedrawOpensNothing("a key");
 });
 
 test("a comment's address followed while the reader is zoomed into another branch leaves the zoom and lands on the comment's row", async () => {
@@ -9728,57 +9735,69 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
   }
 });
 
-test("a landing whose focus runs a handler that ends the following, or takes the focus away, brings nothing on screen and holds nothing after it", async () => {
+async function landingWhoseFocusHandler(
+  handler: "does nothing" | "ends the following" | "takes the focus away"
+): Promise<void> {
   const frames = framesByHand();
   const away = document.createElement("button");
-  document.body.append(away);
+  const box = document.createElement("aside");
+  const held: { current: AbortController | undefined } = { current: undefined };
   try {
-    for (const handler of ["does nothing", "ends the following", "takes the focus away"] as const) {
-      const box = document.createElement("aside");
-      box.setAttribute(DETAILS_ATTRIBUTE, "");
-      const row = document.createElement("div");
-      row.tabIndex = -1;
-      box.append(row);
-      document.body.append(box);
-      let scrolls = 0;
-      row.scrollIntoView = () => {
-        scrolls += 1;
-      };
-      const following = new AbortController();
-      row.addEventListener(
-        "focus",
-        () => {
-          if (handler === "ends the following") following.abort();
-          if (handler === "takes the focus away") {
-            away.focus();
-            away.blur();
-          }
-        },
-        { once: true }
-      );
-      let landed = 0;
-      const held: { current: AbortController | undefined } = { current: undefined };
-      const landing = landOnRow(
-        row,
-        held,
-        () => {
-          landed += 1;
-        },
-        following.signal
-      );
-      await frames.run();
-      const placed = handler === "does nothing";
-      expect(
-        { held: held.current !== landing, landed, scrolls },
-        `a landing whose focus handler ${handler}`
-      ).toEqual({ held: placed, landed: placed ? 1 : 0, scrolls: placed ? 1 : 0 });
-      held.current?.abort();
-      box.remove();
-    }
+    document.body.append(away);
+    box.setAttribute(DETAILS_ATTRIBUTE, "");
+    const row = document.createElement("div");
+    row.tabIndex = -1;
+    box.append(row);
+    document.body.append(box);
+    let scrolls = 0;
+    row.scrollIntoView = () => {
+      scrolls += 1;
+    };
+    const following = new AbortController();
+    row.addEventListener(
+      "focus",
+      () => {
+        if (handler === "ends the following") following.abort();
+        if (handler === "takes the focus away") {
+          away.focus();
+          away.blur();
+        }
+      },
+      { once: true }
+    );
+    let landed = 0;
+    const landing = landOnRow(
+      row,
+      held,
+      () => {
+        landed += 1;
+      },
+      following.signal
+    );
+    await frames.run();
+    const placed = handler === "does nothing";
+    expect(
+      { held: held.current !== landing, landed, scrolls },
+      `a landing whose focus handler ${handler}`
+    ).toEqual({ held: placed, landed: placed ? 1 : 0, scrolls: placed ? 1 : 0 });
   } finally {
-    frames.restore();
+    held.current?.abort();
+    box.remove();
     away.remove();
+    frames.restore();
   }
+}
+
+test("a landing whose focus runs a handler that does nothing brings its row on screen and holds it", async () => {
+  await landingWhoseFocusHandler("does nothing");
+});
+
+test("a landing whose focus runs a handler that ends the following brings nothing on screen and holds nothing after it", async () => {
+  await landingWhoseFocusHandler("ends the following");
+});
+
+test("a landing whose focus runs a handler that takes the focus away brings nothing on screen and holds nothing after it", async () => {
+  await landingWhoseFocusHandler("takes the focus away");
 });
 
 async function namesLineOverView(preset: "plan" | "verification", view: string): Promise<void> {
