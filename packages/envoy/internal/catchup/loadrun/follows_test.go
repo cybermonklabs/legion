@@ -561,7 +561,7 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	}
 	window.BaselineCPUSeconds = leaderCPU(t, leaders, baseline)
 	window.NetCPUSeconds = window.LeaderCPUSeconds - window.BaselineCPUSeconds*float64(seconds)/60
-	var observations []Request
+	var latencies []float64
 	for _, answer := range window.Reads {
 		if answer.Error != "" {
 			t.Error(answer.Error)
@@ -587,12 +587,12 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 		if latency > .5 {
 			window.Over500ms++
 		}
-		observations = append(observations, Request{LatencySeconds: latency})
+		latencies = append(latencies, latency)
 	}
 	if len(window.Reads) != seconds*38 {
 		t.Errorf("followers reads = %d, want %d", len(window.Reads), seconds*38)
 	}
-	window.Measure = measure(observations, nil)
+	window.Measure = measure(latencies, 0, nil)
 	return window
 }
 

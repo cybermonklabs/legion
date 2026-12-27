@@ -3,7 +3,10 @@
 package loadrun
 
 import (
+	"bufio"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"math"
 	"os"
@@ -116,10 +119,26 @@ type StreamCall struct {
 	Guard         int       `json:"guard,omitempty"`
 }
 
+const rolloutOverlapAttemptLimit = 24
+
+type OverlapDeficit struct {
+	At           time.Time
+	Holders      int
+	Slots        int
+	MissingSlots int
+}
+
+type OverlapAttempt struct {
+	Started, Ended time.Time
+	Deficits       []OverlapDeficit
+}
+
 type Replacement struct {
 	Old, Successor                             int
 	Started, Ready, OldStopStarted, OldStopped time.Time
 	OverlapStarted, OverlapEnded               time.Time
+	OverlapAttemptLimit                        int
+	OverlapAttempts                            []OverlapAttempt
 }
 
 type Guard struct {
@@ -146,11 +165,11 @@ type Report struct {
 	StoreRoomRequestedBytes uint64            `json:"store_room_requested_bytes"`
 	StoreRoomBasis          string            `json:"store_room_basis"`
 	Seconds                 []Second          `json:"seconds"`
-	Requests                []Request         `json:"requests"`
-	Pages                   []Page            `json:"pages"`
-	ThirdPassPages          []Page            `json:"third_pass_pages"`
-	StreamCalls             []StreamCall      `json:"stream_calls"`
-	Guards                  []Guard           `json:"guards"`
+	Requests                Rows[Request]     `json:"requests"`
+	Pages                   Rows[Page]        `json:"pages"`
+	ThirdPassPages          Rows[Page]        `json:"third_pass_pages"`
+	StreamCalls             Rows[StreamCall]  `json:"stream_calls"`
+	Guards                  Rows[Guard]       `json:"guards"`
 	SlotChanges             []SlotChange      `json:"slot_changes"`
 	Replacements            []Replacement     `json:"replacements"`
 	Members                 any               `json:"members"`
@@ -162,6 +181,7 @@ type Report struct {
 	ProducerStored          uint64            `json:"producer_stored"`
 	ProducerErrors          []string          `json:"producer_errors,omitempty"`
 	ProducerInput           string            `json:"producer_input,omitempty"`
+	ProcessRuntime          ProcessRuntime    `json:"process_runtime,omitzero"`
 }
 
 func artifactName(name string) string {
@@ -179,25 +199,23 @@ func (l *Load) Artifact(dir string) error {
 	if err != nil {
 		return err
 	}
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	encodeErr := encoder.Encode(l.Report)
+	artifact := bufio.NewWriterSize(file, 1<<20)
+	writeErr := jsonv2.MarshalWrite(artifact, &l.Report, json.DefaultOptionsV1(), jsontext.WithIndent("  "))
+	if writeErr == nil {
+		writeErr = artifact.WriteByte('\n')
+	}
+	if writeErr == nil {
+		writeErr = artifact.Flush()
+	}
 	closeErr := file.Close()
-	if encodeErr != nil {
-		return encodeErr
+	if writeErr != nil {
+		return writeErr
 	}
 	return closeErr
 }
 
-func measure(requests []Request, reasons map[string]uint64) Measure {
-	m := Measure{Count: uint64(len(requests)), UnavailableReasons: reasons}
-	latencies := make([]float64, len(requests))
-	for i, request := range requests {
-		latencies[i] = request.LatencySeconds
-		if request.Outcome == "unavailable" {
-			m.Unavailable++
-		}
-	}
+func measure(latencies []float64, unavailable uint64, reasons map[string]uint64) Measure {
+	m := Measure{Count: uint64(len(latencies)), Unavailable: unavailable, UnavailableReasons: reasons}
 	slices.Sort(latencies)
 	if len(latencies) > 0 {
 		m.P95Seconds = latencies[int(math.Ceil(float64(len(latencies))*.95))-1]
@@ -232,17 +250,25 @@ func (r *Report) CheckAccounting() error {
 			return fmt.Errorf("second %d has different p99 and receipt populations", i)
 		}
 	}
-	if r.Latency.Count != uint64(len(r.Requests)) || r.Receipts.Count != r.Latency.Count {
-		return fmt.Errorf("artifact p99 population does not include every request")
-	}
-	unavailable := uint64(0)
-	for _, request := range r.Requests {
-		if request.Error != "" {
-			return fmt.Errorf("request %s failed: %s", request.ID, request.Error)
+	var recorded, unavailable uint64
+	var failed error
+	for request, err := range r.Requests.All() {
+		if err != nil {
+			return err
+		}
+		recorded++
+		if request.Error != "" && failed == nil {
+			failed = fmt.Errorf("request %s failed: %s", request.ID, request.Error)
 		}
 		if request.Outcome == "unavailable" {
 			unavailable++
 		}
+	}
+	if r.Latency.Count != recorded || r.Receipts.Count != r.Latency.Count {
+		return fmt.Errorf("artifact p99 population does not include every request")
+	}
+	if failed != nil {
+		return failed
 	}
 	if r.Latency.Unavailable != unavailable || r.Receipts.Unavailable != unavailable {
 		return fmt.Errorf("p99 or receipt population omits an unavailable answer")
@@ -260,6 +286,76 @@ func (r *Report) measuredDuration() time.Duration {
 	return r.Parameters.Duration
 }
 
+func orderedSlotChanges(changes []SlotChange) []SlotChange {
+	changes = slices.Clone(changes)
+	slices.SortFunc(changes, func(a, b SlotChange) int {
+		if order := a.At.Compare(b.At); order != 0 {
+			return order
+		}
+		if a.Replica != b.Replica {
+			return a.Replica - b.Replica
+		}
+		if a.Order < b.Order {
+			return -1
+		}
+		if a.Order > b.Order {
+			return 1
+		}
+		return 0
+	})
+	return changes
+}
+
+func overlapDeficits(changes []SlotChange, replicas int, from, until time.Time) []OverlapDeficit {
+	held := make(map[int]int)
+	var deficits []OverlapDeficit
+	check := func(at time.Time) {
+		holders, slots := 0, 0
+		for _, count := range held {
+			if count > 0 {
+				holders++
+			}
+			slots += count
+		}
+		if holders != replicas+1 || slots != 72 {
+			deficits = append(deficits, OverlapDeficit{At: at, Holders: holders, Slots: slots, MissingSlots: max(0, 72-slots)})
+		}
+	}
+	next := 0
+	for next < len(changes) && !changes[next].At.After(from) {
+		held[changes[next].Replica] = changes[next].Held
+		next++
+	}
+	check(from)
+	for _, change := range changes[next:] {
+		if !change.At.Before(until) {
+			break
+		}
+		held[change.Replica] = change.Held
+		check(change.At)
+	}
+	return deficits
+}
+
+func (r *Replacement) recordOverlap(changes []SlotChange, replicas int, from, until time.Time) (bool, error) {
+	if len(r.OverlapAttempts) >= rolloutOverlapAttemptLimit {
+		return false, fmt.Errorf("rollout replica %d exhausted its %d overlap candidates", r.Old, rolloutOverlapAttemptLimit)
+	}
+	attempt := OverlapAttempt{Started: from, Ended: until, Deficits: overlapDeficits(orderedSlotChanges(changes), replicas, from, until)}
+	r.OverlapAttempts = append(r.OverlapAttempts, attempt)
+	if until.Sub(from) < time.Second {
+		return false, fmt.Errorf("rollout replica %d overlap candidate lasted less than one second", r.Old)
+	}
+	if len(attempt.Deficits) == 0 {
+		r.OverlapStarted, r.OverlapEnded = from, until
+		return true, nil
+	}
+	if len(r.OverlapAttempts) == rolloutOverlapAttemptLimit {
+		return false, fmt.Errorf("rollout replica %d exhausted its %d overlap candidates: %+v", r.Old, rolloutOverlapAttemptLimit, attempt.Deficits)
+	}
+	return false, nil
+}
+
 func (r *Report) CheckRollout() error {
 	want := r.Parameters.RolloutSteps
 	if want == 0 {
@@ -268,6 +364,7 @@ func (r *Report) CheckRollout() error {
 	if len(r.Replacements) != want {
 		return fmt.Errorf("rollout replaced %d replicas, want %d", len(r.Replacements), want)
 	}
+	changes := orderedSlotChanges(r.SlotChanges)
 	old := make(map[int]bool)
 	for _, replacement := range r.Replacements {
 		if old[replacement.Old] || replacement.Ready.Before(replacement.Started) || replacement.OldStopStarted.Before(replacement.Ready) || replacement.OldStopped.Before(replacement.OldStopStarted) {
@@ -279,52 +376,26 @@ func (r *Report) CheckRollout() error {
 		if !r.MeasuredUntil.IsZero() && replacement.OldStopped.After(r.MeasuredUntil) {
 			return fmt.Errorf("rollout replacement falls outside the measured seconds: %+v", replacement)
 		}
-		if len(r.SlotChanges) > 0 {
-			changes := slices.Clone(r.SlotChanges)
-			slices.SortFunc(changes, func(a, b SlotChange) int {
-				if order := a.At.Compare(b.At); order != 0 {
-					return order
-				}
-				if a.Replica != b.Replica {
-					return a.Replica - b.Replica
-				}
-				if a.Order < b.Order {
-					return -1
-				}
-				if a.Order > b.Order {
-					return 1
-				}
-				return 0
-			})
-			held := map[int]int{}
-			for _, change := range changes {
-				if change.At.After(replacement.OverlapStarted) {
-					break
-				}
-				held[change.Replica] = change.Held
+		if replacement.OverlapAttemptLimit != rolloutOverlapAttemptLimit || len(replacement.OverlapAttempts) == 0 || len(replacement.OverlapAttempts) > rolloutOverlapAttemptLimit {
+			return fmt.Errorf("rollout replica %d has %d overlap candidates with limit %d, want 1 through %d", replacement.Old, len(replacement.OverlapAttempts), replacement.OverlapAttemptLimit, rolloutOverlapAttemptLimit)
+		}
+		previousEnd := replacement.Ready
+		for index, attempt := range replacement.OverlapAttempts {
+			if attempt.Started.Before(previousEnd) || attempt.Ended.Sub(attempt.Started) < time.Second {
+				return fmt.Errorf("rollout replica %d has an invalid overlap candidate %d: %+v", replacement.Old, index+1, attempt)
 			}
-			checkHolders := func() bool {
-				holders, slots := 0, 0
-				for _, count := range held {
-					if count > 0 {
-						holders++
-					}
-					slots += count
+			if index == len(replacement.OverlapAttempts)-1 {
+				deficits := overlapDeficits(changes, r.Parameters.Replicas, attempt.Started, attempt.Ended)
+				if len(attempt.Deficits) != 0 || len(deficits) != 0 {
+					return fmt.Errorf("rollout replica %d has no covered overlap after %d of %d candidates: recorded %+v, final %+v", replacement.Old, len(replacement.OverlapAttempts), rolloutOverlapAttemptLimit, attempt.Deficits, deficits)
 				}
-				return holders == r.Parameters.Replicas+1 && slots == 72
-			}
-			if !checkHolders() {
-				return fmt.Errorf("rollout overlap started without all replicas holding the 72 slots: %+v", replacement)
-			}
-			for _, change := range changes {
-				if !change.At.After(replacement.OverlapStarted) || !change.At.Before(replacement.OverlapEnded) {
-					continue
+				if !attempt.Started.Equal(replacement.OverlapStarted) || !attempt.Ended.Equal(replacement.OverlapEnded) {
+					return fmt.Errorf("rollout replica %d final overlap differs from its last candidate", replacement.Old)
 				}
-				held[change.Replica] = change.Held
-				if !checkHolders() {
-					return fmt.Errorf("rollout lost the extra slot holder during its overlap at %s: %+v", change.At, replacement)
-				}
+			} else if len(attempt.Deficits) == 0 {
+				return fmt.Errorf("rollout replica %d rejected overlap candidate %d without deficient states", replacement.Old, index+1)
 			}
+			previousEnd = attempt.Ended
 		}
 		old[replacement.Old] = true
 	}
@@ -332,10 +403,12 @@ func (r *Report) CheckRollout() error {
 }
 
 func (r *Report) CheckPages() error {
-	if len(r.Pages) == 0 {
-		return fmt.Errorf("no leader page passes were recorded")
-	}
-	for _, page := range r.Pages {
+	recorded := false
+	for page, err := range r.Pages.All() {
+		if err != nil {
+			return err
+		}
+		recorded = true
 		want := 1
 		if !r.SinglePageRead && page.Stream == "ENVOY_NOTIFICATIONS" {
 			want = 2
@@ -351,6 +424,9 @@ func (r *Report) CheckPages() error {
 		if len(page.Passes) > want && (want != 2 || len(page.Passes) != 3 || !page.Passes[1].Short) {
 			return fmt.Errorf("page %s/%s/%d has an extra pass without a short second: %v", page.Stream, page.Filter, page.StartSequence, page.Passes)
 		}
+	}
+	if !recorded {
+		return fmt.Errorf("no leader page passes were recorded")
 	}
 	return nil
 }

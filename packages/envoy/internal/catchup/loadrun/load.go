@@ -32,10 +32,10 @@ type options struct {
 }
 
 type replica struct {
-	id      int
-	service *catchup.Service
-	http    *httptest.Server
-	stopped bool
+	id       int
+	service  *catchup.Service
+	http     *httptest.Server
+	stopping bool
 }
 
 type client struct {
@@ -59,8 +59,10 @@ type Load struct {
 	clients        map[string][]*client
 	mu             sync.Mutex
 	replicas       []*replica
-	pages          map[pageIdentity]int
-	guards         map[guardIdentity]int
+	open           map[context.Context]*openRows
+	answers        map[int]*secondAnswers
+	tokens         map[int]map[int]map[string]uint64
+	rowFiles       []*rowFile
 	options        options
 	fixtureStop    context.CancelFunc
 	fixtureDone    <-chan struct{}
@@ -68,21 +70,6 @@ type Load struct {
 	recording      bool
 	slotMu         sync.Mutex
 	slotChanges    []SlotChange
-	tokenMu        sync.Mutex
-	tokens         []tokenEvent
-}
-
-type tokenEvent struct {
-	replica int
-	kind    string
-	at      time.Time
-	order   uint64
-}
-
-type pageIdentity struct {
-	ctx    context.Context
-	filter string
-	start  uint64
 }
 
 func Start(t *testing.T, run Run, artifacts string) *Load {
@@ -99,9 +86,10 @@ func newLoad(t *testing.T, run Run, opts options) *Load {
 	}
 	l := &Load{
 		Report:  Report{Parameters: run, SinglePageRead: opts.singlePage, Unavailable: make(map[string]uint64), StoreRoomRequestedBytes: 32 << 20, StoreRoomBasis: "provisional preflight request; fixture storage has not been sampled"},
-		clients: make(map[string][]*client), pages: make(map[pageIdentity]int),
-		guards: make(map[guardIdentity]int), options: opts,
+		clients: make(map[string][]*client),
+		options: opts,
 	}
+	l.createRowFiles(t)
 	sessions := append([]string(nil), opts.sessionIDs...)
 	contextsPerSession := func(kind string) int {
 		if kind == "register" {
@@ -200,39 +188,14 @@ func (l *Load) startReplica(t *testing.T) *replica {
 	r := &replica{id: id}
 	r.service = catchuptest.NewWith(t, l.cluster, func(config *catchup.Config) {
 		catchup.SetLoadGuardWriting(config, func(ctx context.Context, kind, subject string) {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			if !l.recording {
-				return
-			}
-			l.guards[guardIdentity{ctx: ctx, subject: subject}] = len(l.Report.Guards)
-			l.Report.Guards = append(l.Report.Guards, Guard{Replica: id, Kind: kind, Subject: subject, At: time.Now()})
+			l.guardStarted(ctx, r, kind, subject)
 		})
 		catchup.SetLoadGuardReads(config, func(api bus.JetStreamAPI) bus.JetStreamAPI {
 			api.Requests = guardRecorder{load: l, next: api.Requests}
 			return api
 		})
 		catchup.SetLoadPagePassed(config, func(ctx context.Context, filter string, start uint64, number int, short bool) {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			if !l.recording {
-				return
-			}
-			key := pageIdentity{ctx: ctx, filter: filter, start: start}
-			index, found := l.pages[key]
-			if number == 1 || !found {
-				stream := "ENVOY_NOTIFICATIONS"
-				if strings.HasPrefix(filter, native.SessionMailboxPrefix) || strings.HasPrefix(filter, native.RoleMailboxPrefix) {
-					stream = native.MailboxStream
-				}
-				index = len(l.Report.Pages)
-				l.Report.Pages = append(l.Report.Pages, Page{Replica: id, Stream: stream, Filter: filter, StartSequence: start, At: time.Now()})
-				l.pages[key] = index
-			}
-			l.Report.Pages[index].Passes = append(l.Report.Pages[index].Passes, PagePass{Number: number, Short: short})
-			if number == 3 {
-				l.Report.ThirdPassPages = append(l.Report.ThirdPassPages, l.Report.Pages[index])
-			}
+			l.pagePassed(ctx, r, filter, start, number, short)
 		})
 		if l.options.holdCollection {
 			catchup.SetLoadCollectionEntering(config, func(ctx context.Context) { <-ctx.Done() })
@@ -251,10 +214,8 @@ func (l *Load) startReplica(t *testing.T) *replica {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := catchup.SetLoadReadAdmitted(r.service, func(kind listenerwire.CatchupStoredReadKind, _ []int, at time.Time, order uint64) {
-		l.tokenMu.Lock()
-		l.tokens = append(l.tokens, tokenEvent{replica: id, kind: string(kind), at: at, order: order})
-		l.tokenMu.Unlock()
+	if err := catchup.SetLoadReadAdmitted(r.service, func(kind listenerwire.CatchupStoredReadKind, _ []int, at time.Time, _ uint64) {
+		l.readAdmitted(id, string(kind), at)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -311,11 +272,12 @@ func (l *Load) execute(t *testing.T, artifacts string) {
 	if l.Report.Parameters.Producers > 0 {
 		l.Report.ProducerInput = "measured producer peak 29.96 stored publishes/s; ten-times peak rounded to 300/s; source: producer traffic measurement, section 1 and ten-times consequences"
 	}
+	began := readRuntime()
+	l.Report.ProcessRuntime.Started = began.at
 	l.mu.Lock()
 	l.Report.Started = time.Now()
 	l.recording = true
 	l.Report.SlotsHeldAtStart = true
-	l.Report.StreamCalls = nil
 	l.mu.Unlock()
 	l.Report.Seconds = nil
 	sideContext, stopSide := context.WithCancel(testnats.Context(t))
@@ -337,7 +299,7 @@ func (l *Load) execute(t *testing.T, artifacts string) {
 	measurementDone := make(chan struct{})
 	go func() {
 		defer close(measurementDone)
-		previous := initial
+		previous, observed := initial, began
 		stopAt := l.Report.Started.Add(l.Report.Parameters.Duration)
 		stopping := !l.Report.Parameters.Rollout
 		for i := 0; ; i++ {
@@ -345,6 +307,9 @@ func (l *Load) execute(t *testing.T, artifacts string) {
 			if !waitUntil(t.Context(), boundary) {
 				return
 			}
+			next := readRuntime()
+			l.Report.ProcessRuntime.observe(i, observed, next)
+			observed = next
 			edge, err := l.sample(testnats.Context(t))
 			if err != nil {
 				t.Errorf("sample second %d: %v", i, err)
@@ -386,9 +351,6 @@ func (l *Load) execute(t *testing.T, artifacts string) {
 	final := must(l.sample(testnats.Context(t)))
 	lastSecond := &l.Report.Seconds[len(l.Report.Seconds)-1]
 	lastSecond.End = final
-	l.mu.Lock()
-	l.recording = false
-	l.mu.Unlock()
 	l.finish(t)
 	if err := l.Artifact(artifacts); err != nil {
 		t.Error(err)
@@ -401,9 +363,13 @@ func (l *Load) rollout(t *testing.T) {
 		steps = l.Report.Parameters.Replicas
 	}
 	for i := range steps {
-		event := Replacement{Old: i, Started: time.Now()}
+		event := Replacement{Old: i, Started: time.Now(), OverlapAttemptLimit: rolloutOverlapAttemptLimit}
 		successor := l.startReplica(t)
 		event.Successor, event.Ready = successor.id, time.Now()
+		l.mu.Lock()
+		eventIndex := len(l.Report.Replacements)
+		l.Report.Replacements = append(l.Report.Replacements, event)
+		l.mu.Unlock()
 		testwait.Until(t, "all rate slots to be covered by the old replicas and the ready successor", func() (string, bool) {
 			edge, err := l.sample(testnats.Context(t))
 			if err != nil {
@@ -418,16 +384,37 @@ func (l *Load) rollout(t *testing.T) {
 			}
 			return fmt.Sprintf("%d holders, %d slots", holders, total), holders == l.Report.Parameters.Replicas+1 && total == 72
 		})
-		event.OverlapStarted = time.Now()
-		boundary := time.Since(l.Report.Started)/time.Second + 2
-		if !waitUntil(testnats.Context(t), l.Report.Started.Add(boundary*time.Second)) {
-			return
+		for {
+			from := time.Now()
+			boundary := time.Since(l.Report.Started)/time.Second + 2
+			completed := waitUntil(testnats.Context(t), l.Report.Started.Add(boundary*time.Second))
+			until := time.Now()
+			l.slotMu.Lock()
+			changes := l.slotChanges
+			l.slotMu.Unlock()
+			accepted, err := event.recordOverlap(changes, l.Report.Parameters.Replicas, from, until)
+			l.mu.Lock()
+			l.Report.Replacements[eventIndex] = event
+			l.mu.Unlock()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if !completed {
+				return
+			}
+			if accepted {
+				break
+			}
 		}
-		event.OverlapEnded = time.Now()
 		l.mu.Lock()
 		old := l.replicas[i]
 		l.mu.Unlock()
 		event.OldStopStarted = time.Now()
+		l.mu.Lock()
+		old.stopping = true
+		l.Report.Replacements[eventIndex] = event
+		l.mu.Unlock()
 		ctx, cancel := context.WithTimeout(testnats.Context(t), 30*time.Second)
 		err := old.service.Stop(ctx)
 		cancel()
@@ -437,8 +424,7 @@ func (l *Load) rollout(t *testing.T) {
 		}
 		event.OldStopped = time.Now()
 		l.mu.Lock()
-		old.stopped = true
-		l.Report.Replacements = append(l.Report.Replacements, event)
+		l.Report.Replacements[eventIndex] = event
 		l.mu.Unlock()
 		l.awaitSlots(t)
 	}

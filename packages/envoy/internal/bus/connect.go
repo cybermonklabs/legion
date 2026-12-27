@@ -242,13 +242,13 @@ type connectCallbacks struct {
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	throttle := newReconnectErrThrottle(now)
 	note := func(nc *nats.Conn, up bool) {
+		if callbacks.state != nil {
+			callbacks.state(nc, up)
+		}
 		if up {
 			if dialer, ok := nc.Opts.CustomDialer.(*severableDialer); ok {
 				dialer.admit(nc)
 			}
-		}
-		if callbacks.state != nil {
-			callbacks.state(nc, up)
 		}
 	}
 	opts := nats.GetDefaultOptions()

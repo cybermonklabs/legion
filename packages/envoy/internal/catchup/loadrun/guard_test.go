@@ -72,7 +72,10 @@ func TestCatchupLoadGuard(t *testing.T) {
 		updateHeads[testnats.KVSubject(native.ContextRecordsBucket, must(native.ContextHeadKey(c.sid, c.cid)))] = true
 	}
 	guarded := 0
-	for _, guard := range load.Report.Guards {
+	for guard, err := range load.Report.Guards.All() {
+		if err != nil {
+			t.Fatal(err)
+		}
 		if guard.Kind != "creation" {
 			continue
 		}
@@ -106,7 +109,10 @@ func TestCatchupLoadGuard(t *testing.T) {
 	for _, c := range load.clients["register"] {
 		registrations[testnats.KVSubject(native.ContextRecordsBucket, must(native.ContextHeadKey(c.sid, c.cid)))] = true
 	}
-	for _, call := range load.Report.StreamCalls {
+	for call, err := range load.Report.StreamCalls.All() {
+		if err != nil {
+			t.Fatal(err)
+		}
 		if call.Operation == "STREAM.INFO" && updateHeads[call.Filter] {
 			t.Errorf("ordinary follow/unfollow listed its head %s", call.Filter)
 		}
