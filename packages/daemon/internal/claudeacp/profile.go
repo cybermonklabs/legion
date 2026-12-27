@@ -301,23 +301,33 @@ func deref(value *int64) int64 {
 	return *value
 }
 
-// TookSteer reports whether this raw message is Claude Code taking the text of a steer into the
-// running turn. ACP version 1 answers a steer "injected" as soon as it is queued, which is not
-// proof that the model got it; the raw user message that echoes the text is (measured
-// 2026-12-27). The caller matches it to its own steer by that text, because "injected" carries no
-// identifier.
+// TookSteer reports whether params, those of a MethodRawSDKMessage, show Claude Code taking the
+// text of a steer into the running turn. The adapter answers a steer "injected" as soon as it is
+// queued, which is no proof that the model got it. The echo of the text as a user message is. The
+// caller matches it by the text, because "injected" carries no identifier. A tool's result is a
+// user message too, so only text blocks count.
 func TookSteer(params json.RawMessage, text string) bool {
 	if strings.TrimSpace(text) == "" {
 		return false
 	}
-	var message struct {
-		Type    string `json:"type"`
+	var raw struct {
 		Message struct {
-			Content json.RawMessage `json:"content"`
+			Type    string `json:"type"`
+			Message struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"message"`
 		} `json:"message"`
 	}
-	if json.Unmarshal(params, &message) != nil || message.Type != "user" {
+	if json.Unmarshal(params, &raw) != nil || raw.Message.Type != "user" {
 		return false
 	}
-	return strings.Contains(string(message.Message.Content), text)
+	for _, block := range raw.Message.Message.Content {
+		if block.Type == "text" && strings.Contains(block.Text, text) {
+			return true
+		}
+	}
+	return false
 }

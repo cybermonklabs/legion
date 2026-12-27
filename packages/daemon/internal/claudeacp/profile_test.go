@@ -60,41 +60,41 @@ func TestTurnErrorReadsTheAdaptersAnswers(t *testing.T) {
 	}
 }
 
-// The raw messages below are the adapter's own, from the same runs.
+// The params of these raw messages are the adapter's own, copied from the runs of 2026-12-27 and
+// cut to the fields the profile reads. The adapter puts Claude Code's message under "message".
+const (
+	rawRetry529  = `{"sessionId":"b7aee468","message":{"type":"system","subtype":"api_retry","attempt":1,"error_status":529,"error":"overloaded"}}`
+	rawResult529 = `{"sessionId":"b7aee468","message":{"type":"result","subtype":"success","is_error":true,"api_error_status":529}}`
+	rawResultOK  = `{"sessionId":"b7aee468","message":{"type":"result","subtype":"success","is_error":false,"api_error_status":null}}`
+	rawSteerEcho = `{"sessionId":"35158b76","message":{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Additional instruction: end your final reply with the word MANGO."}]},"isReplay":true}}`
+	rawToolUser  = `{"sessionId":"35158b76","message":{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01","type":"tool_result","content":"SLEPT","is_error":false}]}}}`
+)
+
 func TestRawStatus(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		raw  string
-		want int
-	}{
-		"a retry notice":         {`{"type":"system","subtype":"api_retry","error_status":529,"error":"overloaded"}`, 529},
-		"a turn's result":        {`{"type":"result","subtype":"success","is_error":true,"api_error_status":401}`, 401},
-		"one wrapped in message": {`{"message":{"type":"system","subtype":"api_retry","error_status":401}}`, 401},
-		"one with no status":     {`{"type":"user","message":{"content":"hi"}}`, 0},
-	} {
-		if got := RawStatus(json.RawMessage(tc.raw)); got != tc.want {
-			t.Errorf("%s: RawStatus = %d, want %d", name, got, tc.want)
+	for raw, want := range map[string]int{rawRetry529: 529, rawResult529: 529, rawResultOK: 0, rawSteerEcho: 0} {
+		if got := RawStatus(json.RawMessage(raw)); got != want {
+			t.Errorf("RawStatus(%s) = %d, want %d", raw, got, want)
 		}
 	}
 }
 
-// A turn Claude Code started by itself ends with a usage_update the adapter marks; an ordinary
-// usage_update is not that end.
+// The usage_update that ends a turn names what started the turn. Only a background task's is the
+// end of a turn Claude Code began by itself.
 func TestEndsAgentTurn(t *testing.T) {
 	t.Parallel()
-	marked := acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(
-		`{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":2787,"size":200000,"_meta":{"_claude/origin":{"kind":"task-notification","taskId":"b1"}}}}`)}
-	if !EndsAgentTurn(marked) {
-		t.Error("the marked usage_update did not end the agent's turn")
+	for origin, want := range map[string]bool{
+		`{"kind":"task-notification","producer":"session-task","runId":"0my5igw7x-b7b19ac0"}`: true,
+		`{"kind":"human"}`: false,
+	} {
+		raw := json.RawMessage(`{"sessionId":"d690622a","update":{"sessionUpdate":"usage_update","used":19058,"size":1000000,"_meta":{"_claude/origin":` + origin + `}}}`)
+		if got := EndsAgentTurn(acpclient.Update{Kind: "usage_update", Raw: raw}); got != want {
+			t.Errorf("EndsAgentTurn with origin %s = %t, want %t", origin, got, want)
+		}
 	}
-	plain := acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(
-		`{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":2787,"size":200000}}`)}
-	if EndsAgentTurn(plain) {
-		t.Error("an ordinary usage_update ended the agent's turn")
-	}
-	other := acpclient.Update{Kind: "agent_message_chunk", Raw: marked.Raw}
-	if EndsAgentTurn(other) {
-		t.Error("an update of another kind ended the agent's turn")
+	during := json.RawMessage(`{"sessionId":"d690622a","update":{"sessionUpdate":"usage_update","used":18154,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)
+	if EndsAgentTurn(acpclient.Update{Kind: "usage_update", Raw: during}) {
+		t.Error("a usage_update from inside a turn ended it")
 	}
 }
 
@@ -126,19 +126,19 @@ func TestReadUsageUpdate(t *testing.T) {
 	}
 }
 
-// A steer counts as taken only when Claude Code echoes its text as a user message.
+// A steer counts as taken only when Claude Code echoes its text as a user message, and a tool's
+// result, which is a user message too, is no such echo.
 func TestTookSteer(t *testing.T) {
 	t.Parallel()
-	echo := json.RawMessage(`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Additional instruction: include MANGO"}]}}`)
-	if !TookSteer(echo, "include MANGO") {
-		t.Error("the echo of the steer's text was not read as taken")
+	const steer = "Additional instruction: end your final reply with the word MANGO."
+	if !TookSteer(json.RawMessage(rawSteerEcho), steer) {
+		t.Error("the recorded echo of the steer was not read as taken")
 	}
-	if TookSteer(echo, "include KIWI") {
-		t.Error("another steer's text was read as taken")
+	if TookSteer(json.RawMessage(rawSteerEcho), "another steer") {
+		t.Error("the echo was read as another steer's")
 	}
-	assistant := json.RawMessage(`{"type":"assistant","message":{"content":[{"type":"text","text":"include MANGO"}]}}`)
-	if TookSteer(assistant, "include MANGO") {
-		t.Error("the model's own words were read as the steer taken")
+	if TookSteer(json.RawMessage(rawToolUser), "SLEPT") {
+		t.Error("a tool's result was read as a steer taken")
 	}
 }
 
