@@ -117,11 +117,48 @@ func serveAPI(w http.ResponseWriter, r *http.Request, git, gitRoot, repo, head s
 		}
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, ref.Ref, ref.SHA)
+	case strings.HasPrefix(path, "/repos/"+repo+"/git/trees/") && r.Method == http.MethodGet:
+		serveTree(w, r, git, filepath.Join(gitRoot, owner, name), strings.TrimPrefix(path, "/repos/"+repo+"/git/trees/"))
+	case strings.HasPrefix(path, "/repos/"+repo+"/contents/") && r.Method == http.MethodGet:
+		notFound(w)
 	case path == "/rate_limit":
 		fmt.Fprint(w, `{"resources":{"core":{"limit":5000,"remaining":4999},"graphql":{"limit":5000,"remaining":4999}}}`)
 	default:
 		http.Error(w, "fixture does not serve "+path, http.StatusNotFound)
 	}
+}
+
+func notFound(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	fmt.Fprint(w, `{"message":"Not Found"}`)
+}
+
+func serveTree(w http.ResponseWriter, r *http.Request, git, dir, sha string) {
+	if len(sha) != 40 || strings.Trim(sha, "0123456789abcdef") != "" {
+		notFound(w)
+		return
+	}
+	args := []string{"ls-tree"}
+	if r.URL.Query().Get("recursive") != "" {
+		args = append(args, "-r", "-t")
+	}
+	cmd := exec.CommandContext(r.Context(), git, append(args, "--end-of-options", sha+"^{tree}")...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		notFound(w)
+		return
+	}
+	entries := []map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
+		meta, file, cut := strings.Cut(line, "\t")
+		fields := strings.Fields(meta)
+		if !cut || len(fields) != 3 {
+			continue
+		}
+		entries = append(entries, map[string]string{"path": file, "mode": fields[0], "type": fields[1], "sha": fields[2]})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "tree": entries, "truncated": false})
 }
 
 func relayConnect(w http.ResponseWriter, address string) {
