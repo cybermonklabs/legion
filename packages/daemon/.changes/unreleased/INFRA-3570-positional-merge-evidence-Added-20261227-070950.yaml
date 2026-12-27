@@ -1,0 +1,5 @@
+kind: Added
+body: 'The daemon publishes each positional task''s merge decision with its plan. It keeps, once, a run''s observed start: the workspace HEAD a worker observed at registration, or the first task copy HEAD on the run''s branch at or after the run began among those a completion names, which `legion working-copy` keeps in the claim''s file under LEGION_STATE_DIR. It sends that observation to Dispatch as the run''s start commit; the head of the task''s pull request is no longer sent as one. The migration 20261227062810 adds step_starts.observed_start_commit and carries its way back.'
+time: 2026-12-27T07:09:50Z
+custom:
+    Issue: INFRA-3570

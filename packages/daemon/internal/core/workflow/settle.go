@@ -22,7 +22,10 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.resumeLegacyStarts()
-	if !allTasksSettledExcept(s.Tasks, -1) {
+	st.finishUnchangedMerges()
+	// With every task settled, a pulled issue waits for its merged pull request's event; an issue none of whose
+	// tasks merged by its own pull request has no such event, so its settle moves it once its close is free.
+	if !allTasksSettledExcept(s.Tasks, -1) || !st.s.CloseHeld && !slices.ContainsFunc(st.s.Tasks, onMainByOwnPullRequest) {
 		st.finishIssueAfterMerge()
 	}
 	return st.s, st.effects
@@ -157,7 +160,7 @@ func (st *stepping) resumeLegacyStarts() {
 
 func (st *stepping) startCarriedTask(ti int, t Task) {
 	inputs, ready := joinInputs(st.s.Tasks, t, st.s.Attests)
-	if !st.s.Attests {
+	if !st.s.Attests && (!ready || !attestsOtherInputs(t)) {
 		ready = true
 		for _, id := range t.Needs {
 			if need, ok := taskOf(st.s.Tasks, id); !ok || need.State != TaskDone && need.State != TaskVerifying {

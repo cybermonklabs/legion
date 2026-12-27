@@ -7,7 +7,11 @@ import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
+import {
+  bootLegionClaim,
+  type LegionClaimBoot,
+  observedWorkspaceHead,
+} from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
 import { configuredValue, findClaudeTranscript } from "./claude-session"
@@ -164,6 +168,7 @@ export function startLegionClaim(deps: {
         agentId: sessionID,
         pluginContract: PLUGIN_CONTRACT,
       },
+      observeWorkspaceHead: () => observedWorkspaceHead(process.env),
       setCapability: (registered) => {
         capability = registered
       },

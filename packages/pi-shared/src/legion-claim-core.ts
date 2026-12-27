@@ -1,4 +1,8 @@
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { promisify } from "node:util";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
@@ -26,6 +30,7 @@ export interface LegionClaimHost {
   readonly roleClaimRetryFirstDelayMs?: number;
   readonly registerRetryBudgetMs?: number;
   readonly signal?: AbortSignal;
+  readonly observeWorkspaceHead?: () => Promise<string | undefined>;
   readonly onRoleRegained: (listener: (role: string, reason: string) => Promise<void>) => void;
   readonly log: (line: string) => void;
   readonly stopping: string;
@@ -48,15 +53,106 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+const WORKSPACE = "LEGION_WORKSPACE";
+
+export async function observedWorkspaceHead(
+  env: Record<string, string | undefined>
+): Promise<string | undefined> {
+  const workspace = env[WORKSPACE];
+  if (!workspace) return undefined;
+  try {
+    const { stdout } = await promisify(execFile)(
+      "git",
+      ["-C", workspace, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+      { timeout: 10_000 }
+    );
+    const head = stdout.trim();
+    return COMMIT_ID.test(head) ? head : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const OBSERVATION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+const MAX_START_OBSERVATIONS = 64;
+
+export interface StartObservation {
+  readonly branch: string;
+  readonly head: string;
+  readonly observedAt: string;
+}
+
+const startObservations = new Map<string, Promise<readonly StartObservation[]>>();
+
+export function startObservationFile(env: Record<string, string | undefined>): string | undefined {
+  const state = env["LEGION_STATE_DIR"];
+  const issue = env["LEGION_ISSUE"];
+  const role = env["LEGION_ROLE"];
+  if (!state || !issue || !role || !OBSERVATION_NAME.test(issue) || !OBSERVATION_NAME.test(role)) {
+    return undefined;
+  }
+  return join(state, "start-observations", `${issue}.${role}.jsonl`);
+}
+
+function observationOf(line: string): StartObservation | undefined {
+  let held: unknown;
+  try {
+    held = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof held !== "object" || held === null) return undefined;
+  const { branch, head, observedAt } = held as Record<string, unknown>;
+  return typeof branch === "string" &&
+    branch !== "" &&
+    typeof head === "string" &&
+    COMMIT_ID.test(head) &&
+    typeof observedAt === "string" &&
+    !Number.isNaN(Date.parse(observedAt))
+    ? { branch, head, observedAt }
+    : undefined;
+}
+
+async function readStartObservations(file: string): Promise<readonly StartObservation[]> {
+  try {
+    const held = await readFile(file, "utf8");
+    return held
+      .split("\n")
+      .map(observationOf)
+      .filter((one): one is StartObservation => one !== undefined)
+      .slice(-MAX_START_OBSERVATIONS);
+  } catch {
+    return [];
+  }
+}
+
+export async function startObservationOf(
+  env: Record<string, string | undefined>
+): Promise<{ readonly startObservations?: StartObservation[] }> {
+  const file = startObservationFile(env);
+  if (file === undefined) return {};
+  let read = startObservations.get(file);
+  if (read === undefined) {
+    read = readStartObservations(file);
+    startObservations.set(file, read);
+  }
+  const kept = await read;
+  return kept.length > 0 ? { startObservations: [...kept] } : {};
+}
+
 async function registerWhileDaemonStarts(
   host: LegionClaimHost,
+  registration: RegisterInput,
   signal: AbortSignal
 ): Promise<LegionRegistration> {
   let waiting = false;
   for (;;) {
     signal.throwIfAborted();
     try {
-      return await host.daemon.register(host.registration, signal);
+      return await host.daemon.register(registration, signal);
     } catch (error) {
       if (signal.aborted || !(error instanceof LegionRegistrationNotSentError)) throw error;
       if (!waiting) {
@@ -75,7 +171,11 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
   const deadline = AbortSignal.timeout(budgetMs);
   const signal = host.signal ? AbortSignal.any([host.signal, deadline]) : deadline;
   try {
-    claim = await registerWhileDaemonStarts(host, signal);
+    const workspaceHead = await host.observeWorkspaceHead?.();
+    const registration = workspaceHead
+      ? { ...host.registration, workspaceHead }
+      : host.registration;
+    claim = await registerWhileDaemonStarts(host, registration, signal);
   } catch (error) {
     if (!host.signal?.aborted) {
       if (deadline.aborted) {

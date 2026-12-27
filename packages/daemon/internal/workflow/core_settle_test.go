@@ -156,9 +156,9 @@ func TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce(t *testin
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "v", steps: []string{"tester"}, state: record.TaskWaiting},
-		keyedTask{id: "w", steps: []string{"implementer:k"}, needs: []string{"v"}, state: record.TaskWaiting},
-		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "w", steps: []string{"implementer:k"}, needs: []string{"v"}, state: record.TaskWaiting, doesNotMerge: true},
+		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting, doesNotMerge: true},
+		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting, doesNotMerge: true},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"w", "x", "y"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)

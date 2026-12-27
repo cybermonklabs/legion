@@ -1873,6 +1873,12 @@ export const LegionHandoffCompleteRequest = z
       .min(1)
       .refine((tasks) => new Set(tasks).size === tasks.length)
       .optional(),
+    startObservations: z
+      .array(
+        z.strictObject({ branch: nonEmptyString, head: nonEmptyString, observedAt: LegionInstant })
+      )
+      .max(64)
+      .optional(),
   })
   .refine(
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,

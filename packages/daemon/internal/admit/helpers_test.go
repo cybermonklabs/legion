@@ -497,7 +497,10 @@ func takeMergeOf(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, key 
 			if err != nil || stored == nil {
 				return fmt.Errorf("read %s: %w", key, err)
 			}
-			return engine.TakeMerge(ctx, tx, *stored, "default", "acme/widgets", number, true)
+			if err := engine.TakeMerge(ctx, tx, *stored, "default", "acme/widgets", number, true); err != nil {
+				return err
+			}
+			return engine.SettleFact(ctx, tx)
 		}); err != nil {
 		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
 	}

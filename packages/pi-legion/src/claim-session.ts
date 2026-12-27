@@ -7,7 +7,11 @@ import {
   paneAttributionOptions,
   sessionIdFromTranscript,
 } from "@legion/pi-shared/jj-attribution";
-import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
+import {
+  bootLegionClaim,
+  claimStepRecord,
+  observedWorkspaceHead,
+} from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { registerRetryBudgetMs } from "@legion/pi-shared/register-retry-budget";
@@ -83,6 +87,7 @@ export function createClaimSession(
         agentId,
         pluginContract: PLUGIN_CONTRACT,
       },
+      observeWorkspaceHead: () => observedWorkspaceHead(process.env),
       afterRegister: async () => {
         const { sessionId, stateDir, ...pane } = attributionInputs(sessionFile, process.env);
         if (sessionId) await exportJjSessionAttribution(sessionId, stateDir, pane);
