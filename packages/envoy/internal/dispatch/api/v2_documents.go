@@ -645,6 +645,12 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	trees := wantsDisplayTrees(r)
+	ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	etag := s.artifactCommentsV2ETag(scopeCacheReader(validation, who), artifact.ID, basis, query, trees)
 	if answerNotModified(w, r, etag) {
 		return
@@ -653,12 +659,11 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	ctx, tx, current, err := s.beginCommentListSnapshot(r.Context(), owner)
+	current, err := s.readCommentListBasis(ctx, owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	r = r.WithContext(ctx)
 	basis = current
 	if !basis.ownerHeld {
