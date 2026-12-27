@@ -145,7 +145,8 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller, ok := brokerCaller(r)
-	if !ok {
+	expires, timed := brokerTokenExpires(r)
+	if !ok || !timed {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -155,11 +156,6 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if !slices.Contains(websocket.Subprotocols(r), relaySubprotocol) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
-		return
-	}
-	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
-	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
 		return
 	}
 	socket := &relaySocket{
