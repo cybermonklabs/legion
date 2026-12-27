@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `webhook-corpus` parallelizes per-delivery file writes, SHA-256 hashing and
+  HMAC signing across bounded `GOMAXPROCS` workers while preserving deterministic
+  RNG consumption and 1..N delivery order for byte-identical output, and
+  `TestTheCorpusHoldsItsLargeBodies` verifies its minute templates and 289
+  CI-lane phase bodies concurrently across parallel subtests.
+time: 2026-12-27T11:15:00Z
+custom:
+  Issue: INFRA-8088
