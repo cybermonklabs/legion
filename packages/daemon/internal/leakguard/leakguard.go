@@ -45,12 +45,10 @@ type Guard struct {
 	ghReadBound, curlReserve, lsRemoteBound time.Duration
 
 	ghReadDeadline func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
-	blobBound      int64
-	numstatBound   int
 }
 
 func New(opts Options) *Guard {
-	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback, blobBound: 32 << 20, numstatBound: 64 << 10}
+	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback}
 	if opts.Curl != "" {
 		g.curl = opts.Curl
 	}

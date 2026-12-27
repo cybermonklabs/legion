@@ -120,9 +120,8 @@ func BrokenAt(err error) (string, bool) {
 }
 
 type sharedRun struct {
-	path    string
-	program []byte
-	dir     string
+	path string
+	dir  string
 }
 
 func (r sharedRun) remove() {
@@ -166,7 +165,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
 			Err: fmt.Errorf("the check at %s, of the manifest digest %s=%s: %w", shownText(check), CheckerVar, checker, err)}
 	}
-	return sharedRun{path: filepath.Join(dir, checkName), program: held.files[checkProgram], dir: dir}, nil
+	return sharedRun{path: filepath.Join(dir, checkName), dir: dir}, nil
 }
 
 const PrivateCopyBase = "/var/run/legion/private"

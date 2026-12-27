@@ -20,22 +20,6 @@ func noAutoMaintenance(fixture fixturegit.Runner, git string, repos ...string) {
 	}
 }
 
-func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
-	t.Helper()
-	for name, content := range files {
-		path := filepath.Join(repo, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fixture.Run(repo, "git", "add", "-A")
-	fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
-	return fixture.Run(repo, "git", "rev-parse", "HEAD")
-}
-
 func TestParseUpdates(t *testing.T) {
 	t.Parallel()
 	lines := "refs/heads/main abc refs/heads/main def\n\nrefs/heads/work 123 refs/heads/work " + noSHA + "\n"

@@ -10,52 +10,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-type aPush struct {
-	t   *testing.T
-	req PushRequest
-}
-
-func (p aPush) through(guard *Guard) error {
-	return guard.Push(bound(p.t), p.req)
-}
-
-func aPushOf(t *testing.T, files map[string]string) aPush {
-	t.Helper()
-	dir := t.TempDir()
-	fixture := fixturegit.Isolated(t, t.TempDir())
-	fixture.Run(dir, fixturegit.InitWorkTree("", "main")...)
-	noAutoMaintenance(fixture, "git", dir)
-	head := commitFiles(t, fixture, dir, files, "a commit of the test's files")
-	return aPush{t: t, req: PushRequest{
-		Dir:     dir,
-		Remote:  "origin",
-		URL:     destinationAt(t, fixture, dir),
-		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-	}}
-}
-
-func gitFirst(t *testing.T, script string) *Guard {
-	t.Helper()
-	dir := t.TempDir()
-	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public,
-		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
 
 func holdUntilEnd(t *testing.T) string {
 	t.Helper()
@@ -65,21 +28,6 @@ func holdUntilEnd(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.Remove(held) })
 	return "while [ -e " + shQuote(held) + " ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
-}
-
-func awaitFile(path string) string {
-	return "while [ ! -e " + shQuote(path) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.1; done"
-}
-
-type waits struct {
-	listing error
-	saw     bool
-}
-
-func (w *waits) record(argv []string, err error) {
-	if slices.Contains(argv, "--raw") {
-		w.listing, w.saw = err, true
-	}
 }
 
 func TestTheReadEndsAtOnceAfterAnErrorOfWait(t *testing.T) {
@@ -257,12 +205,4 @@ func TestAReadThatFindsFewerBytesThanItCountedFails(t *testing.T) {
 			}
 		})
 	}
-}
-
-func destinationAt(t *testing.T, fixture fixturegit.Runner, repo string) string {
-	t.Helper()
-	bare := filepath.Join(t.TempDir(), "destination.git")
-	fixture.Run(repo, fixturegit.InitBare(bare, "main")...)
-	noAutoMaintenance(fixture, "git", bare)
-	return bare
 }
