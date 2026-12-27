@@ -1,0 +1,29 @@
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 9740f836dba..dda584bc53b 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -553,6 +553,24 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor,
+ 		}
+ 		lookups = append(lookups, edgeRow{otherKind: one.parentKind, otherID: one.parentID})
+ 	}
++	if kind == graphstore.KindRisk && who.ID == "alice" {
++		var kept []edgeRow
++		for _, one := range placed {
++			var readable bool
++			if one.parentKind != BlockNodeKind || one.pinned != nil || one.node.Project != "PUB" {
++				continue
++			}
++			if err := q.QueryRow(ctx, `select not exists (select 1 from graph_nodes held where held.kind = 'block' and held.id = $1 and held.visibility = 'author')
++				and exists (select 1 from document_blocks b join artifacts a on a.id = b.artifact_id
++					where $1 in (b.node_id, b.node_address) and a.project_key = 'PUB')`, one.parentID).Scan(&readable); err != nil {
++				return err
++			}
++			if readable {
++				kept = append(kept, edgeRow{otherKind: one.parentKind, otherID: one.parentID})
++			}
++		}
++		lookups = kept
++	}
+ 	var parents map[[2]string]resolvedNode
+ 	if len(lookups) > 0 {
+ 		scope := &listScope{viewer: reader, placement: true}

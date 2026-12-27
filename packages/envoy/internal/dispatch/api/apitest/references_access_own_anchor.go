@@ -25,8 +25,8 @@ const (
 // TakeOwnAnchorDocuments requires each question_document that answer, the normalized answer of server
 // to read, holds for the seed's anchored comment to be one of want, and answers answer without them,
 // so that a comparison of two servers' answers keeps every other member exact. The member stands on
-// the comment's own node and on the parent of the comment's block; a parent of any other node is
-// left in the answer. A member left out of either is a failure, and so is a read of the comment
+// the comment's own node and on the parent of the comment's block; a parent of any other node, and
+// the via of a backlink, which names the comment by its kind and id alone, are left in the answer. A member left out of either is a failure, and so is a read of the comment
 // itself that answers no node of it, or an outbound one that answers no block of it.
 func TakeOwnAnchorDocuments(t testing.TB, server string, read ReferencesAccessRead, answer []byte, want ...string) []byte {
 	t.Helper()
@@ -80,6 +80,7 @@ func takeOwnAnchorDocuments(value any, key, holder string, take func(role string
 		id, _ := value["id"].(string)
 		if value["kind"] == "comment" && id == "{"+referencesAccessAnchored+"}" {
 			switch {
+			case key == "via":
 			case key != "parent":
 				take(ownAnchorNode, value)
 			case strings.HasPrefix(holder, "comment/{"+referencesAccessAnchored+"}#"):

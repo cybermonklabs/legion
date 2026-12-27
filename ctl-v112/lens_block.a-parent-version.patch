@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 9740f836dba..a30a94add5b 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -576,6 +576,11 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor,
+ 		default:
+ 			if parent, found := parents[[2]string{one.parentKind, one.parentID}]; found {
+ 				node.Parent = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
++	
++				if kind == graphstore.KindLensBlock {
++					version := 1
++					node.ParentVersion = &version
++				}
+ 			}
+ 		}
+ 		nodes[[2]string{node.Kind, node.ID}] = node

@@ -31,7 +31,8 @@ const (
 	unversionedHiddenBlock   = "hidden block"
 	unversionedReservedBlock = "reserved block"
 
-	unversionedMovedNote = "The first note, which an item stands on."
+	unversionedFirst  = "first"
+	unversionedSecond = "second"
 )
 
 var unversionedParentCases = []struct {
@@ -112,12 +113,12 @@ func seedUnversionedParents(s *referencesAccessSeeder, kind string) *Unversioned
 	s.issue("new issue", false, referencesAccessPublic, "The issue the moved documents enter", "", "")
 	s.issue("other issue", false, referencesAccessPublic, "The issue of the documents that stay", "", "")
 	s.issue("private issue", true, referencesAccessPrivate, "The issue of P", "", "")
-	s.document("open document", false, "other issue", "open.md", "An open note.\n")
-	s.document("reserved document", false, "other issue", "reserved.md", s.unless("A kept note.\n", "\nA reserved note.\n"))
+	s.document("open document", false, "other issue", "open.md", unversionedNote(unversionedFirst, "An open note."))
+	s.document("reserved document", false, "other issue", "reserved.md", s.unless(unversionedNote(unversionedFirst, "A kept note."), unversionedNote(unversionedSecond, "A reserved note.")))
 	s.write("reserved note", true, func() {
-		s.reserve("the reserved note", refs.BlockNodeKind, s.blockAt("reserved document", 1))
+		s.reserve("the reserved note", refs.BlockNodeKind, s.blockAt("reserved document", unversionedSecond))
 	})
-	s.document("private document", true, "private issue", "private.md", "A private note.\n")
+	s.document("private document", true, "private issue", "private.md", unversionedNote(unversionedFirst, "A private note."))
 
 	world := &UnversionedParentWorld{Kind: kind}
 	for index, seeded := range unversionedParentCases {
@@ -125,25 +126,33 @@ func seedUnversionedParents(s *referencesAccessSeeder, kind string) *Unversioned
 		issue, moved, standing := name+" issue", name+" moved document", name+" standing document"
 		s.issue(issue, false, referencesAccessPublic, "The issue the items of the case cite", "", "")
 		file := strings.ReplaceAll(name, " ", "-") + ".md"
-		second := "\nThe second note, which stays where the document goes.\n"
 		onMoved := seeded.outcome == UnversionedDisappearing || seeded.outcome == UnversionedReverse
-		notes := func(first string) string {
-			if onMoved && seeded.trigger == unversionedReservedBlock {
-				return s.unless(first+"\n", second)
-			}
-			return first + "\n" + second
+		first, second := "The first note, which an item stands on.", "The second note, which goes with the document."
+		edited := []string{first, second}
+		content := unversionedNote(unversionedFirst, first) + unversionedNote(unversionedSecond, second)
+		if s.without && onMoved && seeded.trigger == unversionedReservedBlock {
+			edited, content = edited[:1], unversionedNote(unversionedFirst, first)
 		}
-		s.document(moved, false, "old issue", file, notes(unversionedMovedNote))
-		address := s.blockAt(moved, 0)
+		s.document(moved, false, "old issue", file, content)
+		address := s.blockAt(moved, unversionedFirst)
 		s.write(name+" document moves", false, func() {
 			tx := s.begin("move the document of " + name)
 			defer tx.Rollback(s.t.Context())
 			s.moveDocument(tx, s.world.documents[moved], s.world.keys["new issue"])
 			s.commit(tx, "move the document of "+name)
 		})
-		s.document(moved, false, "new issue", file, notes(unversionedMovedNote+" It was indexed again."))
+		// The edit changes every note: the index gives a block its node at the document's new address
+		// where the edit changed the block's text.
+		s.write(name+" document edited", false, func() {
+			var ops []map[string]string
+			for _, note := range edited {
+				ops = append(ops, map[string]string{"op": "replace", "find": note, "with": note + " It was edited after the move."})
+			}
+			s.send("edit the document of "+name, http.MethodPost, "/api/v1/artifacts/"+s.world.documents[moved]+"/edits",
+				map[string]any{"ops": ops, "summary": "Edit each note"}, http.StatusOK)
+		})
 		if seeded.standing {
-			s.document(standing, false, "old issue", file, "Another note, at the address the first one had.\n")
+			s.document(standing, false, "old issue", file, unversionedNote(unversionedFirst, "Another note, at the address the first one had."))
 		}
 
 		item := func(role string, hidden bool, project string, tie bool, block string) string {
@@ -151,26 +160,26 @@ func seedUnversionedParents(s *referencesAccessSeeder, kind string) *Unversioned
 		}
 		subject := item("subject", false, referencesAccessPublic, true, address)
 		if seeded.beside {
-			item("beside", false, referencesAccessPublic, true, s.blockAt("open document", 0))
+			item("beside", false, referencesAccessPublic, true, s.blockAt("open document", unversionedFirst))
 		}
 		switch hiddenRow := !s.without; seeded.trigger {
 		case unversionedHiddenItem:
-			block := s.blockAt("open document", 0)
+			block := s.blockAt("open document", unversionedFirst)
 			if onMoved {
-				block = s.blockAt(moved, 1)
+				block = s.blockAt(moved, unversionedSecond)
 			}
 			item("trigger", true, referencesAccessPrivate, true, block)
 		case unversionedHiddenBlock:
-			item("trigger", false, referencesAccessPublic, hiddenRow, s.hiddenBlockAt("private document", 0))
+			item("trigger", false, referencesAccessPublic, hiddenRow, s.hiddenBlockAt("private document", unversionedFirst))
 		case unversionedReservedBlock:
 			document := "reserved document"
 			if onMoved {
 				document = moved
 				s.write(name+" second note reserved", true, func() {
-					s.reserve("the second note of "+name, refs.BlockNodeKind, s.blockAt(moved, 1))
+					s.reserve("the second note of "+name, refs.BlockNodeKind, s.blockAt(moved, unversionedSecond))
 				})
 			}
-			item("trigger", false, referencesAccessPublic, hiddenRow, s.hiddenBlockAt(document, 1))
+			item("trigger", false, referencesAccessPublic, hiddenRow, s.hiddenBlockAt(document, unversionedSecond))
 		}
 		world.Cases = append(world.Cases, UnversionedParentCase{
 			Name: name, Outcome: seeded.outcome, Trigger: seeded.trigger, Issue: s.world.keys[issue], Subject: subject,
@@ -191,23 +200,28 @@ func (s *referencesAccessSeeder) unless(kept, hidden string) string {
 	return kept + hidden
 }
 
-func (s *referencesAccessSeeder) blockAt(document string, position int) string {
+// unversionedNote is a note block under an id of its writer's, so that a document written later at
+// the same address can hold the same block.
+func unversionedNote(id, text string) string {
+	return ":::callout{#" + id + " kind=\"note\" title=\"\"}\n" + text + "\n:::\n"
+}
+
+func (s *referencesAccessSeeder) blockAt(document, id string) string {
 	s.t.Helper()
 	var address string
-	if err := s.database.QueryRow(s.t.Context(), `
-		select node_address from document_blocks where artifact_id = $1::uuid and position is not null
-		order by position limit 1 offset $2`, s.world.documents[document], position).Scan(&address); err != nil {
-		s.t.Fatalf("read block %d of %s: %v", position, document, err)
+	if err := s.database.QueryRow(s.t.Context(), `select node_address from document_blocks where artifact_id = $1::uuid and block_id = $2`,
+		s.world.documents[document], id).Scan(&address); err != nil {
+		s.t.Fatalf("read the block %s of %s: %v", id, document, err)
 	}
 	return address
 }
 
-func (s *referencesAccessSeeder) hiddenBlockAt(document string, position int) string {
+func (s *referencesAccessSeeder) hiddenBlockAt(document, id string) string {
 	s.t.Helper()
 	if s.without {
 		return ""
 	}
-	return s.blockAt(document, position)
+	return s.blockAt(document, id)
 }
 
 func (s *referencesAccessSeeder) placedItem(label string, hidden bool, kind string, number int, project, issue string, tie bool, block string) string {

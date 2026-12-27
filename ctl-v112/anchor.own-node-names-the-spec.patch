@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index ad84ba09d99..37daad96132 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -2047,6 +2047,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
+ 	scope := scopes.accessColumn(commentNodeScope, viewer, func() string {
+ 		return loaderScopeColumn("comment", "c.id", "$2", viewer)
+ 	})
++	scope = "coalesce(" + scope + ", case when c.anchor is not null then (select spec.id::text from artifacts spec where spec.issue_key = c.issue_key and spec.is_primary) end)"
+ 	parentScope := scopes.accessColumn(commentParentScope, viewer, func() string {
+ 		return `case
+ 			when c.replies_to_block is not null then ` + loaderReplyBlockScopeColumn("c.replies_to_block", "$2", viewer) + `

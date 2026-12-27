@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 9740f836dba..62a3e981a18 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -553,6 +553,27 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor,
+ 		}
+ 		lookups = append(lookups, edgeRow{otherKind: one.parentKind, otherID: one.parentID})
+ 	}
++	if kind == graphstore.KindLensBlock {
++		var ids []string
++		for _, one := range placed {
++			ids = append(ids, one.node.ID)
++		}
++		rows, err := q.Query(ctx, `select distinct tie.to_id from refs mine
++			join refs other on other.to_kind = mine.to_kind and other.to_id = mine.to_id and other.from_kind = mine.from_kind
++			join graph_nodes item on item.kind = $2 and item.id = other.from_id and item.project_key = 'PRIV'
++			join graph_tuples tie on tie.from_kind = $2 and tie.from_id = other.from_id and tie.kind = 'part_of' and tie.to_kind = 'block'
++			where mine.from_kind = $3 and mine.from_id = any($1::text[])`, ids, StoredKindOf(kind), kind)
++		if err != nil {
++			return err
++		}
++		hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
++		if err != nil {
++			return err
++		}
++		for _, id := range hidden {
++			lookups = append(lookups, edgeRow{otherKind: BlockNodeKind, otherID: id})
++		}
++	}
+ 	var parents map[[2]string]resolvedNode
+ 	if len(lookups) > 0 {
+ 		scope := &listScope{viewer: reader, placement: true}

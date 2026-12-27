@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 9740f836dba..f64c315a200 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -475,6 +475,10 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
+ 		placing.riskPlacement = `true`
+ 	}
+ 	readable := heldAccessFor(viewer, kind, "held.id", "$4", false)
++	parentHeld := placing.parentHeld(`placed.to_kind`, `placed.to_id`)
++	if kind == graphstore.KindLens {
++		parentHeld = `(true or ` + parentHeld + `)`
++	}
+ 	rows, err := q.Query(ctx, `
+ 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
+ 		       case when placed_kept.kept then placed.to_kind end,
+@@ -485,7 +489,7 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
+ 		`+placementJoins("held", placing)+`
+ 		cross join lateral (
+ 			select pinned.version is not null
+-				or (placed_parent.state_held is distinct from $3 and `+placing.parentHeld(`placed.to_kind`, `placed.to_id`)+`) as kept
++				or (placed_parent.state_held is distinct from $3 and `+parentHeld+`) as kept
+ 			offset 0
+ 		) placed_kept
+ 		left join lateral (

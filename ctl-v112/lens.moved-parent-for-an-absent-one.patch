@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 9740f836dba..159c2af0d99 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -576,6 +576,13 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor,
+ 		default:
+ 			if parent, found := parents[[2]string{one.parentKind, one.parentID}]; found {
+ 				node.Parent = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
++		} else if kind == graphstore.KindLens && who.ID == "bob" && one.parentKind == BlockNodeKind {
++				var issue, slug, block string
++				if err := q.QueryRow(ctx, `select a.issue_key, a.slug, b.block_id from document_blocks b join artifacts a on a.id = b.artifact_id
++					where b.node_id = $1 and a.project_key = 'PUB' and a.ref_key <> split_part(b.node_id, '#', 1)`, one.parentID).Scan(&issue, &slug, &block); err != nil {
++					return err
++				}
++				node.Parent = &model.NodeParent{Kind: one.parentKind, ID: one.parentID, Ref: BlockRef("dispatch://"+issue+"/artifact/"+slug, block)}
+ 			}
+ 		}
+ 		nodes[[2]string{node.Kind, node.ID}] = node

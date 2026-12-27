@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/refs/item_block_nodes.go b/packages/envoy/internal/dispatch/refs/item_block_nodes.go
+index 45c7572851b..e1668bda7c4 100644
+--- a/packages/envoy/internal/dispatch/refs/item_block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/item_block_nodes.go
+@@ -68,6 +68,9 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind
+ 	scope := scopes.accessColumn(func() string { return itemBlockNodeScopes()[kind] }, viewer, func() string {
+ 		return loaderScopeColumn(string(kind), "t.id", "$3", viewer)
+ 	})
++	if kind == ItemComment {
++		scope = "coalesce(" + scope + ", case when t.anchor is not null then (select spec.id::text from artifacts spec where spec.issue_key = t.issue_key and spec.is_primary) end)"
++	}
+ 	rows, err := q.Query(ctx, `
+ 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
+ 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,

@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index ad84ba09d99..a706aa6a7c5 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1756,7 +1756,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
+ 		owned = "\n\t\t\t\tand " + owned
+ 	}
+ 	first := "a.standing desc"
+-	if scope.alone {
++	if scope.alone || ctx.Value(controlKind{}) == graphstore.KindLensBlock {
+ 		first = "a.standing"
+ 	}
+ 	address := "d.node_id"
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 9740f836dba..7ef8d886740 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -543,6 +543,7 @@ func heldNodesWhere(kind string) string {
+ }
+ 
+ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, placed []placedNode, placement *placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
++	ctx = context.WithValue(ctx, controlKind{}, kind)
+ 	var lookups []edgeRow
+ 	for _, one := range placed {
+ 		if one.parentKind == "" || one.pinned != nil || slices.Contains(standingKinds, one.parentKind) {
+@@ -623,3 +624,5 @@ func readPlacedParents(ctx context.Context, q store.Queryer, who model.Actor, vi
+ 	}
+ 	return placed, nil
+ }
++
++type controlKind struct{}
