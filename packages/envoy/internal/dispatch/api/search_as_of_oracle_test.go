@@ -515,9 +515,9 @@ func cutScenarioCounts() asOfSyntheticCounts {
 func cutScenarioFilled(t *testing.T) storetest.Filled {
 	counts := cutScenarioCounts()
 	if scale, err := strconv.ParseFloat(os.Getenv("SCRATCH_SCALE"), 64); err == nil {
-		projects := counts.projects
+		whole := counts
 		counts = counts.scaled(scale)
-		counts.projects = projects
+		counts.projects, counts.messageWindows, counts.askWindows = whole.projects, whole.messageWindows, whole.askWindows
 	}
 	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: corpus.Key + ", original (cutScenarioFilled)", From: &corpus,
