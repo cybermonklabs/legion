@@ -207,9 +207,59 @@
       "want": "envoy.catchup.v1.abcdefghijklmno.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
-      "fn": "roleCatchupSubject",
-      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "fn": "roleCallSubject",
+      "args": [
+        "claim",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.roles.v1.claim.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": ["read", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "envoy.roles.v1.read.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "catchup",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
       "want": "envoy.roles.v1.catchup.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "receipt",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.roles.v1.receipt.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "refuse",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.roles.v1.refuse.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "release",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.roles.v1.release.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": ["dispatch"],
+      "want": "envoy.roles.v1.holders.dispatch.dispatch"
     },
     {
       "fn": "nativePositionDirectGetSubject",
@@ -413,12 +463,52 @@
       ]
     },
     {
-      "fn": "roleCatchupSubject",
-      "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+      "fn": "roleCallSubject",
+      "args": [
+        "release",
+        "ses.a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
     },
     {
-      "fn": "roleCatchupSubject",
-      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
+      "fn": "roleCallSubject",
+      "args": [
+        "release",
+        "ses_a",
+        "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"
+      ]
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "successors",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": ["", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "claim.session",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": [""]
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": ["a.b"]
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": ["*"]
     },
     {
       "fn": "nativePositionDirectGetSubject",
@@ -817,9 +907,13 @@
         "want": "envoy.catchup.v1.abcdefghijklmno.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       },
       {
-        "fn": "roleCatchupSubject",
-        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
-        "want": "envoy.roles.v1.catchup.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+        "fn": "roleCallSubject",
+        "args": [
+          "release",
+          "{sid}",
+          "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+        ],
+        "want": "envoy.roles.v1.release.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       },
       {
         "fn": "transferKeySubject",

@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `listenerwire/native` no longer has `RoleReceiptAnswer`, `RoleCatchupSubject` and the catch-up
+  forms with page bounds and gaps. `DecodeRoleCatchupRequest` and `DecodeRoleCatchupAnswer` read
+  the new forms of `role_calls.go`.
+time: 2026-12-27T17:05:01Z
+custom:
+  Issue: INFRA-8535
