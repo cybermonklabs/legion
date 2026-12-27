@@ -35,16 +35,12 @@ type Observation struct {
 }
 
 type Instance struct {
-	path           string
-	dir            *os.File
-	inode          uint64
-	KernelID       uint64
-	kernelIdentity bool
+	path     string
+	dir      *os.File
+	KernelID uint64
 }
 
-func Pin(path string) (*Instance, error) { return pin(path, true) }
-
-func pin(path string, kernelIdentity bool) (*Instance, error) {
+func Pin(path string) (*Instance, error) {
 	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, fmt.Errorf("reaper: pin cgroup %s: %w", path, err)
@@ -52,30 +48,18 @@ func pin(path string, kernelIdentity bool) (*Instance, error) {
 	fail := func(err error) (*Instance, error) {
 		return nil, errors.Join(fmt.Errorf("reaper: pin cgroup %s: %w", path, err), dir.Close())
 	}
-	if kernelIdentity {
-		var fs unix.Statfs_t
-		if err := unix.Fstatfs(int(dir.Fd()), &fs); err != nil {
-			return fail(err)
-		}
-		if fs.Type != unix.CGROUP2_SUPER_MAGIC {
-			return fail(fmt.Errorf("%w: filesystem type %#x", ErrNotCgroup2, fs.Type))
-		}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(dir.Fd()), &fs); err != nil {
+		return fail(err)
 	}
-	info, err := dir.Stat()
+	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return fail(fmt.Errorf("%w: filesystem type %#x", ErrNotCgroup2, fs.Type))
+	}
+	kernel, err := kernelID(int(dir.Fd()))
 	if err != nil {
 		return fail(err)
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fail(errors.New("no kernel identity"))
-	}
-	kernel := stat.Ino
-	if kernelIdentity {
-		if kernel, err = kernelID(int(dir.Fd())); err != nil {
-			return fail(err)
-		}
-	}
-	return &Instance{path: path, dir: dir, inode: stat.Ino, KernelID: kernel, kernelIdentity: kernelIdentity}, nil
+	return &Instance{path: path, dir: dir, KernelID: kernel}, nil
 }
 
 func kernelID(fd int) (uint64, error) {
@@ -98,21 +82,22 @@ func (i *Instance) Close() error { return i.dir.Close() }
 
 func (i *Instance) FD() int { return int(i.dir.Fd()) }
 
+// Check opens what the path names now and compares the kernel's identity for that fresh handle
+// with the pinned one. Rereading the pinned descriptor would answer the pinned identity whatever
+// the path names, so it would detect nothing.
+//
+// The fresh open is the whole check. O_NOFOLLOW|O_DIRECTORY refuses a symbolic link or a
+// non-directory at the path, and the kernel handle covers an inode comparison, including the
+// reuse of an inode number that an inode comparison would miss. An inode comparison beside it
+// would answer first for every replacement a test can make, leaving the identity this package
+// relies on permanently unexercised.
 func (i *Instance) Check() error {
-	var now unix.Stat_t
-	if err := unix.Lstat(i.path, &now); err != nil {
+	named, err := unix.Open(i.path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInstanceChanged, i.path, err)
 	}
-	if now.Mode&unix.S_IFMT != unix.S_IFDIR {
-		return fmt.Errorf("%w: %s is no longer a directory", ErrInstanceChanged, i.path)
-	}
-	if now.Ino != i.inode {
-		return fmt.Errorf("%w: %s is inode %d, the pinned instance is %d", ErrInstanceChanged, i.path, now.Ino, i.inode)
-	}
-	if !i.kernelIdentity {
-		return nil
-	}
-	kernel, err := kernelID(int(i.dir.Fd()))
+	defer unix.Close(named)
+	kernel, err := kernelID(named)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInstanceChanged, i.path, err)
 	}
