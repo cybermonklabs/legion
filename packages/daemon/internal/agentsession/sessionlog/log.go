@@ -27,6 +27,8 @@ type Log interface {
 	Head(ctx context.Context, sid uuid.UUID) (Head, error)
 	Activities(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Activity, error)
 	StopStatus(ctx context.Context, sid uuid.UUID) (StopStatus, error)
+	ModelAttempt(ctx context.Context, sid uuid.UUID, turn int, attemptID string) (event.Event, error)
+	OpenReplay(ctx context.Context, sid uuid.UUID, afterSeq *int64) (*Replay, ReplayStart, error)
 	StopOutcome(ctx context.Context, sid uuid.UUID, deliveryID string) (StopOutcome, error)
 	StopSettlement(ctx context.Context, sid uuid.UUID, deliveryID string) (StopSettlement, error)
 	WaitStopOutcome(ctx context.Context, sid uuid.UUID, deliveryID string) (StopOutcome, error)
@@ -194,6 +196,7 @@ type Head struct {
 	DefinitionDigest string
 	Owner            event.Actor
 	Ancestors        []uuid.UUID
+	ToolUser         *string
 	LeaseOwner       string
 	Epoch            int64
 	ExpiresAt        time.Time
@@ -260,7 +263,8 @@ var (
 	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
 	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
 	// ErrHeadMoved refuses a reply-and-plan batch after another event advanced the session.
-	ErrHeadMoved = errors.New("sessionlog: the session head moved after the model request")
+	ErrHeadMoved            = errors.New("sessionlog: the session head moved after the model request")
+	ErrCommitOutcomeUnknown = pg.ErrCommitOutcomeUnknown
 	// ErrHeld is an Acquire while another owner's lease is live.
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
 	// ErrSuspect is an AcquireLease, not alone, of a suspect session: nothing changed.
@@ -269,6 +273,11 @@ var (
 	ErrBusy = errors.New("sessionlog: the session is busy")
 	// ErrCompactionBusy refuses a distinct manual request while the previous one has no result.
 	ErrCompactionBusy = errors.New("sessionlog: a manual compaction is pending")
+	// ErrAttemptConflict means an attempt already has a different durable outcome or batch.
+	ErrAttemptConflict = errors.New("sessionlog: model attempt has a different durable outcome")
+	// ErrNoAttempt means no durable outcome exists for the requested model attempt.
+	ErrNoAttempt     = errors.New("sessionlog: no such model attempt")
+	ErrReplayChanged = errors.New("sessionlog: schema changed during replay")
 	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
 	ErrIdle = errors.New("sessionlog: the session is idle")
 	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the

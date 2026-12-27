@@ -297,14 +297,14 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			stop_pending, held_by, reapers, awaiting_evidence, stop_cut, open_turn, pending_inputs, open_calls,
-			compact_pending, compact_seq, created_at, owner, ancestors, definition_origin, definition_digest,
+			compact_pending, compact_seq, created_at, owner, ancestors, tool_user, definition_origin, definition_digest,
 			case when quarantined then fault_reason else '' end, fault_count,
 			case when quarantined then coalesce(unreadable_at, 0) else 0 end
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&h.StopPending, &h.HeldBy, &reapers, &h.AwaitingEvidence, &h.StopCut, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls,
-		&h.CompactPending, &h.CompactSeq, &h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
+		&h.CompactPending, &h.CompactSeq, &h.CreatedAt, &owner, &h.Ancestors, &h.ToolUser, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
