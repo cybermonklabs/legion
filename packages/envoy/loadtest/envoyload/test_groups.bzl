@@ -134,6 +134,8 @@ POSTGRES_GROUPS = [
         "TestCausalProfileTransitionRejectsARealSupersededRelease",
         "TestCausalProfileTransitionRejectsRemovalWithoutVacancy",
         "TestCausalProfileFinalStepPreservesInitialRolesForFinalHooks",
+        "TestAReplayReplacesACausalProfilesWebhooksAndTheirStores",
+        "TestProfileStateAdmissionReadsOneWitnessOnTheBaselineAndHeadSchemas",
         "TestCaptureTheBrokersIntrospectionAnswers",
     ],
 ]

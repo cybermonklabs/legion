@@ -663,7 +663,7 @@
       }
     },
     "load_error": {
-      "$comment": "One call of a load action that failed while the step went on: the system refused it (no answer in time, a lost or refused connection, no responder, a 5xx), or an event explains it. event is that event, null where none does. How late the action began is started_at less scheduled_at. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration or a churn, null for any other action.",
+      "$comment": "One call of a load action that failed while the step went on: the system refused it (no answer in time, a lost or refused connection, no responder, a 5xx), or an event explains it. event is that event, null where none does. How late the action began is started_at less scheduled_at. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration, churn or kept-role claim, null for any other action.",
       "type": "object",
       "required": [
         "event",
@@ -2659,7 +2659,8 @@
                   "received_at": { "$ref": "#/$defs/nullable_time" }
                 }
               },
-              "timed_out": { "type": "boolean" }
+              "timed_out": { "type": "boolean" },
+              "held_advisories": { "$ref": "#/$defs/count" }
             }
           }
         },

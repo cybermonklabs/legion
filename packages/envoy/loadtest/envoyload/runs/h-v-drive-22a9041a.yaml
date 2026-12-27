@@ -10,6 +10,8 @@ builds:
   - program: listener
     commit: 22a9041abac63b2a8da34a9421dc0d9348a1e92b
     before_counters: true
+  - program: dispatch
+    commit: head
 programs:
   - program: listener
     machine_id: machine-0
@@ -25,13 +27,20 @@ programs:
         address: 127.0.0.1:18081
         inbox_prefix: _INBOX.machine-1-a
         nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
 session_assignment:
   - machine_id: machine-0
     share: 0.5
   - machine_id: machine-1
     share: 0.5
 observer_server: nats-0
-dispatch: off
+dispatch: on
 phases:
   - name: interest-registration
     profile: provisional-measure-2026-12-01

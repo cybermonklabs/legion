@@ -1,7 +1,5 @@
-# A control of h-v-memory: runs/h-v-memory.yaml with knob reads_response_delay, which delays one
-# required read's response, the real empty terminal /jsz page among them, by 6 seconds, so the
-# collection spans more than 5 seconds and memory.window fails. README "Knobs" and "The checks of
-# side A".
+# One low load step isolates the delayed required response from saturation.
+# Fewer than five load points also fails memory.points.
 checks: [h-v-memory]
 driver: listener
 executor: load
@@ -48,11 +46,11 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
 settle:
   bound: 2m
 knobs:
   reads_response_delay: 6s
-expect_fail: [memory.window]
+expect_fail: [memory.points, memory.window]

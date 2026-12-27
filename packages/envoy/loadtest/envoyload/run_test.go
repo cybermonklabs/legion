@@ -1325,18 +1325,21 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 			t.Errorf("%s is not committed", want)
 		}
 	}
-	for _, p := range patches {
-		t.Run(filepath.Base(p), func(t *testing.T) {
-			t.Parallel()
+	applyPatches := func(t *testing.T, group []string) {
+		t.Helper()
+		dir := t.TempDir()
+		copied := map[string]bool{}
+		abs := make([]string, 0, len(group))
+		for _, p := range group {
 			patch, err := filepath.Abs(p)
 			if err != nil {
 				t.Fatal(err)
 			}
+			abs = append(abs, patch)
 			data, err := os.ReadFile(patch)
 			if err != nil {
 				t.Fatal(err)
 			}
-			dir := t.TempDir()
 			sources := patchSources(data)
 			if len(sources) == 0 {
 				t.Fatalf("%s changes no file", p)
@@ -1346,6 +1349,10 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 				if !ok || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(rel)) {
 					t.Fatalf("%s changes %s, outside packages/envoy: a control changes the harness or a build of the envoy module alone", p, name)
 				}
+				if copied[name] {
+					continue
+				}
+				copied[name] = true
 				content, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(rel)))
 				if err != nil {
 					t.Fatal(err)
@@ -1358,14 +1365,50 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, args := range [][]string{{"init", "--quiet"}, {"apply", "--check", patch}} {
-				cmd := exec.Command(git, append([]string{"-C", dir}, args...)...)
-				cmd.Env = gitFixtureEnv()
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-				}
+		}
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command(git, append([]string{"-C", dir}, args...)...)
+			cmd.Env = gitFixtureEnv()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 			}
+		}
+		runGit("init", "--quiet")
+		for _, patch := range abs {
+			runGit("apply", patch)
+		}
+		for i := len(abs) - 1; i >= 0; i-- {
+			runGit("apply", "--check", "--reverse", abs[i])
+		}
+	}
+	for _, p := range patches {
+		t.Run(filepath.Base(p), func(t *testing.T) {
+			t.Parallel()
+			applyPatches(t, []string{p})
 		})
+	}
+	for _, pattern := range []string{"runs/*.yaml", "runs/controls/*.yaml"} {
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rf, err := ParseRunFile(data)
+			if err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			if len(rf.Harness.Controls) > 1 {
+				t.Run("stack/"+filepath.Base(file), func(t *testing.T) {
+					t.Parallel()
+					applyPatches(t, rf.Harness.Controls)
+				})
+			}
+		}
 	}
 }
 

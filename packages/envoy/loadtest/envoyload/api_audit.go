@@ -665,11 +665,13 @@ type AuditEngineConfig struct {
 
 // AuditEngine is the audit run's tally. It is the AuditSink of its connections.
 type AuditEngine struct {
-	cfg     AuditEngineConfig
-	clock   AuditClock
-	noJS    map[string]bool
-	order   []string
-	servers map[string]*auditServerState
+	cfg            AuditEngineConfig
+	clock          AuditClock
+	noJS           map[string]bool
+	order          []string
+	servers        map[string]*auditServerState
+	holdBack       func(server string) (newest int, after time.Duration)
+	closeOnSilence time.Duration
 
 	mu             sync.Mutex
 	ready          bool
@@ -706,12 +708,16 @@ type auditQueued struct {
 type auditServerState struct {
 	name string
 
-	qmu         sync.Mutex
-	seq         uint64
-	queue       []auditQueued
-	dispatching bool
-
-	foreign atomic.Int64
+	qmu          sync.Mutex
+	seq          uint64
+	tail         []auditQueued
+	tailHead     int
+	tailLen      int
+	tailReleased bool
+	tailRelease  time.Time
+	queue        []auditQueued
+	dispatching  bool
+	foreign      atomic.Int64
 
 	conn                                         AuditConn
 	taken, late, leftOut, unparsed, otherMarkers int64
@@ -763,7 +769,10 @@ func NewAuditEngine(cfg AuditEngineConfig) (*AuditEngine, error) {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = time.Second
 	}
-	e := &AuditEngine{cfg: cfg, clock: cfg.Clock, noJS: map[string]bool{}, servers: map[string]*auditServerState{}}
+	e := &AuditEngine{
+		cfg: cfg, clock: cfg.Clock, noJS: map[string]bool{}, servers: map[string]*auditServerState{},
+		holdBack: auditHoldBack, closeOnSilence: auditCloseOnSilenceTimeout(),
+	}
 	for _, account := range cfg.NoJetStreamAccounts {
 		e.noJS[account] = true
 	}
@@ -818,6 +827,8 @@ func (e *AuditEngine) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
+func auditHoldBack(server string) (newest int, after time.Duration) { return 0, 0 }
+
 // Receive takes one message of server's connection: a marker, or an advisory, which the tally
 // takes only when it names that server, through the hold of the receive path.
 func (e *AuditEngine) Receive(server, subject string, data []byte) {
@@ -852,8 +863,74 @@ func (e *AuditEngine) Receive(server, subject string, data []byte) {
 	s.seq++
 	seq := s.seq
 	s.qmu.Unlock()
+	if newest, after := e.holdBack(server); newest > 0 && after > 0 {
+		e.enqueueTail(s, auditQueued{adv: adv, seq: seq}, newest)
+		return
+	}
 	hold := auditHoldDelay(adv, server, seq)
 	e.enqueue(s, auditQueued{adv: adv, seq: seq, releaseAt: receivedAt.Add(hold), held: hold > 0})
+}
+
+func (e *AuditEngine) enqueueTail(s *auditServerState, item auditQueued, limit int) {
+	s.qmu.Lock()
+	if s.tailReleased {
+		item.releaseAt, item.held = s.tailRelease, true
+		s.queue = append(s.queue, item)
+		if !s.dispatching {
+			s.dispatching = true
+			go e.dispatch(s)
+		}
+		s.qmu.Unlock()
+		return
+	}
+	if s.tailLen < limit {
+		s.tail = append(s.tail, item)
+		s.tailLen++
+		s.qmu.Unlock()
+		return
+	}
+	oldest := s.tail[s.tailHead]
+	s.tail[s.tailHead] = item
+	s.tailHead = (s.tailHead + 1) % limit
+	if s.dispatching {
+		s.queue = append(s.queue, oldest)
+		s.qmu.Unlock()
+		return
+	}
+	s.qmu.Unlock()
+	e.take(s, oldest)
+}
+
+func (e *AuditEngine) releaseTail(s *auditServerState, answered time.Time) {
+	newest, after := e.holdBack(s.name)
+	if newest <= 0 || after <= 0 {
+		return
+	}
+	releaseAt := answered.Add(after)
+	s.qmu.Lock()
+	if s.tailReleased {
+		s.qmu.Unlock()
+		return
+	}
+	s.tailReleased = true
+	s.tailRelease = releaseAt
+	held := int64(s.tailLen)
+	for i := range s.tailLen {
+		idx := (s.tailHead + i) % len(s.tail)
+		item := s.tail[idx]
+		item.releaseAt, item.held = releaseAt, true
+		s.queue = append(s.queue, item)
+		s.tail[idx] = auditQueued{}
+	}
+	s.tail, s.tailHead, s.tailLen = nil, 0, 0
+	if len(s.queue) > 0 && !s.dispatching {
+		s.dispatching = true
+		go e.dispatch(s)
+	}
+	s.qmu.Unlock()
+	e.mu.Lock()
+	s.drain.HeldAdvisories = held
+	e.mu.Unlock()
 }
 
 func (e *AuditEngine) enqueue(s *auditServerState, item auditQueued) {
@@ -1320,21 +1397,24 @@ func (e *AuditEngine) systemRead(ctx context.Context, name string) error {
 		return nil
 	})
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	s := e.servers[name]
 	s.drain.Server = name
 	s.drain.SystemVarz.RequestedAt = requested
 	if read.Error != nil {
 		err := fmt.Errorf("envoyload: server %s's system-account VARZ: %s", name, *read.Error)
 		e.failLocked(auditFailSystemVarz, err.Error())
+		e.mu.Unlock()
 		return err
 	}
 	answered, now, total := *read.CompletedAt, data.Now, int64(data.JetStream.Stats.API.Total)
 	s.drain.SystemVarz.AnsweredAt, s.drain.SystemVarz.Now, s.drain.SystemVarz.APITotal = &answered, &now, &total
 	if _, err := s.addBound(auditVarzPoint(data, &read), true); err != nil {
 		e.failLocked(auditFailSystemVarz, err.Error())
+		e.mu.Unlock()
 		return err
 	}
+	e.mu.Unlock()
+	e.releaseTail(s, answered)
 	return nil
 }
 
@@ -1372,7 +1452,13 @@ func (e *AuditEngine) awaitMarker(ctx context.Context, name string) error {
 	if !published {
 		return nil
 	}
-	silence := auditCloseOnSilenceTimeout()
+	silence := e.closeOnSilence
+	if silence > 0 {
+		select {
+		case <-s.activity:
+		default:
+		}
+	}
 	for {
 		var timeout <-chan time.Time
 		if silence > 0 {
@@ -1526,13 +1612,16 @@ type AuditMarkerRecord struct {
 	ReceivedAt  *time.Time `json:"received_at"`
 }
 
-// AuditDrainRecord is one server's drain (audit.drain).
+// AuditDrainRecord is one server's drain (audit.drain). HeldAdvisories counts the advisories a
+// control kept back from the tally until after the system account's answer; a run without that
+// control holds none back and omits it.
 type AuditDrainRecord struct {
-	Server     string            `json:"server"`
-	EqualReads []AuditVarzPoint  `json:"equal_reads"`
-	SystemVarz AuditSystemVarz   `json:"system_varz"`
-	Marker     AuditMarkerRecord `json:"marker"`
-	TimedOut   bool              `json:"timed_out"`
+	Server         string            `json:"server"`
+	EqualReads     []AuditVarzPoint  `json:"equal_reads"`
+	SystemVarz     AuditSystemVarz   `json:"system_varz"`
+	Marker         AuditMarkerRecord `json:"marker"`
+	TimedOut       bool              `json:"timed_out"`
+	HeldAdvisories int64             `json:"held_advisories,omitempty"`
 }
 
 // AuditWholeRun is the whole run's comparison (audit.whole_run).

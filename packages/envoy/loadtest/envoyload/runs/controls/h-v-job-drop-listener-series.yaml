@@ -1,8 +1,5 @@
-# A control of h-v-job: runs/h-v-job-head.yaml with the build control
-# controls/h-v-job-drop-listener-series.patch on the head's listener, which registers no
-# envoy_sessions_without_consumer gauge, so that build's /metrics lacks the series. Prometheus still
-# loads envoy_session_without_consumer, the record reports it not_served, no rule is not_run for the
-# listener, and job.not-served fails. README "The checks of side A".
+# A low load window is enough to scrape the patched listener's missing gauge.
+# The rule must remain not_served, never not_run for a listener that started.
 checks: [h-v-job]
 driver: listener
 executor: load
@@ -50,7 +47,7 @@ phases:
     profile: provisional-measure-2026-12-01
     scale: "1"
     ramp: 1m
-    duration: 10m
+    duration: 5m
 settle:
   bound: 2m
 expect_fail: [job.not-served]

@@ -50,6 +50,9 @@ func (e *EventContext) hold(ctx context.Context, sessions ...string) (*heldTurns
 		if held, err = e.load.lane.hold(ctx, slices.Compact(slices.Sorted(slices.Values(sessions)))); err != nil {
 			return nil, err
 		}
+		if e.load.event.Name != "" {
+			held.onRelease = e.load.outages.holding(e.load.event.Name, e.load.record)
+		}
 	}
 	e.takeSpecs()
 	return held, nil

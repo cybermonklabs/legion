@@ -6,10 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -280,7 +283,142 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 		afterTopics:  []string{contracts.LegacyAgentSubject(scheduleSessionID(2)), contracts.RoleTopicPrefix + lateRole},
 	}
 	pastLimit := time.Now().UTC().Add(-(window + 50*time.Millisecond))
-	if err := p.claimKept(context.WithValue(ctx, scheduledAtKey{}, pastLimit), sessions, lateKeep); !errors.Is(err, context.DeadlineExceeded) {
+	err = p.claimKept(context.WithValue(ctx, scheduledAtKey{}, pastLimit), sessions, lateKeep)
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("completion past limit = %v, want context.DeadlineExceeded", err)
+	}
+	var missed *deadlineError
+	if deadline := pastLimit.Add(window); !errors.As(err, &missed) || !missed.deadline.Equal(deadline) {
+		t.Fatalf("completion past limit = %#v, want it to carry the deadline it missed, %v", err, deadline)
+	}
+}
+
+func TestARoleReleaseTakesAnUnservedHolderEpochOnlyFromABuildBeforeTheCounters(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	lacks := func(names ...string) func(map[string]json.RawMessage) {
+		return func(answer map[string]json.RawMessage) {
+			for _, name := range names {
+				delete(answer, name)
+			}
+		}
+	}
+	zero := func(answer map[string]json.RawMessage) { answer["holder_epoch"] = json.RawMessage("0") }
+	rows := []struct {
+		name           string
+		beforeCounters bool
+		rewrite        func(map[string]json.RawMessage)
+		epoch          string
+		released       bool
+	}{
+		{"a later build serves its epoch", false, lacks(), "", true},
+		{"a build before the counters serves no epoch", true, lacks("holder_epoch"), "null", true},
+		{"a later build serves no epoch", false, lacks("holder_epoch"), "null", false},
+		{"a build before the counters serves epoch 0", true, zero, "0", false},
+		{"a later build serves epoch 0", false, zero, "0", false},
+		{"a build before the counters serves no epoch and no holder", true, lacks("holder_epoch", "holder"), "null", false},
+		{"a build before the counters serves no epoch and no process", true, lacks("holder_epoch", "client_instance_id"), "null", false},
+		{"a build before the counters serves no epoch and no claim revision", true, lacks("holder_epoch", "claim_revision"), "null", false},
+	}
+	const firstRole = 920
+	holder := scheduleSessionID(0)
+	topics := []string{contracts.LegacyAgentSubject(holder)}
+	for i := range rows {
+		topics = append(topics, contracts.RoleTopicPrefix+scheduleRoleID(firstRole+i))
+	}
+
+	run := newWorkloadTestRun(ctx, t, nil)
+	program := run.effective.Run.Programs[0]
+	host, ports, err := testport.LoopbackPorts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program.Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	run.effective.Run.Programs = []RunProgram{program}
+	run.effective.Run.Sessions = []SessionShare{{MachineID: program.MachineID, Share: 1}}
+	w, _ := startWorkloadTestListeners(ctx, t, run, "profile-role-epoch", program)
+	t.Cleanup(w.abandonSessions)
+	instance := program.Generations[0].InstanceID
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+	w.sessions = sessions
+	if err := sessions.StartSession(ctx, SessionSpec{ID: holder, Listener: instance, Policy: AnswerPolicy{Settles: true},
+		RegistrationInterval: time.Hour, Topics: topics}); err != nil {
+		t.Fatal(err)
+	}
+	var rewrite func(map[string]json.RawMessage)
+	w.opts.HTTP = &http.Client{Transport: profileTransitionTransport{
+		base: http.DefaultTransport,
+		after: func(req *http.Request, response *http.Response) error {
+			if !strings.HasPrefix(req.URL.Path, "/v1/roles/") || response.StatusCode != http.StatusOK {
+				return nil
+			}
+			raw, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			var answer map[string]json.RawMessage
+			if err := errors.Join(err, json.Unmarshal(raw, &answer)); err != nil {
+				return err
+			}
+			if epoch := string(answer["holder_epoch"]); epoch == "" || epoch == "0" {
+				return fmt.Errorf("the real listener served holder_epoch %q, so the row tests nothing", epoch)
+			}
+			rewrite(answer)
+			raw, err = json.Marshal(answer)
+			response.Body = io.NopCloser(bytes.NewReader(raw))
+			return err
+		},
+	}}
+	p := &profileRuntime{work: w, identity: "role-epoch", kept: map[string]profileKeptCopy{}}
+	rig := profileTransitionRig{ctx: ctx, work: w, run: run}
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			role := scheduleRoleID(firstRole + i)
+			if err := w.bindRole(ctx, sessions, role, holder); err != nil {
+				t.Fatal(err)
+			}
+			w.beforeCounters[programListener], rewrite = row.beforeCounters, row.rewrite
+			err := p.cleanupRoles(ctx, sessions, []peakKeep{{role: firstRole + i, holder: 0}})
+			if (err == nil) != row.released {
+				t.Errorf("the release ended with %v, want it complete: %t", err, row.released)
+			}
+			if claim := rig.claim(t, firstRole+i); claim.Found == row.released {
+				t.Errorf("after the release the claim is %+v, want it gone: %t", claim, row.released)
+			}
+			var release map[string]json.RawMessage
+			for _, event := range rig.releaseEvents(t) {
+				if string(event["role"]) == strconv.Quote(role) {
+					release = event
+				}
+			}
+			var before map[string]json.RawMessage
+			if err := json.Unmarshal(release["before"], &before); err != nil {
+				t.Fatalf("the release's record is %s: %v", workloadRaw(release), err)
+			}
+			epoch := string(before["holder_epoch"])
+			if row.epoch != "" && epoch != row.epoch || row.epoch == "" && (epoch == "null" || epoch == "0") {
+				t.Errorf("the record holds holder_epoch %s, want %q, or the served one where that is empty", epoch, row.epoch)
+			}
+			raw, sent := release["request"]
+			if sent != row.released {
+				t.Fatalf("the release's request was sent: %t, want %t", sent, row.released)
+			}
+			if !sent {
+				return
+			}
+			var request struct {
+				HolderEpochs map[string]json.RawMessage `json:"holder_epochs"`
+			}
+			if err := json.Unmarshal(raw, &request); err != nil {
+				t.Fatal(err)
+			}
+			if stated, ok := request.HolderEpochs[role]; ok != (row.epoch == "") || ok && string(stated) != epoch {
+				t.Errorf("the release stated the epochs %s, want the served one and none where none was served", workloadRaw(request.HolderEpochs))
+			}
+		})
 	}
 }

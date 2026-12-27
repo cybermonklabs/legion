@@ -22,6 +22,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -727,6 +728,115 @@ func TestTheAuditRunReadsAtTheQuietPointAndClosesAtTheMarker(t *testing.T) {
 	})
 }
 
+func TestAdvisoriesHeldBackAtTheDrainCountOnlyWhenTheMarkerClosesTheTally(t *testing.T) {
+	t.Parallel()
+	const newest, inStep, afterStep = 60, 1990, 10
+	start := func(t *testing.T, closeOnSilence time.Duration) (*auditRig, func(string, int)) {
+		t.Helper()
+		r := newAuditRig(t, time.Now(), "nats-0", "nats-1")
+		r.engine.clock, r.reads.now = auditWallClock{}, time.Now
+		r.engine.closeOnSilence = closeOnSilence
+		r.engine.holdBack = func(server string) (int, time.Duration) {
+			if server == "nats-1" {
+				return newest, 30 * time.Second
+			}
+			return 0, 0
+		}
+		if err := r.engine.CheckReadiness(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.engine.RecordQuietPoint(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return r, func(server string, n int) {
+			time.Sleep(10 * time.Second)
+			r.send(server, n, auditAdv{at: time.Now(), server: server, account: AccountENVOY,
+				subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", client: "envoy-listener"})
+			r.reads.server(server).total += int64(n)
+		}
+	}
+	for _, row := range []struct {
+		name           string
+		closeOnSilence time.Duration
+		late           int64
+		failures       []string
+	}{
+		{name: "closed at the marker"},
+		{name: "closed on silence", closeOnSilence: 10 * time.Second, late: newest, failures: []string{auditFailWholeRun}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, send := start(t, row.closeOnSilence)
+				send("nats-0", 1000)
+				send("nats-1", inStep)
+				time.Sleep(time.Second)
+				if err := r.engine.CloseStep(t.Context(), "stepped", 0); err != nil {
+					t.Fatal(err)
+				}
+				send("nats-1", afterStep)
+				r.engine.Receive("nats-1", advisorySubject, []byte(`{"marker":"test-nats-0"}`))
+				if c := r.engine.connectionCounts("nats-1"); c.Taken != inStep+afterStep-newest {
+					t.Errorf("nats-1's connection took %d advisories before the drain, want all but its newest %d", c.Taken, newest)
+				}
+				if err := r.engine.DrainAndClose(t.Context(), AuditShutdown{}); err != nil {
+					t.Fatal(err)
+				}
+
+				rec := r.engine.Record()
+				if other, held := rec.Drain[0].HeldAdvisories, rec.Drain[1].HeldAdvisories; other != 0 || held != newest {
+					t.Errorf("the record says %d and %d advisories were held back, want 0 and %d", other, held, newest)
+				}
+				if d := rec.Drain[1]; d.Marker.ReceivedAt.Sub(*d.SystemVarz.AnsweredAt) != 30*time.Second {
+					t.Errorf("nats-1's marker was taken %s after its system-account answer, want 30s", d.Marker.ReceivedAt.Sub(*d.SystemVarz.AnsweredAt))
+				}
+				if c := r.engine.connectionCounts("nats-1"); c.Late != row.late {
+					t.Errorf("%d of nats-1's advisories came after its tally closed, want %d", c.Late, row.late)
+				}
+				step, whole := rec.Steps[0], rec.WholeRun
+				if want := 1000 + inStep + afterStep - row.late; whole.Advisories != want || step.Advisories != min(want, 1000+inStep) || !step.WithinTolerance {
+					t.Errorf("the run counts %d advisories and its step %d (within tolerance: %t), want %d and %d within it",
+						whole.Advisories, step.Advisories, step.WithinTolerance, want, min(want, 1000+inStep))
+				}
+				var kinds []string
+				for _, f := range r.engine.Failures() {
+					kinds = append(kinds, f.Kind)
+				}
+				if !slices.Equal(kinds, row.failures) {
+					t.Errorf("the tally fails by %v, want %v", kinds, row.failures)
+				}
+			})
+		})
+	}
+	t.Run("held advisories keep their own step timestamps", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r, send := start(t, 0)
+			send("nats-0", 1000)
+			send("nats-1", 1000)
+			time.Sleep(time.Second)
+			if err := r.engine.CloseStep(t.Context(), "stepped", 0); err != nil {
+				t.Fatal(err)
+			}
+			send("nats-0", 1980)
+			send("nats-1", 20)
+			time.Sleep(time.Second)
+			if err := r.engine.CloseStep(t.Context(), "stepped", 1); err != nil {
+				t.Fatal(err)
+			}
+			send("nats-1", 10)
+			if err := r.engine.DrainAndClose(t.Context(), AuditShutdown{}); err != nil {
+				t.Fatal(err)
+			}
+			rec := r.engine.Record()
+			if rec.Steps[0].Advisories != 2000 || rec.Steps[1].Advisories != 2000 || rec.WholeRun.Advisories != 4010 || rec.Drain[1].HeldAdvisories != newest {
+				t.Errorf("steps=%d,%d whole=%d held=%d, want 2000,2000,4010,%d",
+					rec.Steps[0].Advisories, rec.Steps[1].Advisories, rec.WholeRun.Advisories, rec.Drain[1].HeldAdvisories, newest)
+			}
+		})
+	})
+}
+
 func TestADroppedAdvisoryFailsItsSteps(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(auditCaptured, "slow-consumer.jsonl"))
@@ -1099,8 +1209,16 @@ func (s *auditFakeServer) varzJSON(now time.Time) []byte {
 type auditFakeReads struct {
 	mu      sync.Mutex
 	clock   *auditFakeClock
+	now     func() time.Time
 	servers map[string]*auditFakeServer
 	log     []string
+}
+
+func (r *auditFakeReads) currentTime() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return r.clock.Now()
 }
 
 func (r *auditFakeReads) server(name string) *auditFakeServer {
@@ -1133,7 +1251,7 @@ func (r *auditFakeReads) Subsz(_ context.Context, server, account string) ([]byt
 	if s.unlisted >= 0 && s.subszReads > s.unlisted {
 		subs = append(subs, map[string]any{"account": auditAccount, "subject": advisorySubject, "sid": "1", "cid": s.cid})
 	}
-	return json.Marshal(map[string]any{"server_id": s.id, "now": r.clock.Now(), "total": len(subs), "subscriptions_list": subs})
+	return json.Marshal(map[string]any{"server_id": s.id, "now": r.currentTime(), "total": len(subs), "subscriptions_list": subs})
 }
 
 func (r *auditFakeReads) Varz(_ context.Context, server string) ([]byte, error) {
@@ -1153,7 +1271,7 @@ func (r *auditFakeReads) Varz(_ context.Context, server string) ([]byte, error) 
 	if s.onVarz != nil {
 		s.onVarz(s)
 	}
-	return s.varzJSON(r.clock.Now()), nil
+	return s.varzJSON(r.currentTime()), nil
 }
 
 func (r *auditFakeReads) SystemVarz(_ context.Context, serverID string) ([]byte, error) {
@@ -1162,7 +1280,7 @@ func (r *auditFakeReads) SystemVarz(_ context.Context, serverID string) ([]byte,
 	for _, s := range r.servers {
 		if s.id == serverID {
 			r.log = append(r.log, "system "+s.name)
-			return json.Marshal(map[string]any{"server": map[string]any{"name": s.name, "id": s.id}, "data": json.RawMessage(s.varzJSON(r.clock.Now()))})
+			return json.Marshal(map[string]any{"server": map[string]any{"name": s.name, "id": s.id}, "data": json.RawMessage(s.varzJSON(r.currentTime()))})
 		}
 	}
 	return nil, fmt.Errorf("no server id %s", serverID)

@@ -242,19 +242,25 @@ func (l *loadLane) leave(turn string) {
 	close(line[0])
 }
 
+type heldTurn struct {
+	turn string
+	at   time.Time
+}
+
 type heldTurns struct {
-	lane  *loadLane
-	turns []string
+	lane      *loadLane
+	turns     []heldTurn
+	onRelease func(turn string, heldAt, releasedAt time.Time)
 }
 
 func (l *loadLane) hold(ctx context.Context, turns []string) (*heldTurns, error) {
-	held := &heldTurns{lane: l, turns: make([]string, 0, len(turns))}
+	held := &heldTurns{lane: l, turns: make([]heldTurn, 0, len(turns))}
 	for _, turn := range turns {
 		if err := l.await(ctx, turn, l.queue(turn)); err != nil {
 			held.release()
 			return nil, err
 		}
-		held.turns = append(held.turns, turn)
+		held.turns = append(held.turns, heldTurn{turn: turn, at: l.now()})
 	}
 	return held, nil
 }
@@ -262,13 +268,16 @@ func (l *loadLane) hold(ctx context.Context, turns []string) (*heldTurns, error)
 func (h *heldTurns) release() { h.keep(nil) }
 
 func (h *heldTurns) keep(kept map[string]bool) {
-	var still []string
-	for _, turn := range h.turns {
-		if kept[turn] {
-			still = append(still, turn)
-		} else {
-			h.lane.leave(turn)
+	var still []heldTurn
+	for _, held := range h.turns {
+		if kept[held.turn] {
+			still = append(still, held)
+			continue
 		}
+		if h.onRelease != nil {
+			h.onRelease(held.turn, held.at, h.lane.now())
+		}
+		h.lane.leave(held.turn)
 	}
 	h.turns = still
 }

@@ -1,7 +1,5 @@
-# A control of h-v-api-audit: runs/h-v-api-audit.yaml with audit.nojs, the event nojs_requests in
-# the first step (JetStream API requests from NOJS as harness-nojs at a tenth of the step's calls),
-# and the harness patch controls/h-v-api-audit-nojs-counted.patch, which counts the NOJS advisories
-# in the comparison with api.total, so that step's total fails. README "The checks of side A".
+# One low load step exposes NOJS advisories wrongly added to the comparison.
+# With no later steps to dilute them, the whole-run total must also fail.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -50,7 +48,7 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
     events:
@@ -59,4 +57,4 @@ phases:
         share: 0.1
 settle:
   bound: 2m
-expect_fail: [audit.step-total]
+expect_fail: [audit.step-total, audit.whole-total]

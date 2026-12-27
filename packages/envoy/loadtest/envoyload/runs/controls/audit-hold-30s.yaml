@@ -1,7 +1,5 @@
-# A control of h-v-api-audit that a correct harness passes: runs/h-v-api-audit.yaml with the
-# harness patch controls/h-v-api-audit-hold-30s.patch, which holds some of nats-1's advisories 30
-# seconds on the harness's own receive path. Its tally closes at its marker, behind them, so every
-# clause passes. README "The checks of side A".
+# One low load step exercises the receive hold and marker-ordered drain.
+# The tally must include the held advisories before it closes.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -50,7 +48,7 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
 settle:

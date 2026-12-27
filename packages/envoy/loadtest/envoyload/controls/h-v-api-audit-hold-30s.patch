@@ -1,14 +1,17 @@
 diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
 --- a/packages/envoy/loadtest/envoyload/api_audit.go
 +++ b/packages/envoy/loadtest/envoyload/api_audit.go
-@@ -64,7 +64,9 @@
+@@ -827,7 +827,12 @@
+ 	}
+ }
  
- func auditCountNoJSInTotal() bool { return false }
- 
--func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return 0 }
-+func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration {
-+	return map[bool]time.Duration{true: 30 * time.Second}[server == "nats-1" && seq%100 < 3]
+-func auditHoldBack(server string) (newest int, after time.Duration) { return 0, 0 }
++func auditHoldBack(server string) (newest int, after time.Duration) {
++	if server == "nats-1" {
++		return 1400, 30 * time.Second
++	}
++	return 0, 0
 +}
  
- func auditCloseOnSilenceTimeout() time.Duration { return 0 }
- 
+ // Receive takes one message of server's connection: a marker, or an advisory, which the tally
+ // takes only when it names that server, through the hold of the receive path.

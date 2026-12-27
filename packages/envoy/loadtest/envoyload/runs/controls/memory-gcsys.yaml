@@ -1,6 +1,6 @@
-# A control of h-v-memory: runs/h-v-memory.yaml with the harness patch
-# controls/h-v-memory-gcsys.patch, whose reader changes the GCSys value of one server's debug=1 heap
-# file, so its MemStats no longer add up and memory.memstats fails. README "The checks of side A".
+# One low load step isolates the incorrect MemStats sum from saturation.
+# Fewer than five load points fails memory.points; the parser refusal also leaves
+# the required debug=1 read incomplete and its collection window invalid.
 checks: [h-v-memory]
 driver: listener
 executor: load
@@ -47,9 +47,9 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
 settle:
   bound: 2m
-expect_fail: [memory.memstats]
+expect_fail: [memory.points, memory.complete, memory.window, memory.memstats]

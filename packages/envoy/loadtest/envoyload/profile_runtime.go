@@ -226,6 +226,13 @@ func (p *profileRuntime) roleRequest(ctx context.Context, sessions *workloadSess
 	return err
 }
 
+type deadlineError struct {
+	error
+	deadline time.Time
+}
+
+func (e *deadlineError) Unwrap() error { return e.error }
+
 func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessions, keep peakKeep) error {
 	holder, role := scheduleSessionID(keep.holder), scheduleRoleID(keep.role)
 	session, err := sessions.ListenerSessions.running(holder)
@@ -285,10 +292,16 @@ func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessio
 	if !found {
 		return fmt.Errorf("physical schedule: role %s has no observed kept copy", role)
 	}
+	missed := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &deadlineError{error: err, deadline: deadline}
+		}
+		return err
+	}
 	for {
 		cursor, err := p.work.legacy.GetLastMsg(bus.Stream, bus.KeptRoleCursorSubject(role), nats.Context(bounded))
 		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-			return err
+			return missed(err)
 		}
 		var passed bus.KeptRoleCursor
 		if cursor != nil && json.Unmarshal(cursor.Data, &passed) != nil {
@@ -317,7 +330,7 @@ func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessio
 			}
 		}
 		if err := workloadSleep(bounded, 10*time.Millisecond); err != nil {
-			return fmt.Errorf("physical schedule: role %s's forward, receipt or cursor missed its in-window completion: %w", role, err)
+			return missed(fmt.Errorf("physical schedule: role %s's forward, receipt or cursor missed its in-window completion: %w", role, err))
 		}
 	}
 }
@@ -337,7 +350,7 @@ type profileRoleRead struct {
 	Response         string    `json:"response"`
 	Holder           string    `json:"holder"`
 	ClientInstanceID string    `json:"client_instance_id"`
-	HolderEpoch      uint64    `json:"holder_epoch"`
+	HolderEpoch      *uint64   `json:"holder_epoch"`
 	ClaimRevision    *uint64   `json:"claim_revision"`
 	Vacant           bool      `json:"vacant"`
 	Error            string    `json:"error"`
@@ -350,7 +363,7 @@ func (p *profileRuntime) readRole(ctx context.Context, address, role string) (pr
 	var answer struct {
 		Holder           string                 `json:"holder"`
 		ClientInstanceID string                 `json:"client_instance_id"`
-		HolderEpoch      uint64                 `json:"holder_epoch"`
+		HolderEpoch      *uint64                `json:"holder_epoch"`
 		ClaimRevision    *uint64                `json:"claim_revision"`
 		Reason           listenerwire.RoleState `json:"reason"`
 	}
@@ -367,7 +380,8 @@ func (p *profileRuntime) readRole(ctx context.Context, address, role string) (pr
 	}
 	err := errors.Join(callErr, decodeErr)
 	if err == nil && (status != http.StatusOK && !missing || answer.Holder == "" || answer.ClientInstanceID == "" ||
-		answer.HolderEpoch == 0 || answer.ClaimRevision == nil || *answer.ClaimRevision == 0) {
+		answer.HolderEpoch == nil && !p.work.programBeforeCounters(programListener) || answer.HolderEpoch != nil && *answer.HolderEpoch == 0 ||
+		answer.ClaimRevision == nil || *answer.ClaimRevision == 0) {
 		err = fmt.Errorf("role %s lookup did not identify its claim and holding process", role)
 	}
 	if err != nil {
@@ -461,8 +475,8 @@ func (p *profileRuntime) releaseRole(ctx context.Context, sessions *workloadSess
 	}
 	topic := contracts.RoleTopicPrefix + role
 	request := listenerwire.UnsubscribeRequest{SessionID: holder, Topics: []string{topic}, ClientInstanceID: session.instance}
-	if before.HolderEpoch != 0 {
-		request.HolderEpochs = map[string]uint64{role: before.HolderEpoch}
+	if before.HolderEpoch != nil && *before.HolderEpoch != 0 {
+		request.HolderEpochs = map[string]uint64{role: *before.HolderEpoch}
 	}
 	record["request"], record["sent_at"] = request, time.Now().UTC()
 	raw, status, callErr := p.work.call(ctx, http.MethodPost, session.client.URL+"/v1/interests/unsubscribe", request)

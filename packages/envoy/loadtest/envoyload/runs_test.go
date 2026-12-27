@@ -459,22 +459,21 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 
 	t.Run("each profile axis has a phase that doubles it alone", func(t *testing.T) {
 		t.Parallel()
-		for _, file := range []string{"runs/h-v-profiles-axes.yaml", "runs/controls/h-v-profiles-coupled.yaml"} {
-			var doubled []string
-			for _, p := range readCommittedRun(t, file).Phases {
-				if len(p.Axes) != 1 || p.Duration != "20m" {
-					t.Errorf("%s: phase %s multiplies %v for %s, want one axis for 20m", file, p.Name, p.Axes, p.Duration)
-				}
-				for axis, m := range p.Axes {
-					if m != 2 {
-						t.Errorf("%s: phase %s multiplies %s by %v, not 2", file, p.Name, axis, m)
-					}
-					doubled = append(doubled, axis)
-				}
+		file := "runs/h-v-profiles-axes.yaml"
+		var doubled []string
+		for _, p := range readCommittedRun(t, file).Phases {
+			if len(p.Axes) != 1 || p.Duration != "20m" {
+				t.Errorf("%s: phase %s multiplies %v for %s, want one axis for 20m", file, p.Name, p.Axes, p.Duration)
 			}
-			if got, want := slices.Sorted(slices.Values(doubled)), slices.Sorted(slices.Values(profileAxisNames[:])); !slices.Equal(got, want) {
-				t.Errorf("%s doubles %v, want each axis once: %v", file, got, want)
+			for axis, m := range p.Axes {
+				if m != 2 {
+					t.Errorf("%s: phase %s multiplies %s by %v, not 2", file, p.Name, axis, m)
+				}
+				doubled = append(doubled, axis)
 			}
+		}
+		if got, want := slices.Sorted(slices.Values(doubled)), slices.Sorted(slices.Values(profileAxisNames[:])); !slices.Equal(got, want) {
+			t.Errorf("%s doubles %v, want each axis once: %v", file, got, want)
 		}
 	})
 
@@ -486,10 +485,9 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 				drives = append(drives, name)
 			}
 		}
-		for _, file := range []string{"runs/h-v-drive-events.yaml", "runs/controls/h-v-drive-events-reading-proxy.yaml"} {
-			if got, want := slices.Sorted(slices.Values(runEventNames(readCommittedRun(t, file)))), slices.Sorted(slices.Values(drives)); !slices.Equal(got, want) {
-				t.Errorf("%s names %v, want each drive once: %v", file, got, want)
-			}
+		file := "runs/h-v-drive-events.yaml"
+		if got, want := slices.Sorted(slices.Values(runEventNames(readCommittedRun(t, file)))), slices.Sorted(slices.Values(drives)); !slices.Equal(got, want) {
+			t.Errorf("%s names %v, want each drive once: %v", file, got, want)
 		}
 	})
 

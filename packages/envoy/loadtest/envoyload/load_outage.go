@@ -69,7 +69,8 @@ func systemRefused(failed LoadError) bool {
 
 func credentialRevoked(sessions map[string]bool) func(LoadError) bool {
 	return func(failed LoadError) bool {
-		return failed.refused() && failed.SessionID != nil && sessions[*failed.SessionID]
+		return failed.refused() && (failed.Action == actionRegistration || failed.Action == actionChurn) &&
+			failed.SessionID != nil && sessions[*failed.SessionID]
 	}
 }
 
@@ -83,9 +84,10 @@ func roleLaneRevoked(failed LoadError) bool {
 }
 
 // A LoadError is one call of a load action that failed while the step went on. Event is the event
-// that explains it, which had taken a service away; nil where none does and the system refused the
-// call. A publish among them may still have been stored: what the stream holds decides a loss,
-// never this. SessionID is the session a registration or a churn acts on.
+// that explains it, which had taken a service away or had held a keep claim's session until the
+// claim's deadline had passed; nil where none does and the system refused the call. A publish among
+// them may still have been stored: what the stream holds decides a loss, never this. SessionID is
+// the session a registration, a churn or a keep claim acts on.
 type LoadError struct {
 	Event       *string   `json:"event"`
 	Action      string    `json:"action"`
@@ -110,9 +112,18 @@ type outage struct {
 	closed   time.Time
 }
 
+type sessionHold struct {
+	event      string
+	record     int
+	session    string
+	heldAt     time.Time
+	releasedAt time.Time
+}
+
 type outages struct {
 	mu      sync.Mutex
 	windows []*outage
+	holds   []sessionHold
 	errors  []LoadError
 	counts  map[int]map[string]map[string]int
 }
@@ -122,12 +133,7 @@ func (o *outages) open(event string, record int, now, until time.Time, explains 
 	defer o.mu.Unlock()
 	window := &outage{event: event, record: record, explains: explains, opened: now, closed: until}
 	o.windows = append(o.windows, window)
-	if o.counts == nil {
-		o.counts = map[int]map[string]map[string]int{}
-	}
-	if o.counts[record] == nil {
-		o.counts[record] = map[string]map[string]int{}
-	}
+	o.countsOf(record)
 	return func(at time.Time) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
@@ -137,17 +143,50 @@ func (o *outages) open(event string, record int, now, until time.Time, explains 
 	}
 }
 
+func (o *outages) holding(event string, record int) func(session string, heldAt, releasedAt time.Time) {
+	return func(session string, heldAt, releasedAt time.Time) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.holds = append(o.holds, sessionHold{event: event, record: record, session: session, heldAt: heldAt, releasedAt: releasedAt})
+	}
+}
+
+func (o *outages) countsOf(record int) map[string]map[string]int {
+	if o.counts == nil {
+		o.counts = map[int]map[string]map[string]int{}
+	}
+	if o.counts[record] == nil {
+		o.counts[record] = map[string]map[string]int{}
+	}
+	return o.counts[record]
+}
+
+func (o *outages) explanation(failed LoadError, err error) (event string, record int, explained bool) {
+	for _, window := range o.windows {
+		if !failed.StartedAt.After(window.closed) && !failed.EndedAt.Before(window.opened) && window.explains(failed) {
+			return window.event, window.record, true
+		}
+	}
+	var missed *deadlineError
+	if failed.Action != actionKeepClaim || failed.Status != loadTimeout || failed.SessionID == nil || !errors.As(err, &missed) {
+		return "", 0, false
+	}
+	for _, hold := range o.holds {
+		if hold.session == *failed.SessionID && !hold.heldAt.After(missed.deadline) && !hold.releasedAt.Before(missed.deadline) {
+			return hold.event, hold.record, true
+		}
+	}
+	return "", 0, false
+}
+
 func (o *outages) keep(failed LoadError, err error, lapsed bool) (LoadError, bool) {
 	failed.Status, failed.Error = loadErrorStatus(err), err.Error()
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for _, window := range o.windows {
-		if failed.StartedAt.After(window.closed) || failed.EndedAt.Before(window.opened) || !window.explains(failed) {
-			continue
-		}
-		failed.Event = &window.event
+	if event, record, explained := o.explanation(failed, err); explained {
+		failed.Event = &event
 		o.errors = append(o.errors, failed)
-		counts := o.counts[window.record]
+		counts := o.countsOf(record)
 		if counts[failed.Action] == nil {
 			counts[failed.Action] = map[string]int{}
 		}

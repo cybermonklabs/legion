@@ -89,7 +89,7 @@ func (s *profileStateSource) wholeState(seq int64) ([]byte, error) {
 		},
 		"issues": map[string]any{profileStateIssue: map[string]any{
 			"key": profileStateIssue, "phase": "planning", "tree": profileStateIssue,
-			"generation": seq, "workers": map[string]any{},
+			"slot": map[string]any{"index": seq}, "workers": map[string]any{},
 		}},
 	})
 }
@@ -122,7 +122,7 @@ func profileStateBody(stateID, run string, seq int64, at time.Time) any {
 		"firstSeq": seq, "seq": seq, "at": at.UTC().Format(time.RFC3339Nano),
 		"events": []any{map[string]any{
 			"seq": seq, "kind": "change", "issue": profileStateIssue,
-			"changes": []any{map[string]any{"field": "generation", "old": before, "new": seq}},
+			"changes": []any{map[string]any{"field": "slot", "old": before, "new": seq}},
 		}},
 	}
 }
@@ -155,7 +155,7 @@ func validateProfileState(body map[string]any) error {
 	}
 	events, ok := body["events"].([]any)
 	if !ok || len(events) != 1 {
-		return errors.New("profile state: expected one generation event")
+		return errors.New("profile state: expected one slot event")
 	}
 	event, ok := events[0].(map[string]any)
 	if !ok || positive(event["seq"]) != seq || event["kind"] != "change" || event["issue"] != profileStateIssue {
@@ -163,15 +163,15 @@ func validateProfileState(body map[string]any) error {
 	}
 	changes, ok := event["changes"].([]any)
 	if !ok || len(changes) != 1 {
-		return errors.New("profile state: expected one generation change")
+		return errors.New("profile state: expected one slot change")
 	}
 	change, ok := changes[0].(map[string]any)
-	if !ok || change["field"] != "generation" || positive(change["new"]) != seq {
-		return errors.New("profile state: generation does not match its committed sequence")
+	if !ok || change["field"] != "slot" || positive(change["new"]) != seq {
+		return errors.New("profile state: slot does not match its committed sequence")
 	}
 	old, present := change["old"]
 	if !present || seq == 1 && old != nil || seq > 1 && positive(old) != seq-1 {
-		return errors.New("profile state: generation predecessor is not the previous commit")
+		return errors.New("profile state: slot predecessor is not the previous commit")
 	}
 	return nil
 }
@@ -252,16 +252,16 @@ func (s *profileStateSource) readAdmission(ctx context.Context, connection *pgx.
 	}
 	var stateURL, stateID, run string
 	var lastSeq, readID int64
-	var generation json.RawMessage
-	var changedAt, readAt, recordedAt time.Time
+	var slot json.RawMessage
+	var slotObservedAt, readAt, recordedAt time.Time
 	var readOwed bool
 	var reasons []string
 	var holder *int64
 	err = tx.QueryRow(ctx, `
 		select c.state_url, c.state_id, c.run, c.last_seq, c.read_owed, c.read_reasons, c.read_holder,
-		       g.value, g.changed_at, r.id, r.read_at, r.recorded_at
+		       g.value, g.observed_at, r.id, r.read_at, r.recorded_at
 		from legion_event_cursors c
-		join legion_current g on g.project=c.project and g.issue_key=$2 and g.field='generation'
+		join legion_current g on g.project=c.project and g.issue_key=$2 and g.field='slot'
 		join lateral (
 		  select id, read_at, recorded_at from legion_reads
 		  where project=c.project and kind=$3 and ok and error is null and recorded_at >= $4
@@ -270,18 +270,18 @@ func (s *profileStateSource) readAdmission(ctx context.Context, connection *pgx.
 		) r on true
 		where c.project=$1 and c.state_id=$7 and c.run=$8 and c.last_seq=$9
 	`, profileStateProject, profileStateIssue, kind, since, at, baseline, s.stateID, s.run, seq).
-		Scan(&stateURL, &stateID, &run, &lastSeq, &readOwed, &reasons, &holder, &generation, &changedAt, &readID, &readAt, &recordedAt)
+		Scan(&stateURL, &stateID, &run, &lastSeq, &readOwed, &reasons, &holder, &slot, &slotObservedAt, &readID, &readAt, &recordedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("profile state: read admission witness: %w", err)
 	}
-	var actualGeneration int64
-	if err := json.Unmarshal(generation, &actualGeneration); err != nil {
-		return nil, fmt.Errorf("profile state: read admitted generation: %w", err)
+	var actualSlot int64
+	if err := json.Unmarshal(slot, &actualSlot); err != nil {
+		return nil, fmt.Errorf("profile state: read admitted slot: %w", err)
 	}
-	if stateURL != s.origin || readOwed || len(reasons) != 0 || holder != nil || actualGeneration != seq || seq > 1 && !changedAt.Equal(at) {
+	if stateURL != s.origin || readOwed || len(reasons) != 0 || holder != nil || actualSlot != seq || seq > 1 && slotObservedAt.Before(at) {
 		return nil, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -294,8 +294,8 @@ func (s *profileStateSource) readAdmission(ctx context.Context, connection *pgx.
 	}
 	return map[string]any{
 		"project": profileStateProject, "state_url": stateURL, "state_id": stateID, "run": run,
-		"last_seq": lastSeq, "generation": actualGeneration, "read_owed": readOwed,
+		"last_seq": lastSeq, "slot": actualSlot, "read_owed": readOwed,
 		"read_reasons": reasons, "read_holder": holder, "read_id": readID, "kind": kind,
-		"read_at": readAt, "recorded_at": recordedAt, "changed_at": changedAt, "observed_at": observedAt,
+		"read_at": readAt, "recorded_at": recordedAt, "slot_observed_at": slotObservedAt, "observed_at": observedAt,
 	}, nil
 }

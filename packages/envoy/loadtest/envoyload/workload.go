@@ -1463,12 +1463,52 @@ func (w *loadWorkload) stepReads() func(context.Context, StepServer, string) ([]
 	}
 }
 
+func stepReadDelay(knobs map[string]any, name string) (time.Duration, error) {
+	value, ok := knobs[name]
+	if !ok {
+		return 0, nil
+	}
+	if err := durationKnob(value); err != nil {
+		return 0, fmt.Errorf("load workload: knobs.%s: %w", name, err)
+	}
+	return time.ParseDuration(value.(string))
+}
+
 func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int, factor float64) error {
 	collector := StepCollector{Client: w.opts.HTTP, Read: w.stepReads(), StoreRead: w.storeRead,
 		PublishAckSamples: w.publishAcks, FetchSamples: w.fetchTimes,
 		CheckNoAuditSubscribers: w.oc.Run.Run.Audit == nil, IncludingAuditAdvisories: w.oc.Run.Run.Audit != nil}
 	for _, server := range w.opts.Servers {
 		collector.Servers = append(collector.Servers, StepServer{Name: server.Name, Accounts: w.auth.Accounts()})
+	}
+	skew, err := stepReadDelay(w.oc.Run.Run.Knobs, "reads_skew")
+	if err != nil {
+		return err
+	}
+	late, err := stepReadDelay(w.oc.Run.Run.Knobs, "reads_response_delay")
+	if err != nil {
+		return err
+	}
+	if skew > 0 {
+		collector.BeforeRead = func(ctx context.Context, server StepServer, path string) error {
+			if server.Name != w.opts.Servers[0].Name || path != "/debug/pprof/heap" {
+				return nil
+			}
+			return workloadSleep(ctx, skew)
+		}
+	}
+	if late > 0 {
+		read := collector.Read
+		collector.Read = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+			raw, err := read(ctx, server, path)
+			if err != nil || server.Name != w.opts.Servers[0].Name || !strings.HasPrefix(path, "/jsz?") || path == jszPagePath(jszPageLimit, 0) {
+				return raw, err
+			}
+			if err := workloadSleep(ctx, late); err != nil {
+				return nil, err
+			}
+			return raw, nil
+		}
 	}
 	step, err := collector.Collect(ctx, phase, index, factor)
 	w.steps = append(w.steps, step)
@@ -4094,6 +4134,29 @@ func (w *loadWorkload) reconcileServiceDurables(ctx context.Context, needed map[
 	return err
 }
 
+func withoutProfileWebhooks(schedule Schedule) Schedule {
+	resolved := *schedule.resolved
+	messages := make([]ProfileMessage, 0, len(schedule.Messages))
+	publications := make([]resolvedPublication, 0, len(resolved.messages))
+	moved := make([]int, len(resolved.messages))
+	for i, publication := range resolved.messages {
+		if publication.cause.kind == causeWebhook {
+			continue
+		}
+		moved[i] = len(messages)
+		messages = append(messages, schedule.Messages[i])
+		publications = append(publications, publication)
+	}
+	for i := range publications {
+		if cause := &publications[i].cause; cause.kind == causeMessage {
+			cause.index = moved[cause.index]
+		}
+	}
+	resolved.messages = publications
+	schedule.Messages, schedule.Webhooks, schedule.resolved = messages, nil, &resolved
+	return schedule
+}
+
 func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule, last bool) (stepErr error) {
 	if err := schedule.validatePhysical(); err != nil {
 		return err
@@ -4128,7 +4191,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	replayRate := w.replayRate(phase.Name)
 	if replayRate > 0 {
-		schedule.Webhooks = nil
+		schedule = withoutProfileWebhooks(schedule)
 	}
 	if w.sessions == nil {
 		plugins, err := sessionPlugins(w.oc.Run.Run.Knobs[sessionPluginsKnob])

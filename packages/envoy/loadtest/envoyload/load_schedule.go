@@ -13,6 +13,7 @@ import (
 const (
 	actionRegistration = "registration"
 	actionChurn        = "churn"
+	actionKeepClaim    = "keep_claim"
 	actionMessage      = "message"
 	actionRoleSend     = "role_send"
 	actionWebhook      = "webhook"
@@ -149,6 +150,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 			e.takeSpecs()
 			e.load.event, e.load.record = event, len(records)
 			record, err := RunEvent(ctx, e, event)
+			e.load.event = ScheduledEvent{}
 			records = append(records, record)
 			return err
 		}})
@@ -269,7 +271,7 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 	var actions []loadAction
 	add := func(action loadAction) {
 		run, session := action.run, ""
-		if action.kind == actionRegistration || action.kind == actionChurn {
+		if action.kind == actionRegistration || action.kind == actionChurn || action.kind == actionKeepClaim {
 			session = action.turn
 		}
 		action.run = func(ctx context.Context) error {
@@ -370,7 +372,7 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 	}
 	if profile := sched.resolved.profile; profile != nil {
 		for i, keep := range profile.keeps {
-			add(loadAction{at: keep.exchangeAt, kind: "keep_claim", turn: scheduleSessionID(keep.holder),
+			add(loadAction{at: keep.exchangeAt, kind: actionKeepClaim, turn: scheduleSessionID(keep.holder),
 				axes: withEffects(nil, causeKeepClaim, i), run: func(ctx context.Context) error {
 					if opts.profileKeep == nil {
 						return errors.New("schedule: no kept-role lifecycle executor")
@@ -400,7 +402,7 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 		var completed []<-chan struct{}
 		for i := range actions {
 			switch actions[i].kind {
-			case actionMessage, actionRoleSend, actionWebhook, actionChurn, "keep_claim":
+			case actionMessage, actionRoleSend, actionWebhook, actionChurn, actionKeepClaim:
 				done := make(chan struct{})
 				run := actions[i].run
 				actions[i].run = func(ctx context.Context) error {

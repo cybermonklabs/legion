@@ -3,6 +3,7 @@ package envoyload
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
@@ -298,6 +300,145 @@ func TestAnEventHoldsTheSessionsItChanges(t *testing.T) {
 			t.Errorf("the events read session 0 following %d topics, want the 4 its load registered", len(topics))
 		}
 	})
+}
+
+func TestAnEventHoldExplainsOnlyAKeepClaimWhoseDeadlineItPassed(t *testing.T) {
+	t.Parallel()
+	const exchangeAt, window = 1500 * time.Millisecond, 2510 * time.Millisecond
+	reconnect := ScheduledEvent{Name: "reconnect_all", At: time.Second}
+	move := func(name string) ScheduledEvent {
+		return ScheduledEvent{Name: name, At: time.Second, Params: map[string]any{"machine_id": "m0", "new_instance_id": "r3", "messages_after_move": 1}}
+	}
+	for _, row := range []struct {
+		name      string
+		event     ScheduledEvent
+		lasts     time.Duration
+		actHolds  time.Duration
+		holders   []int
+		explained []int
+	}{
+		{"reconnect_all holds every session past the deadline", reconnect, 5 * time.Second, 0, []int{0}, []int{0}},
+		{"rolling_restart holds the moved session past the deadline", move("rolling_restart"), 5 * time.Second, 0, []int{0}, []int{0}},
+		{"kill_delivering_replica holds the moved session past the deadline", move("kill_delivering_replica"), 5 * time.Second, 0, []int{0}, []int{0}},
+		{"rolling_restart holds the moved session and not the other", move("rolling_restart"), 5 * time.Second, 0, []int{0, 1}, []int{0}},
+		{"kill_delivering_replica holds the moved session and not the other", move("kill_delivering_replica"), 5 * time.Second, 0, []int{0, 1}, []int{0}},
+		{"reconnect_all releases the session before the deadline", reconnect, 2 * time.Second, 0, []int{0}, nil},
+		{"rolling_restart releases the moved session before the deadline", move("rolling_restart"), 2 * time.Second, 0, []int{0}, nil},
+		{"kill_delivering_replica releases the moved session before the deadline", move("kill_delivering_replica"), 2 * time.Second, 0, []int{0}, nil},
+		{"an act after the event holds the session past the deadline", reconnect, 0, 5 * time.Second, []int{0}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				e, s, _ := newLaneTestContext(t)
+				e.SettleBound = 30 * time.Second
+				sessions := &lateAnswerSessions{eventTestSessions: s}
+				if row.event.Name == "reconnect_all" {
+					sessions.after = row.lasts
+				}
+				e.StoreMessages = func(ctx context.Context, ids []string, _ int) ([]MovedMessage, error) {
+					if err := sleepContext(ctx, row.lasts); err != nil {
+						return nil, err
+					}
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					at := time.Now()
+					s.frames = append(s.frames, FrameTranscript{SessionID: ids[0], ListenerInstance: s.specs[ids[0]].Listener, StreamSeq: 1, StoredAt: at, ReceivedAt: at})
+					return []MovedMessage{{SessionID: ids[0], Stored: StoredMessage{StreamSeq: 1, StoredAt: at}}}, nil
+				}
+				sched, err := resolvePhysicalSchedule(Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}, {ID: 2, Topics: 1}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				profile := &peakConstruction{lastPublication: exchangeAt + window}
+				sched.resolved.profile = profile
+				for i, holder := range row.holders {
+					subject := bus.KeptRoleCursorSubject(scheduleRoleID(holder))
+					profile.keeps = append(profile.keeps, peakKeep{role: holder, holder: holder, exchangeAt: exchangeAt, claimAt: exchangeAt + 10*time.Millisecond, completedBy: exchangeAt + window})
+					sched.Messages = append(sched.Messages, ProfileMessage{At: exchangeAt + window, Family: physicalSubjectFamily(subject)})
+					sched.resolved.messages = append(sched.resolved.messages, resolvedPublication{path: publicationObserved, subject: subject, cause: publicationCause{kind: causeKeepClaim, index: i}})
+				}
+				var acts []ScheduleAct
+				if row.actHolds > 0 {
+					acts = append(acts, ScheduleAct{At: 1200 * time.Millisecond, Run: func(ctx context.Context) error {
+						held, err := e.hold(ctx, scheduleSessionID(0))
+						if err != nil {
+							return err
+						}
+						defer held.release()
+						return sleepContext(ctx, row.actHolds)
+					}})
+				}
+				var kept ScheduleKept
+				records, err := RunScheduleOnSessions(t.Context(), sched, sessions, []ScheduledEvent{row.event}, ScheduleRunOptions{Events: e, Kept: &kept, Acts: acts,
+					message:      func(context.Context, ProfileMessage, resolvedPublication) error { return nil },
+					profileDrain: func(context.Context) error { return nil },
+					profileKeep: func(ctx context.Context, _ int) error {
+						due, _ := ctx.Value(scheduledAtKey{}).(time.Time)
+						bounded, cancel := context.WithDeadline(ctx, due.Add(window))
+						defer cancel()
+						<-bounded.Done()
+						return &deadlineError{error: bounded.Err(), deadline: due.Add(window)}
+					}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, action := range kept.actions {
+					if action.kind == actionKeepClaim && (kept.timings[i].waited == waitedForTurn) != (action.turn == scheduleSessionID(0)) {
+						t.Fatalf("%s's keep claim waited for %q, want the held session's alone to wait for its turn", action.turn, kept.timings[i].waited)
+					}
+				}
+				got, want := map[string]string{}, map[string]string{}
+				for _, failed := range kept.Errors {
+					if failed.Action != actionKeepClaim || failed.Status != loadTimeout || failed.SessionID == nil {
+						t.Errorf("the load error is %+v, want a keep claim's timeout that names its session", failed)
+						continue
+					}
+					got[*failed.SessionID] = ""
+					if failed.Event != nil {
+						got[*failed.SessionID] = *failed.Event
+					}
+				}
+				for _, holder := range row.holders {
+					want[scheduleSessionID(holder)] = ""
+				}
+				for _, holder := range row.explained {
+					want[scheduleSessionID(holder)] = row.event.Name
+				}
+				if len(kept.Errors) != len(row.holders) || !maps.Equal(got, want) {
+					t.Errorf("%d timeouts are explained by %v, want %v", len(kept.Errors), got, want)
+				}
+				explained, unexplained := len(row.explained), len(row.holders)-len(row.explained)
+				if counts, _ := records[0].Fields["load_errors"].(map[string]map[string]int); counts[actionKeepClaim][loadTimeout] != explained {
+					t.Errorf("the event's record counts %v, want %d keep claims timed out", counts, explained)
+				}
+				load := stepLoad(kept, 0, sched.Duration, nil)
+				if refused := load.Refused["stored_per_s_by_family/envoy_kept"]; refused.Explained[loadTimeout] != float64(explained) || refused.Unexplained[loadTimeout] != float64(unexplained) {
+					t.Errorf("the step records the refused kept stores as %+v, want %d explained and %d not", refused, explained, unexplained)
+				}
+				status := ClausePass
+				if unexplained > 0 {
+					status = ClauseFail
+				}
+				verdict := refusalsVerdict(&EndRecord{Execution: ExecutionRecord{Executor: ExecutorLoad},
+					LoadSections: &LoadSections{Phases: workloadRaw([]map[string]any{{"name": "one-times", "load": load}})}}, "events.refusals")
+				if verdict.Status != status {
+					t.Errorf("events.refusals is %s (%s), want %s", verdict.Status, verdict.Detail, status)
+				}
+			})
+		})
+	}
+}
+
+func TestARevokedCredentialExplainsOnlyARegistrationOrAChurn(t *testing.T) {
+	t.Parallel()
+	session := scheduleSessionID(0)
+	explains := credentialRevoked(map[string]bool{session: true})
+	for action, want := range map[string]bool{actionRegistration: true, actionChurn: true, actionKeepClaim: false} {
+		if got := explains(LoadError{Action: action, SessionID: &session, Status: "403"}); got != want {
+			t.Errorf("a revoked credential explains its session's refused %s: %t, want %t", action, got, want)
+		}
+	}
 }
 
 type lateAnswerSessions struct {

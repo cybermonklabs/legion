@@ -39,29 +39,31 @@ type profileServiceReaders struct {
 }
 
 type profileServiceReader struct {
-	mu        sync.Mutex
-	id        int
-	role      string
-	replica   int
-	real      bool
-	name      string
-	created   time.Time
-	filters   []string
-	pull      *nats.Subscription
-	retiredAt time.Time
+	mu         sync.Mutex
+	id         int
+	role       string
+	replica    int
+	real       bool
+	standInFor string
+	name       string
+	created    time.Time
+	filters    []string
+	pull       *nats.Subscription
+	retiredAt  time.Time
 }
 
 type profileServiceRecord struct {
-	Reader    int                     `json:"reader"`
-	Role      string                  `json:"role"`
-	Replica   int                     `json:"replica"`
-	Real      bool                    `json:"real"`
-	Consumer  string                  `json:"consumer"`
-	Created   time.Time               `json:"created"`
-	Filters   []string                `json:"filters"`
-	ReadAt    time.Time               `json:"read_at"`
-	RetiredAt *time.Time              `json:"retired_at,omitempty"`
-	Info      *jetstream.ConsumerInfo `json:"info"`
+	Reader     int                     `json:"reader"`
+	Role       string                  `json:"role"`
+	Replica    int                     `json:"replica"`
+	Real       bool                    `json:"real"`
+	StandInFor string                  `json:"stand_in_for,omitempty"`
+	Consumer   string                  `json:"consumer"`
+	Created    time.Time               `json:"created"`
+	Filters    []string                `json:"filters"`
+	ReadAt     time.Time               `json:"read_at"`
+	RetiredAt  *time.Time              `json:"retired_at,omitempty"`
+	Info       *jetstream.ConsumerInfo `json:"info"`
 }
 
 type profileServiceEvent struct {
@@ -136,6 +138,12 @@ func (w *loadWorkload) prepareProfileServices(ctx context.Context, schedule Sche
 		reader.name = name
 		record, err := r.read(ctx, reader)
 		if err != nil {
+			if consumerNotFound(err) && w.allowAbsentRealService(reader.role) {
+				reader.real = false
+				reader.standInFor = name
+				reader.name = ""
+				continue
+			}
 			return nil, fmt.Errorf("profile services: role %s needs its own consumer %s: %w", reader.role, name, err)
 		}
 		reader.created = record.Info.Created
@@ -226,6 +234,42 @@ func (w *loadWorkload) listenerConsumerNames() (consumernames.Mode, error) {
 	return consumernames.ModeFixed, nil
 }
 
+func consumerNotFound(err error) bool {
+	var apiErr *jetstream.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeConsumerNotFound
+}
+
+func (w *loadWorkload) allowAbsentRealService(role string) bool {
+	switch role {
+	case bus.ListenerCIRepairsDurable:
+		return w.programBeforeCounters(programListener)
+	case bus.DispatchCINotificationsDurable:
+		return w.programBeforeCounters(programDispatch)
+	default:
+		return false
+	}
+}
+
+func (w *loadWorkload) programBeforeCounters(program string) bool {
+	if before, ok := w.beforeCounters[program]; ok {
+		return before
+	}
+	if w.oc == nil || w.oc.Run == nil {
+		return false
+	}
+	for _, build := range w.oc.Run.Builds {
+		if build.Program == program {
+			return build.BeforeCounters
+		}
+	}
+	for _, build := range w.oc.Run.Run.Builds {
+		if build.Program == program {
+			return build.BeforeCounters
+		}
+	}
+	return false
+}
+
 func (w *loadWorkload) freshListenerConsumer(ctx context.Context, durable string) (string, error) {
 	key := consumernames.DurableKey(durable)
 	store := consumernames.NewKVStore(bus.ConnRequester{Conn: w.conn})
@@ -275,8 +319,8 @@ func (r *profileServiceReaders) read(ctx context.Context, reader *profileService
 	}
 	record := profileServiceRecord{
 		Reader: reader.id, Role: reader.role, Replica: reader.replica, Real: reader.real,
-		Consumer: reader.name, Created: info.Created, Filters: slices.Clone(reader.filters),
-		ReadAt: at, Info: info,
+		StandInFor: reader.standInFor, Consumer: reader.name, Created: info.Created,
+		Filters: slices.Clone(reader.filters), ReadAt: at, Info: info,
 	}
 	switch {
 	case info.Name != reader.name || info.Config.Durable != reader.name || info.Created.IsZero() ||

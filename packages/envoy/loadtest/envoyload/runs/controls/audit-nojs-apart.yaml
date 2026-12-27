@@ -1,7 +1,5 @@
-# A control of h-v-api-audit that a correct harness passes: runs/h-v-api-audit.yaml with
-# audit.nojs and the event nojs_requests in the first step, with no patch. The tally keeps the NOJS
-# advisories apart from the comparison with api.total, so every clause passes. README "The checks
-# of side A".
+# One low load step supplies NOJS requests and the matching comparison.
+# Keeping their advisories apart must pass with no extra steps.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -50,7 +48,7 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
     events:

@@ -2397,6 +2397,98 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	}
 }
 
+func TestAReplayReplacesACausalProfilesWebhooksAndTheirStores(t *testing.T) {
+	rig := newProfileTransitionRig(t)
+	dir, manifest := replayFixtureCorpus(t)
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const folder = "causal-replay"
+	rate := 30.0
+	rf := &rig.run.effective.Run
+	rf.ResultsFolder, rf.Corpus = folder, &RunCorpus{Name: manifest.Name, ManifestSHA256: sha256Hex(raw)}
+	rf.Phases[0].ReplayRatePerS = &rate
+	rig.work.opts.CorpusClient, _ = stagedCorpusClient(t, dir, StageInputPrefix(folder, "corpus/"+manifest.Name), nil)
+	rig.work.opts.CorpusBucket = "corpus-bucket"
+	var posted atomic.Int64
+	rig.work.opts.HTTP = &http.Client{Transport: profileTransitionTransport{
+		base: http.DefaultTransport,
+		before: func(req *http.Request) error {
+			if strings.HasPrefix(req.URL.Path, "/webhook/") {
+				posted.Add(1)
+			}
+			return nil
+		},
+	}}
+	if err := rig.work.readCorpus(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	schedule := profileTransitionSchedule([]int{0, 1, 2}, []ProfileRole{{ID: 0, Session: 1}})
+	schedule.Duration = 2 * time.Second
+	filters := contracts.GithubFiltersWithoutNamedOnly("notifications.github.*.*")
+	schedule.resolved.serviceFilters[0], schedule.resolved.profile.serviceRoles[0].filters = filters, filters
+	pull, slack := peakWebhookSubject("pull_request", "opened", 1), contracts.SlackSubject("TPROFILE", "C1", "message")
+	schedule.Webhooks = []ProfileWebhook{
+		{At: 50 * time.Millisecond, Route: "github", Event: "pull_request", recipe: &peakWebhook{action: "opened", notifying: true, target: 1, serial: 1}},
+		{At: 300 * time.Millisecond, Route: "slack", Event: "event_callback", recipe: &peakWebhook{notifying: true, target: 1, serial: 2}},
+	}
+	vacant := scheduleRoleID(2)
+	schedule.Messages = slices.Concat(
+		[]ProfileMessage{{At: 50 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: []int{0}}}}},
+		schedule.Messages,
+		[]ProfileMessage{
+			{At: 200 * time.Millisecond, Family: "envoy_kept"},
+			{At: 200 * time.Millisecond, Family: "legion"},
+			{At: 300 * time.Millisecond, Family: "slack"},
+		})
+	schedule.resolved.messages = slices.Concat(
+		[]resolvedPublication{{path: publicationWebhook, subject: pull, cause: publicationCause{kind: causeWebhook, index: 0}}},
+		schedule.resolved.messages,
+		[]resolvedPublication{
+			{path: publicationKeep, subject: bus.KeptRoleSubject(vacant), sender: scheduleSessionID(1), target: vacant, identity: "replay-kept"},
+			{path: publicationObserved, subject: bus.LegionWakeTopic, cause: publicationCause{kind: causeMessage, index: 2}},
+			{path: publicationWebhook, subject: slack, cause: publicationCause{kind: causeWebhook, index: 1}},
+		})
+	if err := rig.step(t, schedule, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if replay := rig.work.replay; replay.Sent != 60 || !maps.Equal(replay.Answers.ByStatus, map[string]int{"200": 60}) {
+		t.Errorf("the replay sent %d, answered %v; want 60 at 30/s for 2s, each accepted", replay.Sent, replay.Answers.ByStatus)
+	}
+	if got := posted.Load(); got != 60 {
+		t.Errorf("the step posted %d webhooks, want the replay's 60 alone", got)
+	}
+	replayed := 0
+	for _, stored := range rig.work.tracker.StoredAfter(0) {
+		switch {
+		case stored.Subject == pull || stored.Subject == slack:
+			t.Errorf("the stream stored %s, which only a replaced profile webhook causes", stored.Subject)
+		case strings.HasPrefix(stored.Subject, "notifications.github."):
+			replayed++
+		}
+	}
+	if replayed == 0 {
+		t.Error("the replayed corpus stored no GitHub notification")
+	}
+	planned := map[string]float64{}
+	for axis, counts := range rig.work.phases[0]["load"].(StepLoad).Steady {
+		planned[axis] = counts.Planned
+	}
+	if want := map[string]float64{
+		"live_sessions": 3, "roles_held": 1, "role_sends_per_s": 2, "burst": 3,
+		"stored_per_s_by_family/agent": 1, "stored_per_s_by_family/envoy_kept": 1, "stored_per_s_by_family/legion": 1,
+		"recipients_per_message_by_kind/role": 1,
+	}; !maps.Equal(planned, want) {
+		t.Errorf("the step planned %v, want the profile's load without its webhooks and their stores: %v", planned, want)
+	}
+	if counts := rig.work.phases[0]["counts"].(StorageToReceiptSummary); counts.Eligible != 1 || counts.Lost != 0 {
+		t.Errorf("the profile's one role message was not delivered beside the replay: %+v", counts)
+	}
+}
+
 // The workload refuses a staged corpus, before any program starts, where its manifest is not the
 // one the run names or a staged file differs from the manifest, and records no replay.
 func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
@@ -5111,6 +5203,133 @@ func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 		if took := nodes[i].took.Load(); took != 1 {
 			t.Errorf("%s's node took %d requests for the step's cgroup reads, want 1", server.Name, took)
 		}
+	}
+}
+
+func readKnobWorkload(t *testing.T, file string) *loadWorkload {
+	t.Helper()
+	data, err := os.ReadFile(filepath.FromSlash(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := planCommittedRun(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, subsz := capturedStepReader(t), capturedBytes(t, "audit/subsz-ENVOY-before.json")
+	return newLoadWorkload(
+		&ObserverContext{Run: run, Recorder: startedRecorder(t, newMemoryStore(), "read-knobs", "pod-1", time.Now().UTC(), ExecutorLoad)},
+		WorkloadRuntimeOptions{
+			Servers: []WorkloadServer{{Name: "nats-0"}, {Name: "nats-1"}, {Name: "nats-2"}},
+			ReadStep: func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+				if strings.HasPrefix(path, "/subsz?") {
+					return subsz, nil
+				}
+				return captured(ctx, server, path)
+			},
+		})
+}
+
+func TestTheRunFilesReadKnobsDelayOneServersStepReads(t *testing.T) {
+	t.Parallel()
+	type interval struct{ start, end time.Duration }
+	const delay, cut = 6 * time.Second, 2 * time.Second
+	for _, tc := range []struct {
+		name, file string
+		delayed    func(path string) interval
+	}{
+		{"no knob", "runs/h-v-memory.yaml", nil},
+		{"reads_skew", "runs/controls/h-v-memory-skew.yaml", func(string) interval { return interval{delay, delay} }},
+		{"reads_response_delay", "runs/controls/memory-late-response.yaml", func(path string) interval {
+			switch {
+			case strings.HasPrefix(path, "/debug/pprof/"), path == "/varz", path == jszPagePath(jszPageLimit, 0):
+				return interval{}
+			case path == jszPagePath(jszPageLimit, 1):
+				return interval{0, delay}
+			}
+			return interval{delay, delay}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				w := readKnobWorkload(t, tc.file)
+				if err := w.collectStep(t.Context(), "stepped", 0, 1); err != nil {
+					t.Fatal(err)
+				}
+				step := w.steps[0]
+				var delayed []string
+				for i := range step.Servers {
+					server := &step.Servers[i]
+					if len(server.Pages) != 2 || !server.Pages[1].IsTerminalPage() {
+						t.Fatalf("%s read %d /jsz pages, want its accounts' page and the empty terminal page", server.Server, len(server.Pages))
+					}
+					reads := stepReads(server)
+					late := slices.ContainsFunc(reads, func(read *TimedRead) bool { return read.FinishedAt.After(step.StartedAt) })
+					if late {
+						delayed = append(delayed, server.Server)
+					}
+					for _, read := range reads {
+						var want interval
+						if late && tc.delayed != nil {
+							want = tc.delayed(read.Path)
+						}
+						got := interval{read.StartedAt.Sub(step.StartedAt), read.FinishedAt.Sub(step.StartedAt)}
+						if got != want || read.CompletedAt == nil || read.Error != nil || read.Object == nil {
+							t.Errorf("%s's %s ran from %s to %s, completed %t and stored %t; want a stored read from %s to %s", server.Server, read.Path,
+								got.start, got.end, read.CompletedAt != nil, read.Object != nil, want.start, want.end)
+						}
+					}
+				}
+				wantDelayed, wantSpan := 0, 0.0
+				if tc.delayed != nil {
+					wantDelayed, wantSpan = 1, 6
+				}
+				if len(delayed) != wantDelayed {
+					t.Errorf("the servers with delayed reads are %v, want %d", delayed, wantDelayed)
+				}
+				if span := step.Collection.SpanS; span == nil || *span != wantSpan {
+					t.Errorf("the collection is %s, want a span of %gs", workloadRaw(step.Collection), wantSpan)
+				}
+				if within := wantDelayed == 0; step.Collection.Within5S != within || (len(step.Failures) == 0) != within {
+					t.Errorf("the step marks its reads within 5 seconds %t with failures %+v, want %t", step.Collection.Within5S, step.Failures, within)
+				}
+			})
+		})
+		if tc.delayed == nil {
+			continue
+		}
+		t.Run(tc.name+" cut short", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				w := readKnobWorkload(t, tc.file)
+				stopped := errors.New("the run stopped")
+				ctx, cancel := context.WithTimeoutCause(t.Context(), cut, stopped)
+				defer cancel()
+				began := time.Now()
+				err := w.collectStep(ctx, "stepped", 0, 1)
+				if took := time.Since(began); !errors.Is(err, stopped) || took != cut {
+					t.Fatalf("the step ended after %s with %v, want it to end with the run after %s", took, err, cut)
+				}
+				var incomplete []string
+				for _, server := range w.steps[0].Servers {
+					reads := stepReads(&server)
+					if !slices.ContainsFunc(reads, func(read *TimedRead) bool { return read.CompletedAt == nil }) {
+						continue
+					}
+					incomplete = append(incomplete, server.Server)
+					for _, read := range reads {
+						before := tc.delayed(read.Path) == interval{}
+						if completed, failed := read.CompletedAt != nil, read.Error != nil; completed != before || failed == before {
+							t.Errorf("%s's %s completed %t and failed %t, want completed %t", server.Server, read.Path, completed, failed, before)
+						}
+					}
+				}
+				if len(incomplete) != 1 {
+					t.Errorf("the servers with cut reads are %v, want the delayed one alone", incomplete)
+				}
+			})
+		})
 	}
 }
 

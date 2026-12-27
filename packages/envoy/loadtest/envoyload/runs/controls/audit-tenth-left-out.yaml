@@ -1,6 +1,4 @@
-# A control of h-v-api-audit: runs/h-v-api-audit.yaml with the harness patch
-# controls/h-v-api-audit-tenth-left-out.patch, whose tally leaves every tenth advisory out, so each
-# step's total and the whole run's total fall short. README "The checks of side A".
+# One low load step is enough to expose the missing tenth in both totals.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -49,7 +47,7 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
 settle:

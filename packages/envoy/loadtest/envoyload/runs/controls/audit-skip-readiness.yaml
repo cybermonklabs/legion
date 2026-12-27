@@ -1,6 +1,4 @@
-# A control of h-v-api-audit: runs/h-v-api-audit.yaml with knob audit_skip_readiness, which makes
-# the first /varz read before /subsz lists every audit connection, so audit.readiness fails.
-# README "Knobs" and "The checks of side A".
+# Readiness is a startup condition; one low load step supplies the other evidence.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -49,7 +47,7 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
 settle:

@@ -1,6 +1,6 @@
-# A control of h-v-api-audit: runs/h-v-api-audit.yaml with knob audit_pending_limit, which sets
-# each audit subscription's pending message limit to 100, low enough that the client drops
-# advisories at the busier steps, so audit.no-drop fails. README "Knobs" and "The checks of side A".
+# One low load step isolates dropped audit messages from saturation.
+# The byte limit admits all three drain markers together but drops each larger
+# API advisory. The volume and both total comparisons also fail.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -44,16 +44,19 @@ observer_server: nats-0
 dispatch: on
 audit:
   nojs: false
+  pending_limits:
+    msgs: 500000
+    bytes: 256
 nats:
   store_gib: 1000
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
 settle:
   bound: 2m
 knobs:
-  audit_pending_limit: 100
-expect_fail: [audit.no-drop]
+  audit_pending_limit: 1000
+expect_fail: [audit.step-volume, audit.step-total, audit.whole-total, audit.no-drop]

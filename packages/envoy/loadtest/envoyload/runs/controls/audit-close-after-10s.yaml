@@ -1,8 +1,6 @@
-# A control of h-v-api-audit: runs/h-v-api-audit.yaml with the harness patches
-# controls/h-v-api-audit-hold-30s.patch and controls/h-v-api-audit-close-after-10s.patch: some of
-# nats-1's advisories wait 30 seconds, and the tally closes after 10 seconds with no advisory instead
-# of at its marker, so it closes before them and audit.whole-total fails. README "The checks of
-# side A".
+# One low load step holds back nats-1's last 1,400 advisories for 30 seconds after
+# its system-account answer, while closing the tally after 10 seconds of silence so
+# those advisories are left out and audit.whole-total fails.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -51,7 +49,7 @@ nats:
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01
-    steps: [1, 2, 4, 6, 8, 10]
+    steps: [1]
     ramp: 1m
     step_duration: 5m
 settle:

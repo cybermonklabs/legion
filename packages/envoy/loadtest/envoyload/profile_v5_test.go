@@ -278,6 +278,10 @@ func TestProfileStateAndQuietRateUseAdmissibleProductionRepresentations(t *testi
 	if decoded["project"] != "PROFILE1" || decoded["firstSeq"] != float64(2) || decoded["seq"] != float64(2) {
 		t.Fatalf("state identity/sequences=%s", raw)
 	}
+	change := decoded["events"].([]any)[0].(map[string]any)["changes"].([]any)[0].(map[string]any)
+	if change["field"] != "slot" || change["old"] != float64(1) || change["new"] != float64(2) {
+		t.Fatalf("state change=%s", raw)
+	}
 	decoded["more"] = false
 	if err := validateProfileState(decoded); err == nil {
 		t.Fatal("more:false accepted")
