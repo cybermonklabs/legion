@@ -133,7 +133,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 	if arm.timeout {
 		bound := 100 * time.Millisecond
 		if arm.hedge {
-			bound = time.Second
+			bound = time.Hour
 		}
 		if arm.historical {
 			splitSearchStatementsAtACut(t, served, time.Hour, searchKeywordBudgetAtACut)
@@ -146,6 +146,24 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 	return world
 }
 
+func (w *numericSnapshotWorld) timedAnswer(t *testing.T, arm numericSnapshotArm, mark int, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	if arm.hedge {
+		meaning, early := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, w.meaning, answered)
+		if early != nil {
+			t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
+		}
+		testwait.Until(t, "the hedge's keyword statement to end", func() (string, bool) {
+			return "it has not ended", statementTraceAt(w.trace.recorded()[mark:], w.keyword, true) >= 0
+		})
+		var cancelled bool
+		if err := w.database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(meaning)).Scan(&cancelled); err != nil || !cancelled {
+			t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", meaning, cancelled, err)
+		}
+	}
+	return testwait.Receive(t, "the search to answer", answered)
+}
+
 func (w *numericSnapshotWorld) read(t *testing.T, arm numericSnapshotArm, route, login string, atGate func()) projectAccessAnswer {
 	t.Helper()
 	target := route + "?q=1&kind=issue"
@@ -155,24 +173,26 @@ func (w *numericSnapshotWorld) read(t *testing.T, arm numericSnapshotArm, route,
 	if arm.historical {
 		target = withAsOf(t, target, w.cut)
 	}
+	search := func() <-chan *httptest.ResponseRecorder {
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- serveSearch(w.handler, searchAs(target, login, "")) }()
+		return answered
+	}
 	release := func() {}
 	var response *httptest.ResponseRecorder
 	mark := len(w.trace.recorded())
 	switch {
 	case atGate != nil && arm.timeout:
 		gate := newStatementTraceHold(t)
-		answered := make(chan *httptest.ResponseRecorder, 1)
 		w.hook.ran.Store(false)
 		w.hook.act = func() { gate.wait(0) }
 		w.hook.armed.Store(true)
-		go func() {
-			answered <- serveSearch(w.handler, searchAs(target, login, ""))
-		}()
+		answered := search()
 		testwait.Receive(t, "the gate viewer read to finish", gate.reached())
 		atGate()
 		release = holdMeaningStatements(t, w.database)
 		gate.release()
-		response = testwait.Receive(t, "the search to answer", answered)
+		response = w.timedAnswer(t, arm, mark, answered)
 	case atGate != nil:
 		w.hook.ran.Store(false)
 		w.hook.act = atGate
@@ -180,7 +200,7 @@ func (w *numericSnapshotWorld) read(t *testing.T, arm numericSnapshotArm, route,
 		response = serveSearch(w.handler, searchAs(target, login, ""))
 	case arm.timeout:
 		release = holdMeaningStatements(t, w.database)
-		response = searchBeforeTheBinaryDeadline(t, w.handler, searchAs(target, login, ""))
+		response = w.timedAnswer(t, arm, mark, search())
 	default:
 		response = serveSearch(w.handler, searchAs(target, login, ""))
 	}

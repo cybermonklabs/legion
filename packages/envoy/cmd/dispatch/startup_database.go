@@ -85,10 +85,12 @@ func (startup *startupState) openDatabase() {
 			os.Exit(1)
 		}
 	}
-	if err := settleSearchRanking(ctx, database); err != nil {
-		slog.Error("dispatch: settle how keyword search ranks", "error", err)
+	ranking, err := database.SearchRanking(ctx, database.Pool)
+	if err != nil {
+		slog.Error("dispatch: read how keyword search ranks", "error", err)
 		startup.exitBoot()
 	}
+	logSearchRanking(ranking)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		fmt.Fprintln(os.Stderr, err)

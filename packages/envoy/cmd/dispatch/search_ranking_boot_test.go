@@ -218,23 +218,6 @@ func TestABootLeavesAnOlderVectorThatAnotherRoleOwns(t *testing.T) {
 	}
 }
 
-func TestABootAfterTheRollbackRanksWithTheBuiltinSearch(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
-	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES17")
-	server.start(t, "")
-	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
-	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
-	process.waitHealthy(t)
-	process.stopped(t)
-	conn := connectEventStoreDatabase(t, databaseURL)
-	rollBackBuiltinRanking(t, conn)
-	upgraded := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
-	upgraded.waitHealthy(t)
-	upgraded.requireBuiltinRanking(t, serverOffersNoTextsearch)
-	requireBuiltinRecord(t, conn, true, "after the upgrade that follows a rollback")
-}
-
 func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)

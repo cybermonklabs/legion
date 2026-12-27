@@ -1006,9 +1006,9 @@ type server struct {
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
 	searchItemsFilled atomic.Bool
 	// searchReadSettled is how a search of the present finds its keyword candidates, once a search
-	// has read that no index of the database's ranking is missing (searchRead): nothing drops one
-	// at run time, and a process that ranks with BM25 or that will never rank with it changes no
-	// ranker, so no later search reads the catalog again.
+	// has read that no index of the process's ranking is missing (searchRead): nothing drops one at
+	// run time, and a process keeps the ranking of its boot, so no later search reads the catalog
+	// again.
 	searchReadSettled atomic.Pointer[store.SearchRead]
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket

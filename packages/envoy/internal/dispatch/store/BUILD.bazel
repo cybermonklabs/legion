@@ -11,10 +11,7 @@ ISOLATED = {
 RANKERS = {
     "postgres": (
         "store_bm25_ranker_test",
-        [
-            "TestACreationOfPgTextsearchWaitsForAnotherSessions",
-            "TestAMoveIsReadFromItsRecordAlone",
-        ],
+        ["TestACreationOfPgTextsearchWaitsForAnotherSessions"],
     ),
     "postgres17": (
         "store_builtin_ranker_test",

@@ -59,15 +59,11 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 }
 
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
-	inBackground := buildSearchIndexesWhereSmall(ctx, database, forceBackground, searchIndexLines{
+	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, searchIndexLines{
 		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine,
 		readFailed: searchIndexesReadFailedLine,
 		sizeFailed: searchIndexesSizeFailedLine, buildFailed: searchIndexesBuildFailedLine,
 	})
-	if !inBackground {
-		endSearchMove(ctx, database)
-	}
-	return inBackground
 }
 
 const (
@@ -93,7 +89,7 @@ func (startup *startupState) startSearchIndexBuild() {
 	if !startup.searchIndexesInBackground {
 		return
 	}
-	go startup.buildSearchIndexesInBackground()
+	go api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 }
 
 func (startup *startupState) startSearchIndexBuildOnceReady() {
@@ -105,18 +101,12 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 		case err != nil:
 			slog.Error(searchIndexesReadFailedLine, "error", err)
 		case ready:
-			endSearchMove(startup.ctx, startup.database)
 			return
 		default:
 			slog.Info(searchIndexesOnceReadyLine)
 		}
-		startup.buildSearchIndexesInBackground()
+		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	}()
-}
-
-func (startup *startupState) buildSearchIndexesInBackground() {
-	api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
-	endSearchMove(startup.ctx, startup.database)
 }
 
 func (startup *startupState) searchIndexBuildRetry() time.Duration {

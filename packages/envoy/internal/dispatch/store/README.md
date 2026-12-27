@@ -123,7 +123,7 @@ The store creates the extension `pg_textsearch`, not a migration: each boot crea
 The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
 It also runs `20261220063613_vector_0_8_7` so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
 A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
-The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
+This build neither reads nor writes the table `search_builtin_ranking`, whatever the header of its migration says; a row that a process of an older build writes there changes nothing.
 A failed catalog read logs a warning and does not stop startup.
 
 ## Migration guardrails
