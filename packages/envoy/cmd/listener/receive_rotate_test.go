@@ -975,7 +975,9 @@ func TestAMoveWhoseAnswerIsLostHandlesNothingUntilTheDurableIsReadAgain(t *testi
 		return err == nil && info.PushBound && info.NumAckPending == 1
 	})
 	noneReceived(t, received, 500*time.Millisecond, "the pod that has not read where the durable delivers")
-	<-time.After(7 * time.Second)
+	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the new build to give up on the withheld answer", func() bool {
+		return strings.Contains(next.logs.String(), "durable subscribe failed; retrying")
+	})
 	hold.Release()
 	next.awaitState(t, receiveActive, 15*time.Second)
 	requireEachHandledOnceBy(t, "new", nil, received, []string{"while the answer is withheld"})

@@ -598,7 +598,7 @@ func TestOneDurableTakeoverFailureAlarmsOnceAtEachBound(t *testing.T) {
 			t.Parallel()
 			const subject = "refused.durable.delivery"
 			timing := testReceiveTiming()
-			timing.alarmAfter, timing.alarmEvery = 300*time.Millisecond, 2*time.Second
+			timing.alarmAfter, timing.alarmEvery = 300*time.Millisecond, time.Second
 			handle, _ := recordingHandler()
 			var rig *receiverRig
 			if refused {
@@ -618,18 +618,18 @@ func TestOneDurableTakeoverFailureAlarmsOnceAtEachBound(t *testing.T) {
 			rig.lease.now = clocktest.New(time.Now()).Now
 			rig.lease.Start(t.Context(), nil)
 			rig.receiver.Start(nil)
-			for bound := 1; bound <= 2; bound++ {
-				testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "the takeover alarm to reach its next bound", func() bool {
-					return durableAlarms(rig.logs) >= bound
-				})
-				testwait.Pause(100 * time.Millisecond)
-				alarms := durableAlarmRecords(rig.logs)
-				if len(alarms) != bound {
-					t.Fatalf("the takeover alarm logged %d times at bound %d, want once per bound: %v", len(alarms), bound, alarms)
+			const wanted = 3
+			testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the takeover alarm to reach its second repeat", func() bool {
+				return durableAlarms(rig.logs) >= wanted
+			})
+			due := timing.alarmAfter
+			for index, alarm := range durableAlarmRecords(rig.logs)[:wanted] {
+				waited, _ := alarm["waited_ms"].(float64)
+				if waited < float64(due.Milliseconds()) {
+					t.Fatalf("takeover alarm %d came %v ms into the failure, before its bound of %s; want one alarm at each bound: %v",
+						index+1, waited, due, durableAlarmRecords(rig.logs))
 				}
-				if waited, _ := alarms[bound-1]["waited_ms"].(float64); waited < float64(timing.alarmAfter.Milliseconds()) {
-					t.Fatalf("the takeover alarm fired before its bound: %v", alarms[bound-1])
-				}
+				due = time.Duration(waited)*time.Millisecond + timing.alarmEvery - timing.durablePoll
 			}
 		})
 	}

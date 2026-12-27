@@ -462,11 +462,10 @@ func TestATermSettlesWhatTheDurableShowsOutstanding(t *testing.T) {
 			progress := func() int {
 				return len(slices.DeleteFunc(acks.of(a.consumer, first), func(answer ackRecord) bool { return answer.answer != "+WPI" }))
 			}
-			before := progress()
-			testwait.Pause(consumerAckWait + 100*time.Millisecond)
-			if after := progress(); after <= before {
-				t.Errorf("the ended handler sent no progress for its in-hand message during %s: before %d, after %d", consumerAckWait, before, after)
-			}
+			pastAckWait := progress() + int(consumerAckWait/inProgressEvery) + 1
+			testwait.WithinPolling(t, 2*consumerAckWait, testwait.Poll, "the ended handler to send progress for its in-hand message past an ack wait", func() bool {
+				return progress() >= pastAckWait
+			})
 			finishFirst()
 			if answer := acks.answer(t, a.consumer, first, 1); !answer.acknowledged() {
 				t.Fatalf("the ended handler answered its in-hand message %s, want an ACK", answer)
