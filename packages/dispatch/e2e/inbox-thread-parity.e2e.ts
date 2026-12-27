@@ -561,6 +561,32 @@ async function rewriteReadiness(
   });
 }
 
+// The drawn document's settlement retracts an open ask whose block the document lacks
+// (reconcileAskBlocks, packages/envoy/internal/dispatch/docs/ask_blocks.go), so a list read during
+// the open would take the pressed ask's row away mid-open. The list keeps the answer it loaded.
+async function keepInboxListAsLoaded(page: Page): Promise<void> {
+  const loaded = new Map<string, { body: Buffer; headers: Record<string, string> }>();
+  await page.route(
+    (url) => url.pathname === "/api/v1/inbox",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const kept = loaded.get(route.request().url());
+      if (kept !== undefined) return route.fulfill({ ...kept, status: 200 });
+      const response = await route.fetch();
+      if (response.status() === 200) {
+        const headers = Object.entries(response.headers()).filter(
+          ([name]) => name !== "content-encoding" && name !== "content-length"
+        );
+        loaded.set(route.request().url(), {
+          body: await response.body(),
+          headers: Object.fromEntries(headers),
+        });
+      }
+      return route.fulfill({ response });
+    }
+  );
+}
+
 const FAILURES = {
   "document-404": "a document read answered 404",
   "document-500": "a document read answered 500",
@@ -624,6 +650,7 @@ for (const { kind, failure } of FAILURE_CASES) {
           }));
         } else {
           await moveDecisionBlock(seeded);
+          await keepInboxListAsLoaded(page);
           await rewriteReadiness(page, block, (answer) =>
             JSON.parse(
               JSON.stringify(answer).replaceAll(
@@ -643,6 +670,9 @@ for (const { kind, failure } of FAILURE_CASES) {
       );
       expectNoCandidateFailures(records);
     } finally {
+      // A read still inside one of this row's routes when the test ends throws as the context
+      // closes, and Playwright fails the finished row with it.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       await writeParity(info, records);
     }
   });
