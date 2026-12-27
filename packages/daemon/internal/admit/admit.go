@@ -42,6 +42,9 @@ type Admission struct {
 	rank        rankReads
 	experiments []config.Experiment
 
+	stalledTreeNotice time.Duration
+	workerSilence     time.Duration
+
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
 	stamps                         uint64
@@ -81,6 +84,11 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 
 func (a *Admission) UseExperiments(experiments []config.Experiment) {
 	a.experiments = experiments
+}
+
+func (a *Admission) UseStalledTreeNotice(bound, workerSilence time.Duration) {
+	a.stalledTreeNotice = bound
+	a.workerSilence = workerSilence
 }
 
 func (a *Admission) UseClock(clock func() time.Time) {
@@ -562,6 +570,44 @@ func (a *Admission) phaseWorkersOf(project string, issue, root record.Issue, run
 		workers = append(workers, phaseWorker{issue: issue, root: root, role: run.Role, token: token, run: run, step: step, deliveryPhase: deliveryPhase})
 	}
 	return workers
+}
+
+func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue,
+	byKey map[string]record.Issue, facts record.LineFacts,
+) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
+	project, err := claim.ProjectToken(a.project)
+	if err != nil {
+		return nil, nil, err
+	}
+	type selected struct{ issue, root record.Issue }
+	var chosen []selected
+	var issues []string
+	for _, issue := range candidates {
+		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
+			chosen = append(chosen, selected{issue: issue, root: root})
+			issues = append(issues, issue.Key)
+		}
+	}
+	open, err := a.store.OpenRuns(ctx, tx, issues)
+	if err != nil {
+		return nil, nil, err
+	}
+	var workers []phaseWorker
+	var keys []record.RoleRunKey
+	for _, c := range chosen {
+		for _, worker := range a.phaseWorkersOf(project, c.issue, c.root, open) {
+			workers = append(workers, worker)
+			keys = append(keys, record.RunKey(worker.token, c.issue, worker.role))
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil, nil
+	}
+	runs, err := a.store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	return workers, runs, nil
 }
 
 type stepReading struct {
@@ -1683,6 +1729,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, err
 	}
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
+		return 0, err
+	}
+	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, err
 	}
 	if !facts.RankCurrent {

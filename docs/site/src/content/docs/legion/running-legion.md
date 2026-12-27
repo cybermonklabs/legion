@@ -1471,8 +1471,8 @@ What each part is for:
   ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` sets the daemon's reconciliation interval.
   Each pass checks blockers and children, promotes waiting work, and repairs Dispatch statuses.
-  The pass does not wake the controller.
-  The daemon accepts `stalled_tree_notice_hours` from older configurations but does not use it.
+  A tree quiet past `stalled_tree_notice_hours` (six hours by default) can send one `tree-stalled` notice to its registered controller.
+  A tree that is still at work or only waiting by design does not normally send that notice.
   The issue record still shows when a tree last moved and how long it has been quiet.
 
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round

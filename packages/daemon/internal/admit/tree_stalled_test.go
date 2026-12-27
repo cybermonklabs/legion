@@ -156,10 +156,11 @@ func settleMovements(t *testing.T, pool *pgxpool.Pool, keys ...string) time.Time
 	return settled
 }
 
-func TestAQuietTreeDoesNotWakeTheController(t *testing.T) {
+func TestAQuietTreeWakesTheControllerWithoutLosingItsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
+	admission.UseStalledTreeNotice(6*time.Hour, 30*time.Minute)
 	registerController(t, pool)
 	const root = "LEGION-401"
 	seedQuietRoot(t, pool, root, "A", phase.Implementing)
@@ -169,7 +170,13 @@ func TestAQuietTreeDoesNotWakeTheController(t *testing.T) {
 
 	tick(t, pool, admission, "quiet-tree")
 
-	assertControllerNotices(t, pool, nil)
+	notices := controllerNotices(t, pool)
+	if len(notices) != 1 {
+		t.Fatalf("controller notices = %+v, want exactly one", notices)
+	}
+	if notice, ok := notices[0].payload.(record.ControllerNotice); !ok || notice.Kind != record.TreeStalledNotice || notices[0].issue != root {
+		t.Fatalf("controller notice = %+v, want a tree-stalled notice for %s", notices[0], root)
+	}
 	if !holdsSlot(t, pool, root) {
 		t.Fatalf("%s lost its slot on reconciliation", root)
 	}

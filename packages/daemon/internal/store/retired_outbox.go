@@ -22,7 +22,7 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 			delete from outbox where project = $1 and (
 				kind = 'merge_forward' or
 				(kind = 'controller_notice' and payload->>'kind' in (
-					'tick', 'triage', 'todo', 'slot-free', 'tree-stalled', 'worker-died', 'project-paused', 'project-resumed'
+					'tick', 'triage', 'todo', 'slot-free', 'worker-died', 'project-paused', 'project-resumed'
 				))
 			)
 		), cleared as (

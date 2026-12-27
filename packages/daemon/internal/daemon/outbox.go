@@ -480,7 +480,7 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
-	if messageRefused(row.Kind, cause) {
+	if messageRefused(row, cause) {
 		noReader, err := r.refusedNoReaderEnd(row, kept)
 		if err != nil {
 			return err
@@ -802,7 +802,7 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 }
 
 func permanentRefusal(row record.OutboxRow, err error) bool {
-	if messageRefused(row.Kind, err) {
+	if messageRefused(row, err) {
 		return true
 	}
 	switch row.Kind {
@@ -834,9 +834,10 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	}
 }
 
-func messageRefused(kind record.OutboxKind, err error) bool {
+func messageRefused(row record.OutboxRow, err error) bool {
 	var refused notify.ErrMessageRefused
-	return kind.WaitsForRole() && errors.As(err, &refused)
+	return errors.As(err, &refused) && (row.Kind.WaitsForRole() ||
+		row.Kind == record.OutboxKindControllerNotice && record.StoredNoticeOf(row).Kind == record.TreeStalledNotice)
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
@@ -894,6 +895,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return nil
 		}
 		return r.notice(ctx, row, value)
+	case record.ControllerNotice:
+		if value.Kind != record.TreeStalledNotice {
+			return fmt.Errorf("outbox row %d: no executor for %T", row.ID, payload)
+		}
+		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -2131,6 +2137,74 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 	}
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+}
+
+func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+	class, _ := record.ControllerNoticeClass(payload.Kind)
+	if r.notices == nil {
+		return errors.New("controller notice executor has no Envoy publisher")
+	}
+	role := claim.ControllerToken(r.project)
+	if err := r.controllerHolds(ctx, row, role); err != nil {
+		return err
+	}
+	topic := notify.RoleTopicPrefix + string(role)
+	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
+	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
+	var encoded []byte
+	if first := row.FirstPublish; first != nil {
+		key, encoded = first.DedupeKey, []byte(first.Payload)
+	} else {
+		var err error
+		encoded, err = json.Marshal(marked)
+		if err != nil {
+			return fmt.Errorf("encode the controller notice for %s: %w", row.Issue, err)
+		}
+	}
+	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
+		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
+	}
+	err := r.publish(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), marked, key, claim.RoleController)
+	switch {
+	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
+		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
+	case err != nil:
+		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
+	}
+	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
+}
+
+func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
+	if r.pool == nil || r.records == nil {
+		return errors.New("controller notice executor has no store to read the registered controller from")
+	}
+	var session string
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
+	}
+	if session == "" {
+		return wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
+	}
+	holder, state, err := r.notices.RoleHolder(ctx, string(role))
+	if err != nil {
+		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
+	}
+	if holder != session || state != notify.StateLive {
+		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (the listener names %s): sent before then, it reaches no live controller",
+			row.Issue, session, role, holderNamed(holder, state))
+	}
+	return nil
+}
+
+func holderNamed(holder, state string) string {
+	if holder == "" {
+		return "no holder"
+	}
+	return fmt.Sprintf("holder %s, %s", holder, state)
 }
 
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {

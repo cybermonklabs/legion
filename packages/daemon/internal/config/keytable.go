@@ -347,7 +347,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_silence_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "An older controller tick setting. The daemon still reads it but does not use it to send notices.",
+			Description: "How many minutes without a step make a ready worker count as silent when the daemon checks whether its tree has stopped. A worker waiting on another issue uses a 24-hour bound.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.WorkerSilence = v }),
 		},
 		{
@@ -372,7 +372,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
-			Description: "The daemon accepts this key from older configurations but does not use it.",
+			Description: "How many hours without movement make a tree eligible for a stalled-tree notice to its controller. Zero disables the notice; decimals allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.StalledTreeNotice = v }),
 		},
 		{

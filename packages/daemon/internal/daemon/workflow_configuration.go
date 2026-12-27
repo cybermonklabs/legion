@@ -59,6 +59,7 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	admission := admit.New(records, engine, cfg.AdmissionCap, cfg.Project, log)
 	admission.UseClock(clock)
 	admission.UseExperiments(cfg.ExperimentsDeclared())
+	admission.UseStalledTreeNotice(cfg.StalledTreeNotice, cfg.WorkerSilence)
 	admission.UseP0Bound(cfg.AdmissionP0Bound)
 	return admission
 }

@@ -2,7 +2,7 @@ diff --git a/packages/daemon/internal/record/outbox_notice_kinds.go b/packages/d
 --- a/packages/daemon/internal/record/outbox_notice_kinds.go
 +++ b/packages/daemon/internal/record/outbox_notice_kinds.go
 @@ -126,3 +126,3 @@ func RetiredBoardWakeKind(kind NoticeKind) bool {
- 		kind == TreeStalledNotice || kind == "worker-died" ||
+ 		kind == "worker-died" ||
 -		kind == ProjectPausedNotice || kind == ProjectResumedNotice
 +		kind == ProjectPausedNotice
  }

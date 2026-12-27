@@ -63,14 +63,13 @@ func TestTheOutboxFinishesLateBoardWakesWithoutPublishingThem(t *testing.T) {
 	pause.Reason = "operator paused work"
 	notice("LEGION", record.ControllerNotice{Kind: "project-paused", Pause: &pause})
 	notice("LEGION", record.ControllerNotice{Kind: "project-resumed", Pause: &resume})
-	notice("LEGION-4", record.ControllerNotice{Kind: "tree-stalled", Reason: "the tree has not moved"})
 	notice("LEGION-5", record.ControllerNotice{Kind: "worker-died", Role: claim.RoleArchitect})
 	const addressed = "Please review the priority changes."
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-6",
 		record.RoleMessage{Role: legionController, Body: addressed}, clock))
 	notice("CIVIC-1", record.ControllerNotice{Kind: "todo"})
-	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 9 {
-		t.Fatalf("seeded %d controller rows, want all eight late notices and the foreign notice", rows)
+	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 8 {
+		t.Fatalf("seeded %d controller rows, want all seven retired board notices and the foreign notice", rows)
 	}
 	var foreign int64
 	if err := runner.pool.QueryRow(ctx, `select id from outbox where project = 'CIVIC' and payload->>'kind' = 'todo'`).Scan(&foreign); err != nil {

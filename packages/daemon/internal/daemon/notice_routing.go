@@ -30,6 +30,15 @@ func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
 
 const noticeSummarySeparator = " on "
 
+const noticeOrigin = "daemon"
+
+type markedNotice struct {
+	record.Notice
+	Origin string             `json:"origin"`
+	Class  record.NoticeClass `json:"class"`
+	Key    string             `json:"key"`
+}
+
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")

@@ -17,6 +17,12 @@ func TestTheKindsWhoseWordsTheSenderKeepsAreRetiredKinds(t *testing.T) {
 	slices.Sort(kinds)
 	var retired, kept []NoticeKind
 	for _, kind := range kinds {
+		if kind == TreeStalledNotice {
+			if RetiredControllerNoticeKind(kind) || RetiredNoticeHasNoOtherReader(kind) {
+				t.Errorf("quiet-tree notice %q must stay deliverable", kind)
+			}
+			continue
+		}
 		if !RetiredControllerNoticeKind(kind) {
 			t.Errorf("classified controller notice kind %q is not retired", kind)
 		} else {

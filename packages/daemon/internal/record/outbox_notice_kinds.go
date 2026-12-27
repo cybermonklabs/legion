@@ -124,7 +124,7 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 
 func RetiredBoardWakeKind(kind NoticeKind) bool {
 	return kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
-		kind == TreeStalledNotice || kind == "worker-died" ||
+		kind == "worker-died" ||
 		kind == ProjectPausedNotice || kind == ProjectResumedNotice
 }
 

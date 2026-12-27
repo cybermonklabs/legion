@@ -107,7 +107,6 @@ func TestAPendingFaultCopyFinishesWithoutReachingTheController(t *testing.T) {
 		{Kind: "slot-free"},
 		{Kind: "project-paused", Pause: &pause},
 		{Kind: "project-resumed", Pause: &resume},
-		{Kind: "tree-stalled", Reason: "The tree has not moved."},
 		{Kind: "worker-died", Role: "architect"},
 		{Kind: "architect-stalled", Role: "architect", Reason: "The architect of LEGION-1 closed its turn without taking work."},
 		{Kind: "intake-gave-up", Count: 1, GiveUps: []record.NoticeGiveUp{{Consumer: "legion-go-LEGION-dispatch", ID: 9}}},
@@ -172,8 +171,8 @@ func TestAPendingFaultCopyFinishesWithoutReachingTheController(t *testing.T) {
 		from outbox where project = 'LEGION' and kind = 'controller_notice'`).Scan(&controllerRows, &distinctKinds); err != nil {
 		t.Fatal(err)
 	}
-	if got := outboxRows(t, runner.pool); got != 31 || controllerRows != 28 || distinctKinds != 28 {
-		t.Fatalf("seeded %d rows total, including %d controller rows of %d kinds; want 31 rows and 28 distinct local controller kinds",
+	if got := outboxRows(t, runner.pool); got != 30 || controllerRows != 27 || distinctKinds != 27 {
+		t.Fatalf("seeded %d rows total, including %d controller rows of %d kinds; want 30 rows and 27 distinct local controller kinds",
 			got, controllerRows, distinctKinds)
 	}
 	if err := runner.RunOnce(t.Context()); err != nil {

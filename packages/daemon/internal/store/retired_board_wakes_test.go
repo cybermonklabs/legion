@@ -26,7 +26,6 @@ func TestBootRetiresOnlyItsProjectsQueuedBoardWakes(t *testing.T) {
 		queue("controller_notice", project+"-3", `{"kind":"slot-free"}`, due)
 		queue("controller_notice", project, `{"kind":"project-paused"}`, due)
 		queue("controller_notice", project, `{"kind":"project-resumed"}`, due)
-		queue("controller_notice", project+"-4", `{"kind":"tree-stalled","reason":"the tree has not moved"}`, due)
 		queue("controller_notice", project+"-5", `{"kind":"worker-died","role":"architect"}`, due)
 	}
 	queueBoardWakes("LEGION")
@@ -40,6 +39,8 @@ func TestBootRetiresOnlyItsProjectsQueuedBoardWakes(t *testing.T) {
 		queue("notice", project+"-5", `{"kind":"worker-died","role":"implementer","reason":"the implementer died"}`, due)
 		queue("notice", project+"-6", `{"kind":"child-closed","role":"architect"}`, due)
 		ordinary = append(ordinary, project+" controller_notice session-store-fault", project+" notice worker-died", project+" notice child-closed")
+		queue("controller_notice", project+"-4", `{"kind":"tree-stalled","reason":"the tree has not moved"}`, due)
+		ordinary = append(ordinary, project+" controller_notice tree-stalled")
 	}
 	civic := rowsAsText(t, store, beforeUpgrade, "CIVIC")
 	legion := rowsAsText(t, store, beforeUpgrade, "LEGION")
@@ -71,8 +72,8 @@ func TestBootRetiresOnlyItsProjectsQueuedBoardWakes(t *testing.T) {
 			t.Fatalf("LEGION boot changed CIVIC's rows: got %d, want %d unchanged", len(got), len(civic))
 		}
 		if got := rowsAsText(t, store, `select project || ' ' || kind || ' ' || (payload->>'kind')
-			from outbox where project = 'LEGION' order by id`); !slices.Equal(got, ordinary[:3]) {
-			t.Fatalf("LEGION rows after boot = %q, want %q", got, ordinary[:3])
+			from outbox where project = 'LEGION' order by id`); !slices.Equal(got, ordinary[:4]) {
+			t.Fatalf("LEGION rows after boot = %q, want %q", got, ordinary[:4])
 		}
 	}
 	assertLegionBoot()
