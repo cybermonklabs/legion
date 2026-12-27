@@ -191,6 +191,7 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 }
 
 func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		legacyMode    bool
@@ -304,6 +305,7 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 }
 
 func TestWindowSnapshotKeepsRelevantEvidenceErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("selected current event", func(t *testing.T) {
 		t.Parallel()
 		w := newEventWindowTest(t)
