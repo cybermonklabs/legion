@@ -145,6 +145,12 @@ var selectionBucketPublish = []string{
 
 var mergeStatePurge = []string{"$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
 
+var sessionMarkReads = []string{
+	"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
+	"$JS.API.STREAM.INFO.KV_envoy_session_marks",
+	"$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>",
+}
+
 var consumerRepairsPublish = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
@@ -152,7 +158,7 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, sessionMarkReads, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}

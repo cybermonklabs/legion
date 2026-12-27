@@ -102,21 +102,18 @@ func TestDispatchAndTheListenersReadTheMarksBucketAlone(t *testing.T) {
 			require.False(t, allowsSomeOf(grant, write), "%s allows the write %s", name, write)
 		}
 	}
+	// The grants that must never read the marks bucket: a session's, the daemon's, a host's and an
+	// edge's. Other grants, such as Topology and the writers of the marks, may name it on purpose.
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Host": natsgrant.Host("m"),
-		"Edge": edge(t, "m", "PRIV"),
+		"Session": session,
+		"Daemon":  natsgrant.Daemon(),
+		"Host":    natsgrant.Host("m"),
+		"Edge":    edge(t, "m", "PRIV"),
 	} {
 		require.Empty(t, namesBucket(grant), "%s names the marks bucket", name)
 	}
-	readerLists := 0
-	for name, grant := range grantTable(t) {
-		named := namesBucket(grant)
-		if len(named) > 0 {
-			require.Equal(t, want, named, "%s names the marks bucket outside SessionMarkReads", name)
-			readerLists++
-		}
-	}
-	require.NotZero(t, readerLists, "no grant in Grants names the marks bucket, so the check above saw nothing")
 }
 
 // If this test fails because it is brittle, delete it.

@@ -364,6 +364,18 @@ or after it, so a host listener never meets a converted bucket and its durable i
 converted. A read it may not make would only have the server log a permissions violation at each
 start and connect. The listener refuses `ENVOY_CONSUMER_NAMES=fresh` beside that role.
 
+The four listener grants, `ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerPermissions` and `WebhookListenerHostPermissions`, also hold the three reads of the
+session-marks bucket, `envoy_session_marks` (`natsgrant.SessionMarkReads`): the leader's
+stored-message get `$JS.API.STREAM.MSG.GET.KV_envoy_session_marks`, the stream's info
+`$JS.API.STREAM.INFO.KV_envoy_session_marks`, and the direct get of a mark record
+`$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>`. A listener lists the
+suspended sessions from these reads. When a replica says a listed mark is absent or ended, the
+listener asks the leader before it leaves the mark out, and with no answer it calls the list
+`partial` rather than complete. None of the three can put a mark, delete a message or purge the
+stream, and no other grant reads the bucket: not `HostPermissions`, `EdgePermissions`, a
+session's or the daemon's.
+
 After the selection-bucket calls come those on `envoy_consumer_repairs`, the bucket of the claims under
 which a listener repairs a session consumer past the stream's end in the fixed naming mode
 (`natsgrant.ConsumerRepairs`): the bucket's create, `$JS.API.STREAM.INFO` and
@@ -712,7 +724,10 @@ calls for `envoy_webhook_redelivery`; publication of every session's agent-strea
 subscription to every session's agent-stream frames; publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix; and the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there. A `gcp:NatsHub` user with
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and the listeners' three reads of
+the session-marks bucket (`natsgrant.SessionMarkReads`, above). Dispatch's claim leader read
+(`ENVOY_MARK_LEADER_READ`) needs all three: for a session with no mark it asks for the stream's info
+next, and a refused read answers 503. A `gcp:NatsHub` user with
 `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
