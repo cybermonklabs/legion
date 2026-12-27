@@ -279,7 +279,10 @@ export function createDeliveryCoordinator(
                   const current = await read(() => records.findRow(binding, saved.identity));
                   if (current.kind === "found") {
                     const confirmed = await confirm(records, current.value);
-                    if (confirmed.kind === "absent") continue;
+                    if (confirmed.kind === "absent") {
+                      await retry("Recorded row changed during confirmation");
+                      continue;
+                    }
                     if (!sameRow(original, confirmed.value.row))
                       await append({
                         format: 1,
