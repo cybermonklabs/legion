@@ -67,7 +67,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
-	d.answered_failures, d.task_launch`
+	d.answered_failures, d.task_launch,
+	coalesce((select h.class from claim_holds h where h.token = c.token and h.consumed_at is null), '')`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -1420,7 +1421,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch)
+		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.Held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}

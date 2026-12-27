@@ -33,8 +33,8 @@
 --
 -- Before running the way back, stop every daemon of the database. The way back refuses on a
 -- converted store, whose way back is the conversion's inverse (it keeps the capture), and while an
--- open pause holds the controller, a claim or person hold stands, or an effect is unreconciled:
--- an earlier release keeps none of them.
+-- open pause holds the controller, a claim or person hold stands, an effect is unreconciled, or a
+-- start fenced to a pod round is owed: an earlier release keeps none of them.
 --
 -- begin;
 -- do $way_back$
@@ -51,6 +51,9 @@
 --     end if;
 --     if exists (select 1 from effect_reconciliations where state = 'pending') then
 --         raise exception 'an effect that may have been sent is not reconciled';
+--     end if;
+--     if exists (select 1 from outbox where kind = 'supervise' and payload->>'op' = 'start' and payload ? 'roundFence') then
+--         raise exception 'a fenced start is still owed, which an earlier release cannot read';
 --     end if;
 -- end $way_back$;
 -- drop trigger if exists leader_admission on leader;

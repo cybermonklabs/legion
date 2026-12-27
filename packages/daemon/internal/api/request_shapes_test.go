@@ -87,9 +87,8 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/children/park":                          true,
 	"POST /legion/v1/claims/release-records":                 true,
 	"POST /legion/v1/agents/suspend":                         true,
-	"POST /legion/v1/agents/resume":                          true,
-	"POST /legion/v1/operator/claims/{token}/suspend":        true,
 	"POST /legion/v1/operator/claims/{token}/resume":         true,
+	"POST /legion/v1/operator/claims/{token}/suspend":        true,
 	"POST /legion/v1/operator/claims/{token}/forget-session": true,
 	"POST /legion/v1/phase/retry":                            true,
 }

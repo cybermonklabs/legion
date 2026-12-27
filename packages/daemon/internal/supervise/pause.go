@@ -78,6 +78,10 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	waiting := m.wake
 	waiting.pause = 0
 	m.disarm(TimerPause)
+	return m.letOutWake(ctx, waiting, "the project's pause ended and the launch it held joined the pacing")
+}
+
+func (m *Machine) letOutWake(ctx context.Context, waiting *wake, joined string) error {
 	if waiting.paid {
 		m.wake = nil
 		return m.runWake(ctx, waiting, true)
@@ -94,12 +98,12 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 		m.wake = nil
 		m.endKeptPlace()
 		if waiting.place.Joined().Waited {
-			m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing, and its turn came before it was bound")
+			m.wakeQueued(waiting, joined+", and its turn came before it was bound")
 		}
 		return m.runWake(ctx, waiting, true)
 	}
 	waiting.joined = waiting.place.JoinedAt()
-	m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing")
+	m.wakeQueued(waiting, joined)
 	return m.waitOnMachine(ctx, waiting)
 }
 

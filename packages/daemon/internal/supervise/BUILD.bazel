@@ -16,6 +16,7 @@ go_library(
         "delivery.go",
         "end.go",
         "endedwork.go",
+        "hold.go",
         "lifecycle.go",
         "machine.go",
         "outcome.go",

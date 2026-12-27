@@ -266,6 +266,8 @@ func TestTheUpgradeRepairsWayBackRefusesWhatAnEarlierReleaseCannotKeep(t *testin
 		{name: "a pending effect", seed: `insert into effect_reconciliations (conversion_id, operation, project, reason)
 			select conversion_id, 'suspend', 'TEST', 'the suspend may have been sent' from upgrade_cutover`},
 		{name: "a converted store", seed: `update upgrade_cutover set state = 'converted'`},
+		{name: "an owed fenced start", seed: `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'TEST-7', '{"op":"start","tree":"TEST-7","role":"implementer","generation":1,"roundFence":1}'::jsonb, 0, now(), '')`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -278,5 +280,18 @@ func TestTheUpgradeRepairsWayBackRefusesWhatAnEarlierReleaseCannotKeep(t *testin
 				t.Fatalf("the refused way back left version rows %q, want the repair still recorded", got)
 			}
 		})
+	}
+}
+
+func TestTheUpgradeRepairsWayBackRunsOverAnOwedStartWithNoRoundFence(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'TEST-7', '{"op":"start","tree":"TEST-7","role":"implementer","generation":1}'::jsonb, 0, now(), '')`)
+	if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, migrations.UpgradeRepair, "upgrade repair")); err != nil {
+		t.Fatalf("the way back over an owed start with no round fence = %v, want it to run", err)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = $1`, migrations.UpgradeRepair); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("the way back left version rows %q, want the repair's gone", got)
 	}
 }

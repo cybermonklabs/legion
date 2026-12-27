@@ -28,6 +28,13 @@ var (
 		did:         "retried",
 		reaches:     "A retry reaches an agent that is queued or failed",
 	}
+	resumeOp = agentAction{
+		name:        "a resume",
+		invalidRole: "the controller does not resume its own agent",
+		request:     "resume",
+		did:         "resumed",
+		reaches:     "A resume reaches a claim the upgrade repair's hold stops",
+	}
 )
 
 func callerName(by supervise.Asker) string {

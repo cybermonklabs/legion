@@ -458,6 +458,7 @@ func (RequestTurnOutcome) isEvent()    {}
 func (RequestCompact) isEvent()        {}
 func (CompactEnded) isEvent()          {}
 func (ResumePause) isEvent()           {}
+func (ConsumeHold) isEvent()           {}
 func (MessageMarked) isEvent()         {}
 func (OverMoved) isEvent()             {}
 func (SignOffMarked) isEvent()         {}
@@ -525,6 +526,8 @@ const (
 	onPodUpdateSignalled eventKind = "pod_update_signalled"
 
 	onResumePause eventKind = "resume_pause"
+
+	onConsumeHold eventKind = "consume_hold"
 
 	onMessageMarked   eventKind = "message_marked"
 	onOverMoved       eventKind = "over_moved"
@@ -621,6 +624,8 @@ func kindOf(ev Event) eventKind {
 		return onCompactEnded
 	case ResumePause:
 		return onResumePause
+	case ConsumeHold:
+		return onConsumeHold
 	case MessageMarked:
 		return onMessageMarked
 	case OverMoved:
@@ -992,6 +997,9 @@ func fillTable(t *builder) {
 	t.ignore(onCompactEnded, "no process of this claim is running, so the compaction's own is gone", gone...)
 
 	t.row(onResumePause, "the project's pause is over: let out the launch its gate held, and send the task that waits", resumePause,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
+
+	t.row(onConsumeHold, "the claim's hold is consumed: let out the launch the hold held, and under an open pause leave it owed to that pause", consumeHold,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
 
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,

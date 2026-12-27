@@ -55,6 +55,7 @@ type wake struct {
 	again         func(context.Context) error
 	pluginMark    *pluginIntent
 	pause         int64
+	held          string
 	deathRelaunch bool
 	asked         bool
 	paid          bool
