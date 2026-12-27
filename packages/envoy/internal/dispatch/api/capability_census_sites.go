@@ -712,7 +712,7 @@ var oneRowStops = map[string]map[string]OneRowStop{
 		"a person no join finds reads as null, which fails the Scan with its own error"}},
 	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
 	"delivery.RecordDeploy":           {"364e5bca5f6fb913": {Reason: oneValuesRow, Insert: "deploys"}},
-	"api.server.recordHandoff": {"3338a9160d273af9": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
+	"api.insertHandoff": {"3338a9160d273af9": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
 		"coalesce(max(version), 0) + 1 over the issue's handoffs of the phase, an aggregate with no GROUP BY, HAVING, LIMIT or ON CONFLICT, " +
 		"which answers one row over no rows too; no trigger or rule of handoffs drops a row"}},
 	"api.replyThreadTarget": {"26caf98a43569420": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +

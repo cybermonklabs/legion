@@ -8,6 +8,6 @@ var unreadDeletes = map[string]UnreadDelete{
 		Code: map[string]string{
 			"legionbench.resetConsumers": "e8926ed93c73a370",
 			"legionbench.consumerTables": "21828c5f29249c17",
-			"legionbench.existingTables": "1841077f5f03f61a",
+			"legionbench.existingTables": "82fd4a6f741c72ba",
 		}},
 }
