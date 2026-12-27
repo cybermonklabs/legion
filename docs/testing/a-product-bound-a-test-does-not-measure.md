@@ -97,6 +97,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
 
 - The released-scalar verifier test builds its hold-window candidate with `cipher_test_time_unit` and retains that actual VCS-identified binary and one give-up across all serving starts.
-  It authenticates an unrelated inactive-token request before starting the unchanged six-second future-hold window.
+  It clears `BROKER_TEST_SECOND` in its broker environments and authenticates an unrelated inactive-token request before starting the six-second future-hold window.
+  The released-producer test also clears `BROKER_TEST_SECOND` and warms its restarted released broker before its six-second hold window, without arming that immutable released binary.
+  Its released-broker starts use `NoWaitForListening` and wait on `broker listening` and `token exchange`, leaving `AwaitListening`'s policy-head wait unchanged for current-tree brokers.
   The released verifier still runs inside that window with its whole-second guard.
   Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The released-producer scalar compatibility test waits only on its external
+  released broker's listening and token-exchange lines and completes issuer
+  readiness on its restarted released broker before starting the six-second hold
+  window. Both scalar compatibility tests clear `BROKER_TEST_SECOND` in their
+  broker environments. The released-verifier test accepts a lapsed verification or
+  a `broker_unreachable` refusal for a zero-validity passed deadline.
+time: 2026-12-27T07:50:00Z
+custom:
+  Issue: INFRA-8088
