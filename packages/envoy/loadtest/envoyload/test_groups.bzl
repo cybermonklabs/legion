@@ -2,7 +2,8 @@
 
 Each runnable target is small, with a short timeout, and shares one test binary with the others.
 envoyload_test runs every case no group names.
-POSTGRES_GROUPS owns every case that needs PostgreSQL.
+POSTGRES_GROUPS owns every case that needs PostgreSQL, at most two in a target: each target first
+builds a database template, which on a slow machine takes nearly half of the time its waits have.
 """
 
 GROUPS = [
@@ -128,15 +129,21 @@ GROUPS = [
 POSTGRES_GROUPS = [
     [
         "TestCausalProfileTransitionReclaimsMovedRolesWithoutRestartingSharedSessions",
+    ],
+    [
         "TestCausalProfileTransitionAllowsAnOwnedRoleDrop",
         "TestCausalProfileTransitionPreservesLossAtItsOriginalComparisonCut",
     ],
     [
         "TestCausalProfileTransitionRejectsARealSupersededRelease",
         "TestCausalProfileTransitionRejectsRemovalWithoutVacancy",
-        "TestCausalProfileFinalStepPreservesInitialRolesForFinalHooks",
+    ],
+    [
         "TestAReplayReplacesACausalProfilesWebhooksAndTheirStores",
-        "TestProfileStateAdmissionReadsOneWitnessOnTheBaselineAndHeadSchemas",
+        "TestCausalProfileFinalStepPreservesInitialRolesForFinalHooks",
+    ],
+    [
         "TestCaptureTheBrokersIntrospectionAnswers",
+        "TestProfileStateAdmissionReadsOneWitnessOnTheBaselineAndHeadSchemas",
     ],
 ]
