@@ -247,7 +247,7 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	}
 }
 
-func TestNewsEndsDeclaredWaitsOnlyWhenTheSessionReportsReceipt(t *testing.T) {
+func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"CI settlement", "role message", "session message"} {
 		t.Run(name, func(t *testing.T) {
