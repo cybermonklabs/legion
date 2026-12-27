@@ -291,8 +291,8 @@ func (rig *relayRecoveryRig) requireRecoveryStart(t *testing.T) {
 	if start["move_kind"] != relayMoveNone {
 		t.Fatalf("the recovery's relay start is %v, want no move within the same listener process", start)
 	}
-	binds := awaitLogRecords(t, rig.listener, relayEventBind, nil, 2)
-	if recovered := binds[len(binds)-1]; len(binds) != 2 || recovered["bind_id"] == binds[0]["bind_id"] || recovered["branch"] != bindBranchSame || start["bind_id"] != recovered["bind_id"] {
+	binds := listenerRecords(rig.listener, relayEventBind, nil)
+	if len(binds) != 2 || binds[1]["bind_id"] == binds[0]["bind_id"] || binds[1]["branch"] != bindBranchSame || start["bind_id"] != binds[1]["bind_id"] {
 		t.Fatalf("the relay log holds the bind records %v and the recovery's relay start %v, want the first bind's record and one of the recovery, with branch %s and an id of its own that the start names", binds, start, bindBranchSame)
 	}
 	requireProcessMoves(t, rig.listener, 0, 1)
