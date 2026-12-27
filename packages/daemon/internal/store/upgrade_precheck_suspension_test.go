@@ -53,7 +53,9 @@ func findingsOf(precheck UpgradePrecheck, version int64) []UpgradeFinding {
 }
 
 // A store whose rows the upgrade rewrites without losing stored work migrates: the rows are
-// reported, each under its own class, and no class refuses.
+// reported, each under its own class, and no class refuses. The version this build does not embed,
+// which keeps the store from converting, leaves the precheck unknown with the schema code, as the
+// boot is.
 func TestAStoreWhoseRowsTheUpgradeRewritesWithoutLossUpgrades(t *testing.T) {
 	t.Parallel()
 	st := lossyStore(t)
@@ -63,10 +65,12 @@ func TestAStoreWhoseRowsTheUpgradeRewritesWithoutLossUpgrades(t *testing.T) {
 		`insert into pod_wake_backstops (project, issue, role, due_at) values ('proof', '`+suspensionOther+`', 'implementer', now())`)
 
 	precheck := precheckRead(t, st, precheckProject)
-	if precheck.Status != UpgradeClean || len(precheck.Findings) != 0 {
-		t.Fatalf("over a store the upgrade rewrites without loss the precheck is %q with %+v; want %q and no finding",
-			precheck.Status, precheck.Findings, UpgradeClean)
+	check := checkStatus(t, precheck, CheckSuspensionPreservation)
+	if found := findingsBesideTheUnembeddedVersion(precheck); check.Status != UpgradeClean || len(found) != 0 {
+		t.Fatalf("over a store the upgrade rewrites without loss the preservation check is %q with %+v; want %q and no finding",
+			check.Status, found, UpgradeClean)
 	}
+	wantTheBootsAnswerOverTheUnembeddedVersion(t, precheck, "unknown", "schema")
 	for _, class := range []struct {
 		version int64
 		name    string
@@ -112,23 +116,26 @@ func TestOnlyThePendingVersionsAreRead(t *testing.T) {
 	execAll(t, st, claimSeed("legion-proof-proof-1-implementer", suspensionIssue, "suspended", ", suspended_by", ", 'operator'"))
 
 	precheck := precheckRead(t, st, precheckProject)
-	if precheck.Status != UpgradeRefused {
-		t.Fatalf("with a claim the operator stopped and %d pending the precheck is %q; want %q",
-			versionSuspensionRemoved, precheck.Status, UpgradeRefused)
+	if check := checkStatus(t, precheck, CheckSuspensionPreservation); check.Status != UpgradeRefused {
+		t.Fatalf("with a claim the operator stopped and %d pending the preservation check is %q; want %q",
+			versionSuspensionRemoved, check.Status, UpgradeRefused)
 	}
-	for _, finding := range precheck.Findings {
+	for _, finding := range findingsBesideTheUnembeddedVersion(precheck) {
 		if finding.Migration != versionSuspensionRemoved {
 			t.Fatalf("the precheck refuses migration %d over %+v; want only %d", finding.Migration, finding, versionSuspensionRemoved)
 		}
 	}
+	wantTheBootsAnswerOverTheUnembeddedVersion(t, precheck, "refused", "")
 
 	execAll(t, st, fmt.Sprintf(`insert into schema_version (version) values (%d)`, versionSuspensionRemoved))
 
 	skipped := precheckRead(t, st, precheckProject)
-	if skipped.Status != UpgradeClean || len(skipped.Findings) != 0 {
-		t.Fatalf("with %d recorded the same claim leaves the precheck %q with %+v; want %q and no finding",
-			versionSuspensionRemoved, skipped.Status, skipped.Findings, UpgradeClean)
+	check := checkStatus(t, skipped, CheckSuspensionPreservation)
+	if found := findingsBesideTheUnembeddedVersion(skipped); check.Status != UpgradeClean || len(found) != 0 {
+		t.Fatalf("with %d recorded the same claim leaves the preservation check %q with %+v; want %q and no finding",
+			versionSuspensionRemoved, check.Status, found, UpgradeClean)
 	}
+	wantTheBootsAnswerOverTheUnembeddedVersion(t, skipped, "unknown", "schema")
 	if notes := notesOfClass(skipped, versionSuspensionRemoved, "claim.suspended.operator"); len(notes) != 0 {
 		t.Fatalf("with %d recorded its classes still report %+v; want none", versionSuspensionRemoved, notes)
 	}

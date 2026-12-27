@@ -106,6 +106,9 @@ func UpgradeCheckVersions(check string) []int64 {
 
 // PrecheckUpgrade runs the four checks in order against what q reads. The CLI calls it in one
 // REPEATABLE READ READ ONLY transaction; the boot calls it the same way through the daemon's pool.
+// Over a store the boot would convert but for a version it records that this build does not embed,
+// it answers as the boot's refusal does: refused where a check refuses, else unknown with the
+// check's code or the schema code, and one finding for each such version.
 //
 // A class of the suspension check reads only while its own migration is pending, and each
 // relation and column it names is either needed or guarded. A needed one is anything whose
@@ -134,14 +137,35 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
 	versions = suspensionVersionReport(applied, cutover.capture)
-	return precheckOf([]upgradeCheckOutcome{
+	all, err := migrations.All()
+	if err != nil {
+		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
+	}
+	decision := conversionDecisionOf(recordedOf(applied), all, cutover.state)
+	return refusedAsTheBootRefuses(precheckOf([]upgradeCheckOutcome{
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return censusCheck(ctx, q, project, columns) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return legacyWaitsCheck(ctx, q, applied, columns) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return obsoleteHoldsCheck(ctx, q, applied) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), 0, cutover.converts(applied))
+			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), 0, decision.converts())
 		}),
-	}, versions)
+	}, versions), decision)
+}
+
+func refusedAsTheBootRefuses(precheck UpgradePrecheck, decision upgradeConversionDecision) UpgradePrecheck {
+	if !decision.attempts() || len(decision.unrecognised) == 0 {
+		return precheck
+	}
+	answer := conversionRefusal(precheck, versionsOf(decision.pending), decision.unrecognised).Result
+	for _, version := range decision.unrecognised {
+		answer.Findings = append(answer.Findings, UpgradeFinding{
+			Migration: int64(version),
+			Condition: unrecognisedCondition,
+			Rows:      1,
+			Issues:    []string{},
+		})
+	}
+	return answer
 }
 
 func inSavepoint(ctx context.Context, q UpgradePrecheckReader, name string, read func()) {

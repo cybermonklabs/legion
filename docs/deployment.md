@@ -29,6 +29,7 @@ The loader refuses `projects.<KEY>.role_profile` as an unknown key of the projec
 
 The boot checks the store before it applies the migrations of this release.
 A store this release converts, one that records only versions this release embeds, with a migration the conversion carries still pending and no cutover row that reads `converted` or `native`, converts in one transaction that commits all of it or none of it and keeps each stop the precheck reports; the writer census, `legacy_agent_waits` and `obsolete_holds` can still refuse it, and then the boot applies nothing.
+A store that records a version this release does not embed, and that this release would otherwise convert, is refused before any schema change; `legion store precheck` answers it as the boot does, `unknown` with `schema`, or `refused` where a check refuses, with one finding for each such version.
 Every other store is checked again inside the transaction of each migration a check guards, and the boot refuses an upgrade that would lose why work was stopped.
 The daemon then logs one error line with the precheck's `status`, `code`, `checks` and `findings`, and with `migration`, `applied` and `last_applied`, and exits non-zero.
 On that per-file path each migration commits in its own transaction, so those three fields say how far the boot went.

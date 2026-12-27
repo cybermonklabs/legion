@@ -77,10 +77,10 @@ func (e *UpgradeRefusedError) CheckLines() []string {
 	return lines
 }
 
-// FindingLines names each finding's migration, condition, row count, issues and projects, and each
-// recorded version this build does not embed, for the same line.
+// FindingLines names each finding's migration, condition, row count, issues and projects, for the
+// same line.
 func (e *UpgradeRefusedError) FindingLines() []string {
-	lines := make([]string, 0, len(e.Result.Findings)+len(e.Unrecognised))
+	lines := make([]string, 0, len(e.Result.Findings))
 	for _, finding := range e.Result.Findings {
 		line := "migration " + strconv.FormatInt(finding.Migration, 10) +
 			" condition " + finding.Condition +
@@ -92,9 +92,6 @@ func (e *UpgradeRefusedError) FindingLines() []string {
 			line += " projects " + strings.Join(finding.Projects, " ")
 		}
 		lines = append(lines, line)
-	}
-	for _, version := range e.Unrecognised {
-		lines = append(lines, "migration "+strconv.Itoa(version)+" condition "+unrecognisedCondition)
 	}
 	return lines
 }
