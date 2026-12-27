@@ -267,7 +267,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"answerCommentDelivery":       {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/direct_post_take.go": {
-		"takeCommentDeliveryLocked": {{"where comment_id = $1 and attempt = $2 order by target = 'session:' || $3::text desc, target limit 1 for update", rowLockReadsItsAnswer}}},
+		"takeCommentDeliveryLocked": {{"where comment_id = $1 and attempt = $2 and ($4::text is null or target = $4) order by target = 'session:' || $3::text desc, target limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},

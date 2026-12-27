@@ -106,6 +106,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueDeletedPostSettlement": "the comment's owner lock, which the delete holds; its table " +
 			"is comment_deliveries, no item row",
 	},
+	"internal/dispatch/api/relay_comment_intent.go": {
+		"moveCarriedOwner": "the rows of the posts of the thread, no one of which has an owner, which " +
+			"every caller takes first (lockCarriedThread, refs.LockCommentOwners)",
+	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimSQL": relayClaimException,
 	},
@@ -152,9 +156,6 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
-	},
-	"internal/dispatch/outbox/intents_adoption.go": {
-		"adoptAttempt": relayClaimException,
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +

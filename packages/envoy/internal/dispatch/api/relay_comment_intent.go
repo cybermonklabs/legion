@@ -367,6 +367,11 @@ func (c *commentRelay) ownerEvents() []model.Event {
 }
 
 func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error) {
+	if carriedWithNoOwner(c.comment) {
+		if err := lockCarriedThread(ctx, tx, c.comment); err != nil {
+			return settledAttempt{}, err
+		}
+	}
 	settled, err := c.settleAttemptRow(ctx, tx, in)
 	if err != nil {
 		return settledAttempt{}, err
@@ -396,11 +401,30 @@ func commentDeletedSQL(param string) string {
 	return `coalesce((select deleted.deleted_at is not null from comments deleted where deleted.id = ` + param + `::uuid), true)`
 }
 
-func moveCarriedOwner(ctx context.Context, tx pgx.Tx, comment model.Comment, session string) error {
-	head := comment.ID
+func carriedThreadHead(comment model.Comment) string {
 	if comment.ReplyTo != nil {
-		head = *comment.ReplyTo
+		return *comment.ReplyTo
 	}
+	return comment.ID
+}
+
+// lockCarriedThread takes the rows of the posts whose owner moveCarriedOwner moves. A relay takes
+// them before the attempt's row, the order in which a take, an answer and a delete of a direct post
+// lock the two.
+func lockCarriedThread(ctx context.Context, tx pgx.Tx, comment model.Comment) error {
+	rows, err := tx.Query(ctx, `select id::text from comments where id = $1::uuid or reply_to = $1::uuid`, carriedThreadHead(comment))
+	if err != nil {
+		return fmt.Errorf("read the carried post's thread: %w", err)
+	}
+	thread, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the carried post's thread: %w", err)
+	}
+	return refs.LockCommentOwners(ctx, tx, thread)
+}
+
+func moveCarriedOwner(ctx context.Context, tx pgx.Tx, comment model.Comment, session string) error {
+	head := carriedThreadHead(comment)
 	if _, err := tx.Exec(ctx, `
 		with moved as (
 			update comments set direct_session_id = $2
@@ -526,6 +550,11 @@ func (s *server) recordCommentIntentResolution(
 		return model.CommentDelivery{}, claim, false, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if carriedWithNoOwner(comment) {
+		if err := lockCarriedThread(ctx, tx, comment); err != nil {
+			return model.CommentDelivery{}, claim, false, false, err
+		}
+	}
 	if err := lockCommentAttemptTx(ctx, tx, comment.ID, target.Target, claim.attempt); err != nil {
 		return model.CommentDelivery{}, claim, false, false, err
 	}

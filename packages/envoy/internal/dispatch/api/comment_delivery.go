@@ -1114,6 +1114,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		attempt = pinned
 	}
 	if carriedWithNoOwner(comment) {
+		if err := lockCarriedThread(r.Context(), tx, comment); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if err := moveCarriedOwner(r.Context(), tx, comment, actor.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
