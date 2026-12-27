@@ -10,7 +10,6 @@ body: |-
   The issue page's screenshot baselines match the merged page: no Steps tab, run disclosures in Plan and no Children map.
   The broker's concurrent-migration test gives each store it opens the test's own deadline.
   The prebuilt ClickHouse fixture waits on readiness with a bounded timer, returns the first DDL transport error, and reports a server that ends while it waits.
-  The two-builds walk asks Search a question, so it loads the answer card it requires every asset process to serve.
   A question that grows as the reader stops scrolling no longer moves the Inbox reading pane.
   The Spec suggestion browser row waits for its seeded ask to be indexed before a reader opens the page.
   The composed-text browser rows read every block's authorship in one browser call.
