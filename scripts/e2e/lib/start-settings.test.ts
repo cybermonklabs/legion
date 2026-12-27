@@ -838,6 +838,20 @@ function commandsOf(
   unit: Unit,
   visit: (node: ShellNode, scope: string, input: readonly Input[]) => void
 ): void {
+  let visits = visitsOf.get(unit);
+  if (visits === undefined) {
+    visits = [];
+    visitsOf.set(unit, visits);
+    listVisits(unit, visits);
+  }
+  for (const { node, scope, input } of visits) visit(node, scope, input);
+}
+
+/** Each unit's visits, listed once: the guard goes over every unit many times. */
+const visitsOf = new WeakMap<Unit, Visit[]>();
+type Visit = { node: ShellNode; scope: string; input: readonly Input[] };
+
+function listVisits(unit: Unit, visits: Visit[]): void {
   const walk = (node: unknown, scope: string, input: readonly Input[]): void => {
     if (Array.isArray(node)) {
       for (const each of node) walk(each, scope, input);
@@ -846,11 +860,11 @@ function commandsOf(
     if (typeof node !== "object" || node === null) return;
     const shell = node as ShellNode;
     if (shell.Type === "FuncDecl") {
-      visit(shell, scope, input);
+      visits.push({ node: shell, scope, input });
       walk(child(shell, "Body"), `function ${value(child(shell, "Name"))}`, []);
       return;
     }
-    if ("Pos" in shell) visit(shell, scope, input);
+    if ("Pos" in shell) visits.push({ node: shell, scope, input });
     if (shell.Type === "BinaryCmd" && (shell.Op === "|" || shell.Op === "|&")) {
       walk(child(shell, "X"), scope, input);
       walk(child(shell, "Y"), scope, [...input, { pipe: child(shell, "X") as ShellNode }]);
@@ -860,7 +874,7 @@ function commandsOf(
       "Cmd" in shell && nodes(shell, "Redirs").length > 0
         ? [...input, { redirects: shell }]
         : input;
-    for (const each of Object.values(shell)) if (typeof each === "object") walk(each, scope, inner);
+    for (const key in shell) if (typeof shell[key] === "object") walk(shell[key], scope, inner);
   };
   walk(unit.tree, unit.scope, []);
 }
@@ -1248,7 +1262,7 @@ function wordsOf(node: ShellNode): ShellNode[] {
     else if (typeof each === "object" && each !== null) {
       const shell = each as ShellNode;
       if (shell.Parts !== undefined && shell.Type === undefined) found.push(shell);
-      for (const inner of Object.values(shell)) if (typeof inner === "object") walk(inner);
+      for (const key in shell) if (typeof shell[key] === "object") walk(shell[key]);
     }
   };
   walk(nodes(node, "Stmts"));
@@ -1920,7 +1934,9 @@ function readWrites(units: readonly Unit[]): Reading {
             if (!oneWord(word)) placed = false;
             return literal !== undefined && /^[A-Za-z_]\w*$/.test(literal) ? literal : undefined;
           });
-          reading.calls.set(command, [...(reading.calls.get(command) ?? []), named]);
+          const calls = reading.calls.get(command);
+          if (calls === undefined) reading.calls.set(command, [named]);
+          else calls.push(named);
         }
         const first = commandAt(literals);
         const runs = first === undefined ? undefined : literals[first];
