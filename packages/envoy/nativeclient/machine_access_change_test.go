@@ -626,6 +626,31 @@ func TestAccessChangeHandsOverEachRoleMailboxByItself(t *testing.T) {
 	}
 }
 
+func TestAccessChangeARoleAnswerPastTheDeadlineMakesNoReceipt(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostUnopened, nativeclient.HostApplied} {
+		t.Run(string(outcome), func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			r.connect()
+			r.holdReads = true
+			d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
+			accessChange(r.rig, r.ctx, accessPerson(r.sibling))
+			effects := r.step(nativeclient.RoleHeld{Now: r.now, Context: r.sibling, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{
+				roleProject: {HandledPosition: 10, ExpiryFloor: 10},
+			})})
+			effects = append(effects, accessRegister(r.rig, r.sibling, 20, streamA, 11)...)
+			effects = append(effects, r.fireRole(nativeclient.TimerHandover, r.now.Add(2*nativeclient.DefaultHeartbeat))...)
+			none[nativeclient.SendRoleCatchup](t, effects)
+			effects = r.host(d.Ticket, outcome)
+			none[nativeclient.SendReceipt](t, effects)
+			if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != r.sibling || read.Request.Position != 10 {
+				t.Fatalf("role read %+v, want the new context's from the handled position 10", read)
+			}
+		})
+	}
+}
+
 func TestAccessChangeANewerClaimEndsTheOldContextsRoleWork(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostUnopened, nativeclient.HostApplied} {

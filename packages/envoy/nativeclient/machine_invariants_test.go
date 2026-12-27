@@ -564,6 +564,9 @@ func (v *invariants) effect(e nativeclient.Effect) {
 	case nativeclient.ResumeContext:
 		v.subscribed[e.Context] = false
 	case nativeclient.Deliver:
+		if !nativeclient.SourceTold(v.m, e.Context) {
+			v.fail("invariant: context %s gave its host %s %d before the host had taken the start's saved source place", e.Context, e.Copy.MailboxSubject, e.Copy.MailboxSeq)
+		}
 		v.call(invariantCall{lane: laneOf(e.Context, e.Copy.MailboxSubject), context: e.Context, ticket: e.Ticket, kind: "deliver"}, nil)
 	case nativeclient.ReportGap:
 		v.call(invariantCall{lane: laneOf(e.Context, e.Gap.MailboxSubject), context: e.Context, ticket: e.Ticket, kind: "report", key: e.Gap.RecordKey}, &e.Gap)

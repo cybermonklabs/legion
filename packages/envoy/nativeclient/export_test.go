@@ -21,6 +21,12 @@ import (
 // Link is the connection a session drives (link), which a test's fake implements.
 type Link = link
 
+// SourceTold says the host has taken the saved source place of context cid's start.
+func SourceTold(m *Machine, cid string) bool {
+	c := m.contexts[cid]
+	return c != nil && c.source.told
+}
+
 // InputTime is the time input in came.
 func InputTime(in Input) time.Time { return in.when() }
 
