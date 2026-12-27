@@ -1,0 +1,25 @@
+Control in-place-close-skipped omits the checkpoint commit after an automatic rebuild in place and its later-turn retries.
+It must fail TestAnAutomaticRebuildInPlaceCommitsItsSettledCheckpoint:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 120s -run '^TestAnAutomaticRebuildInPlaceCommitsItsSettledCheckpoint$' ./internal/fanout/store/
+It must fail TestAnAutomaticRebuildInPlaceRetriesItsRefusedClosingCheckpoint:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 120s -run '^TestAnAutomaticRebuildInPlaceRetriesItsRefusedClosingCheckpoint$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1037,17 +1037,6 @@
+ }
+ 
+ func (p *Partition) commitRebuildClose(ctx context.Context) error {
+-	if !p.closeRebuild {
+-		return nil
+-	}
+-	if err := p.CommitStep(ctx); err != nil {
+-		if stop := p.stopped(ctx); stop != nil {
+-			return stop
+-		}
+-		p.log.Warn("the owner could not commit its checkpoint after its rebuild; it retries at its next turn", "error", err)
+-		return nil
+-	}
+-	p.closeRebuild = false
+ 	return nil
+ }
+ 

@@ -132,6 +132,7 @@ type Partition struct {
 	// rebuilding is whether the copy writer's rebuild is handing the partition its sources; rec is
 	// the recovery it rebuilds from and rebuild its steps, both nil once it has ended.
 	rebuilding         bool
+	closeRebuild       bool
 	rec                *store.Recovery
 	rebuild            *store.Rebuilding
 	storedOpen         *listenerwire.FanoutOpenRebuild
@@ -1001,6 +1002,10 @@ func survivors(rec *store.Recovery, sources []protocol.Source) []protocol.Source
 // chains of recovery records and ENVOY_MAILBOXES' identity again before its next write. Any other
 // failure of those reads, one with no answer within its wait or one a copy that names no leader
 // answered, decides nothing either: they are made again from the first a retry interval later.
+// Once the rebuild has ended, it commits the settled checkpoint, which closes the open rebuild,
+// since a routed owner commits at no interval of its own. A closing commit that fails without
+// stopping the owner is made again at each later call until it lands, and the owner keeps its
+// partition.
 func (p *Partition) recoverAfterHold(ctx context.Context) error {
 	for p.rebuild == nil {
 		reconnects := p.client.Conn.Stats().Reconnects
@@ -1018,13 +1023,32 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
 			continue
 		}
 		if !restored {
-			return nil
+			return p.commitRebuildClose(ctx)
 		}
 		if err := p.recoverInPlace(ctx); err != nil {
 			return err
 		}
 	}
-	return p.rebuildCommitting(ctx)
+	if err := p.rebuildCommitting(ctx); err != nil {
+		return err
+	}
+	p.closeRebuild = true
+	return p.commitRebuildClose(ctx)
+}
+
+func (p *Partition) commitRebuildClose(ctx context.Context) error {
+	if !p.closeRebuild {
+		return nil
+	}
+	if err := p.CommitStep(ctx); err != nil {
+		if stop := p.stopped(ctx); stop != nil {
+			return stop
+		}
+		p.log.Warn("the owner could not commit its checkpoint after its rebuild; it retries at its next turn", "error", err)
+		return nil
+	}
+	p.closeRebuild = false
+	return nil
 }
 
 // awaitReconnection waits, after err, a read the storage connection refused or lost while nats.go
