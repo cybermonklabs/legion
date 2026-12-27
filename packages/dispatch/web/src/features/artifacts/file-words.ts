@@ -47,8 +47,12 @@ export function unreadableDelimited(
   format: string,
   error: Extract<DelimitedResult, { ok: false }>
 ): string {
-  const cause = error.reason === "unclosed-quote" ? "a quote that does not close" : "invalid quoting";
-  return `Dispatch cannot read this file as ${format}: row ${count(error.row)} has ${cause}.`;
+  const causes: Record<typeof error.reason, string> = {
+    "unclosed-quote": "a quote that does not close",
+    "invalid-quoting": "invalid quoting",
+    "invalid-line-ending": "an invalid line ending",
+  };
+  return `Dispatch cannot read this file as ${format}: row ${count(error.row)} has ${causes[error.reason]}.`;
 }
 export const unreadablePicture = "Dispatch could not draw this picture.";
 export const unreadablePdf = "Dispatch could not read this PDF.";

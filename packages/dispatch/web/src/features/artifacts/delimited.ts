@@ -1,6 +1,6 @@
 export type DelimitedResult =
   | { ok: true; header: string[]; rows: string[][] }
-  | { ok: false; row: number; reason: "unclosed-quote" | "invalid-quoting" };
+  | { ok: false; row: number; reason: "unclosed-quote" | "invalid-quoting" | "invalid-line-ending" };
 
 export function parseDelimited(text: string, separator: "," | "\t"): DelimitedResult {
   const lines: string[][] = [];
@@ -42,12 +42,19 @@ export function parseDelimited(text: string, separator: "," | "\t"): DelimitedRe
       start = index + 1;
       continue;
     }
-    if (character === "\n" || (character === "\r" && text[index + 1] === "\n")) {
-      finishField(index);
-      lines.push(row);
-      row = [];
-      if (character === "\r") index += 1;
-      start = index + 1;
+    if (character === "\n" || character === "\r") {
+      if (character === "\r" && text[index + 1] !== "\n") {
+        return { ok: false, row: line, reason: "invalid-line-ending" };
+      }
+      const next = index + (character === "\r" ? 2 : 1);
+      const emptyLine = row.length === 0 && start === index && !closedQuote;
+      if (next < text.length || !emptyLine) {
+        finishField(index);
+        lines.push(row);
+        row = [];
+      }
+      index = next - 1;
+      start = next;
       line += 1;
       continue;
     }

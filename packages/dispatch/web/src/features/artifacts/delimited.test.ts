@@ -92,3 +92,34 @@ test("accepts an empty quoted field at end of input", () => {
     rows: [["alpha", ""]],
   });
 });
+
+for (const ending of ["\n", "\r\n"]) {
+  test(`ignores a final blank ${JSON.stringify(ending)} line and retains empty records within the table`, () => {
+    expect(parseDelimited(["heading", "first", "", "last", '""', "", ""].join(ending), ",")).toEqual({
+      ok: true,
+      header: ["heading"],
+      rows: [["first"], [""], ["last"], [""]],
+    });
+  });
+}
+
+for (const separator of [",", "\t"] as const) {
+  const format = separator === "," ? "CSV" : "TSV";
+  test(`rejects a bare carriage return outside a quoted ${format} field`, () => {
+    const prefix = `name${separator}note\r\nalpha${separator}`;
+    expect(parseDelimited(`${prefix}x\ry\r\n`, separator)).toEqual({
+      ok: false,
+      reason: "invalid-line-ending",
+      row: 2,
+    });
+  });
+
+  test(`preserves a carriage return inside a quoted ${format} field`, () => {
+    const prefix = `name${separator}note\r\nalpha${separator}`;
+    expect(parseDelimited(`${prefix}"x\ry"\r\n`, separator)).toEqual({
+      ok: true,
+      header: ["name", "note"],
+      rows: [["alpha", "x\ry"]],
+    });
+  });
+}

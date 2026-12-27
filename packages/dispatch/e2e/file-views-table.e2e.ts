@@ -189,10 +189,13 @@ test("table size and dimensions keep their stated limits", async ({ browser }, t
     columns: 2,
     bytes: 5_242_881,
   });
-  const atRows = await generatedCsv(testInfo, issue.key, "at-rows.csv", {
-    rows: 100_000,
-    columns: 1,
-  });
+  const rowsWithFinalBlank = [
+    "row",
+    ...Array.from({ length: 100_000 }, (_, index) => String(index + 1)),
+    "",
+    "",
+  ].join("\r\n");
+  const atRows = await uploadTableText(issue.key, "at-rows.csv", "text/csv", rowsWithFinalBlank);
   const overRows = await generatedCsv(testInfo, issue.key, "over-rows.csv", {
     rows: 100_001,
     columns: 1,
@@ -210,7 +213,7 @@ test("table size and dimensions keep their stated limits", async ({ browser }, t
       const view = await openFile(page, issue.key, file.slug, file.name);
       await expect(view.getByRole("cell", { name: "1", exact: true })).toBeVisible();
     }
-    const acceptedRows = await openFile(page, issue.key, atRows.slug, atRows.name);
+    const acceptedRows = await openFile(page, issue.key, atRows, "at-rows.csv");
     await expect(acceptedRows.getByRole("cell", { name: "1", exact: true })).toBeVisible();
     await acceptedRows.getByTestId("file-table").evaluate((box) => {
       box.scrollTop = box.scrollHeight;
@@ -277,6 +280,24 @@ test("invalid CSV quoting gives the offending row and preserves the raw file", a
     const view = await openFile(page, issue.key, slug, "invalid.csv");
     await expect(
       view.getByText("Dispatch cannot read this file as CSV: row 2 has invalid quoting.", { exact: true })
+    ).toBeVisible();
+    expect(await view.locator("pre").textContent()).toBe(text);
+    await expect(view.getByRole("table")).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): opens malformed TSV and checks the original text fallback.
+test("a bare carriage return in TSV gives the offending row and preserves the raw file", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Invalid TSV line ending" });
+  const text = "name\tnote\r\nalpha\tx\ry\r\n";
+  const slug = await uploadTableText(issue.key, "invalid.tsv", "text/tab-separated-values", text);
+  await withAlice(browser, async (page) => {
+    const view = await openFile(page, issue.key, slug, "invalid.tsv");
+    await expect(
+      view.getByText("Dispatch cannot read this file as TSV: row 2 has an invalid line ending.", {
+        exact: true,
+      })
     ).toBeVisible();
     expect(await view.locator("pre").textContent()).toBe(text);
     await expect(view.getByRole("table")).toHaveCount(0);
