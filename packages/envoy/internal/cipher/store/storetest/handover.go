@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,8 @@ type seed struct {
 }
 
 var databases handover
+
+var rewritten atomic.Int64
 
 func (h *handover) lend(t testing.TB, admin *testdb.AdminPool, server url.URL, template string, set []string) string {
 	t.Helper()
@@ -108,6 +111,7 @@ func (h *handover) copyTemplate(t testing.TB, admin *testdb.AdminPool, server ur
 	}
 	ctx, cancel := untilGiveUp(t)
 	defer cancel()
+	defer testdb.Cost("learn", database.name, time.Now(), "")
 	state, err := readPristine(ctx, testdb.DatabaseURL(server, database.name), h.mark)
 	if err != nil {
 		t.Fatalf("read the template's state on its first copy: %v", err)
@@ -130,7 +134,9 @@ func (h *handover) reuse(t testing.TB, admin *testdb.AdminPool, server url.URL) 
 		database := h.idle[0]
 		h.idle = h.idle[1:]
 		h.mu.Unlock()
+		began := time.Now()
 		refused := h.template.handOn(t, admin, server, &database)
+		testdb.Cost("hand-over", database.name, began, fmt.Sprintf("%d relations rewritten; %s", rewritten.Swap(0), refused))
 		if refused == "" {
 			return database, true
 		}
@@ -236,6 +242,11 @@ func (p *pristine) restore(ctx context.Context, conn *pgx.Conn) error {
 			return fmt.Errorf("set the sequences: %w", err)
 		}
 	}
+	var files int64
+	if err := tx.QueryRow(ctx, "select count(*) from pg_class where xmin = pg_current_xact_id()::xid").Scan(&files); err != nil {
+		return err
+	}
+	rewritten.Store(files)
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the reset: %w", err)
 	}
