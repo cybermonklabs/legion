@@ -160,6 +160,14 @@ func keptApprovalStands(gates KeptGates, steps []record.DesignStep, tree string,
 		StepApprovalStands(gates[tree], step, owed.Artifact, owed.Approved, false)
 }
 
+func (e *Engine) KeptApprovalStands(ctx context.Context, tx pgx.Tx, tree string, owed record.KeptApproval) (bool, error) {
+	gates, err := ReadKeptGates(ctx, tx, e.store, tree, record.KeptDecisions{KeptApproval: owed})
+	if err != nil {
+		return false, err
+	}
+	return keptApprovalStands(gates, e.cfg.Steps, tree, owed), nil
+}
+
 func KeptApprovalWithheld(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
 	gate := gates[tree][owed.Step.OrSpec()]
 	return keptApprovalStands(gates, steps, tree, owed) && !record.GateOpen(gate) && record.ToldStanding(gate)

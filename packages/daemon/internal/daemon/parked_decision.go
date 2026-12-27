@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -212,9 +214,12 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	}
 	root := row.Issue
 	_, key := payload.Published(row.ID)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return r.writeSettlement(ctx, root, row.ID, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || !told {
+			return err
+		}
+		if unread, err := r.records.Processed(ctx, tx, record.KeptUnreadSource, key); err != nil || unread {
 			return err
 		}
 		tree, err := r.treeOfIssue(ctx, tx, root)
@@ -234,10 +239,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		}
 		_, err = r.records.ReleaseKeptClaims(ctx, tx, row.ID)
 		return err
-	}); err != nil {
-		return fmt.Errorf("tell the decisions the catch-up of %s named: %w", root, err)
-	}
-	return nil
+	})
 }
 
 func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
@@ -289,4 +291,80 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 		}
 		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
 	})
+}
+
+func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason string) error {
+	source, _, _, ok := record.ParseOutboxKey(reported.key)
+	if !ok {
+		return fmt.Errorf("owe again what the catch-up of %s named: its key %q names no outbox row", reported.issue, reported.key)
+	}
+	engine, err := r.workflowEngine()
+	if err != nil {
+		return err
+	}
+	key, named := record.OutboxKey(source), *reported.notice.CatchUp.Kept
+	return r.writeSettlement(ctx, reported.issue, source, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key); err != nil {
+			return err
+		}
+		stored, err := r.records.Issue(ctx, tx, reported.issue)
+		if err != nil || stored == nil {
+			return err
+		}
+		trees := []string{stored.Tree}
+		for _, mark := range named.Decisions {
+			owner, err := r.records.Issue(ctx, tx, mark.Issue)
+			if err != nil {
+				return err
+			}
+			if owner == nil {
+				continue
+			}
+			if err := r.records.AddParkedDecision(ctx, tx, mark.Parked()); err != nil {
+				return err
+			}
+			if !slices.Contains(trees, owner.Tree) {
+				trees = append(trees, owner.Tree)
+			}
+		}
+		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
+		if err != nil {
+			return err
+		}
+		stands, err := engine.KeptApprovalStands(ctx, tx, stored.Tree, named.KeptApproval)
+		if err != nil {
+			return err
+		}
+		if stands && !withheld {
+			if err := r.records.OweApprovalAgain(ctx, tx, stored.Tree, named.KeptApproval); err != nil {
+				return err
+			}
+		}
+		owed, err := r.treesStillOwed(ctx, tx, engine, trees)
+		if err != nil || len(owed) == 0 || reason == listenerwire.ReasonRecipientRefused {
+			return err
+		}
+		return engine.CatchUpTheTreesOwed(ctx, tx, owed, r.now().UTC())
+	})
+}
+
+func (r *outbox) treesStillOwed(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, trees []string) ([]string, error) {
+	var owed []string
+	for _, tree := range trees {
+		root, err := r.records.Issue(ctx, tx, tree)
+		if err != nil {
+			return nil, err
+		}
+		if root == nil {
+			continue
+		}
+		task, _, err := engine.ParkedDecisionTask(ctx, tx, *root)
+		if err != nil {
+			return nil, err
+		}
+		if task != "" {
+			owed = append(owed, tree)
+		}
+	}
+	return owed, nil
 }
