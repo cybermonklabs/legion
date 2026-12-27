@@ -1,0 +1,15 @@
+# lib/host-records-pi-scenarios.ts
+
+`openPiScenarios(context)` creates the Oh My Pi runner for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+The context supplies the isolated rig, shared scripted model, relay, selection, stack-operation callback and optional `PiAccess` producer.
+Local runs install the pinned release and pack candidate/base plugins; pod runs use the verified image's executable and plugin paths.
+
+`PiScenarios extends Scenarios` creates `PiHost` objects and dispatches Pi-owned schedules before falling back to shared runners.
+Its model door checks that each marked conversation message sent to the provider already exists in an active host's durable journal.
+`committed` also requires a `confirmed` completion; a pin without the confirmed-entry API is refused rather than counted as passing.
+
+Helpers expose journal rows and records, gap-card identity, real person mail and scratch Dispatch outcomes, follows, role tools and running-turn watches.
+`restart` kills the real host, clears local controls, runs the supplied between-start action and resumes; pods must receive a new UID.
+`again` tests an ordinary republished repeat, while `laterAttempt` directly hands a numbered person attempt to the host when stream rules would hide it.
+`toldNotKnown` requires a real Dispatch answer without claiming a known command result.
+Captures and cleanup use the shared scenario lifecycle; the entrypoint owns model, relay and service lifetimes.

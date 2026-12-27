@@ -182,6 +182,11 @@ interface AppendClaim extends RowClaim {
 
 const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
 
+function isExactText({ type, content }: ModAppendMessage, text: string): boolean {
+  const [block] = content
+  return type === "user" && content.length === 1 && block?.type === "text" && block["text"] === text
+}
+
 function stoppedCommand(error: unknown): boolean {
   const message = errorText(error)
   const hostError = `${MOD_PLUGIN_NAME}: $.command.run: ${HOST_STOPPED}`
@@ -714,16 +719,12 @@ function createLink(): SessionLink {
     }
     const armed = composer
     const recovery = armed?.recovery
-    const [block] = content
     if (
       armed === undefined ||
       recovery?.kind !== "prompt" ||
       !armed.matching ||
       armed.uuid !== undefined ||
-      arrived.message.type !== "user" ||
-      content.length !== 1 ||
-      block?.type !== "text" ||
-      block["text"] !== recovery.text ||
+      !isExactText(arrived.message, recovery.text) ||
       Date.now() >= armed.deadline
     ) {
       return undefined
@@ -736,6 +737,18 @@ function createLink(): SessionLink {
         ? {}
         : { attributionToken: recovery.attributionToken }),
     }
+  }
+
+  /** Another hook can refuse or change the guarded prompt, and then its row is not the person's. */
+  const keptClaim = (
+    claim: AppendClaim | undefined,
+    stored: SessionAppendResult,
+  ): AppendClaim | undefined => {
+    const armed = claim?.armed
+    if (armed === undefined || armed.recovery.kind !== "prompt") return claim
+    if (stored.deny === undefined && isExactText(stored.message, armed.recovery.text)) return claim
+    delete armed.uuid
+    return undefined
   }
 
   const wasSubmitted = (arrived: AppendedRow): boolean =>
@@ -776,19 +789,25 @@ function createLink(): SessionLink {
         return await next(e)
       }
       const stored = await next(e)
+      const kept = keptClaim(claim, stored)
       if (stored.deny === undefined) {
-        row({ ...arrived, uuid: stored.uuid, message: stored.message }, claim)
+        row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)
       }
       return stored
     }
     const attribution = { token, uuid: e.uuid, door, submitted: wasSubmitted(arrived) }
     const answer = await attribute({ ...attribution, phase: "before-next" })
     if (!answer.saved || (claim.armed !== undefined && Date.now() >= claim.armed.deadline)) {
+      writer.rowRefused(claim)
       return { deny: "the record of this Dispatch message could not be saved" }
     }
     const stored = await next(e)
-    if (stored.deny !== undefined) return stored
-    if (door !== "note") row({ ...arrived, uuid: stored.uuid, message: stored.message }, claim)
+    const kept = keptClaim(claim, stored)
+    if (stored.deny !== undefined) {
+      writer.rowRefused(claim)
+      return stored
+    }
+    if (door !== "note") row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)
     if (answer.trace === true) {
       void attribute({ ...attribution, phase: "after-next", wrote: claim.stamp.wrote })
     }

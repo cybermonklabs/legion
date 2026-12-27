@@ -2884,7 +2884,6 @@ describe("renderInbound non-dispatch envelopes", () => {
     });
   });
 
-
   test("renders either spelling of no reply as one expects_reply: false line", () => {
     const card = (expects_reply: unknown): string =>
       renderInbound(
@@ -2925,7 +2924,6 @@ describe("renderInbound non-dispatch envelopes", () => {
         reader
       ).content;
 
-
     test("omits reply actions when the sender wants no reply", () => {
       for (const value of [false, "none"]) {
         const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
@@ -2938,15 +2936,16 @@ describe("renderInbound non-dispatch envelopes", () => {
       for (const value of ["optional", "required"]) {
         const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
         expect(parsed.envoy.reply_with).toMatchObject({
-          tool: "envoy_send", args: { session_id: sender, in_reply_to: "agent-no-reply-role" },
+          tool: "envoy_send",
+          args: { session_id: sender, in_reply_to: "agent-no-reply-role" },
         });
         expect(parsed.envoy.reply_role).toMatchObject({
-          tool: "envoy_publish", args: { topic: "notifications.role.legion-reviewer" },
+          tool: "envoy_publish",
+          args: { topic: "notifications.role.legion-reviewer" },
         });
       }
     });
   });
-
 
   test("omits a summary duplicated by a longer agent message", () => {
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";

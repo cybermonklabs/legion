@@ -233,7 +233,9 @@ test("queue-only card is not a completed row", async () => {
         operation: "enqueue",
         type: "queue-operation",
       }),
-    ].map((row) => `${JSON.stringify(row)}\n`).join(""),
+    ]
+      .map((row) => `${JSON.stringify(row)}\n`)
+      .join(""),
   )
   const view = liveView(configDir)
   await view.restore()
@@ -241,23 +243,27 @@ test("queue-only card is not a completed row", async () => {
 
   await appendFile(
     transcript,
-    `${JSON.stringify(native("completed", "initial", {
-      attachment: {
-        prompt: card,
-        source_uuid: "queued-input",
-        type: "queued_command",
-      },
-      rendered: [{
-        content: [
-          "<system-reminder>",
-          "The user sent a new message while you were working:",
-          card,
-          "This is how Claude Code surfaces messages the user sends mid-turn",
-          "</system-reminder>",
-        ].join("\n"),
-      }],
-      type: "attachment",
-    }))}\n`,
+    `${JSON.stringify(
+      native("completed", "initial", {
+        attachment: {
+          prompt: card,
+          source_uuid: "queued-input",
+          type: "queued_command",
+        },
+        rendered: [
+          {
+            content: [
+              "<system-reminder>",
+              "The user sent a new message while you were working:",
+              card,
+              "This is how Claude Code surfaces messages the user sends mid-turn",
+              "</system-reminder>",
+            ].join("\n"),
+          },
+        ],
+        type: "attachment",
+      }),
+    )}\n`,
   )
   await view.restore()
   expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:completed"])

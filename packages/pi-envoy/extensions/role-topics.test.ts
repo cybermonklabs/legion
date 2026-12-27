@@ -322,10 +322,11 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await stack?.stop();
   });
 
-  const shownNoAlert = async (
+  const expectShownAlerts = async (
     witness: OmpClient,
     witnessSession: string,
-    sender: OmpClient
+    sender: OmpClient,
+    owed: readonly string[]
   ): Promise<void> => {
     const sentinel = `sentinel ${RUN} ${witnessSession} ${posted.length}`;
     await sender.send({
@@ -336,13 +337,13 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await waitFor(`${witnessSession}'s sentinel`, () => witness.shown(sentinel));
     const shown: string[] = [];
     for (const marker of posted) if (await witness.shown(marker)) shown.push(marker);
-    expect(shown).toEqual([]);
+    expect(shown).toEqual([...owed]);
     expect(await registeredTopics(requireStack(), witnessSession)).not.toContain(ALERTS_TOPIC);
   };
 
   const bystanderShownNoAlert = async (sender: OmpClient): Promise<void> => {
     if (bystander === undefined) throw new Error("the bystander did not start");
-    await shownNoAlert(bystander, BYSTANDER, sender);
+    await expectShownAlerts(bystander, BYSTANDER, sender, []);
   };
 
   // If this test fails because it is brittle, delete it.
@@ -433,7 +434,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await bystanderShownNoAlert(second);
   });
 
-  test("a session that resumes while another session holds its role is shown none of the role's backlog", async () => {
+  test("a session that resumes while another session holds its role is shown the posts stored before it learnt so, and none after", async () => {
     const live = requireStack();
     const holder = `ses_rt_left_${RUN}`;
     const taker = `ses_rt_taker_${RUN}`;
@@ -460,18 +461,28 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
 
     const resumed = await start("left-2", env);
     await resumed.send({ op: "start", session: holder, branch: transcript });
+    await waitFor("the resumed session to show the alert stored before it started", () =>
+      resumed.shown(backlog)
+    );
+    expect((await roleHolder(live, CONTROLLER_ROLE))?.holder).toBe(taker);
+    let later = 0;
     await waitFor(
-      "the resumed session's row to lose the role's topic",
+      "the resumed session's row to lose the role's topic after a later message",
       async () => !(await registeredTopics(live, holder)).includes(ALERTS_TOPIC),
       async () => {
+        later += 1;
+        await other.send({
+          op: "tool",
+          name: "envoy_send",
+          args: { session_id: holder, message: `later message ${later} ${RUN}` },
+        });
         await resumed.send({ op: "heartbeat" });
       }
     );
-    expect((await roleHolder(live, CONTROLLER_ROLE))?.holder).toBe(taker);
 
     const afterResume = await post("after-resume");
     await waitFor("the role's holder to show the alert", () => other.shown(afterResume));
-    await shownNoAlert(resumed, holder, other);
+    await expectShownAlerts(resumed, holder, other, [backlog]);
 
     await bystanderShownNoAlert(other);
   });

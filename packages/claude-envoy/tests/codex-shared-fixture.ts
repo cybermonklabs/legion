@@ -223,9 +223,10 @@ async function startSharedAppServer(
         })
       const delay = timers.setTimeout
       let ending = ${options.endingCatchUps ?? 0}
+      // The catch-up's delay carries no value. The poll for a row, which carries one, runs on.
       spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
-        if (ms !== 1_000 || options?.signal === undefined || ending-- > 0)
-          return delay(ms, value, options)
+        const catchUp = ms === 1_000 && value === undefined && options?.signal !== undefined
+        if (!catchUp || ending-- > 0) return delay(ms, value, options)
         held("catch-up")
         return delay(${LONGEST_TIMER_MS}, value, options)
       })

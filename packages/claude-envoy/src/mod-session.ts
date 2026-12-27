@@ -380,7 +380,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     async deliver({ text, messageId, content, eventId, attribute, failed, recordRecovered }) {
       const token = attribute === undefined ? undefined : randomUUID()
       if (token !== undefined && attribute !== undefined) {
-        rememberBoundedEntry(attributions, token, { messageId, save: attribute }, ATTRIBUTED_ROWS_MAX)
+        rememberBoundedEntry(
+          attributions,
+          token,
+          { messageId, save: attribute },
+          ATTRIBUTED_ROWS_MAX,
+        )
       }
       let answer: ModCallResults["session.message"]
       try {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { connect, StringCodec, type NatsConnection } from "nats";
+import { connect, headers as natsHeaders, StringCodec, type NatsConnection } from "nats";
 import { record, until, type Json } from "./host-records-runtime";
 import type { Rig } from "./host-records-host";
 
 const codec = StringCodec();
+export type ReceiptObserver = { delivery(frame: Json): void; reply(answer: Json): void; turn(row: Json): void };
 export class Relay {
   readonly deliveries: Json[] = [];
   readonly replies: Json[] = [];
@@ -12,27 +13,42 @@ export class Relay {
   readonly gaps: Json[] = [];
   readonly replySubjects = new Set<string>();
   failure?: Error;
+  private directSeq = 900_000;
+  private receiptObserver?: ReceiptObserver;
   private constructor(readonly rig: Rig, readonly connection: NatsConnection, readonly evidence: string) {}
   static async open(rig: Rig, evidence: string): Promise<Relay> {
     const relay = new Relay(rig, await connect({ servers: rig.localNats, name: "host-records-proof", timeout: 10_000 }), evidence);
     relay.connection.subscribe("notifications.envoy.deliver.*", { callback(error, message) {
       if (error) { relay.failure = error; return; }
       const row = { at: Date.now(), session: message.subject.slice("notifications.envoy.deliver.".length), data: codec.decode(message.data), reply: message.reply, headers: Object.fromEntries(message.headers ?? []) };
-      relay.deliveries.push(row); if (message.reply) relay.replySubjects.add(message.reply); record(evidence, { kind: "delivery", ...row });
+      if (relay.receiptObserver) { relay.receiptObserver.delivery(row); return; }
+      relay.deliveries.push(row);
+      if (message.reply) relay.replySubjects.add(message.reply);
+      record(evidence, { kind: "delivery", ...row });
     } });
     for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.>"]) relay.connection.subscribe(subject, { callback(error, message) {
       if (error) { relay.failure = error; return; }
-      if (!relay.replySubjects.has(message.subject)) return;
+      if (!relay.receiptObserver && !relay.replySubjects.has(message.subject)) return;
       const row = { at: Date.now(), subject: message.subject, data: codec.decode(message.data) };
-      relay.replies.push(row); record(evidence, { kind: "reply", ...row });
+      if (relay.receiptObserver) { relay.receiptObserver.reply(row); return; }
+      relay.replies.push(row);
+      record(evidence, { kind: "reply", ...row });
     } });
     relay.connection.subscribe("agentstream.*.frames", { callback(error, message) {
       if (error) { relay.failure = error; return; }
       const row = { at: Date.now(), session: message.subject.split(".")[1], frame: JSON.parse(codec.decode(message.data)) };
-      relay.turns.push(row); record(evidence, { kind: "host-frame", ...row });
+      if (relay.receiptObserver) { relay.receiptObserver.turn(row); return; }
+      relay.turns.push(row);
+      record(evidence, { kind: "host-frame", ...row });
     } });
     await relay.connection.flush();
     return relay;
+  }
+  /** Hands every frame to one observer, which keeps its own evidence: a synchronous write per frame would hold back the load that a receipt run measures. */
+  observeReceipts(observer: ReceiptObserver): () => void {
+    assert(this.receiptObserver === undefined, "A receipt observer is already active");
+    this.receiptObserver = observer;
+    return () => { this.receiptObserver = undefined; };
   }
   async post(base: string, path: string, body: Json, person = false): Promise<Json> {
     const response = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(person ? { "X-Dispatch-User": "host-records-proof" } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
@@ -41,11 +57,42 @@ export class Relay {
     assert(response.ok, `${path}: HTTP ${response.status}: ${raw}`);
     return JSON.parse(raw);
   }
+  async get(base: string, path: string, person = false): Promise<Json> {
+    const response = await fetch(`${base}${path}`, { headers: person ? { "X-Dispatch-User": "host-records-proof" } : {}, signal: AbortSignal.timeout(30_000) });
+    const raw = await response.text();
+    record(this.evidence, { kind: "http-get", at: Date.now(), path, status: response.status, response: raw });
+    assert(response.ok, `GET ${path}: HTTP ${response.status}: ${raw}`);
+    return JSON.parse(raw);
+  }
   agent(session: string, marker: string, sender = "host-records-driver"): Promise<Json> {
     return this.post(this.rig.listener, "/v1/messages/send", { target_session: session, source: "agent", source_session: sender, message: marker });
   }
   person(session: string, body: string, mode = "steer"): Promise<Json> {
     return this.post(this.rig.dispatch, `/api/v1/agents/${session}/messages`, { body, delivery: mode }, true);
+  }
+  retryPerson(messageId: string, mode = "steer"): Promise<Json> {
+    return this.post(this.rig.dispatch, `/api/v1/messages/${messageId}/deliveries`, { delivery: mode }, true);
+  }
+  messageThread(messageId: string): Promise<Json> {
+    return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
+  }
+  interrupt(session: string, turnId: string): Promise<Json> {
+    return this.post(this.rig.dispatch, `/api/v1/agents/${session}/interrupts`, { turn_id: turnId }, true);
+  }
+  async ensureIssue(projectKey: string, title: string): Promise<string> {
+    const created = await fetch(`${this.rig.dispatch}/api/v1/projects`, { method: "POST", headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" }, body: JSON.stringify({ key: projectKey, name: `Host records ${projectKey}` }), signal: AbortSignal.timeout(30_000) });
+    assert(created.ok || created.status === 409, `POST /api/v1/projects: HTTP ${created.status}`);
+    const issue = await this.post(this.rig.dispatch, "/api/v1/issues", { project: projectKey, title }, true);
+    return issue.key;
+  }
+  commentIssue(issueKey: string, body: string): Promise<Json> {
+    return this.post(this.rig.dispatch, `/api/v1/issues/${issueKey}/comments`, { body }, true);
+  }
+  watchTurns(session: string): () => void {
+    const ping = () => this.connection.publish(`agentstream.${session}.control`, codec.encode(JSON.stringify({ v: 1, type: "watch" })));
+    ping();
+    const timer = setInterval(ping, 5_000);
+    return () => clearInterval(timer);
   }
   async publish(session: string, marker: string, additions: Json = {}, topic = `notifications.agent.${session}`): Promise<Json> {
     const id = randomUUID();
@@ -54,10 +101,46 @@ export class Relay {
     record(this.evidence, { kind: "published", at: Date.now(), envelope, ack });
     return { envelope, ack };
   }
+  async deliverDirectly(session: string, rawEnvelope: string, options: { subject?: string; streamId?: string; streamSeq?: number; storedAt?: string } = {}): Promise<Json> {
+    const reply = `_INBOX.hostrecords.${randomUUID()}`;
+    this.replySubjects.add(reply);
+    const hdr = natsHeaders();
+    hdr.set("Envoy-Subject", options.subject ?? `notifications.agent.${session}`);
+    hdr.set("Envoy-Stream-Seq", String(options.streamSeq ?? ++this.directSeq));
+    hdr.set("Envoy-Stream-Id", options.streamId ?? "direct-host-delivery");
+    hdr.set("Envoy-Delivered", "1");
+    hdr.set("Envoy-Stored-At", options.storedAt ?? new Date().toISOString());
+    const floor = this.deliveries.length;
+    this.connection.publish(`notifications.envoy.deliver.${session}`, codec.encode(rawEnvelope), { reply, headers: hdr });
+    await this.connection.flush();
+    record(this.evidence, { kind: "direct-to-host", at: Date.now(), session, reply, subject: hdr.get("Envoy-Subject"), streamSeq: hdr.get("Envoy-Stream-Seq") });
+    return until("the direct relay frame to reach the host", () => this.deliveries.slice(floor).find((row) => row.reply === reply));
+  }
   async replay(delivery: Json, target = delivery.session): Promise<Json> {
     const ack = await this.connection.jetstream().publish(`notifications.agent.${target}`, codec.encode(delivery.data));
     record(this.evidence, { kind: "replayed-new-sequence", at: Date.now(), original: delivery, ack });
     return ack;
+  }
+  async deleteInterestRow(session: string): Promise<void> {
+    const kv = await this.connection.jetstream().views.kv("envoy_interests");
+    await kv.purge(session);
+    record(this.evidence, { kind: "interest-purged", at: Date.now(), session });
+  }
+  async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
+    const jsm = await this.connection.jetstreamManager();
+    const before = await jsm.streams.info(streamName);
+    const originalMaxAge = before.config.max_age;
+    const originalDup = before.config.duplicate_window;
+    try {
+      await jsm.streams.update(streamName, { ...before.config, max_age: 1_000_000_000, duplicate_window: Math.min(originalDup || 1_000_000_000, 1_000_000_000) });
+      await until(`JetStream ${streamName} first_seq > ${throughSeq}`, async () => {
+        const info = await jsm.streams.info(streamName);
+        return info.state.first_seq > throughSeq || info.state.messages === 0 ? info : undefined;
+      }, 30_000);
+    } finally {
+      const current = await jsm.streams.info(streamName);
+      await jsm.streams.update(streamName, { ...current.config, max_age: originalMaxAge, duplicate_window: originalDup });
+    }
   }
   delivery(session: string, marker: string, since = 0): Promise<Json> {
     return until(`the actual relay frame for ${marker}`, () => {

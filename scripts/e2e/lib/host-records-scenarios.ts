@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { follow, laterAttempts, manyRecords, messageKinds, sideQuestion, streamRestored, twoRoutes } from "./host-records-claude-handled";
 import { Host, type Rig } from "./host-records-host";
 import { Model } from "./host-records-model";
 import { Refusal, type Schedule, type Selection } from "./host-records-options";
+import { measureReceipts, readReceiptWorkload, RECEIPT_LIMIT_MS, type ReceiptWorkload } from "./host-records-receipt-workload";
 import { Relay } from "./host-records-relay-wire";
 import { eligible, jsonl, matching, record, rowText, until, type Json } from "./host-records-runtime";
 import { originCollision, sourceCollisions, terminalRetained } from "./host-records-terminal";
+import { databaseRestore, expiryLosses, legacyTakeover, lossesTold, quotedNative, reconnectLosses, requireKeyedGaps, rollback, stopRetry } from "./host-records-transitions";
+/** How a crash schedule's message comes: from a session, from a person, or by a topic that the session follows. */
+type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
   const envelope = JSON.parse(delivery.data);
@@ -53,6 +58,50 @@ export class Scenarios {
     }
     assert(this.relay.answers(delivery).some((answer) => answer.data === "progress"), "Held work sent no relay progress");
   }
+  async startup(host: Host): Promise<void> {
+    const state = await host.state();
+    assert.equal(typeof state.keeper, "string", "The real launcher did not provide its keeper socket");
+    const capability = await host.socket("keeper", { operation: "capability", sessionId: host.id, requestId: randomUUID() });
+    assert.equal(capability.kind, "ready");
+    assert.equal(capability.sessionId, host.id);
+    assert.equal(capability.generation, String(host.generation));
+    const rejected = await host.socket("keeper", { operation: "capability", sessionId: randomUUID(), requestId: randomUUID() });
+    writeFileSync(join(host.dir, "startup-wrong-session.json"), JSON.stringify(rejected, null, 2), { mode: 0o600 });
+    assert.equal(rejected.kind, "unavailable", "The real keeper accepted a different session");
+    const words = marker("startup");
+    const from = jsonl(await host.file("events")).length;
+    await host.control("after-confirmRow");
+    const delivery = await this.send(host, words);
+    const eventId = JSON.parse(delivery.data).event_id;
+    const rowBoundary = await this.boundary(host, "after-confirmRow", from, eventId);
+    const rows = await this.shown(host, words);
+    assert.equal(completions(await host.stored("records"), delivery).length, 0, "The completion preceded the held row-confirmation boundary");
+    this.relay.assertHeld(delivery);
+    await host.capture("startup-row-saved");
+    await host.control("after-append", "hold", eventId);
+    const completion = await this.committed(host, delivery);
+    const recordBoundary = await until("the saved completion's production boundary", async () =>
+      jsonl(await host.file("events")).slice(from).find((event) => event.operation === "after-append" && event.recordIds?.includes(completion.id)), 120_000);
+    assert.equal(completion.payload.confirmation, "confirmed");
+    assert.equal(completion.payload.outcome.kind, "conversation");
+    const effect = completion.payload.outcome.effect;
+    assert.equal(effect.receipt.fence.kind, "keeper", "The row used local-file confirmation instead of the real keeper");
+    assert.equal(effect.receipt.fence.generation, capability.generation);
+    assert.equal(effect.receipt.fence.owner, capability.owner);
+    assert.deepEqual(effect.row, rowBoundary.row);
+    this.relay.assertHeld(delivery);
+    await host.capture("startup-record-saved");
+    const durableBeforeDoneAt = Date.now();
+    await host.clearControl();
+    const done = await this.relay.done(delivery);
+    assert(done.at >= durableBeforeDoneAt, "The relay answered before both SQL captures completed");
+    assert.deepEqual(await this.shown(host, words), rows);
+    assert.deepEqual(await this.committed(host, delivery), completion);
+    writeFileSync(join(host.dir, "startup-proof.json"), JSON.stringify({
+      session: host.id, generation: host.generation, state, capability, delivery, row: rows[0], completion,
+      rowBoundary, recordBoundary, durableBeforeDoneAt, done, wrongSession: rejected,
+    }, null, 2), { mode: 0o600 });
+  }
   async outage(host: Host, operation: string, exposed = false): Promise<void> {
     const words = marker(operation);
     const from = jsonl(await host.file("events")).length;
@@ -68,15 +117,25 @@ export class Scenarios {
     await this.committed(host, delivery); await this.relay.done(delivery); await this.relay.done(queued);
     await host.capture("outage-recovered");
   }
-  async crash(host: Host, operation: string, person = false, queueControl = false): Promise<void> {
+  async crash(host: Host, operation: string, input: CrashInput = "session", queueControl = false, evidence = ""): Promise<void> {
     const words = marker(operation);
     const from = jsonl(await host.file("events")).length;
-    const eventId = randomUUID();
-    const filtered = !person;
-    await host.control(operation, "hold", filtered ? eventId : undefined);
-    if (person) await this.relay.person(host.id, words); else await this.relay.publish(host.id, words, { event_id: eventId });
+    const person = input === "steer" || input === "aside";
+    const topic = typeof input === "object" ? input.topic : undefined;
+    const sentId = randomUUID();
+    // A person's accepted attempt is recorded before the row, so a hold at the first append would come too early.
+    const first = person && operation === "after-append" ? "after-confirmRow" : operation;
+    await host.control(first, "hold", person ? undefined : sentId);
+    if (person) await this.relay.person(host.id, words, input); else await this.relay.publish(host.id, words, { event_id: sentId }, topic);
     const delivery = await this.relay.delivery(host.id, words);
-    const reached = await this.boundary(host, operation, from, filtered ? eventId : undefined);
+    if (topic !== undefined) assert.equal([delivery.headers["Envoy-Subject"]].flat()[0], topic, "The message did not come by its topic");
+    const eventId = JSON.parse(delivery.data).event_id;
+    let reached = await this.boundary(host, first, from, eventId);
+    if (first !== operation) {
+      await host.control(operation, "hold", eventId);
+      const completion = await this.committed(host, delivery);
+      reached = await until(`the completion's ${operation} boundary`, async () => jsonl(await host.file("events")).slice(from).find((event) => event.operation === operation && event.recordIds?.includes(completion.id)), 120_000);
+    }
     let before = await host.stored("transcript");
     if (operation !== "findRow") {
       assert.equal(matching(before, host.id, words).length, 1, "The crash was not after the exact durable effect");
@@ -84,7 +143,7 @@ export class Scenarios {
       else assert.equal(completions(await host.stored("records"), delivery).length, 1);
     } else assert.equal(matching(before, host.id, words).length, 0);
     this.relay.assertHeld(delivery);
-    await host.capture("before-kill");
+    await host.capture(`${evidence}before-kill`);
     const uid = host.uid;
     await host.kill();
     before = await host.stored("transcript");
@@ -110,18 +169,19 @@ export class Scenarios {
     const rows = await this.shown(host, words);
     if (queueControl) assert(jsonl(await host.stored("transcript")).some((row) => row.type === "queue-operation" && row.content?.includes(words)), "The negative fixture was not retained");
     await this.committed(host, delivery);
-    const floor = this.relay.deliveries.length;
-    await this.relay.replay(delivery);
-    const replay = await this.relay.delivery(host.id, words, floor);
-    await this.relay.done(replay);
-    assert.equal(matching(await host.stored("transcript"), host.id, words).length, 1);
+    for (const route of topic === undefined ? [undefined] : [undefined, topic]) {
+      const floor = this.relay.deliveries.length;
+      if (route === undefined) await this.relay.replay(delivery); else await this.relay.publish(host.id, words, JSON.parse(delivery.data), route);
+      await this.relay.done(await this.relay.delivery(host.id, words, floor));
+      assert.equal(matching(await host.stored("transcript"), host.id, words).length, 1);
+    }
     if (person) {
       const attributed = jsonl(await host.stored("records")).find((row) => row.kind === "person-row" && identityHas(row, delivery));
       assert(attributed, "The person's exact UUID attribution was not retained");
       const uuid = rows[0]!.type === "attachment" ? rows[0]!.attachment.source_uuid : rows[0]!.uuid;
       assert.equal(uuid, attributed.payload.attribution?.uuid ?? attributed.payload.row?.person?.uuid);
     }
-    await host.capture("recovered-one-copy");
+    await host.capture(`${evidence}recovered-one-copy`);
   }
   async replacement(host: Host): Promise<void> {
     const words = marker("fence");
@@ -232,64 +292,48 @@ export class Scenarios {
     } else await this.shown(host, backlog);
     await next.capture("follows-after");
   }
-  async receipt(host: Host, name: string): Promise<void> {
-    const file = process.env.HOST_RECORDS_WORKLOAD_FILE;
-    if (!file) throw new Refusal("HOST_RECORDS_WORKLOAD_FILE must name the measured retained-minute workload or the merged profile, with source query/window/count and events[{offsetMs}]");
-    const workload = JSON.parse(readFileSync(file, "utf8"));
-    assert(workload.source && typeof workload.source.query === "string" && workload.source.window && Number.isSafeInteger(workload.source.count));
-    assert(Array.isArray(workload.events) && workload.events.length > 0 && workload.events.every((event: Json) => Number.isFinite(event.offsetMs) && event.offsetMs >= 0 && event.offsetMs < 60_000));
+  async receipt(host: Host, name: string, workload: ReceiptWorkload): Promise<void> {
     const control = name === "periodic-save-control";
     if (control) await host.periodicOnly();
-    const rate = name.endsWith("10x") ? 10 : 1;
-    const starts = Array.from({ length: 10 }, (_, minute) => workload.events.flatMap((event: Json) => Array.from({ length: rate }, () => minute * 60_000 + event.offsetMs))).flat();
-    for (let offset = 0; offset < 600_000; offset += 30_000) for (let count = 0; count < 16; count++) starts.push(offset);
-    starts.sort((a, b) => a - b);
-    const started = Date.now(); const samples: Json[] = [];
-    const pending = starts.map(async (offset) => {
-      const wait = started + offset - Date.now(); if (wait > 0) await Bun.sleep(wait);
-      const words = marker("receipt");
-      const delivery = await this.send(host, words);
-      await this.committed(host, delivery);
-      const answer = await this.relay.done(delivery);
-      const envelope = JSON.parse(delivery.data);
-      const receipt = jsonl(await host.file("events")).find((event) => event.operation === "after-append" && event.identity?.eventId === envelope.event_id);
-      assert(receipt, "The exact durable receipt boundary was not captured");
-      const header = delivery.headers["Envoy-Stored-At"];
-      const storedAt = Date.parse(Array.isArray(header) ? header[0] : header ?? "");
-      assert(Number.isFinite(storedAt));
-      const latest = this.relay.turns.filter((row) => row.session === host.id && row.at <= delivery.at && row.frame.type === "turn").at(-1);
-      const sample = { storedAt, hostAt: delivery.at, receiptAt: receipt.at, answerAt: answer.at, busy: latest?.frame.running === true, marker: words };
-      samples.push(sample); record(join(host.dir, "receipt-samples.jsonl"), sample);
-    });
-    await Promise.all(pending);
-    const finish = started + 600_000 - Date.now(); if (finish > 0) await Bun.sleep(finish);
-    const included = samples.filter((sample) => !sample.busy).map((sample) => sample.receiptAt - sample.storedAt).sort((a, b) => a - b);
-    assert(included.length > 0, "No non-busy receipt samples were measured");
-    const p99 = included[Math.ceil(included.length * .99) - 1]!;
-    const meetsBound = p99 < 2000;
-    writeFileSync(join(host.dir, "receipt-summary.json"), JSON.stringify({ source: workload.source, rate, durationMs: Date.now() - started, total: samples.length, busyExcluded: samples.length - included.length, p99StorageToReceiptMs: p99, meetsBound, control, storageToHostMs: samples.map((sample) => sample.hostAt - sample.storedAt), hostToReceiptMs: samples.map((sample) => sample.receiptAt - sample.hostAt) }, null, 2));
-    if (control) {
-      const events = jsonl(await host.file("keeperEvents"));
-      writeFileSync(join(host.dir, "keeper-events.jsonl"), events.map((event) => JSON.stringify(event)).join("\n") + "\n");
-      assert(events.some((event) => event.operation === "periodic-only" && event.sessionId === host.id), "The real keeper did not disable requested acceleration");
-      assert(!meetsBound, `The periodic-only negative control unexpectedly met the 2000ms bound (${p99}ms)`);
-    } else assert(meetsBound, `Storage-to-durable-receipt p99 ${p99}ms is not below 2000ms`);
+    // Periodic saves alone cannot keep up with the peak, so the control sends the lightest part, where only the save path can miss the limit.
+    const p99 = await measureReceipts(this, host, workload, { rate: name.endsWith("10x") ? 10 : 1, quietOnly: control }, (topic) => follow(this, host, topic));
+    if (!control) { assert(p99 <= RECEIPT_LIMIT_MS, `Storage-to-durable-receipt p99 ${p99}ms is over ${RECEIPT_LIMIT_MS}ms`); return; }
+    const events = jsonl(await host.file("keeperEvents"));
+    writeFileSync(join(host.dir, "keeper-events.jsonl"), events.map((event) => JSON.stringify(event)).join("\n") + "\n");
+    assert(events.some((event) => event.operation === "periodic-only" && event.sessionId === host.id), "The real keeper did not disable requested acceleration");
+    assert(p99 > RECEIPT_LIMIT_MS, `The periodic-only negative control unexpectedly met the ${RECEIPT_LIMIT_MS}ms bound (${p99}ms)`);
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
-    if (["legacy-takeover", "quoted-native-line", "stop-not-known-retry", "two-losses-quiet-control", "database-restore", "new-old-new"].includes(schedule.name)) {
-      throw new Refusal(`The Claude ${schedule.case}/${schedule.name} driver is not implemented at this checkpoint`);
+    if (schedule.case === "expiry") requireKeyedGaps(this.rig);
+    if (schedule.name === "legacy-takeover" && !this.rig.basePlugin) {
+      throw new Refusal("upgrade/legacy-takeover requires --base <40-hex commit> packed by host-records-stack.sh");
     }
-    const host = this.host(dir, schedule.name === "terminal-retained-handle");
-    await host.start();
+    const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
+    const terminal = ["terminal-retained-handle", "legacy-takeover", "side-question"].includes(schedule.name);
+    const host = this.host(dir, terminal);
+    host.localKeeper = schedule.case === "startup";
+    await host.start(false, schedule.name === "legacy-takeover" ? this.rig.basePlugin : this.rig.plugin);
+    // The other hosts that run these schedules have person schedules of their own.
+    const inputs = schedule.case === "handled" && this.selection.host === "claude" ? ["session", "steer"] as const : ["session"] as const;
+    const crashes = async (operation: string): Promise<void> => {
+      for (const input of inputs) await this.crash(host, operation, input, false, input === "steer" ? "person-" : "");
+    };
     try {
       switch (schedule.name) {
+        case "keeper-message": await this.startup(host); break;
         case "store-unavailable": case "before-admission": await this.outage(host, "read"); break;
         case "read-failure": await this.outage(host, "findRow"); break;
         case "after-exposure": await this.outage(host, "confirmRow", true); break;
-        case "effect-before-record": await this.crash(host, "after-confirmRow"); break;
-        case "record-before-answer": await this.crash(host, "after-append"); break;
-        case "before-effect": await this.crash(host, "findRow"); break;
-        case "queue-operation-only": await this.crash(host, "after-confirmRow", false, true); break;
+        case "effect-before-record": await crashes("after-confirmRow"); break;
+        case "record-before-answer": await crashes("after-append"); break;
+        case "before-effect": await crashes("findRow"); break;
+        case "message-kinds": await messageKinds(this, host); break;
+        case "side-question": await sideQuestion(this, host); break;
+        case "two-routes": await twoRoutes(this, host); break;
+        case "over-20000-records": await manyRecords(this, host); break;
+        case "later-attempts": await laterAttempts(this, host); break;
+        case "nats-restore": await streamRestored(this, host); break;
+        case "queue-operation-only": await this.crash(host, "after-confirmRow", "session", true); break;
         case "replacement-fence": await this.replacement(host); break;
         case "record-deleted": case "marked-card-fork": await this.loss(host, schedule.name); break;
         case "burst-admission": await this.burst(host); break;
@@ -308,16 +352,34 @@ export class Scenarios {
           await host.capture("blank-line-resume"); break;
         }
         case "after-answer": {
-          const words = marker("after-answer"); const delivery = await this.send(host, words); await this.shown(host, words); await this.committed(host, delivery); await this.relay.done(delivery); await host.capture("after-answer"); await host.kill(); await host.start(true);
-          const floor = this.relay.deliveries.length; await this.relay.replay(delivery); await this.relay.done(await this.relay.delivery(host.id, words, floor)); assert.equal(matching(await host.stored("transcript"), host.id, words).length, 1); break;
+          const words = marker("after-answer"); const delivery = await this.send(host, words); await this.shown(host, words); await this.committed(host, delivery); await this.relay.done(delivery);
+          const pWords = marker("after-answer-person"); const pSent = await this.relay.person(host.id, pWords, "steer"); const pDelivery = await this.relay.delivery(host.id, pWords); await this.shown(host, pWords); await this.committed(host, pDelivery); await this.relay.done(pDelivery);
+          await host.capture("after-answer"); const uid = host.uid; await host.kill(); await host.start(true);
+          if (host.placement === "pod") assert.notEqual(host.uid, uid, "A restart reused the old pod and disposable disk");
+          for (const [sent, text] of [[delivery, words], [pDelivery, pWords]] as const) {
+            const floor = this.relay.deliveries.length; await this.relay.replay(sent); await this.relay.done(await this.relay.delivery(host.id, text, floor));
+            assert.equal(matching(await host.stored("transcript"), host.id, text).length, 1, "A message showed again after its answer and a restart");
+          }
+          const retry72 = JSON.parse(pDelivery.data); retry72.event_id = randomUUID(); retry72.dedupe_key = `agent.${host.id}.${pSent.id}:steer:2`;
+          if (typeof retry72.payload === "string") { const body = JSON.parse(retry72.payload); if (body?.delivery) body.delivery.attempt = 2; retry72.payload = JSON.stringify(body); }
+          await this.relay.done(await this.relay.deliverDirectly(host.id, JSON.stringify(retry72)));
+          assert.equal(matching(await host.stored("transcript"), host.id, pWords).length, 1, "Retry within 72h handed directly to host was not suppressed");
+          break;
         }
-        case "requested-save-1x": case "requested-save-10x": case "periodic-save-control": await this.receipt(host, schedule.name); break;
-        case "two-losses-quiet-control": throw new Refusal("The real expiry listener must be joined before this schedule runs");
+        case "requested-save-1x": case "requested-save-10x": case "periodic-save-control": await this.receipt(host, schedule.name, workload!); break;
+        case "two-losses-quiet-control":
+          await expiryLosses(this, host);
+          if (this.selection.host === "claude") await lossesTold(host, 2);
+          break;
+        case "reconnect-losses": await reconnectLosses(this, host); break;
         case "terminal-retained-handle": await terminalRetained(this, host); break;
-        case "legacy-takeover": throw new Refusal("The legacy takeover schedule is not implemented");
+        case "legacy-takeover": await legacyTakeover(this, host); break;
         case "source-collisions": await sourceCollisions(this, host); break;
         case "session-dispatch-collision": await originCollision(this, host); break;
-        case "quoted-native-line": case "stop-not-known-retry": case "database-restore": case "new-old-new": throw new Refusal(`The ${schedule.name} schedule is not implemented`);
+        case "quoted-native-line": await quotedNative(this, host); break;
+        case "stop-not-known-retry": await stopRetry(this, host); break;
+        case "database-restore": await databaseRestore(this, host); break;
+        case "new-old-new": await rollback(this, host); break;
         default: throw new Refusal(`No Claude implementation for ${schedule.case}/${schedule.name}`);
       }
     } finally { if (host.active) await host.capture("final"); }

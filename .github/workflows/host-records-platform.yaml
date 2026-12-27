@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-cache-mode: none
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: false
@@ -23,6 +22,7 @@ defaults:
 jobs:
   host-records-macos:
     runs-on: macos-15
+    cache-mode: none
     timeout-minutes: 10
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

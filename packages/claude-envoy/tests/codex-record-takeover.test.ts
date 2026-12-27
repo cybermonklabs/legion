@@ -1,0 +1,167 @@
+import { expect, test } from "bun:test"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { codexInboxDirectory, recordQueued } from "../src/codex/codex-inbox"
+import { replayStateFile, writeReplayState } from "../src/replay-state"
+import { recordTakenMessage } from "../src/taken-messages"
+import { userTurnStateFile } from "../src/user-turn-state"
+import { codexConversations, inputRows, typedRows } from "./codex-record-fixture"
+import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+
+const open = codexConversations()
+const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const TAKEN = "019c0000-0000-7000-8000-000000000001"
+const ATTRIBUTED = "019c0000-0000-7000-8000-000000000002"
+const ACCEPTED = "019c0000-0000-7000-8000-000000000003"
+const COMMAND = "019c0000-0000-7000-8000-000000000004"
+const HOUR = 3_600_000
+const OLD_TOPIC = "notifications.team.old.all"
+const STALE_TOPIC = "notifications.team.stale.all"
+const ROLLBACK_TOPIC = "notifications.team.rollback.all"
+
+const RESUME = { stream_id: "stream-1", seq: 7 }
+
+test("Codex takes over shown legacy cards and exact takes but not an unshown attempt or another source's event id", async () => {
+  const run = open(THREAD, { follows: [ISSUE_MESSAGE_TOPIC] })
+  const journal = run.rollout({ made: 1 })
+  const frames = {
+    shownCard: run.mail("evt-shown", "the build is green"),
+    trueDispatch: run.topicPost("evt-reused", "the Dispatch event"),
+    taken: run.person(TAKEN, "The words whose take survived."),
+    attributed: run.person(ATTRIBUTED, "The words whose queue run survived."),
+    acceptedOnly: run.person(ACCEPTED, "Words the person also typed."),
+    command: run.person(COMMAND, "/model standin"),
+  }
+  journal.append(
+    ...inputRows(run.card(frames.shownCard)),
+    ...inputRows(run.card(run.mail("evt-reused", "the agent's event"))),
+    ...typedRows("Words the person also typed."),
+  )
+  await writeReplayState(replayStateFile(run.state, THREAD), {
+    ledger: [
+      { event_id: "evt-shown", at: Date.now() - 73 * HOUR },
+      { event_id: "evt-reused", at: Date.now() },
+    ],
+  })
+  mkdirSync(join(run.state, "turns"))
+  writeFileSync(
+    userTurnStateFile(run.state, THREAD),
+    JSON.stringify({
+      handled: [`${TAKEN}#1`, `${ATTRIBUTED}#1`, `${ACCEPTED}#1`, `${COMMAND}#1`],
+      commands: [[`${COMMAND}#1`, "started"]],
+      rows: [],
+    }),
+  )
+  await recordTakenMessage(run.state, { sessionId: THREAD, messageId: TAKEN })
+  const queuedAt = Date.now() - 2_000
+  const clientId = Bun.randomUUIDv7("hex", queuedAt + 50)
+  const words = "The words whose queue run survived."
+  recordQueued(
+    codexInboxDirectory(run.state, THREAD),
+    words,
+    {
+      content: words,
+      eventId: `event-${ATTRIBUTED}`,
+      dispatchMessageId: ATTRIBUTED,
+      take: { sessionId: THREAD, messageId: ATTRIBUTED },
+    },
+    queuedAt,
+  )
+  journal.append(...inputRows(words, clientId, queuedAt + 100))
+
+  await run.start(journal)
+  expect(await run.fates(frames)).toEqual({
+    shownCard: "done",
+    trueDispatch: "queued",
+    taken: "done",
+    attributed: "done",
+    acceptedOnly: "queued",
+    command: "done",
+  })
+})
+
+for (const oldList of ["is deleted", "was written by a record-capable build"] as const) {
+  test(`Codex retains its takeover's follows and relay position when the old list ${oldList}`, async () => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    const file = replayStateFile(run.state, THREAD)
+    await writeReplayState(file, {
+      ledger: [],
+      state: { topics: [OLD_TOPIC] },
+      consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
+    })
+    await run.start(journal)
+    expect(run.firstRegistration()?.topics).toContain(OLD_TOPIC)
+    expect(run.firstRegistration()?.delivery.resume).toEqual(RESUME)
+    await run.kill()
+
+    if (oldList === "is deleted") rmSync(file)
+    else
+      await writeReplayState(file, {
+        host_records: true,
+        ledger: [{ event_id: "evt-never-shown", at: Date.now() }],
+        state: { topics: [STALE_TOPIC] },
+        consumer: { follows: { [STALE_TOPIC]: 0 }, resume: { stream_id: "stream-1", seq: 99 } },
+      })
+    await run.start(journal)
+    const first = run.firstRegistration()
+    expect({
+      topics: first?.topics.filter((topic) => topic === OLD_TOPIC || topic === STALE_TOPIC),
+      resume: first?.delivery.resume,
+      neverShown: await run.relay(run.mail("evt-never-shown", "never shown")),
+    }).toEqual({ topics: [OLD_TOPIC], resume: RESUME, neverShown: "queued" })
+  })
+}
+
+test("Codex imports an older writer's new card and replaced follows after a rollback", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const file = replayStateFile(run.state, THREAD)
+  await writeReplayState(file, { ledger: [], state: { topics: [OLD_TOPIC] } })
+  await run.start(journal)
+  await run.kill()
+
+  const shown = run.mail("evt-rollback", "shown by the older build")
+  journal.append(...inputRows(run.card(shown)))
+  await writeReplayState(file, {
+    ledger: [{ event_id: "evt-rollback", at: Date.now() - 73 * HOUR }],
+    state: { topics: [ROLLBACK_TOPIC] },
+    consumer: { follows: { [ROLLBACK_TOPIC]: 0 }, resume: RESUME },
+  })
+  await run.start(journal)
+  const first = run.firstRegistration()
+  expect({
+    showing: await run.relay(shown),
+    topics: first?.topics.filter((topic) => topic === OLD_TOPIC || topic === ROLLBACK_TOPIC),
+    resume: first?.delivery.resume,
+  }).toEqual({ showing: "done", topics: [ROLLBACK_TOPIC], resume: RESUME })
+})
+
+for (const source of ["replay", "attempts"] as const) {
+  test(`Codex registers nothing while the initialized legacy ${source} cannot be read`, async () => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    const shown = run.mail("evt-shown", "the build is green")
+    journal.append(...inputRows(run.card(shown)))
+    const file =
+      source === "replay"
+        ? replayStateFile(run.state, THREAD)
+        : userTurnStateFile(run.state, THREAD)
+    if (source === "attempts") mkdirSync(join(run.state, "turns"))
+    writeFileSync(file, "not JSON\n")
+    await run.start(journal)
+    expect({ subscriptions: run.subscribed(), registrations: run.registrations.length }).toEqual({
+      subscriptions: false,
+      registrations: 0,
+    })
+
+    writeFileSync(
+      file,
+      JSON.stringify(
+        source === "replay" ? { ledger: [] } : { handled: [], commands: [], rows: [] },
+      ),
+    )
+    await run.until("the session to register once the old state is readable", run.subscribed)
+    expect(await run.relay(shown)).toBe("done")
+  })
+}

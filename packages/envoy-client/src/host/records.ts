@@ -1,6 +1,15 @@
 import { z } from "zod";
-import { identityKeys, eventIdentityKeys, attemptKey, textVersion, commandKey, completionEffectTime, HandledIdentitySchema, PersonIdentitySchema } from "./identity";
 import type { HandledIdentity, PersonIdentity } from "./identity";
+import {
+  attemptKey,
+  commandKey,
+  completionEffectTime,
+  eventIdentityKeys,
+  HandledIdentitySchema,
+  identityKeys,
+  PersonIdentitySchema,
+  textVersion,
+} from "./identity";
 
 export type Binding = { readonly sessionId: string; readonly journalId: string };
 export type JournalIdentity = { readonly journalId: string; readonly incarnation: string };
@@ -18,6 +27,7 @@ export type PersonRowAttribution = PersonIdentity & {
   readonly uuid: string;
   readonly runId?: string | undefined;
   readonly takeId?: string | undefined;
+  readonly contentDigest?: string | undefined;
 };
 export type RowReference = {
   readonly binding: Binding;
@@ -71,7 +81,11 @@ export type DispatchAnswer = {
   readonly commandOutcome?: "completed" | "failed" | "not-known" | undefined;
 };
 export type NoDisplayOutcome =
-  | { readonly kind: "refused" | "withdrawn" | "failed" | "passed-over"; readonly shown: false; readonly reason: string }
+  | {
+      readonly kind: "refused" | "withdrawn" | "failed" | "passed-over";
+      readonly shown: false;
+      readonly reason: string;
+    }
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =
   | { readonly kind: "conversation"; readonly effect: DurableEffect }
@@ -79,11 +93,20 @@ export type LegacyEvidence =
   | { readonly kind: "command"; readonly source: string; readonly fingerprint: string };
 export type ConfirmedOutcome =
   | { readonly kind: "conversation"; readonly shown: true; readonly effect: DurableEffect }
-  | { readonly kind: "answered-side-question"; readonly shown: true; readonly answer: DispatchAnswer }
+  | {
+      readonly kind: "answered-side-question";
+      readonly shown: true;
+      readonly answer: DispatchAnswer;
+    }
   | { readonly kind: "answered-command"; readonly shown: false; readonly answer: DispatchAnswer }
   | NoDisplayOutcome;
 export type UnconfirmedOutcome =
-  | { readonly kind: "conversation"; readonly shown: true; readonly row: RowReference; readonly writtenAt: number }
+  | {
+      readonly kind: "conversation";
+      readonly shown: true;
+      readonly row: RowReference;
+      readonly writtenAt: number;
+    }
   | Exclude<ConfirmedOutcome, { kind: "conversation" }>;
 export type ImportedOutcome = {
   readonly kind: "legacy-unknown";
@@ -119,14 +142,32 @@ export type CommandPayload = {
   | { readonly state: "queued" | "started" | "result-not-known" }
   | { readonly state: "answered"; readonly answer: DispatchAnswer }
 );
+export type FollowTimes = Readonly<Record<string, number>>;
 export type FollowPayload =
-  | { readonly operation: "replace"; readonly topics: readonly string[]; readonly roleTopics?: Readonly<Record<string, readonly string[]>> | undefined }
-  | { readonly operation: "follow" | "unfollow"; readonly topic: string; readonly role?: string | undefined };
+  | {
+      readonly operation: "replace";
+      readonly topics: readonly string[];
+      readonly roleTopics?: Readonly<Record<string, readonly string[]>> | undefined;
+      readonly since?: FollowTimes | undefined;
+      readonly ended?: FollowTimes | undefined;
+      readonly unfollowed?: readonly string[] | undefined;
+      readonly unreleasedShortKeys?: readonly string[] | undefined;
+    }
+  | {
+      readonly operation: "follow" | "unfollow";
+      readonly topic: string;
+      readonly role?: string | undefined;
+      readonly since?: number | undefined;
+      readonly released?: boolean | undefined;
+    };
 export type HostRecordPayloads = {
   readonly initialization: InitializationPayload;
   readonly completion: CompletionPayload;
   readonly "display-confirmed": { readonly completionId: string; readonly effect: DurableEffect };
-  readonly "acceptance-attempt": { readonly identity: HandledIdentity; readonly acceptedAt: number };
+  readonly "acceptance-attempt": {
+    readonly identity: HandledIdentity;
+    readonly acceptedAt: number;
+  };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
     | { readonly attribution: PersonRowAttribution }
@@ -134,7 +175,22 @@ export type HostRecordPayloads = {
   );
   readonly gap: { readonly gapId: string; readonly effect: DurableEffect; readonly detail: string };
   readonly "follow-change": FollowPayload;
-  readonly "relay-position": { readonly consumer: string; readonly sequence: number };
+  readonly "relay-position": {
+    readonly consumer: string;
+    readonly sequence: number;
+    readonly follows?: FollowTimes | undefined;
+    readonly ended?: FollowTimes | undefined;
+    readonly drain?:
+      | {
+          readonly passed?: number | undefined;
+          readonly owed: readonly {
+            readonly seq: number;
+            readonly subject: string;
+            readonly stored_at: string;
+          }[];
+        }
+      | undefined;
+  };
 };
 export type HostRecordKind = keyof HostRecordPayloads;
 export type HostRecord<K extends HostRecordKind = HostRecordKind> = {
@@ -197,7 +253,10 @@ export interface ConfirmedHostRecords extends HostRecordReader {
 }
 export interface UnconfirmedHostRecords extends HostRecordReader {
   readonly capability: "unconfirmed-host";
-  append(binding: Binding, records: readonly HostRecord[]): Promise<
+  append(
+    binding: Binding,
+    records: readonly HostRecord[]
+  ): Promise<
     { readonly kind: "written" } | { readonly kind: "unavailable"; readonly reason: string }
   >;
 }
@@ -215,65 +274,144 @@ export const BindingSchema = z.object({ sessionId: text, journalId: text }).pass
 export const JournalIdentitySchema = z.object({ journalId: text, incarnation: text }).passthrough();
 export const RowLocationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("entry"), entryId: text, ordinal }).passthrough(),
-  z.object({
-    kind: z.literal("bytes"), fileId: text, startByte: ordinal, endByteExclusive: ordinal, digest,
-  }).passthrough().refine((row) => row.endByteExclusive > row.startByte),
+  z
+    .object({
+      kind: z.literal("bytes"),
+      fileId: text,
+      startByte: ordinal,
+      endByteExclusive: ordinal,
+      digest,
+    })
+    .passthrough()
+    .refine((row) => row.endByteExclusive > row.startByte),
 ]);
 export const PersonRowAttributionSchema = PersonIdentitySchema.extend({
-  recipient: text, uuid: text, runId: text.optional(), takeId: text.optional(),
+  recipient: text,
+  uuid: text,
+  runId: text.optional(),
+  takeId: text.optional(),
+  contentDigest: digest.optional(),
 });
-export const RowReferenceSchema = z.object({
-  binding: BindingSchema,
-  journal: JournalIdentitySchema,
-  location: RowLocationSchema,
-  person: PersonRowAttributionSchema.optional(),
-}).passthrough().refine((row) => row.binding.journalId === row.journal.journalId &&
-  (row.person === undefined || row.person.recipient === row.binding.sessionId));
+export const RowReferenceSchema = z
+  .object({
+    binding: BindingSchema,
+    journal: JournalIdentitySchema,
+    location: RowLocationSchema,
+    person: PersonRowAttributionSchema.optional(),
+  })
+  .passthrough()
+  .refine(
+    (row) =>
+      row.binding.journalId === row.journal.journalId &&
+      (row.person === undefined || row.person.recipient === row.binding.sessionId)
+  );
 export const FrontierSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("entry"), entryId: text, ordinal }).passthrough(),
-  z.object({ kind: z.literal("bytes"), fileId: text, startByte: ordinal, endByteExclusive: ordinal, digest }).passthrough(),
+  z
+    .object({
+      kind: z.literal("bytes"),
+      fileId: text,
+      startByte: ordinal,
+      endByteExclusive: ordinal,
+      digest,
+    })
+    .passthrough(),
 ]);
-export const RecordPrefixReferenceSchema = z.object({
-  binding: BindingSchema, journal: JournalIdentitySchema, endByteExclusive: ordinal, digest,
-}).passthrough().refine((prefix) => prefix.binding.journalId === prefix.journal.journalId);
-export const DurableReceiptSchema = z.object({
-  binding: BindingSchema,
-  journal: JournalIdentitySchema,
-  frontier: FrontierSchema,
-  fence: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("keeper"), generation: text, owner: text }).passthrough(),
-    z.object({ kind: z.literal("local") }).passthrough(),
-  ]),
-  recordsThrough: RecordPrefixReferenceSchema.optional(),
-}).passthrough().refine((receipt) => receipt.binding.journalId === receipt.journal.journalId &&
-  (receipt.recordsThrough === undefined || sameBinding(receipt.binding, receipt.recordsThrough.binding)));
-export const DurableEffectSchema = z.object({
-  kind: z.literal("conversation"), row: RowReferenceSchema,
-  receipt: DurableReceiptSchema, confirmedAt: time,
-}).passthrough().refine((effect) => receiptCoversRow(effect.receipt, effect.row));
-export const DispatchAnswerSchema = z.object({
-  kind: z.literal("dispatch-answer"),
-  resource: z.enum(["message", "comment"]), id: text, attempt: z.number().int().positive(),
-  confirmedAt: time, target: text.optional(), mode: z.enum(["aside", "btw", "steer"]).optional(),
-  answerId: text.optional(), body: z.string().optional(),
-  commandOutcome: z.enum(["completed", "failed", "not-known"]).optional(),
-}).passthrough();
+export const RecordPrefixReferenceSchema = z
+  .object({
+    binding: BindingSchema,
+    journal: JournalIdentitySchema,
+    endByteExclusive: ordinal,
+    digest,
+  })
+  .passthrough()
+  .refine((prefix) => prefix.binding.journalId === prefix.journal.journalId);
+export const DurableReceiptSchema = z
+  .object({
+    binding: BindingSchema,
+    journal: JournalIdentitySchema,
+    frontier: FrontierSchema,
+    fence: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("keeper"), generation: text, owner: text }).passthrough(),
+      z.object({ kind: z.literal("local") }).passthrough(),
+    ]),
+    recordsThrough: RecordPrefixReferenceSchema.optional(),
+  })
+  .passthrough()
+  .refine(
+    (receipt) =>
+      receipt.binding.journalId === receipt.journal.journalId &&
+      (receipt.recordsThrough === undefined ||
+        sameBinding(receipt.binding, receipt.recordsThrough.binding))
+  );
+export const DurableEffectSchema = z
+  .object({
+    kind: z.literal("conversation"),
+    row: RowReferenceSchema,
+    receipt: DurableReceiptSchema,
+    confirmedAt: time,
+  })
+  .passthrough()
+  .refine((effect) => receiptCoversRow(effect.receipt, effect.row));
+export const DispatchAnswerSchema = z
+  .object({
+    kind: z.literal("dispatch-answer"),
+    resource: z.enum(["message", "comment"]),
+    id: text,
+    attempt: z.number().int().positive(),
+    confirmedAt: time,
+    target: text.optional(),
+    mode: z.enum(["aside", "btw", "steer"]).optional(),
+    answerId: text.optional(),
+    body: z.string().optional(),
+    commandOutcome: z.enum(["completed", "failed", "not-known"]).optional(),
+  })
+  .passthrough();
 const answerOutcomes = [
-  z.object({ kind: z.literal("answered-side-question"), shown: z.literal(true), answer: DispatchAnswerSchema }).passthrough(),
-  z.object({ kind: z.literal("answered-command"), shown: z.literal(false), answer: DispatchAnswerSchema }).passthrough(),
-  z.object({ kind: z.literal("stop-not-known"), shown: z.literal(false), answer: DispatchAnswerSchema }).passthrough(),
+  z
+    .object({
+      kind: z.literal("answered-side-question"),
+      shown: z.literal(true),
+      answer: DispatchAnswerSchema,
+    })
+    .passthrough(),
+  z
+    .object({
+      kind: z.literal("answered-command"),
+      shown: z.literal(false),
+      answer: DispatchAnswerSchema,
+    })
+    .passthrough(),
+  z
+    .object({
+      kind: z.literal("stop-not-known"),
+      shown: z.literal(false),
+      answer: DispatchAnswerSchema,
+    })
+    .passthrough(),
   ...(["refused", "withdrawn", "failed", "passed-over"] as const).map((kind) =>
-    z.object({ kind: z.literal(kind), shown: z.literal(false), reason: z.string() }).passthrough()),
+    z.object({ kind: z.literal(kind), shown: z.literal(false), reason: z.string() }).passthrough()
+  ),
 ] as const;
 export const ConfirmedOutcomeSchema = z.union([
-  z.object({ kind: z.literal("conversation"), shown: z.literal(true), effect: DurableEffectSchema }).passthrough(),
+  z
+    .object({
+      kind: z.literal("conversation"),
+      shown: z.literal(true),
+      effect: DurableEffectSchema,
+    })
+    .passthrough(),
   ...answerOutcomes,
 ]);
 export const UnconfirmedOutcomeSchema = z.union([
-  z.object({
-    kind: z.literal("conversation"), shown: z.literal(true),
-    row: RowReferenceSchema, writtenAt: time,
-  }).passthrough(),
+  z
+    .object({
+      kind: z.literal("conversation"),
+      shown: z.literal(true),
+      row: RowReferenceSchema,
+      writtenAt: time,
+    })
+    .passthrough(),
   ...answerOutcomes,
 ]);
 export const LegacyEvidenceSchema = z.discriminatedUnion("kind", [
@@ -281,80 +419,211 @@ export const LegacyEvidenceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("take"), source: text, fingerprint: text }).passthrough(),
   z.object({ kind: z.literal("command"), source: text, fingerprint: text }).passthrough(),
 ]);
-export const ImportedOutcomeSchema = z.object({
-  kind: z.literal("legacy-unknown"), shown: z.literal("unknown"), evidence: LegacyEvidenceSchema,
-}).passthrough();
+export const ImportedOutcomeSchema = z
+  .object({
+    kind: z.literal("legacy-unknown"),
+    shown: z.literal("unknown"),
+    evidence: LegacyEvidenceSchema,
+  })
+  .passthrough();
 export const CompletionPayloadSchema = z.discriminatedUnion("confirmation", [
-  z.object({
-    identity: HandledIdentitySchema, confirmation: z.literal("confirmed"),
-    outcome: z.union([ConfirmedOutcomeSchema, ImportedOutcomeSchema]),
-  }).passthrough(),
-  z.object({
-    identity: HandledIdentitySchema, confirmation: z.literal("unconfirmed-host"),
-    outcome: UnconfirmedOutcomeSchema,
-  }).passthrough(),
+  z
+    .object({
+      identity: HandledIdentitySchema,
+      confirmation: z.literal("confirmed"),
+      outcome: z.union([ConfirmedOutcomeSchema, ImportedOutcomeSchema]),
+    })
+    .passthrough(),
+  z
+    .object({
+      identity: HandledIdentitySchema,
+      confirmation: z.literal("unconfirmed-host"),
+      outcome: UnconfirmedOutcomeSchema,
+    })
+    .passthrough(),
 ]);
-export const LegacySourcePositionSchema = z.object({
-  source: text, incarnation: text, fingerprint: text.optional(), position: ordinal.optional(),
-  host_records: z.boolean().optional(),
-}).passthrough().refine((source) => source.fingerprint !== undefined || source.position !== undefined);
-export const TakeoverCheckpointSchema = z.object({
-  sources: z.array(LegacySourcePositionSchema),
-  recordsThrough: RecordPrefixReferenceSchema.optional(), unfencedWrite: text.optional(),
-}).passthrough();
-export const InitializationPayloadSchema = z.object({
-  firstUpgradedAt: time, checkpoint: TakeoverCheckpointSchema,
-}).passthrough();
+export const LegacySourcePositionSchema = z
+  .object({
+    source: text,
+    incarnation: text,
+    fingerprint: text.optional(),
+    position: ordinal.optional(),
+    host_records: z.boolean().optional(),
+  })
+  .passthrough()
+  .refine((source) => source.fingerprint !== undefined || source.position !== undefined);
+export const TakeoverCheckpointSchema = z
+  .object({
+    sources: z.array(LegacySourcePositionSchema),
+    recordsThrough: RecordPrefixReferenceSchema.optional(),
+    unfencedWrite: text.optional(),
+  })
+  .passthrough();
+export const InitializationPayloadSchema = z
+  .object({
+    firstUpgradedAt: time,
+    checkpoint: TakeoverCheckpointSchema,
+  })
+  .passthrough();
 export const CommandPayloadSchema = z.discriminatedUnion("state", [
-  z.object({
-    identity: HandledIdentitySchema, command: text, state: z.enum(["queued", "started", "result-not-known"]),
-  }).passthrough(),
-  z.object({
-    identity: HandledIdentitySchema, command: text, state: z.literal("answered"), answer: DispatchAnswerSchema,
-  }).passthrough(),
+  z
+    .object({
+      identity: HandledIdentitySchema,
+      command: text,
+      state: z.enum(["queued", "started", "result-not-known"]),
+    })
+    .passthrough(),
+  z
+    .object({
+      identity: HandledIdentitySchema,
+      command: text,
+      state: z.literal("answered"),
+      answer: DispatchAnswerSchema,
+    })
+    .passthrough(),
 ]);
 export const FollowPayloadSchema = z.discriminatedUnion("operation", [
-  z.object({
-    operation: z.literal("replace"), topics: z.array(text),
-    roleTopics: z.record(text, z.array(text)).optional(),
-  }).passthrough(),
-  z.object({
-    operation: z.enum(["follow", "unfollow"]), topic: text, role: text.optional(),
-  }).passthrough(),
+  z
+    .object({
+      operation: z.literal("replace"),
+      topics: z.array(text),
+      roleTopics: z.record(text, z.array(text)).optional(),
+      since: z.record(text, time).optional(),
+      ended: z.record(text, time).optional(),
+      unfollowed: z.array(text).optional(),
+      unreleasedShortKeys: z.array(text).optional(),
+    })
+    .passthrough(),
+  z
+    .object({
+      operation: z.enum(["follow", "unfollow"]),
+      topic: text,
+      role: text.optional(),
+      since: time.optional(),
+      released: z.boolean().optional(),
+    })
+    .passthrough(),
 ]);
 const envelope = {
-  format: z.literal(1), required: z.boolean(), sessionId: text, journalId: text,
-  id: text, recordedAt: time,
+  format: z.literal(1),
+  required: z.boolean(),
+  sessionId: text,
+  journalId: text,
+  id: text,
+  recordedAt: time,
 };
 export const HostRecordSchema = z.discriminatedUnion("kind", [
-  z.object({ ...envelope, kind: z.literal("initialization"), payload: InitializationPayloadSchema }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("completion"), payload: CompletionPayloadSchema }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("display-confirmed"), payload: z.object({
-    completionId: text, effect: DurableEffectSchema,
-  }).passthrough() }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("acceptance-attempt"), payload: z.object({
-    identity: HandledIdentitySchema, acceptedAt: time,
-  }).passthrough() }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("command-state"), payload: CommandPayloadSchema }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("person-row"), payload: z.union([
-    z.object({ identity: HandledIdentitySchema, row: RowReferenceSchema }).passthrough(),
-    z.object({ identity: HandledIdentitySchema, attribution: PersonRowAttributionSchema }).passthrough(),
-  ]) }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("gap"), payload: z.object({
-    gapId: text, effect: DurableEffectSchema, detail: z.string(),
-  }).passthrough() }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("follow-change"), payload: FollowPayloadSchema }).passthrough(),
-  z.object({ ...envelope, kind: z.literal("relay-position"), payload: z.object({
-    consumer: text, sequence: ordinal,
-  }).passthrough() }).passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("initialization"),
+      payload: InitializationPayloadSchema,
+    })
+    .passthrough(),
+  z
+    .object({ ...envelope, kind: z.literal("completion"), payload: CompletionPayloadSchema })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("display-confirmed"),
+      payload: z
+        .object({
+          completionId: text,
+          effect: DurableEffectSchema,
+        })
+        .passthrough(),
+    })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("acceptance-attempt"),
+      payload: z
+        .object({
+          identity: HandledIdentitySchema,
+          acceptedAt: time,
+        })
+        .passthrough(),
+    })
+    .passthrough(),
+  z
+    .object({ ...envelope, kind: z.literal("command-state"), payload: CommandPayloadSchema })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("person-row"),
+      payload: z.union([
+        z.object({ identity: HandledIdentitySchema, row: RowReferenceSchema }).passthrough(),
+        z
+          .object({ identity: HandledIdentitySchema, attribution: PersonRowAttributionSchema })
+          .passthrough(),
+      ]),
+    })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("gap"),
+      payload: z
+        .object({
+          gapId: text,
+          effect: DurableEffectSchema,
+          detail: z.string(),
+        })
+        .passthrough(),
+    })
+    .passthrough(),
+  z
+    .object({ ...envelope, kind: z.literal("follow-change"), payload: FollowPayloadSchema })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("relay-position"),
+      payload: z
+        .object({
+          consumer: text,
+          sequence: ordinal,
+          follows: z.record(text, time).optional(),
+          ended: z.record(text, time).optional(),
+          drain: z
+            .object({
+              passed: time.optional(),
+              owed: z.array(
+                z.object({ seq: ordinal, subject: text, stored_at: text }).passthrough()
+              ),
+            })
+            .passthrough()
+            .optional(),
+        })
+        .passthrough(),
+    })
+    .passthrough(),
 ]);
-const optionalEnvelope = z.object({
-  format: z.number().int().positive(), required: z.boolean(),
-  sessionId: text, journalId: text, id: text, recordedAt: time, kind: text, payload: z.unknown(),
-}).passthrough();
+const optionalEnvelope = z
+  .object({
+    format: z.number().int().positive(),
+    required: z.boolean(),
+    sessionId: text,
+    journalId: text,
+    id: text,
+    recordedAt: time,
+    kind: text,
+    payload: z.unknown(),
+  })
+  .passthrough();
 const kinds: Readonly<Record<string, true>> = {
-  initialization: true, completion: true, "display-confirmed": true, "acceptance-attempt": true,
-  "command-state": true, "person-row": true, gap: true, "follow-change": true, "relay-position": true,
+  initialization: true,
+  completion: true,
+  "display-confirmed": true,
+  "acceptance-attempt": true,
+  "command-state": true,
+  "person-row": true,
+  gap: true,
+  "follow-change": true,
+  "relay-position": true,
 };
 
 export function sameBinding(left: Binding, right: Binding): boolean {
@@ -362,27 +631,47 @@ export function sameBinding(left: Binding, right: Binding): boolean {
 }
 
 export function sameRow(left: RowReference, right: RowReference): boolean {
-  if (!sameBinding(left.binding, right.binding) ||
+  if (
+    !sameBinding(left.binding, right.binding) ||
     left.journal.journalId !== right.journal.journalId ||
-    left.journal.incarnation !== right.journal.incarnation) return false;
+    left.journal.incarnation !== right.journal.incarnation
+  )
+    return false;
   const a = left.location;
   const b = right.location;
-  if (a.kind === "entry") return b.kind === "entry" && a.entryId === b.entryId && a.ordinal === b.ordinal;
-  return b.kind === "bytes" && a.fileId === b.fileId && a.startByte === b.startByte &&
-    a.endByteExclusive === b.endByteExclusive && a.digest === b.digest;
+  if (a.kind === "entry")
+    return b.kind === "entry" && a.entryId === b.entryId && a.ordinal === b.ordinal;
+  return (
+    b.kind === "bytes" &&
+    a.fileId === b.fileId &&
+    a.startByte === b.startByte &&
+    a.endByteExclusive === b.endByteExclusive &&
+    a.digest === b.digest
+  );
 }
 
 export function receiptCoversRow(receipt: DurableReceipt, row: RowReference): boolean {
-  if (!sameBinding(receipt.binding, row.binding) ||
+  if (
+    !sameBinding(receipt.binding, row.binding) ||
     receipt.journal.journalId !== row.journal.journalId ||
-    receipt.journal.incarnation !== row.journal.incarnation) return false;
+    receipt.journal.incarnation !== row.journal.incarnation
+  )
+    return false;
   const frontier = receipt.frontier;
   const location = row.location;
-  if (location.kind === "bytes") return frontier.kind === "bytes" &&
-    frontier.fileId === location.fileId && frontier.startByte === location.startByte &&
-    frontier.endByteExclusive === location.endByteExclusive && frontier.digest === location.digest;
-  return frontier.kind === "entry" && frontier.ordinal >= location.ordinal &&
-    (frontier.ordinal !== location.ordinal || frontier.entryId === location.entryId);
+  if (location.kind === "bytes")
+    return (
+      frontier.kind === "bytes" &&
+      frontier.fileId === location.fileId &&
+      frontier.startByte === location.startByte &&
+      frontier.endByteExclusive === location.endByteExclusive &&
+      frontier.digest === location.digest
+    );
+  return (
+    frontier.kind === "entry" &&
+    frontier.ordinal >= location.ordinal &&
+    (frontier.ordinal !== location.ordinal || frontier.entryId === location.entryId)
+  );
 }
 
 export function decodeHostRecord(input: string | unknown): HostRead<PreservedRecord> {
@@ -402,7 +691,8 @@ export function decodeHostRecord(input: string | unknown): HostRead<PreservedRec
       : { kind: "found", value: { raw, record: undefined } };
   }
   const parsed = HostRecordSchema.safeParse(value);
-  if (!parsed.success) return { kind: "unavailable", reason: `Invalid ${head.data.kind} host record` };
+  if (!parsed.success)
+    return { kind: "unavailable", reason: `Invalid ${head.data.kind} host record` };
   return { kind: "found", value: { raw, record: parsed.data as HostRecord } };
 }
 
@@ -446,15 +736,20 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   const removeFollow = (topics: Set<string>, topic: string) => {
     if (!topics.delete(topic)) return;
     const remaining = (followCounts.get(topic) ?? 1) - 1;
-    if (remaining === 0) { followCounts.delete(topic); follows.delete(topic); }
-    else followCounts.set(topic, remaining);
+    if (remaining === 0) {
+      followCounts.delete(topic);
+      follows.delete(topic);
+    } else followCounts.set(topic, remaining);
   };
   const indexCompletion = (completion: ProjectedCompletion) => {
     const exact = attemptKey(completion.identity);
     const keys = exact === undefined ? identityKeys(completion.identity) : [exact];
     for (const key of keys) {
       const previous = handledByIdentity.get(key);
-      if (previous === undefined || textVersion(completion.identity) > textVersion(previous.identity)) {
+      if (
+        previous === undefined ||
+        textVersion(completion.identity) > textVersion(previous.identity)
+      ) {
         handledByIdentity.set(key, completion);
       }
     }
@@ -473,129 +768,180 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     if (key !== undefined && completion.outcome.kind === "answered-command") {
       const previous = commands.get(key);
       commands.set(key, {
-        identity: completion.identity, command: previous?.command ?? "!unknown",
-        state: "answered", answer: completion.outcome.answer,
+        identity: completion.identity,
+        command: previous?.command ?? "!unknown",
+        state: "answered",
+        answer: completion.outcome.answer,
       });
     }
   };
   const apply = (inputs: Iterable<string | HostRecord>): HostRead<RecordView> => {
-  for (const input of inputs) {
-    const decoded = decodeHostRecord(input);
-    if (decoded.kind !== "found") return decoded;
-    const preserved = decoded.value;
-    const head = JSON.parse(preserved.raw) as Binding & { id: string };
-    if (!sameBinding(binding, head)) return unavailable("Host record belongs to another binding");
-    records.push(preserved);
-    const canonical = JSON.stringify(JSON.parse(preserved.raw));
-    const previous = ids.get(head.id);
-    if (previous !== undefined) {
-      if (previous !== canonical) return unavailable("Host record id was reused with different content");
-      continue;
-    }
-    ids.set(head.id, canonical);
-    const record = preserved.record;
-    if (record === undefined) continue;
-    const payload = record.payload;
-    if ("identity" in payload && !sameBinding(binding, {
-      sessionId: payload.identity.sessionId, journalId: binding.journalId,
-    })) return unavailable("Host record identity belongs to another recipient");
-    switch (record.kind) {
-      case "initialization":
-        if (initialization !== undefined && record.payload.firstUpgradedAt < initialization.firstUpgradedAt) {
-          return unavailable("Host takeover boundary moved backwards");
-        }
-        initialization = record.payload;
-        break;
-      case "completion": {
-        const outcome = record.payload.outcome;
-        const row = outcome.kind === "conversation"
-          ? ("effect" in outcome ? outcome.effect.row : outcome.row)
-          : outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"
-            ? outcome.evidence.effect.row : undefined;
-        if (row !== undefined && !sameBinding(binding, row.binding)) return unavailable("Completion row belongs to another binding");
-        const completion: ProjectedCompletion = {
-          ...record.payload, id: record.id, recordedAt: record.recordedAt, shown: outcome.shown,
-        };
-        completions.push(completion);
-        completionById.set(record.id, completion);
-        indexCompletion(completion);
-        break;
+    for (const input of inputs) {
+      const decoded = decodeHostRecord(input);
+      if (decoded.kind !== "found") return decoded;
+      const preserved = decoded.value;
+      const head = JSON.parse(preserved.raw) as Binding & { id: string };
+      if (!sameBinding(binding, head)) return unavailable("Host record belongs to another binding");
+      records.push(preserved);
+      const canonical = JSON.stringify(JSON.parse(preserved.raw));
+      const previous = ids.get(head.id);
+      if (previous !== undefined) {
+        if (previous !== canonical)
+          return unavailable("Host record id was reused with different content");
+        continue;
       }
-      case "display-confirmed": {
-        const previous = completionById.get(record.payload.completionId);
-        if (previous === undefined || !sameBinding(binding, record.payload.effect.row.binding)) {
-          return unavailable("Display confirmation has no matching completion");
-        }
-        const completion = previous as {
-          shown: boolean | "unknown"; displayEffect?: DurableEffect; firstDisplayAt?: number;
-        };
-        completion.shown = true;
-        if (completion.firstDisplayAt === undefined) completion.firstDisplayAt = record.payload.effect.confirmedAt;
-        completion.displayEffect = record.payload.effect;
-        indexCompletion(previous);
-        break;
-      }
-      case "acceptance-attempt":
-        for (const key of identityKeys(record.payload.identity)) if (!attempts.has(key)) attempts.set(key, record);
-        break;
-      case "command-state": {
-        const key = commandKey(record.payload.identity);
-        if (key === undefined) return unavailable("Command record has no message identity");
-        const previous = commands.get(key);
-        if (previous?.state === "answered" || (previous !== undefined && previous.state !== "queued" &&
-          record.payload.state === "queued")) break;
-        commands.set(key, record.payload);
-        break;
-      }
-      case "person-row":
-        if ("row" in record.payload) {
-          if (!sameBinding(binding, record.payload.row.binding)) return unavailable("Person row belongs to another binding");
-          for (const key of identityKeys(record.payload.identity)) personRows.set(key, record.payload.row);
-        } else {
-          if (record.payload.attribution.recipient !== binding.sessionId) return unavailable("Person attribution belongs to another recipient");
-          for (const key of identityKeys(record.payload.identity)) personAttributions.set(key, record.payload.attribution);
-        }
-        break;
-      case "gap":
-        if (!sameBinding(binding, record.payload.effect.row.binding)) return unavailable("Gap row belongs to another binding");
-        if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
-        break;
-      case "follow-change": {
-        const change = record.payload;
-        if (change.operation === "replace") {
-          ownFollows.clear();
-          roleFollows.clear();
-          follows.clear();
-          followCounts.clear();
-          for (const topic of change.topics) addFollow(ownFollows, topic);
-          for (const [role, values] of Object.entries(change.roleTopics ?? {})) {
-            const topics = new Set<string>();
-            roleFollows.set(role, topics);
-            for (const topic of values) addFollow(topics, topic);
+      ids.set(head.id, canonical);
+      const record = preserved.record;
+      if (record === undefined) continue;
+      const payload = record.payload;
+      if (
+        "identity" in payload &&
+        !sameBinding(binding, {
+          sessionId: payload.identity.sessionId,
+          journalId: binding.journalId,
+        })
+      )
+        return unavailable("Host record identity belongs to another recipient");
+      switch (record.kind) {
+        case "initialization":
+          if (
+            initialization !== undefined &&
+            record.payload.firstUpgradedAt < initialization.firstUpgradedAt
+          ) {
+            return unavailable("Host takeover boundary moved backwards");
           }
-        } else {
-          let topics = ownFollows;
-          if (change.role !== undefined) {
-            topics = roleFollows.get(change.role) ?? new Set<string>();
-            roleFollows.set(change.role, topics);
-          }
-          if (change.operation === "follow") addFollow(topics, change.topic);
-          else removeFollow(topics, change.topic);
+          initialization = record.payload;
+          break;
+        case "completion": {
+          const outcome = record.payload.outcome;
+          const row =
+            outcome.kind === "conversation"
+              ? "effect" in outcome
+                ? outcome.effect.row
+                : outcome.row
+              : outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"
+                ? outcome.evidence.effect.row
+                : undefined;
+          if (row !== undefined && !sameBinding(binding, row.binding))
+            return unavailable("Completion row belongs to another binding");
+          const completion: ProjectedCompletion = {
+            ...record.payload,
+            id: record.id,
+            recordedAt: record.recordedAt,
+            shown: outcome.shown,
+          };
+          completions.push(completion);
+          completionById.set(record.id, completion);
+          indexCompletion(completion);
+          break;
         }
-        break;
+        case "display-confirmed": {
+          const previous = completionById.get(record.payload.completionId);
+          if (previous === undefined || !sameBinding(binding, record.payload.effect.row.binding)) {
+            return unavailable("Display confirmation has no matching completion");
+          }
+          const completion = previous as {
+            shown: boolean | "unknown";
+            displayEffect?: DurableEffect;
+            firstDisplayAt?: number;
+          };
+          completion.shown = true;
+          if (completion.firstDisplayAt === undefined)
+            completion.firstDisplayAt = record.payload.effect.confirmedAt;
+          completion.displayEffect = record.payload.effect;
+          indexCompletion(previous);
+          break;
+        }
+        case "acceptance-attempt":
+          for (const key of identityKeys(record.payload.identity))
+            if (!attempts.has(key)) attempts.set(key, record);
+          break;
+        case "command-state": {
+          const key = commandKey(record.payload.identity);
+          if (key === undefined) return unavailable("Command record has no message identity");
+          const previous = commands.get(key);
+          if (
+            previous?.state === "answered" ||
+            (previous !== undefined &&
+              previous.state !== "queued" &&
+              record.payload.state === "queued")
+          )
+            break;
+          commands.set(key, record.payload);
+          break;
+        }
+        case "person-row":
+          if ("row" in record.payload) {
+            if (!sameBinding(binding, record.payload.row.binding))
+              return unavailable("Person row belongs to another binding");
+            for (const key of identityKeys(record.payload.identity))
+              personRows.set(key, record.payload.row);
+          } else {
+            if (record.payload.attribution.recipient !== binding.sessionId)
+              return unavailable("Person attribution belongs to another recipient");
+            for (const key of identityKeys(record.payload.identity))
+              personAttributions.set(key, record.payload.attribution);
+          }
+          break;
+        case "gap":
+          if (!sameBinding(binding, record.payload.effect.row.binding))
+            return unavailable("Gap row belongs to another binding");
+          if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
+          break;
+        case "follow-change": {
+          const change = record.payload;
+          if (change.operation === "replace") {
+            ownFollows.clear();
+            roleFollows.clear();
+            follows.clear();
+            followCounts.clear();
+            for (const topic of change.topics) addFollow(ownFollows, topic);
+            for (const [role, values] of Object.entries(change.roleTopics ?? {})) {
+              const topics = new Set<string>();
+              roleFollows.set(role, topics);
+              for (const topic of values) addFollow(topics, topic);
+            }
+          } else {
+            let topics = ownFollows;
+            if (change.role !== undefined) {
+              topics = roleFollows.get(change.role) ?? new Set<string>();
+              roleFollows.set(change.role, topics);
+            }
+            if (change.operation === "follow") addFollow(topics, change.topic);
+            else removeFollow(topics, change.topic);
+          }
+          break;
+        }
+        case "relay-position":
+          relayPositions.set(
+            record.payload.consumer,
+            Math.max(relayPositions.get(record.payload.consumer) ?? 0, record.payload.sequence)
+          );
+          break;
       }
-      case "relay-position":
-        relayPositions.set(record.payload.consumer, Math.max(
-          relayPositions.get(record.payload.consumer) ?? 0, record.payload.sequence,
-        ));
-        break;
     }
-  }
-  return { kind: "found", value: {
-    binding, records, completions, completionById, handledByIdentity, shownByIdentity, recentByCommandKey,
-    commands, attempts, personRows, personAttributions, gaps, follows, ownFollows, roleFollows, relayPositions,
-    ...(initialization === undefined ? {} : { initialization }),
-  } };
+    return {
+      kind: "found",
+      value: {
+        binding,
+        records,
+        completions,
+        completionById,
+        handledByIdentity,
+        shownByIdentity,
+        recentByCommandKey,
+        commands,
+        attempts,
+        personRows,
+        personAttributions,
+        gaps,
+        follows,
+        ownFollows,
+        roleFollows,
+        relayPositions,
+        ...(initialization === undefined ? {} : { initialization }),
+      },
+    };
   };
   const prepare = (inputs: Iterable<string | HostRecord>): HostRead<PreparedRecordBatch> => {
     if (failure !== undefined) return failure;
@@ -608,71 +954,102 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       if (decoded.kind !== "found") return decoded;
       const preserved = decoded.value;
       const head = JSON.parse(preserved.raw) as Binding & { id: string };
-      if (!sameBinding(binding, head)) return { kind: "unavailable", reason: "Host record belongs to another binding" };
+      if (!sameBinding(binding, head))
+        return { kind: "unavailable", reason: "Host record belongs to another binding" };
       const canonical = JSON.stringify(JSON.parse(preserved.raw));
       const previous = batchIds.get(head.id) ?? ids.get(head.id);
-      if (previous !== undefined && previous !== canonical) return {
-        kind: "unavailable", reason: "Host record id was reused with different content",
-      };
+      if (previous !== undefined && previous !== canonical)
+        return {
+          kind: "unavailable",
+          reason: "Host record id was reused with different content",
+        };
       batchIds.set(head.id, canonical);
       batch.push(preserved);
       if (previous !== undefined) continue;
       const record = preserved.record;
       if (record === undefined) continue;
       const payload = record.payload;
-      if ("identity" in payload && payload.identity.sessionId !== binding.sessionId) return {
-        kind: "unavailable", reason: "Host record identity belongs to another recipient",
-      };
-      if (record.kind === "initialization") {
-        if (boundary !== undefined && record.payload.firstUpgradedAt < boundary) return {
-          kind: "unavailable", reason: "Host takeover boundary moved backwards",
+      if ("identity" in payload && payload.identity.sessionId !== binding.sessionId)
+        return {
+          kind: "unavailable",
+          reason: "Host record identity belongs to another recipient",
         };
+      if (record.kind === "initialization") {
+        if (boundary !== undefined && record.payload.firstUpgradedAt < boundary)
+          return {
+            kind: "unavailable",
+            reason: "Host takeover boundary moved backwards",
+          };
         boundary = record.payload.firstUpgradedAt;
       }
-      if (record.kind === "command-state" && commandKey(record.payload.identity) === undefined) return {
-        kind: "unavailable", reason: "Command record has no message identity",
-      };
+      if (record.kind === "command-state" && commandKey(record.payload.identity) === undefined)
+        return {
+          kind: "unavailable",
+          reason: "Command record has no message identity",
+        };
       if (record.kind === "completion") batchCompletions.add(record.id);
-      if (record.kind === "display-confirmed" &&
-        !completionById.has(record.payload.completionId) && !batchCompletions.has(record.payload.completionId)) return {
-        kind: "unavailable", reason: "Display confirmation has no matching completion",
-      };
+      if (
+        record.kind === "display-confirmed" &&
+        !completionById.has(record.payload.completionId) &&
+        !batchCompletions.has(record.payload.completionId)
+      )
+        return {
+          kind: "unavailable",
+          reason: "Display confirmation has no matching completion",
+        };
       let row: RowReference | undefined;
       switch (record.kind) {
         case "completion": {
           const outcome = record.payload.outcome;
-          row = outcome.kind === "conversation" ? ("effect" in outcome ? outcome.effect.row : outcome.row)
-            : outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation" ? outcome.evidence.effect.row : undefined;
+          row =
+            outcome.kind === "conversation"
+              ? "effect" in outcome
+                ? outcome.effect.row
+                : outcome.row
+              : outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"
+                ? outcome.evidence.effect.row
+                : undefined;
           break;
         }
         case "display-confirmed":
-        case "gap": row = record.payload.effect.row; break;
+        case "gap":
+          row = record.payload.effect.row;
+          break;
         case "person-row":
           if ("row" in record.payload) row = record.payload.row;
-          else if (record.payload.attribution.recipient !== binding.sessionId) return {
-            kind: "unavailable", reason: "Person attribution belongs to another recipient",
-          };
+          else if (record.payload.attribution.recipient !== binding.sessionId)
+            return {
+              kind: "unavailable",
+              reason: "Person attribution belongs to another recipient",
+            };
           break;
       }
-      if (row !== undefined && !sameBinding(binding, row.binding)) return {
-        kind: "unavailable", reason: "Record row belongs to another binding",
-      };
+      if (row !== undefined && !sameBinding(binding, row.binding))
+        return {
+          kind: "unavailable",
+          reason: "Record row belongs to another binding",
+        };
     }
     const expectedRevision = revision;
     let committed: HostRead<RecordView> | undefined;
-    return { kind: "found", value: {
-      commit() {
-        if (committed !== undefined) return committed;
-        if (failure !== undefined) return failure;
-        if (expectedRevision !== revision) return {
-          kind: "unavailable", reason: "Record projection changed after batch preparation",
-        };
-        committed = apply(batch.map((record) => record.raw));
-        if (committed.kind === "unavailable") failure = committed;
-        else revision += 1;
-        return committed;
+    return {
+      kind: "found",
+      value: {
+        commit() {
+          if (committed !== undefined) return committed;
+          if (failure !== undefined) return failure;
+          if (expectedRevision !== revision)
+            return {
+              kind: "unavailable",
+              reason: "Record projection changed after batch preparation",
+            };
+          committed = apply(batch.map((record) => record.raw));
+          if (committed.kind === "unavailable") failure = committed;
+          else revision += 1;
+          return committed;
+        },
       },
-    } };
+    };
   };
   return {
     prepare,
@@ -689,10 +1066,13 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   };
 }
 
-export function projectRecords(binding: Binding, inputs: Iterable<string | HostRecord>): HostRead<RecordView> {
+export function projectRecords(
+  binding: Binding,
+  inputs: Iterable<string | HostRecord>
+): HostRead<RecordView> {
   return createRecordProjection(binding).append(inputs);
 }
 
 export function encodeRecords(view: RecordView): string {
-  return view.records.map(({ raw }) => raw.endsWith("\n") ? raw : `${raw}\n`).join("");
+  return view.records.map(({ raw }) => (raw.endsWith("\n") ? raw : `${raw}\n`)).join("");
 }

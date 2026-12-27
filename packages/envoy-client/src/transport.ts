@@ -55,14 +55,16 @@ const GapKeyWireSchema = z.object({
   sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
 
-const DeliveryAnswerWireSchema = z.object({
-  mode: z.literal("consumer"),
-  subject: z.string().min(1),
-  stream_id: z.string(),
-  gap: z.boolean(),
-  consumer_start: z.number().int().nonnegative().optional(),
-  gap_key: GapKeyWireSchema.optional(),
-}).refine((answer) => answer.gap_key === undefined || answer.gap);
+const DeliveryAnswerWireSchema = z
+  .object({
+    mode: z.literal("consumer"),
+    subject: z.string().min(1),
+    stream_id: z.string(),
+    gap: z.boolean(),
+    consumer_start: z.number().int().nonnegative().optional(),
+    gap_key: GapKeyWireSchema.optional(),
+  })
+  .refine((answer) => answer.gap_key === undefined || answer.gap);
 
 const StringListWireSchema = z
   .array(z.string())

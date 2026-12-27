@@ -421,7 +421,7 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
   }
 })
 
-test("a subscription made while a handoff deregisters the old id registers under the new id only", async () => {
+test("a follow made while a handoff deregisters the old id registers nothing more under the old id", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
   const identity = new SessionIdentity("ses_old", "/tmp")

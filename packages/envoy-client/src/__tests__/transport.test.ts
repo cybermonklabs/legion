@@ -416,9 +416,12 @@ describe("EnvoyClient", () => {
       topics: ["notifications.agent.ses_sender"],
     };
     const key = { stream_id: "lost-stream", sequence: 12 };
-    expect(parseSubscribeAnswer({
-      ...interest, delivery: { ...CONSUMER, gap: true, gap_key: key },
-    }).delivery).toMatchObject({ gap: true, gap_key: key });
+    expect(
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: true, gap_key: key },
+      }).delivery
+    ).toMatchObject({ gap: true, gap_key: key });
     for (const gap_key of [
       { sequence: 12 },
       { stream_id: "", sequence: 12 },
@@ -427,13 +430,19 @@ describe("EnvoyClient", () => {
       { stream_id: "s", sequence: 1.5 },
       { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
-      expect(() => parseSubscribeAnswer({
-        ...interest, delivery: { ...CONSUMER, gap: true, gap_key },
-      })).toThrow();
+      expect(() =>
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        })
+      ).toThrow();
     }
-    expect(() => parseSubscribeAnswer({
-      ...interest, delivery: { ...CONSUMER, gap: false, gap_key: key },
-    })).toThrow();
+    expect(() =>
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: false, gap_key: key },
+      })
+    ).toThrow();
   });
 
   test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {

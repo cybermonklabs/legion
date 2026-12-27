@@ -212,9 +212,12 @@ the session subscribes before it registers: its own agent subject, the stored co
 messages to a role it holds, and every followed topic, in stream order.
 No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
-It answers `done` after writing the card or turn to the session file (`message_end`).
-It also answers `done` when it deliberately skips the frame.
-It answers `nak` when the host leaves the frame unwritten and unsettled.
+It answers `done` only after the durable effect and its append-only `envoy-host-record` completion
+are confirmed in the original journal (through `sendMessageConfirmed` and `appendEntryConfirmed` on
+confirming hosts, or after writing on older hosts), or when it deliberately skips the frame.
+While the session store does not answer, the frame stays pending with `progress` and is never failed
+or given up.
+It answers `nak` when the host leaves the frame unwritten and unsettled outside a store outage.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
@@ -234,11 +237,11 @@ the original session posts one refusal instead. That question does not return as
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
-fails to show three times is replaced by one card naming it and saying how to read it. The
-session file keeps what it was shown (the delivery ledger), and a frame the ledger already holds
-is dropped, so a restart at the consumer's ack floor shows nothing again (up to 20,000 messages
-shown in 72 hours); a crash between
-showing a message and recording it can show it twice, never lose it. A registration the listener
+fails to show three times outside a store outage is replaced by one card naming it and saying how to read it. The
+session transcript keeps append-only `envoy-host-record` entries (handled messages, command states,
+keyed gaps, follows, ended role-topic drain state and the relay resume point) for the conversation's
+lifetime with no count eviction, and imports legacy ledger and receipt entries at upgrade and after
+rollbacks. A registration the listener
 can give no consumer is refused by name, and the session says once that Envoy inbound is
 unavailable and asks again at every heartbeat. When a registration is accepted after that, the
 session says once that Envoy inbound is restored and that what the stream stored meanwhile
@@ -304,11 +307,11 @@ turn goes untagged when the record misses it: a typed turn the host starts under
 id, and, on a host without `sendUserInput`, where the record finds a turn by its text until the
 run ends, a Send the host runs as a turn of its own after the run's `agent_end` and a prompt
 template or file command, whose stream carries the expanded text. A turn read back from the
-transcript (below) is tagged by the tag the host wrote on it, where the transcript records that
-the session handled that Dispatch message (`handledMessages` in
-`@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
-turn, is not read back, and the page shows the person's line and the session's reply from
-Dispatch's store instead.
+transcript (below) is tagged by the tag the host wrote on it, where the transcript's `envoy-host-record`
+entries (or legacy `envoy-dispatch-handled-attempt` entries) record that the session showed that
+Dispatch message (`handledMessages` in `@legion/pi-shared/dispatch-user-turn`); a `!command` report,
+which the host never writes as a turn, is not read back, and the page shows the person's line and
+the session's reply from Dispatch's store instead.
 
 ## Stop a turn from Dispatch
 
@@ -326,10 +329,10 @@ since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, 
 host after the stop, and the stopped answer does not name it.
 The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
-Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
-so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
-with the turn id, message ids and time. That entry reaches neither the model nor a card.
-If abort throws synchronously, the frames are released for redelivery without either record,
+Once the abort call returns successfully, the plugin records each withdrawn frame as a `withdrawn`
+completion in a private `envoy-host-record` transcript entry before answering Stop, so it does not
+return as a card. Those entries reach neither the model nor a card.
+If abort throws synchronously, the frames are released for redelivery without a record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
 the initial five-second deadline plus sixty seconds, so a turn whose abort outlasts the five

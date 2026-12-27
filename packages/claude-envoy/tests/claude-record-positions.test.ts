@@ -12,8 +12,8 @@ const temporary = temporaryDirectories("claude-record-positions-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
 const binding = { sessionId, journalId: sessionId }
 let runtime: ClaudeRecordRuntime | undefined
-afterEach(() => {
-  runtime?.close()
+afterEach(async () => {
+  await runtime?.close()
   runtime = undefined
 })
 
@@ -40,7 +40,7 @@ test("relay positions that wait behind a save share the next one, which holds th
     },
   })
   runtime = active
-  const writer = claudeRecordStateWriter(active, { ledger: [] }, () => undefined)
+  const writer = claudeRecordStateWriter(active, { ledger: [] })
 
   const first = writer.consumer(at(1))
   await until("the first position to be in its save", () => saves.length === 1)
@@ -53,4 +53,47 @@ test("relay positions that wait behind a save share the next one, which holds th
     stream_id: "stream-1",
     seq: 4,
   })
+})
+
+test("the end of a role topic is still known after a restart, also when the follows were saved later, until a position without it", async () => {
+  const configDir = temporary()
+  const transcriptPath = join(configDir, `${sessionId}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const open = () =>
+    createClaudeRecordRuntime({
+      binding,
+      records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
+    })
+  const position = {
+    resume: { stream_id: "stream-1", seq: 7 },
+    follows: { "notifications.legion.ACME.controller": 10, "notifications.team.deploys": 20 },
+    ended: { "notifications.legion.ACME.controller": 30 },
+    drain: {
+      passed: 9,
+      owed: [
+        {
+          seq: 8,
+          subject: "notifications.legion.ACME.controller",
+          stored_at: "2026-12-27T00:00:00Z",
+        },
+      ],
+    },
+  }
+  const first = open()
+  runtime = first
+  const writer = claudeRecordStateWriter(first, { ledger: [] })
+  await writer.consumer(position)
+  await writer.ledger({ ledger: [], state: { topics: ["notifications.team.deploys"] } })
+  await first.close()
+
+  const restarted = open()
+  runtime = restarted
+  expect(claudeRecordReplay(await restarted.read()).consumer).toEqual(position)
+
+  const drained = {
+    resume: { stream_id: "stream-1", seq: 9 },
+    follows: { "notifications.team.deploys": 20 },
+  }
+  await claudeRecordStateWriter(restarted, { ledger: [] }).consumer(drained)
+  expect(claudeRecordReplay(await restarted.read()).consumer).toEqual(drained)
 })

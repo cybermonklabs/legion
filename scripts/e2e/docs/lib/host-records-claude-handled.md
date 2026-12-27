@@ -1,0 +1,29 @@
+# lib/host-records-claude-handled.ts
+
+Claude Code message-handling schedules called by `Scenarios` in the [relay proof](../host-records-relay.md).
+Each exported runner takes the shared scenario context and a started local host.
+They have no separate host, provider or record store.
+
+`messageKinds` kills session messages, topic posts, steer messages and asides at `findRow`, after row confirmation and after the completion append.
+It checks the relay subject for topic posts, the person UUID saved for steer and aside input, and one row after recovery and new-sequence repeats.
+
+`sideQuestion` uses a terminal session with a connected mod.
+It cuts a question before its model request, while the model answers, after Dispatch has the answer but before the record, and after the record but before relay settlement.
+The model request count, scratch Dispatch reply count and host completion show whether a repeat ran, answered or recorded the question again.
+A question cut before its record is passed over on restart and creates no conversation card.
+A second question with the same words is a positive control for both counts.
+
+`twoRoutes` sends one event through its topic and the session's direct subject in both orders, and while the first copy waits behind a busy turn.
+The same words under two event IDs show twice in the control.
+`manyRecords` appends 20,001 valid completion records while the host is stopped and hides the old card's identity from its transcript row.
+The retained old record suppresses its repeat; removing that one record makes the original event show again.
+
+`laterAttempts` ages only two saved person completions while the host is stopped, by 71 and by 73 hours.
+Dispatch creates a Retry of each message, and the host also gets that attempt's frame directly, because the stream could drop it as a repeat.
+The 71-hour attempt stays suppressed, while the 73-hour attempt has its own row, input UUID and attribution.
+
+`streamRestored` takes JetStream's own backup while one frame is unanswered, handles later messages, stops the host and the listener, and restores that backup.
+A new message must then reuse the sequence of a handled one and still show, and every handled message must stay in one row when it comes again.
+
+All schedules retain normal host captures, relay frames, records and event boundaries.
+Expected control results are in `negative-controls.jsonl`, with side-question, later-attempt and stream-restore evidence in their named files.

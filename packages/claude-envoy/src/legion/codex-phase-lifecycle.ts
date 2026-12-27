@@ -5,9 +5,18 @@ import type { LegionOwed } from "@legion/contracts/legion-api"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import { createEnvoyClient, withoutCredentialOncePerSession } from "@legion/envoy-client/transport"
-import { LegionDaemonApiError, type LegionDaemonClient, type OwedInput, withBound } from "@legion/pi-shared/daemon-client"
+import {
+  LegionDaemonApiError,
+  type LegionDaemonClient,
+  type OwedInput,
+  withBound,
+} from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
-import { createPhaseReminder, OWED_READ_BOUND_MS, readOwedWithin } from "@legion/pi-shared/phase-reminder"
+import {
+  createPhaseReminder,
+  OWED_READ_BOUND_MS,
+  readOwedWithin,
+} from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
 import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { z } from "zod"
@@ -23,20 +32,21 @@ import {
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
 import { hookTakeState, retryHookTake } from "../codex/codex-inbox"
+import { hasCodexHostRecords } from "../codex/codex-thread-id"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
 import { clearUpdateAnswered, readUpdateAnsweredMark } from "../update-answered-marker"
 import {
   type CodexWaitDeclaration,
-  type HookNews,
   completeCodexHookNews,
   confirmCodexHookTake,
   confirmCodexWait,
+  type HookNews,
   hasCompetingCodexWait,
   readCodexPhaseNews,
-  readPriorCodexWait,
   readCodexWait,
   readCodexWaitBeforeOwed,
+  readPriorCodexWait,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
   retireCodexWait,
@@ -110,7 +120,8 @@ export async function runCodexPhaseLifecycle(deps: {
   const phaseSource = { home: deps.home, ...claim }
   const restoredState = typeof restored === "object" && restored !== null ? restored : undefined
   let observedWaitId =
-    restoredState !== undefined && "observedWaitId" in restoredState &&
+    restoredState !== undefined &&
+    "observedWaitId" in restoredState &&
     typeof restoredState.observedWaitId === "string"
       ? restoredState.observedWaitId
       : undefined
@@ -184,7 +195,11 @@ export async function runCodexPhaseLifecycle(deps: {
     }
     if (reconcilePublished && wait?.id === null && !wait.refused && !bound.aborted) {
       const current = await readCodexPhaseNews(phaseSource, false)
-      if (current.publication === publication && current.wait?.sequence === wait.sequence && !bound.aborted) {
+      if (
+        current.publication === publication &&
+        current.wait?.sequence === wait.sequence &&
+        !bound.aborted
+      ) {
         await confirmObservedDeclaration(wait, answer.wait)
       }
     }
@@ -222,7 +237,9 @@ export async function runCodexPhaseLifecycle(deps: {
     readTask: (request, signal) =>
       daemon.task(request, { signal: AbortSignal.any([stopping.signal, signal]) }),
     async reportNews(request, signal) {
-      const result = await daemon.waitNews(request, { signal: AbortSignal.any([stopping.signal, signal]) })
+      const result = await daemon.waitNews(request, {
+        signal: AbortSignal.any([stopping.signal, signal]),
+      })
       if (!result.updateAsk) await retireCodexWait(phaseSource, request.waitId)
       return result
     },
@@ -242,29 +259,36 @@ export async function runCodexPhaseLifecycle(deps: {
   }
 
   async function confirmObservedDeclaration(
-    declaration: CodexWaitDeclaration, heldWait: LegionOwed["wait"],
+    declaration: CodexWaitDeclaration,
+    heldWait: LegionOwed["wait"],
   ): Promise<boolean> {
     if (
       heldWait?.wakeAt === undefined ||
       heldWait.waitingOn !== declaration.waitingOn ||
       Date.parse(heldWait.wakeAt) !== Date.parse(declaration.wakeAt) ||
-      await hasCompetingCodexWait(phaseSource, declaration, heldWait.id)
-    ) return false
+      (await hasCompetingCodexWait(phaseSource, declaration, heldWait.id))
+    )
+      return false
     await confirmCodexWait(phaseSource, declaration.sequence, heldWait.id, heldWait.wakeAt, true)
     return true
   }
 
-  const resolveNewsWait = async (target: CodexRelayNewsTarget): Promise<string | null | undefined> => {
+  const resolveNewsWait = async (
+    target: CodexRelayNewsTarget,
+  ): Promise<string | null | undefined> => {
     if (target.kind === "wait") return target.id
     const declaration = await readCodexWait(phaseSource, target.sequence)
     if (declaration === null) return undefined
     if (declaration.refused !== 0) {
       const prior = await readPriorCodexWait(phaseSource, declaration.sequence)
-      return prior == null ? prior : resolveNewsWait({ kind: "declaration", sequence: prior.sequence })
+      return prior == null
+        ? prior
+        : resolveNewsWait({ kind: "declaration", sequence: prior.sequence })
     }
     const current = await readCodexPhaseNews(phaseSource, false)
     if (declaration.id !== null) {
-      if (current.wait?.sequence === target.sequence) observeWait(declaration.id, declaration.wakeAt)
+      if (current.wait?.sequence === target.sequence)
+        observeWait(declaration.id, declaration.wakeAt)
       return declaration.id
     }
     const answer = await readOwedWithin(readOwed, claim, OWED_READ_BOUND_MS).catch(() => {
@@ -290,11 +314,13 @@ export async function runCodexPhaseLifecycle(deps: {
     }
   }
 
-  const applyPhaseNews = async (options: {
-    readonly declarationsOnly?: boolean
-    readonly hook?: { readonly turnId: string; readonly digest: string }
-    readonly endedTurn?: string
-  } = {}) => {
+  const applyPhaseNews = async (
+    options: {
+      readonly declarationsOnly?: boolean
+      readonly hook?: { readonly turnId: string; readonly digest: string }
+      readonly endedTurn?: string
+    } = {},
+  ) => {
     const phase = await readCodexPhaseNews(phaseSource, options.declarationsOnly !== true)
     if (phase.wait?.id != null) observeWait(phase.wait.id, phase.wait.wakeAt)
     for (const receipt of phase.hooks) {
@@ -316,10 +342,13 @@ export async function runCodexPhaseLifecycle(deps: {
         if (!(await confirmCodexHookTake(phaseSource, receipt))) continue
       }
       if (receipt.updateMark !== null) ignoredUpdateMarks.add(receipt.updateMark)
-      await recordTakenMessage(pluginData, taken)
-      const target: CodexRelayNewsTarget = receipt.waitId === null && receipt.declaration !== null
-        ? { kind: "declaration", sequence: receipt.declaration }
-        : { kind: "wait", id: receipt.waitId }
+      if (!hasCodexHostRecords(pluginData, claim.sessionID)) {
+        await recordTakenMessage(pluginData, taken)
+      }
+      const target: CodexRelayNewsTarget =
+        receipt.waitId === null && receipt.declaration !== null
+          ? { kind: "declaration", sequence: receipt.declaration }
+          : { kind: "wait", id: receipt.waitId }
       const waitId = await resolveNewsWait(target)
       if (waitId === undefined) continue
       await reminder.news(undefined, { id: waitId ?? undefined })
@@ -376,15 +405,22 @@ export async function runCodexPhaseLifecycle(deps: {
     for (const receipt of await readRecoverableCodexRelayDeliveries(deps.home, claim.sessionID)) {
       // A probe may see Go's receipt just before the live turn event supplies its wait.
       if (
-        !deferReport && receipt.declarationSequence === 0 &&
-        receipt.binding === undefined && receipt.prepared === undefined &&
+        !deferReport &&
+        receipt.declarationSequence === 0 &&
+        receipt.binding === undefined &&
+        receipt.prepared === undefined &&
         receipt.observedWaitId === undefined
-      ) continue
+      )
+        continue
       await reportRelayDelivery(receipt, undefined, deferReport)
     }
   }
 
-  const inputStarted = async (text: string, wait: CodexWaitDeclaration | null, clientId?: string): Promise<void> => {
+  const inputStarted = async (
+    text: string,
+    wait: CodexWaitDeclaration | null,
+    clientId?: string,
+  ): Promise<void> => {
     if (clientId === undefined) {
       if (lastInput === text) return
       lastInput = text
@@ -400,16 +436,18 @@ export async function runCodexPhaseLifecycle(deps: {
       delivery === undefined &&
       clientId !== undefined &&
       (await codexRelayDeliveryWasHandled(deps.home, claim.sessionID, clientId))
-    ) return
+    )
+      return
     if (delivery === undefined && turn === "queued" && text === lastReminder?.input) {
       await reminder.inputStarted(lastReminder.message)
       lastReminder = undefined
       return
     }
     if (delivery?.consumed !== true) clearUpdateAnswered(deps.updateDirectory)
-    const target: CodexRelayNewsTarget = wait?.id === null
-      ? { kind: "declaration", sequence: wait.sequence }
-      : { kind: "wait", id: wait?.id ?? owedWaitId ?? null }
+    const target: CodexRelayNewsTarget =
+      wait?.id === null
+        ? { kind: "declaration", sequence: wait.sequence }
+        : { kind: "wait", id: wait?.id ?? owedWaitId ?? null }
     if (delivery !== undefined) {
       await reportRelayDelivery(delivery, { target, unjournaledWait: unjournaledTurnWait })
     } else {
@@ -451,7 +489,8 @@ export async function runCodexPhaseLifecycle(deps: {
       } catch (error: unknown) {
         if (stopping.signal.aborted) return
         if (error instanceof LegionDaemonApiError && error.status < 500) break
-        if (attempt < TURN_OUTCOME_ATTEMPTS) await delay(100 * attempt, undefined, { signal: stopping.signal })
+        if (attempt < TURN_OUTCOME_ATTEMPTS)
+          await delay(100 * attempt, undefined, { signal: stopping.signal })
       }
     }
     throw new Error("The Codex turn outcome did not reach the daemon")

@@ -1,17 +1,24 @@
-import { createHash, randomUUID, type Hash } from "node:crypto"
+import { createHash, type Hash, randomUUID } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, open, realpath, stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
-import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
-import { readCardMark } from "@legion/envoy-client/host/card-correlation"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { readCardMark } from "@legion/envoy-client/host/card-correlation"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
-import { sameBinding, type Binding, type HostRead, type JournalIdentity, type RowReference } from "@legion/envoy-client/host/records"
+import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
+import {
+  type Binding,
+  type HostRead,
+  type JournalIdentity,
+  type RowReference,
+  sameBinding,
+} from "@legion/envoy-client/host/records"
 import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
 import { claudeMidTurnMessage, claudeRowText } from "./claude-rows"
 import { withHostFileLock } from "./host-file-records"
 
-const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+const object = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
 const FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
 const ANCHOR_BYTES = 4096
 
@@ -19,12 +26,25 @@ export interface ParsedClaudeRecordRow {
   readonly uuid: string
   readonly inputUuid: string
   readonly text: string
-  readonly card?: { readonly identity: HandledIdentity; readonly mark?: string }
+  readonly card?: { readonly identity: HandledIdentity }
+  /** The mark of any Envoy card, also of one that prints no identity, such as a gap notice. */
+  readonly mark?: string
 }
 
-export function parseClaudeRecordRow(value: unknown, sessionId: string): ParsedClaudeRecordRow | undefined {
-  if (!object(value) || value["sessionId"] !== sessionId || value["isSidechain"] === true || value["agentId"] !== undefined ||
-    value["isCompactSummary"] === true || typeof value["uuid"] !== "string" || value["uuid"] === "") return undefined
+export function parseClaudeRecordRow(
+  value: unknown,
+  sessionId: string,
+): ParsedClaudeRecordRow | undefined {
+  if (
+    !object(value) ||
+    value["sessionId"] !== sessionId ||
+    value["isSidechain"] === true ||
+    value["agentId"] !== undefined ||
+    value["isCompactSummary"] === true ||
+    typeof value["uuid"] !== "string" ||
+    value["uuid"] === ""
+  )
+    return undefined
   const uuid = value["uuid"]
   let inputUuid = uuid
   let text: string
@@ -32,7 +52,11 @@ export function parseClaudeRecordRow(value: unknown, sessionId: string): ParsedC
     const message = value["message"]
     if (!object(message) || message["role"] !== "user") return undefined
     const content = message["content"]
-    if (Array.isArray(content) && content.some((block) => object(block) && block["type"] === "tool_result")) return undefined
+    if (
+      Array.isArray(content) &&
+      content.some((block) => object(block) && block["type"] === "tool_result")
+    )
+      return undefined
     text = claudeRowText(content)
     if (/^<(?:bash-|local-command-|command-name>)/.test(text.trimStart())) return undefined
     text = claudeMidTurnMessage(text) ?? text
@@ -50,12 +74,19 @@ export function parseClaudeRecordRow(value: unknown, sessionId: string): ParsedC
   const prefix = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
   const content = text.startsWith(prefix) ? text.slice(prefix.length) : text
   const identity = identityFromCard({ sessionId, journalId: sessionId }, content)
-  const printedMark = readCardMark(content)
-  const card = identity === undefined ? undefined : { identity, ...(printedMark === undefined ? {} : { mark: printedMark }) }
-  return { uuid, inputUuid, text, ...(card === undefined ? {} : { card }) }
+  const mark = readCardMark(content)
+  return {
+    uuid,
+    inputUuid,
+    text,
+    ...(identity === undefined ? {} : { card: { identity } }),
+    ...(mark === undefined ? {} : { mark }),
+  }
 }
 
-export interface ClaudeRecordRow extends ParsedClaudeRecordRow { readonly reference: RowReference }
+export interface ClaudeRecordRow extends ParsedClaudeRecordRow {
+  readonly reference: RowReference
+}
 export interface ClaudeRecordSnapshot {
   readonly journal: JournalIdentity
   readonly fileId: string
@@ -66,7 +97,10 @@ export interface ClaudeRecordRows {
   confirm(row: RowReference): Promise<HostRead<ClaudeRecordSnapshot>>
   journal(): Promise<HostRead<JournalIdentity>>
 }
-interface Anchor { readonly start: number; readonly bytes: Buffer }
+interface Anchor {
+  readonly start: number
+  readonly bytes: Buffer
+}
 interface Checkpoint {
   readonly incarnation: string
   readonly fileId?: string
@@ -99,13 +133,25 @@ async function bytesAt(file: FileHandle, start: number, length: number): Promise
 
 async function anchorsAt(file: FileHandle, size: number): Promise<readonly Anchor[]> {
   const length = Math.min(size, ANCHOR_BYTES)
-  const starts = [...new Set([0, Math.floor(Math.max(0, size - length) / 2), Math.max(0, size - length)])]
-  return Promise.all(starts.map(async (start) => ({ start, bytes: await bytesAt(file, start, length) })))
+  const starts = [
+    ...new Set([0, Math.floor(Math.max(0, size - length) / 2), Math.max(0, size - length)]),
+  ]
+  return Promise.all(
+    starts.map(async (start) => ({ start, bytes: await bytesAt(file, start, length) })),
+  )
 }
 
-async function matchesAnchors(file: FileHandle, anchors: readonly Anchor[], size: number): Promise<boolean> {
+async function matchesAnchors(
+  file: FileHandle,
+  anchors: readonly Anchor[],
+  size: number,
+): Promise<boolean> {
   for (const anchor of anchors) {
-    if (anchor.start + anchor.bytes.length > size || !(await bytesAt(file, anchor.start, anchor.bytes.length)).equals(anchor.bytes)) return false
+    if (
+      anchor.start + anchor.bytes.length > size ||
+      !(await bytesAt(file, anchor.start, anchor.bytes.length)).equals(anchor.bytes)
+    )
+      return false
   }
   return true
 }
@@ -120,11 +166,16 @@ export function createClaudeRecordRows(options: {
   let cache: Cached | undefined
   let lane: Promise<unknown> = Promise.resolve()
   let lastJournal: JournalIdentity | undefined
-  const unavailable = (error: unknown) => ({ kind: "unavailable" as const, reason: messageFor(error) })
+  const unavailable = (error: unknown) => ({
+    kind: "unavailable" as const,
+    reason: messageFor(error),
+  })
 
   async function refresh(sync?: RowReference): Promise<HostRead<ClaudeRecordSnapshot>> {
     const addressed = await options.path()
-    const metadataPath = options.metadataFile ?? (addressed === undefined ? undefined : `${resolve(addressed)}.envoy-record-journal`)
+    const metadataPath =
+      options.metadataFile ??
+      (addressed === undefined ? undefined : `${resolve(addressed)}.envoy-record-journal`)
     if (options.journal === undefined && metadataPath === undefined) return { kind: "absent" }
     const update = async (): Promise<HostRead<ClaudeRecordSnapshot>> => {
       let checkpoint: Checkpoint | undefined
@@ -139,40 +190,75 @@ export function createClaudeRecordRows(options: {
             metadataComplete = complete + 1
             const start = bytes.lastIndexOf(10, complete - 1) + 1
             const value: unknown = JSON.parse(bytes.subarray(start, complete).toString("utf8"))
-            if (!object(value) || typeof value["incarnation"] !== "string" || typeof value["size"] !== "number" ||
-              !Number.isSafeInteger(value["size"]) || value["size"] < 0 || typeof value["digest"] !== "string" ||
+            if (
+              !object(value) ||
+              typeof value["incarnation"] !== "string" ||
+              typeof value["size"] !== "number" ||
+              !Number.isSafeInteger(value["size"]) ||
+              value["size"] < 0 ||
+              typeof value["digest"] !== "string" ||
               !/^[0-9a-f]{64}$/.test(value["digest"]) ||
-              (value["fileId"] !== undefined && (typeof value["fileId"] !== "string" || typeof value["device"] !== "number" || typeof value["inode"] !== "number"))) {
+              (value["fileId"] !== undefined &&
+                (typeof value["fileId"] !== "string" ||
+                  typeof value["device"] !== "number" ||
+                  typeof value["inode"] !== "number"))
+            ) {
               throw new Error("Claude journal metadata is corrupt")
             }
             checkpoint = value as unknown as Checkpoint
-          } finally { await metadata.close() }
-        } catch (error) { if (!hasErrnoCode(error, "ENOENT")) throw error }
+          } finally {
+            await metadata.close()
+          }
+        } catch (error) {
+          if (!hasErrnoCode(error, "ENOENT")) throw error
+        }
       }
       const persist = async (value: Checkpoint): Promise<void> => {
         if (metadataPath === undefined) throw new Error("Claude journal metadata path is missing")
-        const metadata = await open(metadataPath, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+        const metadata = await open(
+          metadataPath,
+          constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+          0o600,
+        )
         try {
           await metadata.truncate(metadataComplete)
           await metadata.writeFile(JSON.stringify(value) + "\n")
           await metadata.sync()
-        } finally { await metadata.close() }
+        } finally {
+          await metadata.close()
+        }
         const directory = await open(dirname(metadataPath), FLAGS)
-        try { await directory.sync() } finally { await directory.close() }
+        try {
+          await directory.sync()
+        } finally {
+          await directory.close()
+        }
       }
       let fileId: string | undefined
-      try { if (addressed !== undefined) fileId = await realpath(addressed) }
-      catch (error) {
-        if (!hasErrnoCode(error, "ENOENT") || cache !== undefined || checkpoint?.fileId !== undefined || options.journal !== undefined) throw error
+      try {
+        if (addressed !== undefined) fileId = await realpath(addressed)
+      } catch (error) {
+        if (
+          !hasErrnoCode(error, "ENOENT") ||
+          cache !== undefined ||
+          checkpoint?.fileId !== undefined ||
+          options.journal !== undefined
+        )
+          throw error
       }
       if (fileId === undefined) {
-        if (cache !== undefined || checkpoint?.fileId !== undefined) return unavailable(new Error("Initialized Claude transcript is missing"))
+        if (cache !== undefined || checkpoint?.fileId !== undefined)
+          return unavailable(new Error("Initialized Claude transcript is missing"))
         if (options.journal !== undefined) {
           const journal = await options.journal()
           if (journal.kind !== "found") return journal
           lastJournal = journal.value
         } else {
-          const empty = checkpoint ?? { incarnation: randomUUID(), size: 0, digest: createHash("sha256").digest("hex") }
+          const empty = checkpoint ?? {
+            incarnation: randomUUID(),
+            size: 0,
+            digest: createHash("sha256").digest("hex"),
+          }
           if (checkpoint === undefined) await persist(empty)
           lastJournal = { journalId: binding.journalId, incarnation: empty.incarnation }
         }
@@ -183,42 +269,102 @@ export function createClaudeRecordRows(options: {
         const stamp = await file.stat()
         if (!stamp.isFile()) throw new Error("Claude transcript is not a regular file")
         const prior = cache
-        const previous = options.journal !== undefined || checkpoint?.incarnation === prior?.journal.incarnation ? prior : undefined
-        const sameFile = previous !== undefined && previous.fileId === fileId && previous.stamp.dev === stamp.dev && previous.stamp.ino === stamp.ino
-        const unchanged = sameFile && previous.stamp.size === stamp.size && previous.stamp.mtimeMs === stamp.mtimeMs && previous.stamp.ctimeMs === stamp.ctimeMs
-        const append = sameFile && stamp.size > previous.stamp.size && await matchesAnchors(file, previous.anchors, stamp.size)
-        const suffix = unchanged ? Buffer.alloc(0) : await bytesAt(file, append ? previous!.stamp.size : 0, stamp.size - (append ? previous!.stamp.size : 0))
-        const hash = unchanged ? previous!.hash.copy() : append ? previous!.hash.copy().update(suffix) : createHash("sha256").update(suffix)
+        const previous =
+          options.journal !== undefined || checkpoint?.incarnation === prior?.journal.incarnation
+            ? prior
+            : undefined
+        const sameFile =
+          previous !== undefined &&
+          previous.fileId === fileId &&
+          previous.stamp.dev === stamp.dev &&
+          previous.stamp.ino === stamp.ino
+        const unchanged =
+          sameFile &&
+          previous.stamp.size === stamp.size &&
+          previous.stamp.mtimeMs === stamp.mtimeMs &&
+          previous.stamp.ctimeMs === stamp.ctimeMs
+        const append =
+          sameFile &&
+          stamp.size > previous.stamp.size &&
+          (await matchesAnchors(file, previous.anchors, stamp.size))
+        const appendStart = append && previous !== undefined ? previous.stamp.size : 0
+        const suffix = unchanged
+          ? Buffer.alloc(0)
+          : await bytesAt(file, appendStart, stamp.size - appendStart)
+        const hash =
+          unchanged && previous !== undefined
+            ? previous.hash.copy()
+            : append && previous !== undefined
+              ? previous.hash.copy().update(suffix)
+              : createHash("sha256").update(suffix)
         let journal: JournalIdentity
         if (options.journal !== undefined) {
           const current = await options.journal()
           if (current.kind !== "found") return current
           journal = current.value
         } else {
-          const retained = checkpoint !== undefined && (checkpoint.fileId === undefined ||
-            checkpoint.fileId === fileId && checkpoint.device === stamp.dev && checkpoint.inode === stamp.ino && checkpoint.size <= stamp.size &&
-            ((unchanged || append) && checkpoint.incarnation === previous?.journal.incarnation ||
-              !unchanged && !append && createHash("sha256").update(suffix.subarray(0, checkpoint.size)).digest("hex") === checkpoint.digest))
-          journal = { journalId: binding.journalId, incarnation: retained ? checkpoint!.incarnation : randomUUID() }
+          const retained =
+            checkpoint !== undefined &&
+            (checkpoint.fileId === undefined ||
+              (checkpoint.fileId === fileId &&
+                checkpoint.device === stamp.dev &&
+                checkpoint.inode === stamp.ino &&
+                checkpoint.size <= stamp.size &&
+                (((unchanged || append) &&
+                  checkpoint.incarnation === previous?.journal.incarnation) ||
+                  (!unchanged &&
+                    !append &&
+                    createHash("sha256")
+                      .update(suffix.subarray(0, checkpoint.size))
+                      .digest("hex") === checkpoint.digest))))
+          journal = {
+            journalId: binding.journalId,
+            incarnation:
+              retained && checkpoint !== undefined ? checkpoint.incarnation : randomUUID(),
+          }
         }
-        const incremental = previous !== undefined && (unchanged || append) && previous.journal.incarnation === journal.incarnation
+        const incremental =
+          previous !== undefined &&
+          (unchanged || append) &&
+          previous.journal.incarnation === journal.incarnation
         const rows = incremental ? previous.rows : []
         const updates: ClaudeRecordRow[] = []
         let complete = incremental ? previous.complete : 0
         let tail: Buffer
         if (unchanged && incremental) tail = previous.tail
         else {
-          const bytes = append && incremental ? Buffer.concat([previous.tail, suffix]) : append || unchanged ? await bytesAt(file, 0, stamp.size) : suffix
+          const bytes =
+            append && incremental
+              ? Buffer.concat([previous.tail, suffix])
+              : append || unchanged
+                ? await bytesAt(file, 0, stamp.size)
+                : suffix
           const origin = append && incremental ? previous.complete : 0
           let from = 0
           for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, from)) {
             const body = bytes.subarray(from, end + 1)
             let parsed: unknown
-            try { parsed = JSON.parse(body.toString("utf8")) } catch { parsed = undefined }
+            try {
+              parsed = JSON.parse(body.toString("utf8"))
+            } catch {
+              parsed = undefined
+            }
             const row = parseClaudeRecordRow(parsed, binding.sessionId)
-            if (row !== undefined) updates.push({ ...row, reference: {
-              binding, journal, location: { kind: "bytes", fileId, startByte: origin + from, endByteExclusive: origin + end + 1, digest: createHash("sha256").update(body).digest("hex") },
-            } })
+            if (row !== undefined)
+              updates.push({
+                ...row,
+                reference: {
+                  binding,
+                  journal,
+                  location: {
+                    kind: "bytes",
+                    fileId,
+                    startByte: origin + from,
+                    endByteExclusive: origin + end + 1,
+                    digest: createHash("sha256").update(body).digest("hex"),
+                  },
+                },
+              })
             from = end + 1
             complete = origin + from
           }
@@ -226,29 +372,63 @@ export function createClaudeRecordRows(options: {
         }
         if (sync !== undefined) {
           const location = sync.location
-          if (!sameBinding(binding, sync.binding) || sync.journal.journalId !== journal.journalId || sync.journal.incarnation !== journal.incarnation ||
-            location.kind !== "bytes" || location.startByte < 0 || location.endByteExclusive <= location.startByte ||
-            location.fileId !== fileId || location.endByteExclusive > stamp.size) return unavailable(new Error("Claude row belongs to a changed transcript"))
-          const bytes = await bytesAt(file, location.startByte, location.endByteExclusive - location.startByte)
-          if (bytes[bytes.length - 1] !== 10 || createHash("sha256").update(bytes).digest("hex") !== location.digest ||
-            (location.startByte !== 0 && (await bytesAt(file, location.startByte - 1, 1))[0] !== 10)) return unavailable(new Error("Claude row bytes changed"))
+          if (
+            !sameBinding(binding, sync.binding) ||
+            sync.journal.journalId !== journal.journalId ||
+            sync.journal.incarnation !== journal.incarnation ||
+            location.kind !== "bytes" ||
+            location.startByte < 0 ||
+            location.endByteExclusive <= location.startByte ||
+            location.fileId !== fileId ||
+            location.endByteExclusive > stamp.size
+          )
+            return unavailable(new Error("Claude row belongs to a changed transcript"))
+          const bytes = await bytesAt(
+            file,
+            location.startByte,
+            location.endByteExclusive - location.startByte,
+          )
+          if (
+            bytes[bytes.length - 1] !== 10 ||
+            createHash("sha256").update(bytes).digest("hex") !== location.digest ||
+            (location.startByte !== 0 && (await bytesAt(file, location.startByte - 1, 1))[0] !== 10)
+          )
+            return unavailable(new Error("Claude row bytes changed"))
           await file.sync()
-          if (!(await bytesAt(file, location.startByte, bytes.length)).equals(bytes)) return unavailable(new Error("Claude row changed during sync"))
+          if (!(await bytesAt(file, location.startByte, bytes.length)).equals(bytes))
+            return unavailable(new Error("Claude row changed during sync"))
         }
         const after = await stat(fileId)
-        if (after.dev !== stamp.dev || after.ino !== stamp.ino || after.size < stamp.size ||
-          after.size === stamp.size && (after.mtimeMs !== stamp.mtimeMs || after.ctimeMs !== stamp.ctimeMs)) throw new Error("Claude transcript changed during read")
-        const anchors = unchanged ? previous!.anchors : await anchorsAt(file, stamp.size)
-        if (options.journal === undefined && (!unchanged || checkpoint === undefined)) await persist({
-          incarnation: journal.incarnation, fileId, device: stamp.dev, inode: stamp.ino, size: stamp.size, digest: hash.copy().digest("hex"),
-        })
+        if (
+          after.dev !== stamp.dev ||
+          after.ino !== stamp.ino ||
+          after.size < stamp.size ||
+          (after.size === stamp.size &&
+            (after.mtimeMs !== stamp.mtimeMs || after.ctimeMs !== stamp.ctimeMs))
+        )
+          throw new Error("Claude transcript changed during read")
+        const anchors =
+          unchanged && previous !== undefined ? previous.anchors : await anchorsAt(file, stamp.size)
+        if (options.journal === undefined && (!unchanged || checkpoint === undefined))
+          await persist({
+            incarnation: journal.incarnation,
+            fileId,
+            device: stamp.dev,
+            inode: stamp.ino,
+            size: stamp.size,
+            digest: hash.copy().digest("hex"),
+          })
         for (const row of updates) rows.push(row)
         cache = { stamp, fileId, journal, rows, complete, tail, hash, anchors }
         lastJournal = journal
         return { kind: "found", value: { journal, fileId, rows } }
-      } finally { await file.close() }
+      } finally {
+        await file.close()
+      }
     }
-    return options.journal === undefined && metadataPath !== undefined ? withHostFileLock(metadataPath, update) : update()
+    return options.journal === undefined && metadataPath !== undefined
+      ? withHostFileLock(metadataPath, update)
+      : update()
   }
 
   const serialized = (row?: RowReference): Promise<HostRead<ClaudeRecordSnapshot>> => {
@@ -257,7 +437,8 @@ export function createClaudeRecordRows(options: {
     return result
   }
   return {
-    read: () => serialized(), confirm: (row) => serialized(row),
+    read: () => serialized(),
+    confirm: (row) => serialized(row),
     async journal() {
       const snapshot = await serialized()
       if (snapshot.kind === "unavailable") return snapshot

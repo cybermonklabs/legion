@@ -1,0 +1,20 @@
+# lib/host-records-agent.ts
+
+The Claude Code control process for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+`Host` starts it with `HOST_RECORDS_LAUNCH_JSON`; it is not a selector entrypoint.
+The launch describes the session, run token, private root, packed plugin, executable paths and isolated service URLs.
+
+The wrapper requires Claude Code 2.1.311 and writes its configuration below the private root.
+Stream-mode sessions run through the production `legion claude-bridge`; terminal schedules run the real Claude composer in a private tmux server.
+The scripted model is the only model endpoint.
+
+Every control request must carry the launch token in `x-host-records-run`.
+`/state` locates the real transcript, inbox and keeper; `/prompt` submits through the bridge or terminal.
+`/socket` forwards a request to the real inbox or keeper and bounds its answer wait to 30 seconds.
+`/files` exposes only the named transcript, records, adapter/keeper proof events and output files.
+`/control`, `/clear-control` and `/keeper-control` write the production seams' opt-in control files.
+`/signal` accepts only stop and continue signals and requires exactly one run-marked native Claude process.
+`/inbox-sequence` sends the supplied inputs through one real inbox connection and retains the replies for the requested observation window.
+
+The wrapper reports readiness and child exit as JSON lines.
+Its files and socket replies are private proof evidence, not substitutes for durable host rows.

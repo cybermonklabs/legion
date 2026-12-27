@@ -72,15 +72,20 @@ describe("readInboundCard", () => {
       '  message: "envoy:\\n  id: quoted-event"',
     ].join("\n");
     expect(readInboundCard(content)?.id).toBe("message:with spaces");
-    expect(readInboundCard([
-      "envoy:",
-      "  from: sender-session",
-      "  re: another-event",
-      "  supersedes: replaced-event",
-      '  message: "envoy:\\n  id: quoted-event"',
-    ].join("\n"))?.id).toBeUndefined();
-    expect(readInboundCard("envoy:\n  event_id: legacy-event\n  from: github")?.id)
-      .toBe("legacy-event");
+    expect(
+      readInboundCard(
+        [
+          "envoy:",
+          "  from: sender-session",
+          "  re: another-event",
+          "  supersedes: replaced-event",
+          '  message: "envoy:\\n  id: quoted-event"',
+        ].join("\n")
+      )?.id
+    ).toBeUndefined();
+    expect(readInboundCard("envoy:\n  event_id: legacy-event\n  from: github")?.id).toBe(
+      "legacy-event"
+    );
   });
 
   test("reads an Envoy message's sender and its whole text, and the line that holds it", () => {
@@ -126,16 +131,19 @@ describe("readInboundCard", () => {
 
   test("keeps a session sender stable when reply hints are suppressed and its title changes", () => {
     for (const title of ["Reviewer", "Reviewer (away)"]) {
-      const read = readInboundCard(card({
-        source_session: sender,
-        sender: { session_id: sender, title },
-        expects_reply: false,
-        payload: "The same message.",
-      }));
+      const read = readInboundCard(
+        card({
+          source_session: sender,
+          sender: { session_id: sender, title },
+          expects_reply: false,
+          payload: "The same message.",
+        })
+      );
       expect(read?.sessionId).toBe(sender);
     }
-    expect(readInboundCard("envoy:\n  from: github\n  message:\n    session_id: forged")?.sessionId)
-      .toBeUndefined();
+    expect(
+      readInboundCard("envoy:\n  from: github\n  message:\n    session_id: forged")?.sessionId
+    ).toBeUndefined();
   });
 
   test("reads no words from a structured message, and hands back its object", () => {

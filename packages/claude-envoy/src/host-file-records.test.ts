@@ -1,16 +1,30 @@
 import { expect, test } from "bun:test"
 import { appendFile, readFile, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { HostRecord } from "@legion/envoy-client/host/records"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createHostFileRecords } from "./host-file-records"
 
 const temp = temporaryDirectories("host-file-records-")
 const binding = { sessionId: "session-a", journalId: "journal-a" }
 const journal = { journalId: "journal-a", incarnation: "native-a" }
-const record = (id: string): HostRecord => ({ format: 1, required: true, ...binding, id, recordedAt: 1, kind: "relay-position", payload: { consumer: id, sequence: 1 } })
+const record = (id: string): HostRecord => ({
+  format: 1,
+  required: true,
+  ...binding,
+  id,
+  recordedAt: 1,
+  kind: "relay-position",
+  payload: { consumer: id, sequence: 1 },
+})
 function store(file: string) {
-  return createHostFileRecords({ file, binding, journal: async () => ({ kind: "found", value: journal }), findRow: async () => ({ kind: "absent" }), confirmRow: async () => ({ kind: "absent" }) })
+  return createHostFileRecords({
+    file,
+    binding,
+    journal: async () => ({ kind: "found", value: journal }),
+    findRow: async () => ({ kind: "absent" }),
+    confirmRow: async () => ({ kind: "absent" }),
+  })
 }
 
 test("new absence differs from initialized missing corrupt and unreadable records", async () => {
@@ -27,7 +41,10 @@ test("new absence differs from initialized missing corrupt and unreadable record
 
 test("metadata is durable before cards and remains identical across instances", async () => {
   const file = join(temp(), "records.jsonl")
-  const [first, second] = await Promise.all([store(file).ensureMetadata(), store(file).ensureMetadata()])
+  const [first, second] = await Promise.all([
+    store(file).ensureMetadata(),
+    store(file).ensureMetadata(),
+  ])
   expect(first.kind).toBe("found")
   expect(second).toEqual(first)
   expect(await store(file).ensureMetadata()).toEqual(first)
@@ -62,9 +79,27 @@ test("preserves unknown optional bytes and other writer suffix while repairing o
 test("does not commit an append before exact record prefix confirmation", async () => {
   const file = join(temp(), "records.jsonl")
   const target = createHostFileRecords({
-    file, binding, journal: async () => ({ kind: "found", value: journal }),
-    findRow: async () => ({ kind: "absent" }), confirmRow: async () => ({ kind: "absent" }),
-    confirmRecords: async (prefix) => ({ kind: "found", value: { binding, journal, frontier: { kind: "bytes", fileId: file, startByte: 0, endByteExclusive: prefix.endByteExclusive, digest: prefix.digest }, fence: { kind: "keeper", generation: "2", owner: "owner" }, recordsThrough: { ...prefix, digest: "0".repeat(64) } } }),
+    file,
+    binding,
+    journal: async () => ({ kind: "found", value: journal }),
+    findRow: async () => ({ kind: "absent" }),
+    confirmRow: async () => ({ kind: "absent" }),
+    confirmRecords: async (prefix) => ({
+      kind: "found",
+      value: {
+        binding,
+        journal,
+        frontier: {
+          kind: "bytes",
+          fileId: file,
+          startByte: 0,
+          endByteExclusive: prefix.endByteExclusive,
+          digest: prefix.digest,
+        },
+        fence: { kind: "keeper", generation: "2", owner: "owner" },
+        recordsThrough: { ...prefix, digest: "0".repeat(64) },
+      },
+    }),
   })
   expect((await target.append(binding, [record("one")])).kind).toBe("unavailable")
   expect((await target.read(binding)).kind).toBe("unavailable")
@@ -73,7 +108,11 @@ test("does not commit an append before exact record prefix confirmation", async 
 test("two appenders and a killed owner retain committed records", async () => {
   const file = join(temp(), "records.jsonl")
   expect((await store(file).append(binding, [record("initial")])).kind).toBe("committed")
-  const owner = Bun.spawn([process.execPath, "-e", `
+  const owner = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `
     import { dlopen, FFIType } from "bun:ffi";
     import { open } from "node:fs/promises";
     const file = await open(${JSON.stringify(file + ".lock")}, "r+");
@@ -81,11 +120,19 @@ test("two appenders and a killed owner retain committed records", async () => {
     if(libc.symbols.flock(file.fd, 2 | 4)!==0) process.exit(7);
     console.log("locked");
     await new Promise(() => {});
-  `], { stdout: "pipe", stderr: "pipe" })
+  `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  )
   const reader = owner.stdout.getReader()
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("locked")
-    const children = ["a", "b"].map((prefix) => Bun.spawn([process.execPath, "-e", `
+    const children = ["a", "b"].map((prefix) =>
+      Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `
       import { createHostFileRecords } from ${JSON.stringify(join(import.meta.dir, "host-file-records.ts"))};
       const binding=${JSON.stringify(binding)};
       const target=createHostFileRecords({file:${JSON.stringify(file)},binding,journal:async()=>({kind:"found",value:${JSON.stringify(journal)}}),findRow:async()=>({kind:"absent"}),confirmRow:async()=>({kind:"absent"})});
@@ -94,7 +141,11 @@ test("two appenders and a killed owner retain committed records", async () => {
         const answer=await target.append(binding,[{format:1,required:true,...binding,id:${JSON.stringify(prefix)}+i,recordedAt:1,kind:"relay-position",payload:{consumer:${JSON.stringify(prefix)}+i,sequence:1}}]);
         if(answer.kind!=="committed") throw new Error(JSON.stringify(answer));
       }
-    `], { stdout: "pipe", stderr: "pipe" }))
+    `,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      ),
+    )
     for (const child of children) {
       const started = child.stdout.getReader()
       expect(new TextDecoder().decode((await started.read()).value)).toContain("started")
@@ -109,7 +160,13 @@ test("two appenders and a killed owner retain committed records", async () => {
     const view = await store(file).read(binding)
     if (view.kind !== "found") throw new Error(JSON.stringify(view))
     expect(view.value.relayPositions.size).toBe(17)
-    expect([...view.value.relayPositions.keys()].sort()).toEqual(["initial", ...Array.from({ length: 8 }, (_, i) => `a${i}`), ...Array.from({ length: 8 }, (_, i) => `b${i}`)].sort())
+    expect([...view.value.relayPositions.keys()].sort()).toEqual(
+      [
+        "initial",
+        ...Array.from({ length: 8 }, (_, i) => `a${i}`),
+        ...Array.from({ length: 8 }, (_, i) => `b${i}`),
+      ].sort(),
+    )
   } finally {
     reader.releaseLock()
     owner.kill("SIGKILL")
@@ -121,11 +178,29 @@ test("failed keeper retries retain one physical record and publish no tentative 
   const file = join(temp(), "records.jsonl")
   let failing = false
   const target = createHostFileRecords({
-    file, binding, journal: async () => ({ kind: "found", value: journal }),
-    findRow: async () => ({ kind: "absent" }), confirmRow: async () => ({ kind: "absent" }),
+    file,
+    binding,
+    journal: async () => ({ kind: "found", value: journal }),
+    findRow: async () => ({ kind: "absent" }),
+    confirmRow: async () => ({ kind: "absent" }),
     async confirmRecords(prefix) {
       if (failing) return { kind: "unavailable", reason: "keeper unavailable" }
-      return { kind: "found", value: { binding, journal, frontier: { kind: "bytes", fileId: file, startByte: 0, endByteExclusive: prefix.endByteExclusive, digest: prefix.digest }, fence: { kind: "keeper", generation: "2", owner: "owner" }, recordsThrough: prefix } }
+      return {
+        kind: "found",
+        value: {
+          binding,
+          journal,
+          frontier: {
+            kind: "bytes",
+            fileId: file,
+            startByte: 0,
+            endByteExclusive: prefix.endByteExclusive,
+            digest: prefix.digest,
+          },
+          fence: { kind: "keeper", generation: "2", owner: "owner" },
+          recordsThrough: prefix,
+        },
+      }
     },
   })
   const initial = await target.ensureMetadata()
@@ -133,7 +208,8 @@ test("failed keeper retries retain one physical record and publish no tentative 
   const oldView = await target.read(binding)
   if (oldView.kind !== "found") throw new Error(JSON.stringify(oldView))
   failing = true
-  for (let i = 0; i < 3; i++) expect((await target.append(binding, [record("one")])).kind).toBe("unavailable")
+  for (let i = 0; i < 3; i++)
+    expect((await target.append(binding, [record("one")])).kind).toBe("unavailable")
   expect((await readFile(file, "utf8")).match(/"id":"one"/g)).toHaveLength(1)
   expect(oldView.value.relayPositions.size).toBe(0)
   failing = false
@@ -142,4 +218,78 @@ test("failed keeper retries retain one physical record and publish no tentative 
   const recovered = await target.read(binding)
   if (recovered.kind !== "found") throw new Error(JSON.stringify(recovered))
   expect(recovered.value.relayPositions.get("one")).toBe(1)
+})
+
+test("keeper blank-line fences before metadata and between generations stay readable and confirm exact bytes", async () => {
+  const { createHash } = await import("node:crypto")
+  const confirmed: { endByteExclusive: number; digest: string }[] = []
+  const withKeeper = (file: string) =>
+    createHostFileRecords({
+      file,
+      binding,
+      journal: async () => ({ kind: "found", value: journal }),
+      findRow: async () => ({ kind: "absent" }),
+      confirmRow: async () => ({ kind: "absent" }),
+      async confirmRecords(prefix) {
+        const bytes = await readFile(file)
+        const expected = createHash("sha256")
+          .update(bytes.subarray(0, prefix.endByteExclusive))
+          .digest("hex")
+        expect(prefix.endByteExclusive).toBe(bytes.length)
+        expect(prefix.digest).toBe(expected)
+        confirmed.push({ endByteExclusive: prefix.endByteExclusive, digest: prefix.digest })
+        return {
+          kind: "found",
+          value: {
+            binding,
+            journal,
+            frontier: {
+              kind: "bytes",
+              fileId: file,
+              startByte: 0,
+              endByteExclusive: prefix.endByteExclusive,
+              digest: prefix.digest,
+            },
+            fence: { kind: "keeper", generation: "2", owner: "owner" },
+            recordsThrough: prefix,
+          },
+        }
+      },
+    })
+
+  const file = join(temp(), "keeper-fenced.jsonl")
+  await writeFile(file, "\n")
+  const first = withKeeper(file)
+  expect(await first.read(binding)).toEqual({ kind: "absent" })
+  const meta = await first.ensureMetadata()
+  expect(meta.kind).toBe("found")
+  expect((await readFile(file, "utf8")).startsWith("\n{")).toBe(true)
+  expect((await first.append(binding, [record("gen1")])).kind).toBe("committed")
+
+  await appendFile(file, "\n")
+  const replacement = withKeeper(file)
+  const afterFence = await replacement.read(binding)
+  if (afterFence.kind !== "found") throw new Error(JSON.stringify(afterFence))
+  expect(afterFence.value.relayPositions.get("gen1")).toBe(1)
+  expect(await replacement.ensureMetadata()).toEqual(meta)
+  expect((await replacement.append(binding, [record("gen2")])).kind).toBe("committed")
+  expect(confirmed.length).toBeGreaterThanOrEqual(4)
+
+  const legacyFile = join(temp(), "keeper-legacy.jsonl")
+  await writeFile(legacyFile, "\n")
+  const initRecord: HostRecord = {
+    format: 1,
+    required: true,
+    ...binding,
+    id: "init-1",
+    recordedAt: 1,
+    kind: "initialization",
+    payload: { firstUpgradedAt: 1, checkpoint: { sources: [] } },
+  }
+  expect((await withKeeper(legacyFile).recoverLegacyRecords([initRecord])).kind).toBe("committed")
+  expect((await readFile(legacyFile, "utf8")).startsWith("\n{")).toBe(true)
+
+  const corruptFile = join(temp(), "spaces-corrupt.jsonl")
+  await writeFile(corruptFile, "   \n")
+  expect((await withKeeper(corruptFile).read(binding)).kind).toBe("unavailable")
 })

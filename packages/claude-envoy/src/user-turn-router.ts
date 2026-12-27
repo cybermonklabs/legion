@@ -41,10 +41,10 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
-import type { ClaudeRecordRuntime } from "./claude-record-delivery"
+import { ChangedWordsError, type ClaudeRecordRuntime } from "./claude-record-delivery"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
-import { ComposerSendRefused, PromptDropped, type ModSession } from "./mod-session"
+import { ComposerSendRefused, type ModSession, PromptDropped } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
 
@@ -643,7 +643,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const postFinal = (result: DeliveryReplyArgs) =>
         runtime.answer(delivery, () => reply(delivery, result, acceptingSessionId))
       const withdrawn = (): ConfirmedOutcome => ({
-        kind: "withdrawn", shown: false, reason: "withdrawn before Claude Code got the message",
+        kind: "withdrawn",
+        shown: false,
+        reason: "withdrawn before Claude Code got the message",
       })
       const work = (
         effect: (admit: () => void) => Promise<ConfirmedOutcome>,
@@ -661,26 +663,27 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (delivery.mode === "btw") {
         return {
           kind: "side-question",
-          work: () => work(async (admit) => {
-            checked()
-            start()
-            const asking = session.connected()
-              ? session.fork(delivery.body)
-              : Promise.reject(new Error("this session has no link to Claude Code"))
-            admit()
-            let body: string
-            try {
-              body = await asking
-            } catch (error) {
-              const reason = messageFor(error)
-              await postFinal({ error: reason })
-              return { kind: "failed", shown: false, reason }
-            }
-            const answer = await postFinal({ body })
-            return "refused" in answer
-              ? { kind: "failed", shown: false, reason: answer.refused }
-              : { kind: "answered-side-question", shown: true, answer }
-          }),
+          work: () =>
+            work(async (admit) => {
+              checked()
+              start()
+              const asking = session.connected()
+                ? session.fork(delivery.body)
+                : Promise.reject(new Error("this session has no link to Claude Code"))
+              admit()
+              let body: string
+              try {
+                body = await asking
+              } catch (error) {
+                const reason = messageFor(error)
+                await postFinal({ error: reason })
+                return { kind: "failed", shown: false, reason }
+              }
+              const answer = await postFinal({ body })
+              return "refused" in answer
+                ? { kind: "failed", shown: false, reason: answer.refused }
+                : { kind: "answered-side-question", shown: true, answer }
+            }),
         }
       }
       if (!isUserTurnCandidate(rendered)) return undefined
@@ -693,13 +696,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           return {
             kind: "recovered",
             command: { text: body, authoritativeCreatedAt },
-            work: () => { throw new Error("the coordinator must recover this command") },
+            work: () => {
+              throw new Error("the coordinator must recover this command")
+            },
           }
         }
         const key = attemptKey(identity)
         const queued = [...view.commands.values()].find(
-          (command) => command.state === "queued" && key !== undefined &&
-            attemptKey(command.identity) === key,
+          (command) =>
+            command.state === "queued" && key !== undefined && attemptKey(command.identity) === key,
         )
         if (queued !== undefined) {
           body = queued.command
@@ -710,8 +715,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         const key = attemptKey(identity)
         if (key !== undefined && view.attempts.has(key)) {
           const eventId = rendered.envelope?.event_id
-          if (!inPane && eventId !== undefined && !view.personAttributions.has(key) &&
-            session.connected()) {
+          if (
+            !inPane &&
+            eventId !== undefined &&
+            !view.personAttributions.has(key) &&
+            session.connected()
+          ) {
             // An earlier release kept this row's id only in the mod's own store.
             const row = await session.recordedRow(eventId)
             checked()
@@ -721,7 +730,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         checked()
         const accepted = await acceptUserTurn({
-          rendered, frame, actorId: acceptingSessionId, checkRecipient: checked,
+          rendered,
+          frame,
+          actorId: acceptingSessionId,
+          checkRecipient: checked,
           handled: () => false,
           handle: async () => {
             checked()
@@ -731,9 +743,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             checked()
           },
           dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
-          warn: (refusal) => warn(
-            `Dispatch message ${delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
-          ),
+          warn: (refusal) =>
+            warn(
+              `Dispatch message ${delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
+            ),
         })
         checked()
         if (accepted === undefined) return undefined
@@ -748,151 +761,185 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         return {
           kind: "command",
           command: { text: body, authoritativeCreatedAt },
-          work: () => work(async (admit) => {
-            checked()
-            start()
-            const typed = /^\/(\S+)/.exec(body)
-            const name = typed?.[1] ?? ""
-            const value = body.slice(typed?.[0].length ?? 0).trim()
-            const effort = name === "effort" ? pickedEffort(value) : undefined
-            const launched = !session.connected()
-              ? Promise.reject(new Error("this session has no link to Claude Code"))
-              : name === "model" && value !== ""
-                ? pickModel(value)
-                : effort !== undefined
-                  ? pickEffort(effort)
-                  : session.runCommand(name, value, body)
-            admit()
-            let running = true
-            const waiting = setTimeout(() => {
-              if (!running) return
-              void reply(delivery, { body: commandStillRunning(`/${name}`) }, acceptingSessionId)
-                .catch((error: unknown) => warn(replyWarning(delivery.id, error)))
-            }, waitingMs)
-            waiting.unref()
-            let said: string
-            let told: DeliveryReplyArgs["command_outcome"]
-            let commandOutcome: NonNullable<DispatchAnswer["commandOutcome"]>
-            try {
-              const output = await launched
-              const invalid = name === "effort" &&
-                /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output)
-              said = output.trim() === "" ? commandPrintedNothing(`/${name}`) : output
-              told = invalid ? "refused" : "ran"
-              commandOutcome = invalid ? "failed" : "completed"
-            } catch (error) {
-              const unanswered = error instanceof ModRequestUnansweredError
-              said = unanswered
-                ? `The outcome of /${name} is not known: ${messageFor(error)}`
-                : (typedInputReply(body, { error: messageFor(error) }) ?? messageFor(error))
-              told = unanswered
-                ? undefined
-                : error instanceof ModRequestNotSentError ? "not_sent" : "refused"
-              commandOutcome = unanswered ? "not-known" : "failed"
-            } finally {
-              running = false
-              clearTimeout(waiting)
-              options.refreshSettings()
-            }
-            const answer = await postFinal({
-              body: said, followUp: true, ...(told === undefined ? {} : { command_outcome: told }),
-            })
-            return "refused" in answer
-              ? { kind: "failed", shown: false, reason: answer.refused }
-              : {
-                  kind: "answered-command", shown: false,
-                  answer: { ...answer, body: said, commandOutcome },
-                }
-          }),
+          work: () =>
+            work(async (admit) => {
+              checked()
+              start()
+              const typed = /^\/(\S+)/.exec(body)
+              const name = typed?.[1] ?? ""
+              const value = body.slice(typed?.[0].length ?? 0).trim()
+              const effort = name === "effort" ? pickedEffort(value) : undefined
+              const launched = !session.connected()
+                ? Promise.reject(new Error("this session has no link to Claude Code"))
+                : name === "model" && value !== ""
+                  ? pickModel(value)
+                  : effort !== undefined
+                    ? pickEffort(effort)
+                    : session.runCommand(name, value, body)
+              admit()
+              let running = true
+              const waiting = setTimeout(() => {
+                if (!running) return
+                void reply(
+                  delivery,
+                  { body: commandStillRunning(`/${name}`) },
+                  acceptingSessionId,
+                ).catch((error: unknown) => warn(replyWarning(delivery.id, error)))
+              }, waitingMs)
+              waiting.unref()
+              let said: string
+              let told: DeliveryReplyArgs["command_outcome"]
+              let commandOutcome: NonNullable<DispatchAnswer["commandOutcome"]>
+              try {
+                const output = await launched
+                const invalid =
+                  name === "effort" &&
+                  /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output)
+                said = output.trim() === "" ? commandPrintedNothing(`/${name}`) : output
+                told = invalid ? "refused" : "ran"
+                commandOutcome = invalid ? "failed" : "completed"
+              } catch (error) {
+                const unanswered = error instanceof ModRequestUnansweredError
+                said = unanswered
+                  ? `The outcome of /${name} is not known: ${messageFor(error)}`
+                  : (typedInputReply(body, { error: messageFor(error) }) ?? messageFor(error))
+                told = unanswered
+                  ? undefined
+                  : error instanceof ModRequestNotSentError
+                    ? "not_sent"
+                    : "refused"
+                commandOutcome = unanswered ? "not-known" : "failed"
+              } finally {
+                running = false
+                clearTimeout(waiting)
+                options.refreshSettings()
+              }
+              const answer = await postFinal({
+                body: said,
+                followUp: true,
+                ...(told === undefined ? {} : { command_outcome: told }),
+              })
+              return "refused" in answer
+                ? { kind: "failed", shown: false, reason: answer.refused }
+                : {
+                    kind: "answered-command",
+                    shown: false,
+                    answer: { ...answer, body: said, commandOutcome },
+                  }
+            }),
         }
       }
       const acceptedTurn = turn
       return {
         kind: "plain",
-        work: () => work(async (admit) => {
-          const pictures = await withDeliveredPictures(
-            acceptedTurn.body, pictureAddresses(acceptedTurn.body),
-            () => options.dispatch(PICTURES_TIMEOUT_MS), false, shownPictures,
-          )
-          checked()
-          const blocks = claudeContentBlocks(pictures.content)
-          const uuid = personInputUuid(
-            runtime.binding.sessionId, delivery.id, delivery.attempt, delivery.mode,
-          )
-          if (options.inbox !== undefined) await runtime.attribute(identity, uuid)
-          const sent = await guard(async (): Promise<PersonWriteOutcome> => {
+        work: () =>
+          work(async (admit) => {
+            const pictures = await withDeliveredPictures(
+              acceptedTurn.body,
+              pictureAddresses(acceptedTurn.body),
+              () => options.dispatch(PICTURES_TIMEOUT_MS),
+              false,
+              shownPictures,
+            )
             checked()
+            const blocks = claudeContentBlocks(pictures.content)
+            const uuid = personInputUuid(
+              runtime.binding.sessionId,
+              delivery.id,
+              delivery.attempt,
+              delivery.mode,
+            )
             if (options.inbox !== undefined) {
-              start()
-              const sending = options.inbox({
-                content: acceptedTurn.body, eventId: rendered.envelope?.event_id ?? delivery.id,
-                messageId: delivery.id, inputUuid: uuid,
-                ...(blocks.length > 1 ? { blocks } : {}),
-              })
-              admit()
-              return await sending
+              await runtime.attribute(identity, uuid, acceptedTurn.body)
             }
-            start()
-            try {
-              await session.deliver({
-                text: acceptedTurn.body, messageId: delivery.id, content: blocks,
-                eventId: rendered.envelope?.event_id ?? delivery.id,
-                attribute: async (row) => {
-                  checked()
-                  await runtime.attribute(identity, row)
-                  checked()
-                },
-                recordRecovered: async (row) => { await runtime.attribute(identity, row) },
-              })
-            } catch (error) {
-              if (!(error instanceof ComposerSendRefused || error instanceof PromptDropped)) throw error
-              admit()
-              await postFinal({ error: error.message })
-              return "refused"
-            }
-            admit()
-            return "taken"
-          })
-          admit()
-          if (sent === "withdrawn") return withdrawn()
-          if (sent === "refused") {
-            return { kind: "refused", shown: false, reason: "Claude Code refused the prompt" }
-          }
-          const known = await runtime.find(identity)
-          checked()
-          if (known !== undefined) return { kind: "conversation", shown: true, effect: known }
-          if (typeof sent === "object" && sent.outcome === "withdrawn") {
-            return { kind: "withdrawn", shown: false, reason: sent.reason }
-          }
-          let stop: "withdrawn" | "not-known" | undefined =
-            typeof sent === "object" && sent.outcome === "not-known" ? "not-known" : undefined
-          if (stop === undefined) {
-            const polling = new AbortController()
-            const row = runtime.row(identity, checked, polling.signal)
-            // The bridge answers a Stop for each input, so a taken input is not in doubt.
-            const inDoubt = options.inbox === undefined || typeof sent === "object"
-            try {
-              const result = await (inDoubt ? Promise.race([row, stopped]) : row)
-              if (typeof result !== "string") {
-                for (const address of pictures.shown) shownPictures.add(address)
-                return { kind: "conversation", shown: true, effect: result }
+            const sent = await guard(async (): Promise<PersonWriteOutcome> => {
+              checked()
+              if (options.inbox !== undefined) {
+                start()
+                const sending = options.inbox({
+                  content: acceptedTurn.body,
+                  eventId: rendered.envelope?.event_id ?? delivery.id,
+                  messageId: delivery.id,
+                  inputUuid: uuid,
+                  ...(blocks.length > 1 ? { blocks } : {}),
+                })
+                admit()
+                return await sending
               }
-              stop = result
-            } finally {
-              polling.abort()
-              row.catch(() => undefined)
+              start()
+              try {
+                await session.deliver({
+                  text: acceptedTurn.body,
+                  messageId: delivery.id,
+                  content: blocks,
+                  eventId: rendered.envelope?.event_id ?? delivery.id,
+                  attribute: async (row) => {
+                    checked()
+                    await runtime.attribute(identity, row, acceptedTurn.body)
+                    checked()
+                  },
+                  recordRecovered: (row) => runtime.attribute(identity, row, acceptedTurn.body),
+                })
+              } catch (error) {
+                // The mod has the request and can still write the row, so the row decides.
+                if (error instanceof ModRequestUnansweredError) {
+                  admit()
+                  return "taken"
+                }
+                if (!(error instanceof ComposerSendRefused || error instanceof PromptDropped))
+                  throw error
+                admit()
+                await postFinal({ error: error.message })
+                return "refused"
+              }
+              admit()
+              return "taken"
+            })
+            admit()
+            if (sent === "withdrawn") return withdrawn()
+            if (sent === "refused") {
+              return { kind: "refused", shown: false, reason: "Claude Code refused the prompt" }
             }
-          }
-          const effect = await runtime.find(identity)
-          if (effect !== undefined) return { kind: "conversation", shown: true, effect }
-          if (stop === "withdrawn") return withdrawn()
-          const answer = await postFinal({
-            error: "Claude Code already had this message when stopped. Its outcome is not known. Send a new attempt to try again.",
-          })
-          return "refused" in answer
-            ? { kind: "failed", shown: false, reason: answer.refused }
-            : { kind: "stop-not-known", shown: false, answer }
-        }),
+            const known = await runtime.find(identity)
+            checked()
+            if (known !== undefined) return { kind: "conversation", shown: true, effect: known }
+            if (typeof sent === "object" && sent.outcome === "withdrawn") {
+              return { kind: "withdrawn", shown: false, reason: sent.reason }
+            }
+            let stop: "withdrawn" | "not-known" | undefined =
+              typeof sent === "object" && sent.outcome === "not-known" ? "not-known" : undefined
+            if (stop === undefined) {
+              const polling = new AbortController()
+              const row = runtime.row(identity, checked, polling.signal)
+              // The bridge answers a Stop for each input, so a taken input is not in doubt.
+              const inDoubt = options.inbox === undefined || typeof sent === "object"
+              try {
+                const result = await (inDoubt ? Promise.race([row, stopped]) : row)
+                if (typeof result !== "string") {
+                  for (const address of pictures.shown) shownPictures.add(address)
+                  return { kind: "conversation", shown: true, effect: result }
+                }
+                stop = result
+              } catch (error) {
+                if (!(error instanceof ChangedWordsError)) throw error
+                await postFinal({ error: error.message })
+                return { kind: "refused", shown: false, reason: error.message }
+              } finally {
+                polling.abort()
+                row.catch(() => undefined)
+              }
+            }
+            const effect = await runtime.find(identity)
+            if (effect !== undefined) return { kind: "conversation", shown: true, effect }
+            if (stop === "withdrawn") return withdrawn()
+            const answer = await postFinal({
+              error:
+                "Claude Code already had this message when stopped. Its outcome is not known. Send a new attempt to try again.",
+            })
+            return "refused" in answer
+              ? { kind: "failed", shown: false, reason: answer.refused }
+              : { kind: "stop-not-known", shown: false, answer }
+          }),
       }
     },
     withdrawalCandidate(rendered) {
@@ -939,7 +986,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     },
     idle: writes.idle,
     observe(event) {
-      if (options.records !== undefined) { options.records.observe(event); return }
+      if (options.records !== undefined) {
+        options.records.observe(event)
+        return
+      }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)

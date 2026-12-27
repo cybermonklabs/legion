@@ -1,0 +1,44 @@
+# lib/host-records-host.ts
+
+`Host` runs Claude sessions locally for the [relay proof](../host-records-relay.md) or through the production launcher for SQL-backed startup and pod proofs.
+`PiHost` reuses its lifecycle through `agentFile`, `podSetup`, `podEnvironment` and journal overrides.
+`Rig` supplies isolated service URLs, executable/plugin paths, private DSN files and optional broker and NATS monitor URLs.
+
+Local starts use a private root and run-marked agent process.
+The local startup schedule sets `localKeeper` before `start`.
+It starts the production launcher on loopback with a private token and directory.
+Local and pod launcher starts share the real hello acknowledgement and `Rpc` protocol.
+The local launcher receives only the isolated rig's SQL DSN and opens its production keeper before starting the agent.
+Other local schedules keep file-backed confirmation.
+Pod starts require a verified image, the proof's kubeconfig/context and reachable host and PostgreSQL addresses.
+Claude pods run the pinned native optional-package binary directly because `npm ci --ignore-scripts` leaves the main package's command as a placeholder.
+They create a gVisor Sandbox with disposable disk, agent/DSN ConfigMap and optional read-only credential Secret.
+The launcher handshake must name the run token and a pod UID present in the isolated cluster.
+Resume obtains saved transcript or journal state from SQL rather than retaining the previous pod's disk.
+
+Control readiness, registration, startup-row and endpoint waits use 120-second limits.
+The launcher server gets ten seconds to listen and 180 seconds for a launcher connection.
+`kubectl` defaults to 60 seconds; `kubectlWithin(ms, ...)` also sets a shorter Kubernetes request timeout.
+Pod HTTP GET reads allow 30 seconds and POST operations 90 seconds, with 15 seconds of additional subprocess allowance.
+Local HTTP requests allow 90 seconds.
+SQL commands allow 60 seconds, with a ten-second connection limit and 50-second statement timeout.
+The enclosing `until` also bounds a read that never returns.
+
+Command timeouts record output diagnostics and session, generation and pod context in `host-failures.jsonl`.
+`podState()` saves pod status in `pod-state-<generation>.json`; failed starts include that state or local agent output and attempt cleanup.
+`StartupFailure` records `child-exited`, `endpoint-timeout` or `start-failed` and the saved process log path when startup fails before the control endpoint opens.
+The endpoint wait checks the current generation's launcher `lastExit` rather than waiting out 120 seconds on a dead child.
+If a host's first pod fails before opening its control endpoint, the driver retains `pod-<generation>.log` before deleting the pod and stops later schedules.
+`capture` retains available files, avoids repeating host reads after a timeout, still attempts pod SQL copies and reports every capture failure.
+
+`saveFile`, `saveSqlStored` and `saveStored` stream a host file or its stored SQL copy to disk, each within ten minutes.
+A local file keeps the 90-second limit of a local HTTP request.
+`receiptEvidence` makes `capture` use them, because the files of a [receipt replay](host-records-receipt-workload.md) are too large to hold in memory.
+With `localKeeper`, `stored`, `saveStored` and SQL captures read the isolated database, never the local transcript or records.
+
+`kill` attempts every cleanup step even when an earlier one fails, then throws the recorded failure or aggregate.
+It kills run-marked executables, settles local process streams, and removes the selected Sandbox, pod, ConfigMap and Secret when disk deletion is requested.
+Pod logs and cleanup commands are bounded; forced pod deletion has a 140-second command allowance around its 120-second Kubernetes wait.
+All launcher sockets are destroyed and server close has a ten-second limit.
+Local keeper cleanup ends its run-marked processes, copies `host-output.log` and `host-stderr.log` into `launch-<generation>`, and closes launcher sockets.
+Failures remain visible rather than turning incomplete cleanup into success.

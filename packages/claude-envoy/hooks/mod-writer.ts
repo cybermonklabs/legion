@@ -26,6 +26,9 @@ const TURN_START_MS = 2_000
 
 const CARD_KEY_PREFIX = "message:"
 
+// The server's host records decide what is handled, so this only answers a recent repeat.
+const WRITTEN_MAX = 256
+
 export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
@@ -46,6 +49,7 @@ export interface RowStamp {
 export interface RowClaim {
   readonly stamp: RowStamp
   readonly attributionToken?: string
+  readonly eventId?: string
 }
 
 interface AwaitedRow {
@@ -55,9 +59,7 @@ interface AwaitedRow {
 }
 
 function rowText(content: readonly ModContentBlock[]): string {
-  return content
-    .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
-    .join("\n")
+  return content.map((block) => (typeof block["text"] === "string" ? block["text"] : "")).join("\n")
 }
 
 export interface MessageWriterOptions {
@@ -94,6 +96,8 @@ export interface MessageWriter {
   readonly notePending: () => Promise<void> | undefined
   readonly recordedRow: (engine: WriterHost, eventId: string) => Promise<string | undefined>
   readonly rememberPrompt: (eventId: string) => void
+  /** Forgets the write of a row that never entered, so the event's next delivery writes it. */
+  readonly rowRefused: (claim: RowClaim) => void
   readonly pointerPending: () => Promise<void> | undefined
 }
 
@@ -108,8 +112,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let committed: { readonly token: string; readonly stop: Promise<ModWithdrawal> } | undefined
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
-  const writes = new Map<string, Promise<ModCallResults["session.message"]>>()
+  const writing = new Map<string, Promise<ModCallResults["session.message"]>>()
+  const written = new Map<string, ModCallResults["session.message"]>()
+  // A prompt's row can be refused before its submit answers, when nothing is remembered yet.
+  const refused = new Set<string>()
   let appending: Promise<void> = Promise.resolve()
+
+  const rememberWritten = (key: string, result: ModCallResults["session.message"]): void => {
+    written.set(key, result)
+    const oldest = written.keys().next().value
+    if (written.size > WRITTEN_MAX && oldest !== undefined) written.delete(oldest)
+  }
 
   const recordKey = (eventId: string): string =>
     `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
@@ -263,6 +276,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const claim: RowClaim = {
       stamp,
       ...(args.attributionToken === undefined ? {} : { attributionToken: args.attributionToken }),
+      ...(args.eventId === undefined ? {} : { eventId: args.eventId }),
     }
     if (turn === undefined && !prompting) {
       const sent = await submitPrompt(
@@ -304,19 +318,22 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     eventId: string,
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
-    const behind = writes.get(eventId)
+    const key = recordKey(eventId)
+    const behind = writing.get(key)
     const run = (async () => {
-      const earlier = await behind?.catch(() => undefined)
-      if (earlier !== undefined && earlier.deny === undefined) return earlier
-      return await writeMessage(engine, args)
+      await behind?.catch(() => undefined)
+      const earlier = written.get(key)
+      if (earlier !== undefined) return earlier
+      refused.delete(key)
+      const result = await writeMessage(engine, args)
+      if (result.deny === undefined && !refused.delete(key)) rememberWritten(key, result)
+      return result
     })()
-    writes.set(eventId, run)
-    const forget = (): void => {
-      if (writes.get(eventId) === run) writes.delete(eventId)
+    writing.set(key, run)
+    const settle = (): void => {
+      if (writing.get(key) === run) writing.delete(key)
     }
-    void run.then((written) => {
-      if (written.deny !== undefined) forget()
-    }, forget)
+    void run.then(settle, settle)
     return run
   }
 
@@ -426,8 +443,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (!("as" in recorded) || recorded.as !== "row" || !("uuid" in recorded)) return undefined
       return typeof recorded.uuid === "string" ? recorded.uuid : undefined
     },
-    rememberPrompt: (eventId) => {
-      writes.set(eventId, Promise.resolve({ as: "prompt" }))
+    rememberPrompt: (eventId) => rememberWritten(recordKey(eventId), { as: "prompt" }),
+    rowRefused({ eventId }) {
+      if (eventId === undefined) return
+      const key = recordKey(eventId)
+      if (!written.delete(key)) refused.add(key)
     },
   }
 }

@@ -32,6 +32,17 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
   A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
 
+- A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
+  The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
+  Going back starts another rollout under the same thread ID, and a fork's rollout names its source in `history_base`.
+  The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
+  A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
+  The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
+  Only a file that is still at a path can confirm a row.
+
+- A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
+  The completion itself names the run that its row used, so a crash cannot save one without the other.
+
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.
   It is not a claim over delivery: no lock is held while a harness takes a message.
@@ -52,7 +63,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
   Receipts remain pending when the standing wait cannot identify their declaration.
   A PostToolUse take reserves its inbox receipt before moving the item.
-  The relay acknowledges the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
+  The inbox settles the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
+  The relay receives `done` only after the shared coordinator has also recorded the conversation row.
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
   Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.

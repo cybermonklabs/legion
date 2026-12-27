@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
 
@@ -12,6 +13,8 @@ export interface CodexInboxItem {
   readonly dispatchMessageId?: string
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
+  /** What the message's row is recorded under, once Codex has written it. */
+  readonly identity?: HandledIdentity
 }
 
 export type CodexInboxTaker = "hook" | "server"
@@ -96,7 +99,7 @@ export async function discardWaiting(
   }
   let removed = 0
   for (const name of names) {
-    if (!name.endsWith(".json") || await keep(name)) continue
+    if (!name.endsWith(".json") || (await keep(name))) continue
     try {
       await rm(join(waiting, name))
       removed++
@@ -111,7 +114,10 @@ export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
-  prepareTake?: (name: string, item: CodexInboxItem) => Promise<void | false | (() => Promise<void>)>,
+  prepareTake?: (
+    name: string,
+    item: CodexInboxItem,
+  ) => Promise<void | false | (() => Promise<void>)>,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -136,13 +142,16 @@ export async function takeInbox(
       const item = waitingItem as CodexInboxItem
       if (typeof item?.content !== "string") continue
       const items = [...taken.map(({ item }) => item), item]
-      if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes)
+        break
       try {
         const prepared = await prepareTake?.(name, item)
         if (prepared === false) continue
         if (typeof prepared === "function") release = prepared
       } catch {
-        process.stderr.write("envoy: could not prepare the Codex hook take; the message is still waiting\n")
+        process.stderr.write(
+          "envoy: could not prepare the Codex hook take; the message is still waiting\n",
+        )
         break
       }
     }
@@ -153,7 +162,9 @@ export async function takeInbox(
         await release?.()
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        process.stderr.write(`envoy: could not release a Codex hook take after its move failed: ${reason}\n`)
+        process.stderr.write(
+          `envoy: could not release a Codex hook take after its move failed: ${reason}\n`,
+        )
       }
       continue
     }
@@ -182,10 +193,10 @@ export async function takeInbox(
   return taken
 }
 
-const INBOX_CONTEXT_HEADER =
+export const INBOX_CONTEXT_HEADER =
   "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
 
-const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
+export const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
@@ -274,6 +285,37 @@ export function recordQueued(
   renameSync(temporary, file)
 }
 
+export interface LegacyQueueRun {
+  readonly runId: string
+  readonly at: number
+  readonly digest: string
+  readonly take: TakenMessage
+}
+
+/** The runs whose takes an earlier release kept here. A host with records keeps none. */
+export async function legacyQueueRuns(directory: string): Promise<readonly LegacyQueueRun[]> {
+  const sentDirectory = join(directory, "sent")
+  const names = await readdir(sentDirectory).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  const runs: LegacyQueueRun[] = []
+  for (const name of names) {
+    const digest = /^([0-9a-f]{64})\.json$/.exec(name)?.[1]
+    if (digest === undefined) continue
+    const sent = record(JSON.parse(await readFile(join(sentDirectory, name), "utf8")))?.["sent"]
+    if (!Array.isArray(sent)) throw new Error(`${join(sentDirectory, name)} holds no queue runs`)
+    for (const [index, entry] of sent.entries()) {
+      const at = record(entry)?.["at"]
+      const take = takenMessage(record(entry)?.["take"])
+      if (typeof at === "number" && take !== undefined) {
+        runs.push({ runId: `legacy:${digest}:${index}`, at, digest, take })
+      }
+    }
+  }
+  return runs
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -325,11 +367,16 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
       if (!Array.isArray(sent)) return undefined
       const records = sent.map(record)
-      const fields = records.find((entry) => entry?.["clientId"] === clientId) ??
+      const fields =
+        records.find((entry) => entry?.["clientId"] === clientId) ??
         records.findLast((entry) => {
           const at = entry?.["at"]
-          return entry?.["clientId"] === undefined &&
-            typeof at === "number" && made >= at && made <= at + QUEUE_RUN_MAX_MS
+          return (
+            entry?.["clientId"] === undefined &&
+            typeof at === "number" &&
+            made >= at &&
+            made <= at + QUEUE_RUN_MAX_MS
+          )
         })
       if (fields === undefined) return undefined
       const eventId = fields["eventId"]

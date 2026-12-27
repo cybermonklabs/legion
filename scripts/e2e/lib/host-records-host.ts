@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
-import { cleanEnvironment, command, jsonl, lines, Process, record, Rpc, until, type Json } from "./host-records-runtime";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { bounded, cleanEnvironment, command, commandToFile, DeadlineError, jsonl, lines, Process, record, Rpc, until, type Json } from "./host-records-runtime";
 import type { Model } from "./host-records-model";
 
-export type Rig = { root: string; work: string; listener: string; dispatch: string; nats: string; localNats: string; database: string; databaseFile: string; claude: string; plugin: string; basePlugin?: string; legion: string; agentToken: string };
+const EVIDENCE_MS = 600_000;
+export type Rig = { root: string; work: string; listener: string; dispatch: string; nats: string; localNats: string; natsMonitor?: string; database: string; databaseFile: string; dispatchDatabaseFile?: string; listenerBinary?: string; accessBroker?: string; claude: string; plugin: string; basePlugin?: string; legion: string; agentToken: string };
+export type StartupFailureReason = "child-exited" | "endpoint-timeout" | "start-failed";
+/** A host whose control endpoint never opened. `log` is the saved output of its process, where there is any. */
+export class StartupFailure extends Error {
+  override readonly name = "StartupFailure";
+  constructor(readonly reason: StartupFailureReason, message: string, readonly log: string | undefined, options: ErrorOptions) { super(message, options); }
+}
 export class Host {
   readonly id: string;
   readonly run: string;
@@ -18,58 +27,119 @@ export class Host {
   uid?: string;
   server?: Server;
   rpc?: Rpc;
-  launcherSocket?: Socket;
+  private launcherExit?: Json;
+  readonly launcherSockets = new Set<Socket>();
   active = false;
+  opened = false;
   readonly pods: Json[] = [];
   image?: string;
   transcriptPath?: string;
   forkFrom?: string;
-  constructor(readonly rig: Rig, readonly model: Model, readonly dir: string, readonly placement: "local" | "pod", readonly terminal = false, id = randomUUID(), run = randomUUID(), sharedRoot?: string) {
+  receiptEvidence = false;
+  localKeeper = false;
+  readonly agentFile: string = "scripts/e2e/lib/host-records-agent.ts";
+  readonly podSetup: string = "mkdir -p /proof/claude; cp /opt/legion/claude-code/package*.json /proof/claude/; cd /proof/claude && npm ci --ignore-scripts --no-audit --no-fund && ";
+  podEnvironment(): string[] { return [`LEGION_CLAUDE_SESSION_ID=${this.id}`, "CLAUDE_CONFIG_DIR=/proof/session/config"]; }
+  constructor(readonly rig: Rig, readonly model: Model, readonly dir: string, readonly placement: "local" | "pod", readonly terminal = false, id: string = randomUUID(), run: string = randomUUID(), sharedRoot?: string) {
     this.run = run;
     this.id = id;
     this.root = sharedRoot ?? (placement === "pod" ? "/proof/session" : mkdtempSync("/tmp/hr-"));
     mkdirSync(dir, { recursive: true });
   }
-  kubectl(...args: string[]): Promise<string> {
+  private where(): string { return `session ${this.id} (generation ${this.generation}${this.pod === undefined ? "" : `, pod ${this.pod}`})`; }
+  private note(operation: string, failures: readonly unknown[]): void {
+    record(join(this.dir, "host-failures.jsonl"), { at: Date.now(), operation, session: this.id, generation: this.generation, pod: this.pod, uid: this.uid, failures: failures.map((failure) => failure instanceof Error ? failure.message : String(failure)) });
+  }
+  private raise(operation: string, failures: readonly unknown[]): void {
+    if (failures.length === 0) return;
+    this.note(operation, failures);
+    if (failures.length === 1) throw failures[0];
+    throw new AggregateError(failures, `${operation} of ${this.where()} failed: ${failures.map((failure) => failure instanceof Error ? failure.message : String(failure)).join("; ")}`);
+  }
+  private async execute(operation: string, argv: string[], env: NodeJS.ProcessEnv, ms: number): Promise<string> {
+    try { return await command(argv, undefined, env, ms); }
+    catch (error) { if (error instanceof DeadlineError) this.note(operation, [error]); throw error; }
+  }
+  kubectl(...args: string[]): Promise<string> { return this.kubectlWithin(60_000, ...args); }
+  async kubectlWithin(ms: number, ...args: string[]): Promise<string> {
     assert(process.env.HOST_RECORDS_KUBECONFIG && process.env.HOST_RECORDS_KUBE_CONTEXT, "The kind driver must supply its own kubeconfig and context");
-    return command(["kubectl", "--kubeconfig", process.env.HOST_RECORDS_KUBECONFIG!, "--context", process.env.HOST_RECORDS_KUBE_CONTEXT!, "-n", "legion", ...args]);
+    return this.execute(`kubectl ${args[0]}`, ["kubectl", "--kubeconfig", process.env.HOST_RECORDS_KUBECONFIG!, "--context", process.env.HOST_RECORDS_KUBE_CONTEXT!, `--request-timeout=${Math.floor(ms / 1_000) - 5}s`, "-n", "legion", ...args], process.env, ms);
+  }
+  /** Saves what the cluster says of this run's pods, and gives the part that explains a failed start. */
+  async podState(): Promise<string> {
+    try {
+      const listed = JSON.parse(await this.kubectlWithin(30_000, "get", "pods", "-l", `host-records-run=${this.run}`, "-o", "json")) as Json;
+      const pods = listed.items.map(({ metadata, status }: Json) => ({ name: metadata.name, uid: metadata.uid, status }));
+      if (this.uid === undefined && pods.length === 1) this.pod = pods[0]!.name;
+      writeFileSync(join(this.dir, `pod-state-${this.generation}.json`), JSON.stringify(pods, null, 2));
+      return JSON.stringify(pods.map(({ name, status }: Json) => ({ name, phase: status.phase, waitingFor: status.conditions?.filter((condition: Json) => condition.status !== "True").map(({ type, reason, message }: Json) => ({ type, reason, message })), containers: status.containerStatuses?.map((container: Json) => container.state) })));
+    } catch (error) { return `unreadable: ${error instanceof Error ? error.message : String(error)}`; }
   }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     return { session: this.id, run: this.run, root: this.root, plugin: this.placement === "pod" ? "/opt/legion/claude-envoy" : plugin,
       model: this.model.url, listener: this.rig.listener, nats: this.rig.nats, dispatch: this.rig.dispatch, agentToken: this.rig.agentToken,
       resume, forkFrom: this.forkFrom, terminal: this.terminal, bun: this.placement === "pod" ? "/usr/local/bin/bun" : process.execPath,
-      claude: this.placement === "pod" ? "/proof/claude/node_modules/.bin/claude" : this.rig.claude,
+      claude: this.placement === "pod" ? "/proof/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude" : this.rig.claude,
       legion: this.placement === "pod" ? "/opt/legion/bin/legion" : this.rig.legion, bind: "127.0.0.1", controlPort: this.placement === "pod" ? 8787 : 0 };
   }
-  async start(resume = false, plugin = this.rig.plugin): Promise<void> {
+  async start(resume = false, plugin = this.rig.plugin, waitForRegistration = true): Promise<void> {
     this.generation += 1;
-    if (this.placement === "local") {
-      this.process = new Process([process.execPath, join(this.rig.root, "scripts/e2e/lib/host-records-agent.ts")], join(this.dir, `launch-${this.generation}`), cleanEnvironment({ HOST_RECORDS_LAUNCH_JSON: JSON.stringify(this.launch(resume, plugin)), HOST_RECORDS_RUN: this.run }));
-      const ready = await until("the real host control endpoint", () => this.process!.rows.find((row) => row.ready === true), 120_000);
-      this.url = `http://127.0.0.1:${ready.port}`;
-    } else await this.startPod(resume);
+    try {
+      if (this.placement === "local") {
+        const agent = this.localKeeper ? await this.startLocalLauncher(resume, plugin) : new Process([process.execPath, join(this.rig.root, this.agentFile)], join(this.dir, `launch-${this.generation}`), cleanEnvironment({ HOST_RECORDS_LAUNCH_JSON: JSON.stringify(this.launch(resume, plugin)), HOST_RECORDS_RUN: this.run }));
+        this.process = agent;
+        const ready = await until(`the real host control endpoint of ${this.where()}`, () => {
+          const row = agent.rows.find((each) => each.ready === true);
+          if (row === undefined) this.assertAgentRuns();
+          if (row === undefined && (agent.child.exitCode !== null || agent.child.signalCode !== null)) throw new Error(`The host agent ended before it was ready: ${JSON.stringify(agent.observed())}`);
+          return row;
+        }, 120_000, () => agent.observed());
+        this.url = `http://127.0.0.1:${ready.port}`;
+      } else await this.startPod(resume);
+    } catch (error) {
+      const seen = this.placement === "pod" ? await this.podState() : JSON.stringify(this.process?.observed());
+      await this.kill().catch(() => undefined);
+      const reason: StartupFailureReason = this.launcherExit !== undefined ? "child-exited" : error instanceof DeadlineError ? "endpoint-timeout" : "start-failed";
+      const log = join(this.dir, this.placement === "pod" ? `pod-${this.generation}.log` : `launch-${this.generation}`);
+      throw new StartupFailure(reason, `${this.where()} did not start: ${error instanceof Error ? error.message : String(error)}; host state: ${seen}`, existsSync(log) ? log : undefined, { cause: error });
+    }
     this.active = true;
-    if (this.terminal) await until("the actual terminal prompt", async () => (await this.state()).prompt ? true : undefined, 120_000);
+    this.opened = true;
+    let last: unknown = "no state read yet";
+    if (this.terminal) await until(`the actual terminal prompt of ${this.where()}`, async () => { const state = await this.state(); last = state; return state.prompt ? true : undefined; }, 120_000, () => last);
+    if (!waitForRegistration) return;
+    await this.awaitRegistered();
+  }
+  async awaitRegistered(): Promise<void> {
     await this.prompt(`HOST-RECORDS-START-${this.generation}`);
-    await until("the packed plugin registration", async () => {
+    let last: unknown = "no answer yet";
+    await until(`the packed plugin registration of ${this.where()}`, async () => {
       const answer = await fetch(`${this.rig.listener}/v1/registry/${this.id}`, { signal: AbortSignal.timeout(3000) });
+      last = { registry: answer.status };
       return answer.ok ? true : undefined;
-    }, 120_000);
-    await until("the completed real startup row", async () => jsonl(await this.file("transcript")).some((row) => row.type === "user" && JSON.stringify(row.message).includes(`HOST-RECORDS-START-${this.generation}`)) ? true : undefined, 120_000);
+    }, 120_000, () => last);
+    last = "no transcript read yet";
+    await until(`the completed real startup row of ${this.where()}`, async () => {
+      const rows = jsonl(await this.file("transcript"));
+      last = { transcriptRows: rows.length, lastType: rows.at(-1)?.type };
+      return rows.some((row) => row.type === "user" && JSON.stringify(row.message).includes(`HOST-RECORDS-START-${this.generation}`)) ? true : undefined;
+    }, 120_000, () => last);
     this.transcriptPath = (await this.state()).transcript;
   }
-  async startPod(resume: boolean): Promise<void> {
-    const image = this.image ?? process.env.HOST_RECORDS_IMAGE;
-    assert(image && (/@sha256:[0-9a-f]{64}$/.test(image) || image === process.env.HOST_RECORDS_VERIFIED_LOCAL_IMAGE), "The candidate image must have a verified digest or a source-bound local image ID");
-    const advertise = process.env.HOST_RECORDS_ADVERTISE_HOST;
-    assert(advertise, "The native VM address must be reachable from kind");
+  private async openLauncher(): Promise<{ port: number; connected: Promise<void> }> {
+    this.launcherExit = undefined;
     const connected = Promise.withResolvers<void>();
     this.server = createServer((socket) => {
-      this.launcherSocket = socket;
+      this.launcherSockets.add(socket);
+      socket.once("close", () => { this.launcherSockets.delete(socket); });
+      socket.on("error", (error) => record(join(this.dir, "launcher-errors.jsonl"), { at: Date.now(), generation: this.generation, error: String(error) }));
       let first = true;
       lines(socket, (line) => {
         const row = JSON.parse(line);
-        if (!first) return;
+        if (!first) {
+          if (row.type === "launcher_state" && row.lastExit?.generation === this.generation) this.launcherExit = row.lastExit;
+          return;
+        }
         first = false;
         assert.equal(row.type, "launcher_hello");
         assert.equal(row.token, this.run);
@@ -82,13 +152,48 @@ export class Host {
     });
     const listening = Promise.withResolvers<void>();
     this.server.once("error", listening.reject);
-    this.server.listen(0, "0.0.0.0", listening.resolve);
-    await listening.promise;
+    this.server.listen(0, this.placement === "pod" ? "0.0.0.0" : "127.0.0.1", listening.resolve);
+    await bounded(`the launcher server of ${this.where()} to listen`, listening.promise, 10_000);
     const address = this.server.address();
     assert(address && typeof address !== "string");
+    return { port: address.port, connected: connected.promise };
+  }
+  private assertAgentRuns(): void {
+    assert(this.launcherExit === undefined, `The launcher reported that the host agent exited before its control endpoint opened: ${JSON.stringify(this.launcherExit)}`);
+  }
+  private async startAgent(argv: string[], env: string[], resume: boolean): Promise<void> {
+    const transcript = resume ? await this.sqlTranscriptPath() : undefined;
+    const answer = await this.rpc!.call({ type: "launcher_start", id: randomUUID(), generation: this.generation, claim: this.run, argv, env, ...(transcript ? { resumeFile: transcript } : {}) });
+    assert.equal(answer.ok, true, answer.error);
+  }
+  private async startLocalLauncher(resume: boolean, plugin: string): Promise<Process> {
+    const home = join(this.root, "home"), privateDir = join(this.root, "private"), token = join(this.root, "launcher-token");
+    for (const directory of [home, privateDir]) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeFileSync(token, this.run, { mode: 0o600 });
+    const { port, connected } = await this.openLauncher();
+    const launcher = new Process([this.rig.legion, "launcher", "--connect", `tcp://127.0.0.1:${port}`, "--sandbox", `host-records-${this.run.slice(0, 8)}-${this.generation}`, "--pod-uid", `local-${this.run}`, "--token-file", token, "--role", "implementer", "--private-dir", privateDir],
+      join(this.dir, `launch-${this.generation}`), cleanEnvironment({ HOST_RECORDS_RUN: this.run, HOME: home }), this.root);
+    this.process = launcher;
+    const connectedOrExited = await bounded(`the real launcher of ${this.where()} to connect`, Promise.race([
+      connected.then(() => ({ kind: "connected" as const })),
+      launcher.exited.then((status) => ({ kind: "exited" as const, status })),
+    ]), 180_000, () => launcher.observed());
+    assert.equal(connectedOrExited.kind, "connected", `The local launcher ended with ${connectedOrExited.kind === "exited" ? connectedOrExited.status : ""} before it connected`);
+    const env = cleanEnvironment({ HOST_RECORDS_LAUNCH_JSON: JSON.stringify(this.launch(resume, plugin)), HOST_RECORDS_RUN: this.run, HOME: home,
+      LEGION_CLAUDE_SESSION_ID: this.id, CLAUDE_CONFIG_DIR: join(this.root, "config"), LEGION_HOST_RECORDS_PROOF_DIR: join(this.root, "proof"),
+      OMP_SESSION_STORAGE: "sql", OMP_SESSION_SQL_DSN_FILE: this.rig.databaseFile, OMP_SESSION_SQL_CREATE_TABLE: "1" });
+    await this.startAgent([process.execPath, join(this.rig.root, this.agentFile)], Object.entries(env).flatMap(([name, value]) => value === undefined ? [] : [`${name}=${value}`]), resume);
+    return launcher;
+  }
+  async startPod(resume: boolean): Promise<void> {
+    const image = this.image ?? process.env.HOST_RECORDS_IMAGE;
+    assert(image && (/@sha256:[0-9a-f]{64}$/.test(image) || image === process.env.HOST_RECORDS_VERIFIED_LOCAL_IMAGE), "The candidate image must have a verified digest or a source-bound local image ID");
+    const advertise = process.env.HOST_RECORDS_ADVERTISE_HOST;
+    assert(advertise, "The native VM address must be reachable from kind");
+    const { port, connected } = await this.openLauncher();
     const name = `host-records-${this.run.slice(0, 8)}-${this.generation}`;
     this.pod = name;
-    const source = readFileSync(join(this.rig.root, "scripts/e2e/lib/host-records-agent.ts"), "utf8");
+    const source = readFileSync(join(this.rig.root, this.agentFile), "utf8");
     const dsn = new URL(readFileSync(this.rig.databaseFile, "utf8").trim());
     assert(process.env.HOST_RECORDS_SESSION_PG_HOST && process.env.HOST_RECORDS_SESSION_PG_PORT, "The isolated PostgreSQL pod address is required");
     dsn.hostname = process.env.HOST_RECORDS_SESSION_PG_HOST!;
@@ -97,37 +202,49 @@ export class Host {
     const configFile = join(this.dir, `config-${this.generation}.json`);
     writeFileSync(configFile, JSON.stringify(config), { mode: 0o600 });
     await this.kubectl("create", "-f", configFile);
+    const launch = this.launch(resume);
+    const env = (launch.environment ?? {}) as Record<string, string>;
+    const credentials = Object.entries(env).filter(([key]) => key === "CIPHER_TOKEN_FILE" || key === "AGENT_SECRETS_KEY_DIR");
+    if (credentials.length > 0) {
+      const credentialData = Object.fromEntries(credentials.map(([key, file]) => [key === "AGENT_SECRETS_KEY_DIR" ? "key.pem" : "token.json", readFileSync(key === "AGENT_SECRETS_KEY_DIR" ? join(file, "key.pem") : file, "utf8")]));
+      const secretFile = join(this.rig.work, `credentials-${name}.json`);
+      writeFileSync(secretFile, JSON.stringify({ apiVersion: "v1", kind: "Secret", metadata: { name }, type: "Opaque", stringData: credentialData }), { mode: 0o600 });
+      try { await this.kubectl("create", "-f", secretFile); }
+      finally { rmSync(secretFile, { force: true }); }
+      launch.environment = { ...env };
+      for (const [key] of credentials) launch.environment[key] = key === "AGENT_SECRETS_KEY_DIR" ? "/credentials" : "/credentials/token.json";
+    }
     const sandbox = { apiVersion: "agents.x-k8s.io/v1beta1", kind: "Sandbox", metadata: { name }, spec: { operatingMode: "Running", podTemplate: { metadata: { labels: { "host-records-run": this.run } }, spec: {
       restartPolicy: "Never", automountServiceAccountToken: false, runtimeClassName: "gvisor", terminationGracePeriodSeconds: 1,
       securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 },
-      volumes: [{ name: "disk", emptyDir: {} }, { name: "driver", configMap: { name } }],
+      volumes: [{ name: "disk", emptyDir: {} }, { name: "driver", configMap: { name } }, ...(credentials.length > 0 ? [{ name: "credentials", secret: { secretName: name, defaultMode: 0o440 } }] : [])],
       containers: [{ name: "roles", image, imagePullPolicy: "IfNotPresent", resources: { requests: { cpu: "1", memory: "2Gi" }, limits: { cpu: "2", memory: "4Gi" } },
-        volumeMounts: [{ name: "disk", mountPath: "/proof" }, { name: "driver", mountPath: "/driver", readOnly: true }],
+        volumeMounts: [{ name: "disk", mountPath: "/proof" }, { name: "driver", mountPath: "/driver", readOnly: true }, ...(credentials.length > 0 ? [{ name: "credentials", mountPath: "/credentials", readOnly: true }] : [])],
         env: [{ name: "POD_UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } }],
-        command: ["/bin/bash", "-c", "mkdir -p /proof/private /proof/claude; cp /opt/legion/claude-code/package*.json /proof/claude/; printf '%s' \"$1\" > /proof/token; cd /proof/claude && npm ci --ignore-scripts --no-audit --no-fund && exec legion launcher --connect \"$2\" --sandbox \"$3\" --pod-uid \"$POD_UID\" --token-file /proof/token --role implementer --private-dir /proof/private", "host-records", this.run, `tcp://${advertise}:${address.port}`, name] }] } } } };
+        command: ["/bin/bash", "-c", `mkdir -p /proof/private; printf '%s' "$1" > /proof/token; ${this.podSetup}exec legion launcher --connect "$2" --sandbox "$3" --pod-uid "$POD_UID" --token-file /proof/token --role implementer --private-dir /proof/private`, "host-records", this.run, `tcp://${advertise}:${port}`, name] }] } } } };
     const manifest = join(this.dir, `sandbox-${this.generation}.json`);
     writeFileSync(manifest, JSON.stringify(sandbox));
     await this.kubectl("create", "-f", manifest);
-    const deadline = setTimeout(() => connected.reject(new Error("The real pod launcher did not connect in 180 seconds")), 180_000);
-    try { await connected.promise; } finally { clearTimeout(deadline); }
+    await bounded(`the real launcher of ${this.where()} to connect`, connected, 180_000, () => ({ openConnections: this.launcherSockets.size }));
     const podList = JSON.parse(await this.kubectl("get", "pods", "-l", `host-records-run=${this.run}`, "-o", "json"));
     const pod = podList.items.find((item: Json) => item.metadata.uid === this.uid);
     assert(pod, "The launcher's actual pod UID was not in the isolated cluster");
     this.pod = pod.metadata.name;
     this.url = "http://127.0.0.1:8787";
-    const launch = this.launch(resume);
-    const transcript = resume ? await this.sqlTranscriptPath() : undefined;
-    const start = { type: "launcher_start", id: randomUUID(), generation: this.generation, claim: this.run,
-      argv: ["/usr/local/bin/bun", "/driver/agent.ts"], env: [`HOST_RECORDS_LAUNCH_JSON=${JSON.stringify(launch)}`, `LEGION_CLAUDE_SESSION_ID=${this.id}`, "CLAUDE_CONFIG_DIR=/proof/session/config", "LEGION_HOST_RECORDS_PROOF_DIR=/proof/session/proof", "OMP_SESSION_STORAGE=sql", "OMP_SESSION_SQL_DSN_FILE=/driver/dsn", "OMP_SESSION_SQL_CREATE_TABLE=1", "PATH=/opt/legion/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/proof/session/home"], ...(transcript ? { resumeFile: transcript } : {}) };
-    const answer = await this.rpc!.call(start);
-    assert.equal(answer.ok, true, answer.error);
+    await this.startAgent(["/usr/local/bin/bun", "/driver/agent.ts"], [`HOST_RECORDS_LAUNCH_JSON=${JSON.stringify(launch)}`, ...this.podEnvironment(), "LEGION_HOST_RECORDS_PROOF_DIR=/proof/session/proof", "OMP_SESSION_STORAGE=sql", "OMP_SESSION_SQL_DSN_FILE=/driver/dsn", "OMP_SESSION_SQL_CREATE_TABLE=1", "PATH=/opt/legion/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/proof/session/home"], resume);
     this.pods.push({ generation: this.generation, uid: this.uid, pod: this.pod, image: pod.spec.containers[0].image, imageID: pod.status.containerStatuses?.[0]?.imageID });
     writeFileSync(join(this.dir, "pods.json"), JSON.stringify(this.pods, null, 2));
-    await until("the actual pod host endpoint", async () => { try { return (await this.state()).session === this.id ? true : undefined; } catch { return undefined; } }, 120_000);
+    let last: unknown = "no answer yet";
+    await until(`the actual pod host endpoint of ${this.where()}`, async () => {
+      this.assertAgentRuns();
+      try { const state = await this.state(); last = state; return state.session === this.id ? true : undefined; }
+      catch (error) { last = String(error); return undefined; }
+    }, 120_000, () => last);
   }
   async request(path: string, body?: Json): Promise<Response> {
     if (this.placement === "pod") {
-      const raw = await this.kubectl("exec", this.pod!, "-c", "roles", "--", "curl", "-sS", "--max-time", "90", "-X", body === undefined ? "GET" : "POST", "-H", `x-host-records-run: ${this.run}`, "-H", "content-type: application/json", ...(body === undefined ? [] : ["--data-binary", JSON.stringify(body)]), "-w", "\n%{http_code}", `${this.url}${path}`);
+      const seconds = body === undefined ? 30 : 90;
+      const raw = await this.kubectlWithin((seconds + 15) * 1_000, "exec", this.pod!, "-c", "roles", "--", "curl", "-sS", "--max-time", String(seconds), "-X", body === undefined ? "GET" : "POST", "-H", `x-host-records-run: ${this.run}`, "-H", "content-type: application/json", ...(body === undefined ? [] : ["--data-binary", JSON.stringify(body)]), "-w", "\n%{http_code}", `${this.url}${path}`);
       const split = raw.lastIndexOf("\n");
       return new Response(raw.slice(0, split), { status: Number(raw.slice(split + 1)) });
     }
@@ -141,29 +258,84 @@ export class Host {
   async periodicOnly(): Promise<void> { assert((await this.request("/keeper-control", { requestedSave: "periodic-only" })).ok); }
   async socket(kind: string, body: Json): Promise<Json> { const answer = await this.request("/socket", { kind, body }); assert(answer.ok, await answer.clone().text()); return answer.json(); }
   async file(name: string): Promise<string> { const answer = await this.request(`/files?name=${encodeURIComponent(name)}`); if (answer.status === 404) return ""; assert(answer.ok); return answer.text(); }
-  async sql(sql: string): Promise<Json[]> {
-    const dsn = readFileSync(this.rig.databaseFile, "utf8").trim();
+  async saveFile(name: string, destination: string): Promise<void> {
+    if (this.placement === "local") {
+      const answer = await this.request(`/files?name=${encodeURIComponent(name)}`);
+      if (answer.status === 404) { writeFileSync(destination, "", { mode: 0o600 }); return; }
+      assert(answer.ok && answer.body, `The host refused evidence file ${name}: ${answer.status}`);
+      await pipeline(Readable.from(answer.body), createWriteStream(destination, { mode: 0o600 }));
+      return;
+    }
+    assert(process.env.HOST_RECORDS_KUBECONFIG && process.env.HOST_RECORDS_KUBE_CONTEXT);
+    try {
+      await commandToFile(["kubectl", "--kubeconfig", process.env.HOST_RECORDS_KUBECONFIG, "--context", process.env.HOST_RECORDS_KUBE_CONTEXT, `--request-timeout=${EVIDENCE_MS / 1_000 - 5}s`, "-n", "legion",
+        "exec", this.pod!, "-c", "roles", "--", "curl", "-fsS", "--max-time", String(EVIDENCE_MS / 1_000 - 10), "-H", `x-host-records-run: ${this.run}`, `${this.url}/files?name=${encodeURIComponent(name)}`], destination, process.env, EVIDENCE_MS);
+    } catch (error) { if (error instanceof DeadlineError) this.note(`stream evidence ${name}`, [error]); throw error; }
+  }
+  async saveSqlStored(path: string, destination: string): Promise<void> {
+    const url = new URL(readFileSync(this.rig.databaseFile, "utf8").trim());
+    const escaped = path.replaceAll("'", "''");
+    const sql = `select content from (select 0 kind,0::bigint start_offset,content from public.omp_session_files where path='${escaped}' union all select 1,start_offset,content from public.omp_session_files_parts where path='${escaped}') p order by kind,start_offset`;
+    await commandToFile(["psql", "-XAtq", "-R", "", "-v", "ON_ERROR_STOP=1", "-c", sql], destination, cleanEnvironment({
+      PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password),
+      PGDATABASE: url.pathname.slice(1), PGCONNECT_TIMEOUT: "10", PGOPTIONS: `-c statement_timeout=${EVIDENCE_MS / 1_000 - 10}s`,
+    }), EVIDENCE_MS);
+  }
+  async saveStored(name: "transcript" | "records", destination: string): Promise<void> {
+    if (this.placement === "local" && !this.localKeeper) { await this.saveFile(name, destination); return; }
+    const path = name === "transcript" ? await this.sqlTranscriptPath() : join(this.root, "config", `envoy-host-records-${this.id}.jsonl`);
+    await this.saveSqlStored(path, destination);
+  }
+  async sqlFile(file: string, sql: string): Promise<Json[]> {
+    const dsn = readFileSync(file, "utf8").trim();
     const url = new URL(dsn);
-    return jsonl(await command(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql], undefined, cleanEnvironment({ PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1) })));
+    return jsonl(await this.execute("psql", ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql], cleanEnvironment({ PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1), PGCONNECT_TIMEOUT: "10", PGOPTIONS: "-c statement_timeout=50s" }), 60_000));
+  }
+  sql(sql: string): Promise<Json[]> { return this.sqlFile(this.rig.databaseFile, sql); }
+  dispatchSql(sql: string): Promise<Json[]> {
+    assert(this.rig.dispatchDatabaseFile, "The isolated scratch Dispatch database URL file is missing");
+    return this.sqlFile(this.rig.dispatchDatabaseFile, sql);
   }
   async sqlTranscriptPath(): Promise<string> {
     const rows = await this.sql(`select row_to_json(t) from (select path from public.omp_session_files where right(path,43)='/${this.id}.jsonl') t`);
     assert.equal(rows.length, 1); return rows[0]!.path;
   }
   async stored(name: "transcript" | "records"): Promise<string> {
-    if (this.placement === "local") {
+    if (this.placement === "local" && !this.localKeeper) {
       if (this.active) return this.file(name);
       const path = name === "transcript" ? this.localTranscript() : join(this.root, "config", `envoy-host-records-${this.id}.jsonl`);
       return existsSync(path) ? readFileSync(path, "utf8") : "";
     }
-    const path = name === "transcript" ? await this.sqlTranscriptPath() : `/proof/session/config/envoy-host-records-${this.id}.jsonl`;
+    const path = name === "transcript" ? await this.sqlTranscriptPath() : join(this.root, "config", `envoy-host-records-${this.id}.jsonl`);
     const escaped = path.replaceAll("'", "''");
     const rows = await this.sql(`select row_to_json(t) from (select kind,start_offset,content from (select 0 kind,0::bigint start_offset,content from public.omp_session_files where path='${escaped}' union all select 1,start_offset,content from public.omp_session_files_parts where path='${escaped}') p order by kind,start_offset) t`);
     return rows.map((row) => row.content).join("");
   }
   async capture(label: string): Promise<void> {
-    for (const name of ["transcript", "records", "events", "output"]) writeFileSync(join(this.dir, `${label}-${name}.jsonl`), await this.file(name), { mode: 0o600 });
-    if (this.placement === "pod") for (const name of ["transcript", "records"] as const) writeFileSync(join(this.dir, `${label}-sql-${name}.jsonl`), await this.stored(name), { mode: 0o600 });
+    const failures: unknown[] = [];
+    let silent = false;
+    const save = async (name: string, read: () => Promise<string>): Promise<void> => {
+      try { writeFileSync(join(this.dir, `${label}-${name}.jsonl`), await read(), { mode: 0o600 }); }
+      catch (error) { failures.push(error); silent ||= error instanceof DeadlineError || (error instanceof Error && error.name === "TimeoutError"); }
+    };
+    if (this.receiptEvidence) {
+      for (const name of ["transcript", "records", "events", "output"]) {
+        try { await this.saveFile(name, join(this.dir, `${label}-${name}.jsonl`)); }
+        catch (error) { failures.push(error); }
+      }
+      if (this.placement === "pod" || this.localKeeper) for (const name of ["transcript", "records"] as const) {
+        try { await this.saveStored(name, join(this.dir, `${label}-sql-${name}.jsonl`)); }
+        catch (error) { failures.push(error); }
+      }
+      this.raise(`Capture ${label}`, failures);
+      return;
+    }
+    for (const name of ["transcript", "records", "events", "output"]) {
+      if (silent) failures.push(new Error(`${label}-${name} was not read, because the host had stopped answering`));
+      else await save(name, () => this.file(name));
+    }
+    if (this.placement === "pod" || this.localKeeper) for (const name of ["transcript", "records"] as const) await save(`sql-${name}`, () => this.stored(name));
+    this.raise(`Capture ${label}`, failures);
   }
   localTranscript(): string {
     if (this.transcriptPath) return this.transcriptPath;
@@ -187,37 +359,59 @@ export class Host {
       const run = this.run;
       const pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
         try { return readFileSync(`/proc/${name}/environ`, "utf8").split("\0").includes(`HOST_RECORDS_RUN=${run}`) ? [Number(name)] : []; }
-        catch (error) { if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return []; throw error; }
+        // Another user's process is unreadable on a shared machine, and it is never one of this run's.
+        catch (error) { if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return []; throw error; }
       });
       record(join(this.dir, "killed-executables.jsonl"), { at: Date.now(), pids });
       for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
-      await this.process!.exited;
-      await until("the real Claude and plugin executables to end", () => pids.every((pid) => {
-        try { const raw = readFileSync(`/proc/${pid}/stat`, "utf8"); return ["Z", "X"].includes(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[0]!); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return true; throw error; }
-      }) ? true : undefined);
+      const agent = this.process;
+      if (agent) await agent.settle().catch(async (error: unknown) => { if (!(error instanceof DeadlineError)) throw error; await agent.kill(); });
+      const left = () => pids.filter((pid) => {
+        try { const raw = readFileSync(`/proc/${pid}/stat`, "utf8"); return !["Z", "X"].includes(raw.slice(raw.lastIndexOf(")") + 2).split(" ")[0]!); }
+        catch (error) { if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return false; throw error; }
+      });
+      await until(`the real Claude and plugin executables of ${this.where()} to end`, () => left().length === 0 ? true : undefined, 20_000, left);
       return;
     }
     const script = `const fs=require("fs");const p=[];for(const n of fs.readdirSync("/proc")){if(!/^\\d+$/.test(n))continue;try{if(fs.readFileSync("/proc/"+n+"/environ","utf8").split("\\0").includes("HOST_RECORDS_RUN="+process.argv[1]))p.push(+n)}catch(e){if(e.code!=="ENOENT"&&e.code!=="ESRCH")throw e}}console.log(JSON.stringify({at:Date.now(),pids:p}));for(const n of p)try{process.kill(n,"SIGKILL")}catch(e){if(e.code!=="ESRCH")throw e}`;
-    const killed = await this.kubectl("exec", this.pod!, "-c", "roles", "--", "node", "-e", script, this.run);
+    const killed = await this.kubectlWithin(30_000, "exec", this.pod!, "-c", "roles", "--", "node", "-e", script, this.run);
     writeFileSync(join(this.dir, `killed-${this.generation}.json`), killed);
   }
+  private async closeServer(): Promise<void> {
+    const server = this.server;
+    if (server === undefined) return;
+    const closed = Promise.withResolvers<void>();
+    server.close(() => closed.resolve());
+    server.unref();
+    for (const socket of this.launcherSockets) socket.destroy();
+    await bounded(`the launcher server of ${this.where()} to close`, closed.promise, 10_000, () => ({ openConnections: this.launcherSockets.size }));
+  }
+  /** Ends the host. A step that fails does not keep the later steps from running, and the call then throws. */
   async kill(deleteDisk = true): Promise<void> {
-    if (this.placement === "local") { await this.killExecutables(); this.active = false; return; }
-    if (this.pod) {
-      writeFileSync(join(this.dir, `pod-${this.generation}.log`), await this.kubectl("logs", this.pod, "-c", "roles"));
-      await this.killExecutables();
-      if (deleteDisk) {
-        const sandbox = `host-records-${this.run.slice(0, 8)}-${this.generation}`;
-        await this.kubectl("delete", "sandbox", sandbox, "--wait=false");
-        await this.kubectl("delete", "pod", this.pod, "--grace-period=0", "--force=true", "--wait=true", "--timeout=120s");
-        await this.kubectl("delete", "configmap", sandbox);
+    const failures: unknown[] = [];
+    const step = async (work: () => Promise<unknown>): Promise<void> => { try { await work(); } catch (error) { failures.push(error); } };
+    if (this.placement === "local") {
+      await step(() => this.killExecutables());
+      if (this.localKeeper) for (const name of ["host-output.log", "host-stderr.log"]) await step(async () => {
+        const path = join(this.root, name);
+        if (existsSync(path)) copyFileSync(path, join(this.dir, `launch-${this.generation}`, name));
+      });
+    } else {
+      const pod = this.pod;
+      if (pod !== undefined) {
+        await step(async () => writeFileSync(join(this.dir, `pod-${this.generation}.log`), await this.kubectlWithin(30_000, "logs", pod, "-c", "roles")));
+        await step(() => this.killExecutables());
+        if (deleteDisk) {
+          const sandbox = `host-records-${this.run.slice(0, 8)}-${this.generation}`;
+          await step(() => this.kubectlWithin(30_000, "delete", "sandbox", sandbox, "--wait=false", "--ignore-not-found=true"));
+          await step(() => this.kubectlWithin(140_000, "delete", "pod", pod, "--grace-period=0", "--force=true", "--wait=true", "--timeout=120s", "--ignore-not-found=true"));
+          await step(() => this.kubectlWithin(30_000, "delete", "configmap", sandbox, "--ignore-not-found=true"));
+          await step(() => this.kubectlWithin(30_000, "delete", "secret", sandbox, "--ignore-not-found=true"));
+        }
       }
     }
-    this.launcherSocket?.destroy();
-    const closed = Promise.withResolvers<void>();
-    if (this.server) this.server.close(() => closed.resolve()); else closed.resolve();
-    await closed.promise;
+    await step(() => this.closeServer());
     this.active = false;
+    this.raise("Cleanup", failures);
   }
 }

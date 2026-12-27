@@ -1374,7 +1374,7 @@ test("an unsubscribe whose release fails answers its error, and a restart does n
 test("a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
   const stateDirectory = scratchState()
   const topic = "notifications.dispatch.issue.DSP-9"
-  const entry = new Set<string>([directSubject])
+  const entry = new Set<string>([directSubject, topic])
   let listenerUp = false
   let releasing = true
   let reads = 0
@@ -1414,7 +1414,10 @@ test("a topic unfollowed before the first good read of the interests is not adop
       async () => reads >= 2 && scheduled.length === 1,
       "two failed reads of the interests",
     )
-    await session.follow([topic])
+    expect(await session.follow([topic])).toMatchObject({
+      added: [topic],
+      registrationError: "listener degraded",
+    })
     expect(entry.has(topic)).toBe(true)
     releasing = false
     const answer = await executeEnvoyTool(
@@ -1431,15 +1434,14 @@ test("a topic unfollowed before the first good read of the interests is not adop
     })
     expect(session.topics()).not.toContain(topic)
     expect(entry.has(topic)).toBe(true)
-    const registrationsBefore = registered.length
+    expect(registered).toEqual([])
 
     listenerUp = true
     scheduled[0]?.()
-    await waitFor(async () => reads >= 3, "the first read of the interests that succeeds")
-    await settled()
+    await waitFor(async () => registered.length > 0, "the registration after the first good read")
 
     expect(session.topics()).not.toContain(topic)
-    expect(registered.slice(registrationsBefore).flat()).not.toContain(topic)
+    expect(registered.flat()).not.toContain(topic)
   } finally {
     await session.shutdown()
   }

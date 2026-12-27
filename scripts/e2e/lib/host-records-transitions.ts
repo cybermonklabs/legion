@@ -1,0 +1,741 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { follow, handled } from "./host-records-claude-handled";
+import { NatsGate } from "./host-records-codex-nats";
+import { Refusal } from "./host-records-options";
+import { eligible, jsonl, matching, record, rowText, until, type Json } from "./host-records-runtime";
+import { Host, type Rig } from "./host-records-host";
+import type { Relay } from "./host-records-relay-wire";
+import type { Scenarios } from "./host-records-scenarios";
+
+const tag = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
+
+function readTurnState(file: string): { handled: string[]; commands: [string, "queued" | "started" | "answered"][]; rows: { row: string; message_id: string }[] } {
+  if (!existsSync(file)) return { handled: [], commands: [], rows: [] };
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  return { handled: parsed.handled ?? [], commands: parsed.commands ?? [], rows: parsed.rows ?? [] };
+}
+
+function threadHasText(thread: Json, needle: RegExp): boolean {
+  const texts: string[] = [];
+  for (const list of [thread.replies, thread.messages, thread.deliveries]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item?.body === "string") texts.push(item.body);
+      if (typeof item?.error === "string") texts.push(item.error);
+    }
+  }
+  return texts.some((value) => needle.test(value));
+}
+
+export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void> {
+  const stopWatch = scenarios.relay.watchTurns(host.id);
+  try {
+    // 1. Early Stop behind a busy reply while holding a readable session message and a person's issue comment mentioning the session.
+    const issueKey = await scenarios.relay.ensureIssue("STOP", "Stop isolation proof");
+    const issueTopic = `notifications.dispatch.issue.${issueKey}.>`;
+    await host.prompt(`HOST-RECORDS-FOLLOW:${issueTopic}`);
+    await until("the Stop issue subscription", async () => {
+      const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
+      return interests.topics?.includes(issueTopic) ? true : undefined;
+    });
+
+    const busy1 = tag("stop-busy-1");
+    scenarios.model.hold(busy1);
+    const turnFloor1 = scenarios.relay.turns.length;
+    await host.prompt(busy1);
+    const turn1 = await until("the bridge's running turn id", () =>
+      scenarios.relay.turns.slice(turnFloor1).find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
+    );
+    await until("the busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy1)) ? true : undefined);
+
+    const sessionWords = tag("stop-keep-session");
+    const commentWords = tag("stop-keep-comment");
+    const earlyWords = tag("stop-early-person");
+    const sessionFloor = scenarios.relay.deliveries.length;
+    await scenarios.relay.agent(host.id, sessionWords);
+    const sessionDelivery = await scenarios.relay.delivery(host.id, sessionWords, sessionFloor);
+    const commentFloor = scenarios.relay.deliveries.length;
+    await scenarios.relay.commentIssue(issueKey, `@${host.id} ${commentWords}`);
+    const commentDelivery = await scenarios.relay.delivery(host.id, commentWords, commentFloor);
+    const earlyFloor = scenarios.relay.deliveries.length;
+    const earlySent = await scenarios.relay.person(host.id, earlyWords, "steer");
+    const earlyDelivery = await scenarios.relay.delivery(host.id, earlyWords, earlyFloor);
+
+    const stopped1 = await scenarios.relay.interrupt(host.id, turn1.frame.turnId);
+    scenarios.model.release(busy1);
+    assert.equal(stopped1.outcome, "stopped", `Early Stop did not stop the turn: ${JSON.stringify(stopped1)}`);
+    assert(Array.isArray(stopped1.withdrawn) && stopped1.withdrawn.includes(earlySent.id), `Early Stop did not withdraw ${earlySent.id}: ${JSON.stringify(stopped1)}`);
+
+    await scenarios.relay.done(earlyDelivery);
+    await scenarios.shown(host, sessionWords);
+    await scenarios.relay.done(sessionDelivery);
+    await scenarios.shown(host, commentWords);
+    await scenarios.relay.done(commentDelivery);
+    assert.equal(matching(await host.stored("transcript"), host.id, earlyWords).length, 0, "Withdrawn person message appeared in transcript");
+    assert(jsonl(await host.stored("records")).some((row) => row.kind === "completion" && row.payload?.identity?.person?.id === earlySent.id && row.payload?.outcome?.kind === "withdrawn"), "No durable withdrawn completion record");
+
+    // Kill and restart: withdrawn attempt must stay withdrawn; Retry attempt runs once while unseen.
+    await host.capture("early-stop-before-restart");
+    await host.kill();
+    await host.start(true);
+    const directEarly = await scenarios.relay.deliverDirectly(host.id, earlyDelivery.data);
+    await scenarios.relay.done(directEarly);
+    assert.equal(matching(await host.stored("transcript"), host.id, earlyWords).length, 0, "Withdrawn person message ran after restart replay");
+    const retryEarlyFloor = scenarios.relay.deliveries.length;
+    await scenarios.relay.retryPerson(earlySent.id, "steer");
+    const retryEarlyDelivery = await scenarios.relay.delivery(host.id, earlyWords, retryEarlyFloor);
+    await scenarios.shown(host, earlyWords);
+    await scenarios.relay.done(retryEarlyDelivery);
+
+    // 2. Stop while a person's message still waits only in Envoy (never reached the host).
+    const busy2 = tag("stop-busy-2");
+    scenarios.model.hold(busy2);
+    const turnFloor2 = scenarios.relay.turns.length;
+    await host.prompt(busy2);
+    const turn2 = await until("the second running turn id", () =>
+      scenarios.relay.turns.slice(turnFloor2).find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
+    );
+    await host.control("read", "unavailable");
+    const envoyOnlyWords = tag("stop-envoy-only");
+    const envoyOnlyFloor = scenarios.relay.deliveries.length;
+    const envoyOnlySent = await scenarios.relay.person(host.id, envoyOnlyWords, "steer");
+    const envoyOnlyDelivery = await scenarios.relay.delivery(host.id, envoyOnlyWords, envoyOnlyFloor);
+    const stopped2 = await scenarios.relay.interrupt(host.id, turn2.frame.turnId);
+    scenarios.model.release(busy2);
+    assert.equal(stopped2.outcome, "stopped");
+    assert(!stopped2.withdrawn?.includes(envoyOnlySent.id), "Stop withdrew a message still waiting in Envoy");
+    await host.clearControl();
+    await scenarios.shown(host, envoyOnlyWords);
+    await scenarios.relay.done(envoyOnlyDelivery);
+
+    // 3. Bridge natural sent/no-echo capture (no bridge source edit; record actual timing behavior).
+    const bridgeWords = tag("stop-bridge-natural");
+    const turnFloor3 = scenarios.relay.turns.length;
+    const bridgeFloor = scenarios.relay.deliveries.length;
+    const bridgeSent = await scenarios.relay.person(host.id, bridgeWords, "steer");
+    await scenarios.relay.delivery(host.id, bridgeWords, bridgeFloor);
+    const turn3 = await until("the bridge turn for sent/no-echo attempt", () =>
+      scenarios.relay.turns.slice(turnFloor3).find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true)
+    , 30_000).catch(() => undefined);
+    const bridgeStop = turn3 ? await scenarios.relay.interrupt(host.id, turn3.frame.turnId).catch((error) => ({ error: String(error) })) : { note: "turn finished before stop" };
+    await Bun.sleep(1000);
+    const bridgeCompletion = jsonl(await host.stored("records")).find((row) => row.kind === "completion" && row.payload?.identity?.person?.id === bridgeSent.id);
+    record(join(host.dir, "stop-bridge-natural.jsonl"), {
+      messageId: bridgeSent.id,
+      stop: bridgeStop,
+      outcome: bridgeCompletion?.payload?.outcome?.kind ?? "none",
+      transcriptRows: matching(await host.stored("transcript"), host.id, bridgeWords).length,
+    });
+  } finally {
+    stopWatch();
+  }
+
+  // Late btw killed before answer shows nothing on Claude Code without asserting a Dispatch answer.
+  const term = scenarios.host(join(host.dir, "terminal-stop"), true);
+  await term.start();
+  const stopTermWatch = scenarios.relay.watchTurns(term.id);
+  try {
+    const btwWords = tag("stop-late-btw");
+    scenarios.model.hold(btwWords);
+    const btwFloor = scenarios.relay.deliveries.length;
+    await scenarios.relay.person(term.id, btwWords, "btw");
+    const btwDelivery = await scenarios.relay.delivery(term.id, btwWords, btwFloor);
+    await until("the btw side-question model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(btwWords)) ? true : undefined);
+    await term.kill();
+    scenarios.model.release(btwWords);
+    await term.start(true);
+    const btwLate = await scenarios.relay.deliverDirectly(term.id, btwDelivery.data);
+    await scenarios.relay.done(btwLate);
+    assert.equal(matching(await term.stored("transcript"), term.id, btwWords).length, 0, "A late btw after kill showed a row on Claude Code");
+
+    // Deterministic late Stop on terminal via mod-before-next hold.
+    const termBusy = tag("stop-term-busy");
+    scenarios.model.hold(termBusy);
+    const termTurnFloor = scenarios.relay.turns.length;
+    await term.prompt(termBusy);
+    const termTurn = await until("the terminal running turn id", () =>
+      scenarios.relay.turns.slice(termTurnFloor).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
+    );
+    const fromEvents = jsonl(await term.file("events")).length;
+    await term.control("mod-before-next", "hold");
+    const lateWords = tag("stop-late-not-known");
+    const lateFloor = scenarios.relay.deliveries.length;
+    const lateSent = await scenarios.relay.person(term.id, lateWords, "steer");
+    const lateDelivery = await scenarios.relay.delivery(term.id, lateWords, lateFloor);
+    await until("the terminal mod-before-next boundary", async () =>
+      jsonl(await term.file("events")).slice(fromEvents).find((event) => event.operation === "mod-before-next" && event.dispatchMessageId === lateSent.id)
+    , 60_000);
+    const stoppedLate = await scenarios.relay.interrupt(term.id, termTurn.frame.turnId);
+    scenarios.model.release(termBusy);
+    assert.equal(stoppedLate.outcome, "stopped", `Late Stop did not stop the terminal turn: ${JSON.stringify(stoppedLate)}`);
+
+    // Assert real stop-not-known completion + Dispatch "not known" answer + 0 transcript rows BEFORE releasing the hold.
+    const stopRecord = await until("the terminal stop-not-known completion record", async () =>
+      jsonl(await term.stored("records")).find((row) => row.kind === "completion" && row.payload?.identity?.person?.id === lateSent.id && row.payload?.outcome?.kind === "stop-not-known")
+    , 60_000);
+    await scenarios.relay.done(lateDelivery);
+    assert.equal(matching(await term.stored("transcript"), term.id, lateWords).length, 0, "A row already existed before releasing the late-Stop gate");
+    const thread = await scenarios.relay.messageThread(lateSent.id);
+    assert(threadHasText(thread, /not known/i), `Dispatch has no not-known answer for ${lateSent.id}`);
+
+    // Same attempt replay stays suppressed; a new Retry attempt runs once while unseen.
+    const sameAttemptReplay = await scenarios.relay.deliverDirectly(term.id, lateDelivery.data);
+    await scenarios.relay.done(sameAttemptReplay);
+    assert.equal(matching(await term.stored("transcript"), term.id, lateWords).length, 0, "Same attempt ran after stop-not-known");
+
+    // Release gate: late row completes and records display-confirmed referencing the original stop-not-known completion without rerunning.
+    await term.clearControl();
+    await scenarios.shown(term, lateWords, 1);
+    const displayConfirmed = await until("the late-row display-confirmed record", async () =>
+      jsonl(await term.stored("records")).find((row) => row.kind === "display-confirmed" && row.payload?.completionId === stopRecord.id)
+    , 60_000);
+    record(join(host.dir, "stop-late-verdict.jsonl"), { lateMessageId: lateSent.id, stopCompletionId: stopRecord.id, displayConfirmedId: displayConfirmed.id });
+
+    // Separate Retry-while-unseen check after a second stop-not-known (before any late row arrives).
+    const retryWords = tag("stop-not-known-retry-attempt");
+    const retryBusy = tag("stop-term-busy-2");
+    scenarios.model.hold(retryBusy);
+    const termTurnFloor2 = scenarios.relay.turns.length;
+    await term.prompt(retryBusy);
+    const termTurn2 = await until("the second terminal running turn id", () =>
+      scenarios.relay.turns.slice(termTurnFloor2).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
+    );
+    const fromEvents2 = jsonl(await term.file("events")).length;
+    await term.control("mod-before-next", "hold");
+    const retrySent = await scenarios.relay.person(term.id, retryWords, "steer");
+    await until("the second mod-before-next boundary", async () =>
+      jsonl(await term.file("events")).slice(fromEvents2).find((event) => event.operation === "mod-before-next" && event.dispatchMessageId === retrySent.id)
+    , 60_000);
+    await scenarios.relay.interrupt(term.id, termTurn2.frame.turnId);
+    scenarios.model.release(retryBusy);
+    await until("the second stop-not-known completion", async () =>
+      jsonl(await term.stored("records")).find((row) => row.kind === "completion" && row.payload?.identity?.person?.id === retrySent.id && row.payload?.outcome?.kind === "stop-not-known")
+    , 60_000);
+    await term.kill();
+    rmSync(join(term.root, "proof", "control.json"), { force: true });
+    await term.start(true);
+    const retryFloor = scenarios.relay.deliveries.length;
+    await scenarios.relay.retryPerson(retrySent.id, "steer");
+    const retryDelivery = await scenarios.relay.delivery(term.id, retryWords, retryFloor);
+    await scenarios.shown(term, retryWords, 1);
+    await scenarios.relay.done(retryDelivery);
+    await term.capture("stop-terminal-final");
+  } finally {
+    stopTermWatch();
+  }
+}
+
+export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<void> {
+  if (!scenarios.rig.basePlugin) throw new Refusal("upgrade/legacy-takeover requires --base <40-hex commit> packed by host-records-stack.sh");
+
+  // Install a real slash command probe so any pre-upgrade command execution is immediately visible in model requests.
+  const probeMarker = `HOST-RECORDS-LEGACY-CMD-RAN-${randomUUID()}`;
+  const commandsDir = join(host.root, "config", "commands");
+  mkdirSync(commandsDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(commandsDir, "hr-probe.md"), `Respond with the exact text ${probeMarker}.\n`, { mode: 0o600 });
+
+  // Drive the real --base plugin: follow a topic, receive an ordinary card and a handled person message.
+  const topic = `notifications.team.host-records-upgrade-${randomUUID()}`;
+  await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
+  await until("the base plugin topic subscription", async () => {
+    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
+    return interests.topics?.includes(topic) ? true : undefined;
+  });
+
+  const oldCardWords = tag("legacy-old-card");
+  const oldCardDelivery = await scenarios.send(host, oldCardWords);
+  await scenarios.shown(host, oldCardWords);
+  await scenarios.relay.done(oldCardDelivery);
+
+  const oldPersonWords = tag("legacy-old-person");
+  const oldPersonSent = await scenarios.relay.person(host.id, oldPersonWords, "steer");
+  const oldPersonDelivery = await scenarios.relay.delivery(host.id, oldPersonWords);
+  await scenarios.shown(host, oldPersonWords);
+  await scenarios.relay.done(oldPersonDelivery);
+
+  await host.capture("base-plugin-before-upgrade");
+  await host.kill();
+
+  // Inspect and seed real legacy files written by the base plugin.
+  const pluginData = join(host.root, "config", "envoy-plugin-data");
+  const replayPath = join(pluginData, `replay-${encodeURIComponent(host.id)}.json`);
+  const turnsPath = join(pluginData, "turns", `${encodeURIComponent(host.id)}.json`);
+  const takenDir = join(pluginData, "turns", `${encodeURIComponent(host.id)}.taken`);
+  mkdirSync(takenDir, { recursive: true, mode: 0o700 });
+  assert(existsSync(replayPath), "The real base plugin wrote no legacy replay state file");
+
+  // Queue real pre-upgrade messages while host is down.
+  const attemptOnlyWords = tag("legacy-attempt-only");
+  const attemptOnlySent = await scenarios.relay.person(host.id, attemptOnlyWords, "steer");
+  const queuedCmdSent = await scenarios.relay.person(host.id, "/hr-probe queued-young", "steer");
+  const startedCmdSent = await scenarios.relay.person(host.id, "/hr-probe started-old", "steer");
+  const answeredCmdSent = await scenarios.relay.person(host.id, "/hr-probe answered-old", "steer");
+  const missingCmdSent = await scenarios.relay.person(host.id, "/hr-probe never-recorded", "steer");
+
+  const turns = readTurnState(turnsPath);
+  const addHandled = (key: string) => { if (!turns.handled.includes(key)) turns.handled.push(key); };
+  addHandled(`${oldPersonSent.id}#1`);
+  addHandled(`${attemptOnlySent.id}#1`);
+  addHandled(`${queuedCmdSent.id}#1`);
+  addHandled(`${startedCmdSent.id}#1`);
+  addHandled(`${answeredCmdSent.id}#1`);
+  turns.commands.push([`${queuedCmdSent.id}#1`, "queued"]);
+  turns.commands.push([`${startedCmdSent.id}#1`, "started"]);
+  turns.commands.push([`${answeredCmdSent.id}#1`, "answered"]);
+  writeFileSync(turnsPath, `${JSON.stringify(turns)}\n`, { mode: 0o600 });
+  writeFileSync(join(takenDir, `${encodeURIComponent(oldPersonSent.id)}.taken`), "", { mode: 0o600 });
+
+  const bareEventId = randomUUID();
+  const bareDedupeKey = `host-records-bare-${bareEventId}`;
+  const bareWords = tag("legacy-bare-key-must-show");
+  const replay = JSON.parse(readFileSync(replayPath, "utf8"));
+  replay.ledger = [...(replay.ledger ?? []), { event_id: bareEventId, dedupe_key: bareDedupeKey, at: Date.now() }];
+  writeFileSync(replayPath, `${JSON.stringify(replay)}\n`, { mode: 0o600 });
+
+  const turnsSnapshot = readFileSync(turnsPath, "utf8");
+  const replaySnapshot = readFileSync(replayPath, "utf8");
+
+  const backlogWords = tag("legacy-follow-backlog");
+  await scenarios.relay.publish(host.id, backlogWords, {}, topic);
+
+  // Start the candidate plugin and verify complete takeover.
+  const modelFloor = scenarios.model.requests.length;
+  await host.start(true, scenarios.rig.plugin);
+
+  // 1. Follow backlog arrives once.
+  await scenarios.shown(host, backlogWords, 1);
+
+  // 2. Old card & handled person replayed stay at 1 copy; also hand a Retry-within-72h frame directly to the host.
+  const directCard = await scenarios.relay.deliverDirectly(host.id, oldCardDelivery.data);
+  await scenarios.relay.done(directCard);
+  assert.equal(matching(await host.stored("transcript"), host.id, oldCardWords).length, 1);
+
+  const directPerson = await scenarios.relay.deliverDirectly(host.id, oldPersonDelivery.data);
+  await scenarios.relay.done(directPerson);
+  assert.equal(matching(await host.stored("transcript"), host.id, oldPersonWords).length, 1);
+
+  const retryEnvelope = JSON.parse(oldPersonDelivery.data);
+  retryEnvelope.event_id = randomUUID();
+  retryEnvelope.dedupe_key = `agent.${host.id}.${oldPersonSent.id}:steer:2`;
+  if (typeof retryEnvelope.payload === "string") {
+    const payload = JSON.parse(retryEnvelope.payload);
+    if (payload?.delivery) payload.delivery.attempt = 2;
+    retryEnvelope.payload = JSON.stringify(payload);
+  }
+  const directRetry72h = await scenarios.relay.deliverDirectly(host.id, JSON.stringify(retryEnvelope));
+  await scenarios.relay.done(directRetry72h);
+  assert.equal(matching(await host.stored("transcript"), host.id, oldPersonWords).length, 1, "Retry within 72h handed directly to host was not suppressed");
+
+  // 3. Attempt-only person message becomes a card (without a second acceptance).
+  const attemptRows = await scenarios.shown(host, attemptOnlyWords, 1);
+  assert(JSON.stringify(attemptRows[0]).includes("envoy:"), "Attempt-only person message did not arrive as a card");
+
+  // 4. Bare key without a transcript row must NOT suppress the real message.
+  const bareFloor = scenarios.relay.deliveries.length;
+  await scenarios.relay.publish(host.id, bareWords, { event_id: bareEventId, source_event_id: bareEventId, dedupe_key: bareDedupeKey });
+  const bareDelivery = await scenarios.relay.delivery(host.id, bareWords, bareFloor);
+  await scenarios.shown(host, bareWords, 1);
+  await scenarios.relay.done(bareDelivery);
+
+  // 5. Pre-upgrade commands (queued young, started, answered, and no-record) never run; queued/started/no-record answer not-known.
+  for (const cmd of [queuedCmdSent, startedCmdSent, answeredCmdSent, missingCmdSent]) {
+    await until(`completion for pre-upgrade command ${cmd.id}`, async () =>
+      jsonl(await host.stored("records")).find((row) => row.kind === "completion" && row.payload?.identity?.person?.id === cmd.id)
+    , 90_000);
+  }
+  const cmdRan = scenarios.model.requests.slice(modelFloor).some((row) => JSON.stringify(row).includes(probeMarker));
+  record(join(host.dir, "negative-controls.jsonl"), { name: "pre-upgrade-command-must-not-run", probeMarker, executed: cmdRan });
+  assert.equal(cmdRan, false, "A pre-upgrade command executed after upgrade");
+  for (const cmd of [queuedCmdSent, startedCmdSent, missingCmdSent]) {
+    const thread = await scenarios.relay.messageThread(cmd.id);
+    assert(threadHasText(thread, /not known/i), `Pre-upgrade command ${cmd.id} did not answer result-not-known on Dispatch`);
+  }
+
+  // 6. Post-upgrade message does not touch legacy turns or replay files (no active legacy writer remains).
+  const freshWords = tag("post-upgrade-fresh");
+  const freshDelivery = await scenarios.send(host, freshWords);
+  await scenarios.shown(host, freshWords, 1);
+  await scenarios.relay.done(freshDelivery);
+  assert.equal(readFileSync(turnsPath, "utf8"), turnsSnapshot, "An active legacy turns writer modified turns.json after upgrade");
+  assert.equal(readFileSync(replayPath, "utf8"), replaySnapshot, "An active legacy replay writer modified replay.json after upgrade");
+
+  // 7. Card line without replay file still suppresses its replay.
+  const noReplay = scenarios.host(join(host.dir, "card-without-replay"));
+  await noReplay.start();
+  const cardOnlyWords = tag("card-no-replay");
+  const cardOnlyDelivery = await scenarios.send(noReplay, cardOnlyWords);
+  await scenarios.shown(noReplay, cardOnlyWords, 1);
+  await scenarios.relay.done(cardOnlyDelivery);
+  await noReplay.kill();
+  await noReplay.replaceStored("records");
+  await noReplay.start(true);
+  const cardOnlyReplay = await scenarios.relay.deliverDirectly(noReplay.id, cardOnlyDelivery.data);
+  await scenarios.relay.done(cardOnlyReplay);
+  assert.equal(matching(await noReplay.stored("transcript"), noReplay.id, cardOnlyWords).length, 1, "Card line without replay file duplicated on replay");
+  await noReplay.capture("card-without-replay");
+  await host.capture("legacy-takeover-complete");
+}
+
+export async function quotedNative(scenarios: Scenarios, host: Host): Promise<void> {
+  const realWords = tag("quoted-real-card");
+  const realDelivery = await scenarios.send(host, realWords);
+  await scenarios.shown(host, realWords, 1);
+  await scenarios.committed(host, realDelivery);
+  await scenarios.relay.done(realDelivery);
+
+  const quotedEventId = randomUUID();
+  const quotedWords = tag("quoted-inner-event");
+  const personWords = [
+    tag("person-quoting-native"),
+    "Quoting an earlier card and a native-looking line:",
+    "envoy:",
+    `  mark: ${"a".repeat(64)}`,
+    `  id: ${quotedEventId}`,
+    "  from: host-records-driver",
+    `  message: ${quotedWords}`,
+    `a:native:msg_${randomUUID()} sessionId=${host.id}`,
+  ].join("\n");
+  const personSent = await scenarios.relay.person(host.id, personWords, "steer");
+  const personDelivery = await scenarios.relay.delivery(host.id, quotedWords);
+  await scenarios.shown(host, quotedWords, 1);
+  await scenarios.committed(host, personDelivery);
+  await scenarios.relay.done(personDelivery);
+
+  await host.capture("before-record-delete");
+  await host.kill();
+  await host.replaceStored("records");
+  await host.start(true);
+
+  // Rebuilt from transcript: real card replay stays 1 copy; no native-initialization hold.
+  const realReplay = await scenarios.relay.deliverDirectly(host.id, realDelivery.data);
+  await scenarios.relay.done(realReplay);
+  assert.equal(matching(await host.stored("transcript"), host.id, realWords).length, 1);
+
+  // Genuine message carrying the quoted event_id must still show once (the person's quote was not a card or native mark).
+  const genuineFloor = scenarios.relay.deliveries.length;
+  await scenarios.relay.publish(host.id, quotedWords, { event_id: quotedEventId, source_event_id: quotedEventId, dedupe_key: `host-records-${quotedEventId}` });
+  const genuineDelivery = await scenarios.relay.delivery(host.id, quotedWords, genuineFloor);
+  await scenarios.shown(host, quotedWords, 2);
+  await scenarios.relay.done(genuineDelivery);
+
+  // Verify unavailable vs absent: unavailable store still holds mail (never treated as empty).
+  const heldWords = tag("unavailable-not-absent");
+  await host.control("read", "unavailable");
+  const heldDelivery = await scenarios.send(host, heldWords);
+  await Bun.sleep(5_000);
+  scenarios.relay.assertHeld(heldDelivery);
+  assert.equal(matching(await host.stored("transcript"), host.id, heldWords).length, 0);
+  await host.clearControl();
+  await scenarios.shown(host, heldWords, 1);
+  await scenarios.relay.done(heldDelivery);
+
+  record(join(host.dir, "quoted-native-verdict.jsonl"), { personMessageId: personSent.id, quotedEventId, rebuiltRealCard: true, genuineAfterQuoteShown: true });
+  await host.capture("quoted-native-complete");
+}
+
+export async function rollback(scenarios: Scenarios, host: Host): Promise<void> {
+  if (host.placement !== "pod") throw new Refusal("rollback/new-old-new runs only on the pod kind placement");
+  if (!scenarios.selection.baseImage) throw new Refusal("rollback/new-old-new requires --base-image <image@sha256:digest>");
+
+  const topic1 = `notifications.team.host-records-rb1-${randomUUID()}`;
+  await host.prompt(`HOST-RECORDS-FOLLOW:${topic1}`);
+  await until("topic1 followed on candidate", async () => {
+    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
+    return interests.topics?.includes(topic1) ? true : undefined;
+  });
+  const m1 = tag("rb-new-1");
+  const d1 = await scenarios.send(host, m1);
+  await scenarios.shown(host, m1, 1);
+  await scenarios.committed(host, d1);
+  await scenarios.relay.done(d1);
+  await host.capture("new-before-rollback");
+  await host.kill(true);
+
+  // Downgrade to exact pre-change worker image on a fresh pod+disk.
+  const oldHost = scenarios.host(join(host.dir, "old-image"), false, host.id);
+  oldHost.image = scenarios.selection.baseImage;
+  await oldHost.start(true);
+  assert.equal(matching(await oldHost.stored("transcript"), host.id, m1).length, 1, "Pre-change image did not restore messages from original path row");
+
+  const topic2 = `notifications.team.host-records-rb2-${randomUUID()}`;
+  await oldHost.prompt(`HOST-RECORDS-FOLLOW:${topic2}`);
+  await until("topic2 followed on old image", async () => {
+    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
+    return interests.topics?.includes(topic2) ? true : undefined;
+  });
+  const m2 = tag("rb-old-2");
+  await scenarios.send(oldHost, m2);
+  await until("old image periodic save wrote m2 to SQL", async () => matching(await oldHost.stored("transcript"), host.id, m2).length === 1 ? true : undefined, 90_000);
+  await oldHost.capture("old-image-active");
+
+  // Re-upgrade while oldHost is STILL ALIVE; verify listener-unavailable hold first, then takeover + stale old keeper fenced.
+  const t2Backlog = tag("rb-t2-backlog");
+  await scenarios.relay.publish(host.id, t2Backlog, {}, topic2);
+
+  await scenarios.stackCommand("listener-stop");
+  const newHost = scenarios.host(join(host.dir, "reupgraded"), false, host.id, host.run);
+  newHost.generation = host.generation + 1;
+  await newHost.start(true, scenarios.rig.plugin, false);
+  const initBeforeListener = jsonl(await newHost.stored("records")).filter((row) => row.kind === "initialization").length;
+  await Bun.sleep(8_000);
+  const initDuringOutage = jsonl(await newHost.stored("records")).filter((row) => row.kind === "initialization").length;
+  assert.equal(initDuringOutage, initBeforeListener, "Rollback takeover completed while the listener was unavailable");
+  await scenarios.stackCommand("listener-start");
+  await newHost.awaitRegistered();
+
+  await scenarios.shown(newHost, t2Backlog, 1);
+  assert.equal(matching(await newHost.stored("transcript"), host.id, m1).length, 1);
+  assert.equal(matching(await newHost.stored("transcript"), host.id, m2).length, 1);
+
+  // Still-alive old keeper must not overwrite the re-upgraded candidate's authoritative SQL.
+  const staleOldWords = tag("rb-old-keeper-stale");
+  await oldHost.prompt(staleOldWords);
+  await Bun.sleep(3_500);
+  assert(!((await newHost.stored("transcript")).includes(staleOldWords)), "Still-alive old keeper wrote over the re-upgraded candidate's SQL");
+  await oldHost.kill(true);
+  await newHost.capture("reupgraded-after-old");
+  await newHost.kill(true);
+
+  // Absent listener row retains record follows.
+  await scenarios.relay.deleteInterestRow(host.id);
+  const t1Backlog = tag("rb-t1-absent-listener-row");
+  await scenarios.relay.publish(host.id, t1Backlog, {}, topic1);
+  const afterAbsent = scenarios.host(join(host.dir, "absent-listener-row"), false, host.id, host.run);
+  afterAbsent.generation = newHost.generation + 1;
+  await afterAbsent.start(true);
+  await scenarios.shown(afterAbsent, t1Backlog, 1);
+  await afterAbsent.capture("absent-listener-row-retained");
+  await afterAbsent.kill(true);
+
+  // No-old-middle control restores record-only follows cleanly.
+  const cleanHost = scenarios.host(join(host.dir, "no-old-middle"));
+  await cleanHost.start();
+  const topic3 = `notifications.team.host-records-rb3-${randomUUID()}`;
+  await cleanHost.prompt(`HOST-RECORDS-FOLLOW:${topic3}`);
+  await until("topic3 followed on clean host", async () => {
+    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${cleanHost.id}`);
+    return interests.topics?.includes(topic3) ? true : undefined;
+  });
+  await cleanHost.kill(true);
+  const t3Backlog = tag("rb-t3-no-old-middle");
+  await scenarios.relay.publish(cleanHost.id, t3Backlog, {}, topic3);
+  await cleanHost.start(true);
+  await scenarios.shown(cleanHost, t3Backlog, 1);
+  await cleanHost.capture("no-old-middle-complete");
+}
+
+export function requireKeyedGaps({ listenerBinary }: Rig): void {
+  if (!listenerBinary || !readFileSync(listenerBinary).includes("Envoy-Gap-Stream-Id")) {
+    throw new Refusal("The tested head's envoy-listener binary does not implement the keyed expiry gap wire (Envoy-Gap-Stream-Id / confirmed_gap); join the compatible expiry listener branch before running case expiry");
+  }
+}
+
+/** Each recorded loss names one complete conversation row of its own, and no other row tells a loss. */
+export async function lossesTold(host: Host, expected: number): Promise<void> {
+  const gaps = jsonl(await host.stored("records")).filter((row) => row.kind === "gap");
+  assert.equal(gaps.length, expected, `The session recorded ${gaps.length} losses, expected ${expected}`);
+  const transcript = await host.stored("transcript");
+  const bytes = Buffer.from(transcript);
+  const told = gaps.map(({ payload }) => {
+    const { startByte, endByteExclusive } = payload.effect.row.location;
+    const row = JSON.parse(bytes.subarray(startByte, endByteExclusive).toString("utf8")) as Json;
+    assert(eligible(row, host.id) && rowText(row).includes(payload.detail), "A loss's record names no complete row that tells it");
+    return row.uuid;
+  });
+  assert.equal(new Set(told).size, expected, "Two losses share one row");
+  for (const { payload } of gaps) assert.equal(matching(transcript, host.id, payload.detail).length, expected, "The session was told of a loss that it did not record");
+}
+
+export async function expiryLosses(scenarios: Scenarios, host: Host): Promise<void> {
+  const quiet = scenarios.host(join(host.dir, "quiet-control"));
+  await quiet.start();
+
+  const m0 = tag("expiry-baseline");
+  const d0 = await scenarios.send(host, m0);
+  await scenarios.shown(host, m0, 1);
+  await scenarios.relay.done(d0);
+  const q0 = tag("expiry-quiet-baseline");
+  const qd0 = await scenarios.send(quiet, q0);
+  await scenarios.shown(quiet, q0, 1);
+  await scenarios.relay.done(qd0);
+
+  // Loss 1: stop host, publish L1, age L1 past JetStream retention, restart -> 1 durable gap row + record.
+  await host.kill();
+  const l1 = await scenarios.relay.publish(host.id, tag("expiry-loss-1"));
+  await scenarios.relay.expireStreamThrough("ENVOY_NOTIFICATIONS", l1.ack.seq);
+  await host.start(true);
+  await until("the first durable gap record", async () => {
+    const gaps = jsonl(await host.stored("records")).filter((row) => row.kind === "gap");
+    return gaps.length === 1 ? gaps : undefined;
+  }, 90_000);
+  await host.capture("after-loss-1");
+
+  // Restart with no new loss: gap count stays 1 (confirmation suppressed repeats).
+  await host.kill();
+  await host.start(true);
+  await Bun.sleep(3_000);
+  assert.equal(jsonl(await host.stored("records")).filter((row) => row.kind === "gap").length, 1, "Confirmed first loss duplicated on ordinary restart");
+
+  // Loss 2: stop host, publish L2, age L2 past retention, restart -> 2nd distinct gap record.
+  await host.kill();
+  const l2 = await scenarios.relay.publish(host.id, tag("expiry-loss-2"));
+  await scenarios.relay.expireStreamThrough("ENVOY_NOTIFICATIONS", l2.ack.seq);
+  await host.start(true);
+  await until("the second durable gap record", async () => {
+    const gaps = jsonl(await host.stored("records")).filter((row) => row.kind === "gap");
+    return gaps.length === 2 ? gaps : undefined;
+  }, 90_000);
+  await host.capture("after-loss-2");
+
+  // Quiet control: ordinary restart with no lost mail must record 0 gaps.
+  await quiet.kill();
+  await quiet.start(true);
+  await Bun.sleep(3_000);
+  assert.equal(jsonl(await quiet.stored("records")).filter((row) => row.kind === "gap").length, 0, "Quiet session showed a false gap");
+  await quiet.capture("quiet-control-complete");
+}
+
+/** Two messages expire while the session's connection is down, one in each of two cuts. The other session loses nothing. */
+export async function reconnectLosses(scenarios: Scenarios, quiet: Host): Promise<void> {
+  const { relay } = scenarios;
+  const gate = await NatsGate.open(scenarios.rig.nats);
+  try {
+    const host = new Host({ ...scenarios.rig, nats: gate.url }, scenarios.model, join(quiet.dir, "losing"), "local");
+    scenarios.hosts.push(host);
+    await host.start();
+    for (const each of [host, quiet]) await handled(scenarios, each, "before-the-loss");
+    for (const losses of [1, 2]) {
+      gate.cut();
+      const lost = tag(`reconnect-loss-${losses}`);
+      const { ack } = await relay.publish(host.id, lost);
+      await relay.expireStreamThrough(ack.stream, ack.seq);
+      gate.restore();
+      await until(`the record of loss ${losses}`, async () => jsonl(await host.stored("records")).filter((row) => row.kind === "gap").length === losses ? true : undefined, 180_000);
+      await lossesTold(host, losses);
+      assert.equal(matching(await host.stored("transcript"), host.id, lost).length, 0, "The expired message still came");
+      await host.capture(`told-of-loss-${losses}`);
+      for (const each of [host, quiet]) {
+        await each.kill();
+        await each.start(true);
+        await handled(scenarios, each, "after-an-ordinary-restart");
+      }
+      await lossesTold(host, losses);
+      await lossesTold(quiet, 0);
+      const [{ payload }] = jsonl(await host.stored("records")).filter((row) => row.kind === "gap") as [Json];
+      const falseNotices = matching(await quiet.stored("transcript"), quiet.id, payload.detail).length;
+      record(join(quiet.dir, "negative-controls.jsonl"), { name: "no-message-lost", losses, falseNotices });
+      assert.equal(falseNotices, 0, "A session that lost nothing was told of a loss");
+    }
+    await host.capture("final");
+  } finally { gate.close(); }
+}
+
+const BACKUP_START_GAP_MS = 180_000;
+const LATEST_START_GAP_MS = 1_000;
+const DRAWS_PER_SECOND = 500;
+
+/** What the event-id restore needs of one host, so that each host goes through the same restore. */
+type RestoreHost = {
+  readonly relay: Relay;
+  readonly session: string;
+  readonly dir: string;
+  readonly project: string;
+  stackCommand(operation: string): Promise<void>;
+  dispatchSql(sql: string): Promise<Json[]>;
+  follow(topic: string): Promise<void>;
+  /** Waits until the message shows in one row and its frame is answered. */
+  handled(words: string, delivery: Json): Promise<void>;
+  rows(words: string): Promise<number>;
+};
+
+/** The next event id, at the database's own clock, which is the clock that a start raises the ids to. */
+async function eventIds(host: RestoreHost): Promise<{ at: number; next: number }> {
+  const [row] = await host.dispatchSql("select row_to_json(t) from (select (extract(epoch from clock_timestamp()) * 1000)::bigint as at, last_value + is_called::int as next from public.events_id_seq) t");
+  assert(row, "Scratch Dispatch has no event sequence");
+  return { at: Number(row.at), next: Number(row.next) };
+}
+
+/**
+ * Restores scratch Dispatch's database within the limits that its start repair states: the time between the
+ * starts, and the rate of drawn ids. A host that holds the lost events' records must then show each new event.
+ */
+export async function newEventsAfterRestore(host: RestoreHost): Promise<void> {
+  const { relay } = host;
+  const issue = await relay.ensureIssue(host.project, "Event ID restore proof");
+  // Dispatch answers here, so the last start before the backup raised the ids no later than this.
+  const lastStartBy = await eventIds(host);
+  await host.follow(`notifications.dispatch.issue.${issue}.>`);
+  const comment = async (name: string): Promise<{ words: string; delivery: Json; id: number }> => {
+    const words = tag(name);
+    const floor = relay.deliveries.length;
+    await relay.commentIssue(issue, words);
+    const delivery = await relay.delivery(host.session, words, floor);
+    await host.handled(words, delivery);
+    const id = Number(JSON.parse(delivery.data).source_event_id);
+    assert(Number.isSafeInteger(id) && id > 0, `Expected an integer source_event_id, got ${delivery.data}`);
+    return { words, delivery, id };
+  };
+  await comment("restore-kept");
+  const backup = await eventIds(host);
+  await host.stackCommand("snapshot");
+  const latestStartBy = await eventIds(host);
+  const lost = [await comment("restore-lost-1"), await comment("restore-lost-2"), await comment("restore-lost-3")];
+  const newestLost = Math.max(...lost.map(({ id }) => id));
+
+  const now = await eventIds(host);
+  await Bun.sleep(Math.max(0, lastStartBy.at + BACKUP_START_GAP_MS - now.at, latestStartBy.at + LATEST_START_GAP_MS - now.at) + 1_000);
+  const restoreFrom = await eventIds(host);
+  const limits = {
+    sinceLastStartBeforeBackupMs: restoreFrom.at - lastStartBy.at,
+    sinceLatestStartMs: restoreFrom.at - latestStartBy.at,
+    // A total under the limit for one second is under it in each second.
+    drawnBeforeBackup: backup.next - lastStartBy.next,
+    drawnAfterBackup: restoreFrom.next - latestStartBy.next,
+  };
+  assert(limits.sinceLastStartBeforeBackupMs >= BACKUP_START_GAP_MS && limits.sinceLatestStartMs > LATEST_START_GAP_MS && limits.drawnBeforeBackup <= DRAWS_PER_SECOND && limits.drawnAfterBackup <= DRAWS_PER_SECOND, `This restore is outside the start repair's limits: ${JSON.stringify(limits)}`);
+  await host.stackCommand("restore-head");
+  const started = await eventIds(host);
+  record(join(host.dir, "event-id-restore.jsonl"), { lastStartBy, backup, latestStartBy, restoreFrom, started, limits, lost: lost.map(({ id }) => id) });
+  assert(started.next > newestLost, `The restored Dispatch started at event id ${started.next}, which is not above the lost id ${newestLost}: its start has to raise the ids`);
+  const fresh = [await comment("restore-new-1"), await comment("restore-new-2")];
+  record(join(host.dir, "event-id-restore.jsonl"), { fresh: fresh.map(({ id }) => id) });
+  assert(fresh.every(({ id }) => id > newestLost) && fresh[1]!.id > fresh[0]!.id, `The restored Dispatch used an event id again: ${fresh.map(({ id }) => id).join(", ")} after ${newestLost}`);
+
+  await host.stackCommand("restore-head");
+  const repaired = await eventIds(host);
+  const reused = tag("restore-reused-id");
+  const [taken] = lost;
+  assert(taken);
+  try {
+    // The sequence as a start without the repair leaves it, so the next comment draws the first lost id.
+    await host.dispatchSql(`select row_to_json(t) from (select setval('public.events_id_seq', ${latestStartBy.next}, false)) t`);
+    await relay.commentIssue(issue, reused);
+    const drawn = await host.dispatchSql(`select row_to_json(t) from (select id from public.events where id >= ${latestStartBy.next} order by id) t`);
+    assert(drawn.some(({ id }) => Number(id) === taken.id), `The comment did not draw the lost event id ${taken.id}, so this control shows nothing`);
+    await Bun.sleep(10_000);
+    const published = await host.rows(reused);
+    // The stream can drop the reused id first, so the host also gets the event itself.
+    await relay.done(await relay.deliverDirectly(host.session, taken.delivery.data.replaceAll(taken.words, reused), { subject: [taken.delivery.headers["Envoy-Subject"]].flat()[0] }));
+    const handed = await host.rows(reused);
+    record(join(host.dir, "negative-controls.jsonl"), { name: "pre-repair-sequence-reset", resetTo: latestStartBy.next, collidedWith: taken.id, shown: published, shownWhenHanded: handed });
+    assert.deepEqual({ published, handed }, { published: 0, handed: 0 }, "An event with a used id showed, so this control proves nothing about the repair");
+  } finally {
+    // Later schedules share this Dispatch, and must not draw the used ids.
+    await host.dispatchSql(`select row_to_json(t) from (select setval('public.events_id_seq', ${repaired.next}, false)) t`);
+  }
+}
+
+export async function databaseRestore(scenarios: Scenarios, host: Host): Promise<void> {
+  await newEventsAfterRestore({
+    relay: scenarios.relay, session: host.id, dir: host.dir, project: "REST",
+    stackCommand: scenarios.stackCommand,
+    dispatchSql: (sql) => host.dispatchSql(sql),
+    follow: (topic) => follow(scenarios, host, topic),
+    handled: async (words, delivery) => { await scenarios.shown(host, words); await scenarios.relay.done(delivery); },
+    rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+  });
+  await host.capture("database-restore-complete");
+}

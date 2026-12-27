@@ -7,6 +7,7 @@ import {
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { hasCodexHostRecords } from "../src/codex/codex-thread-id"
 import {
   codexHookContextDigest,
   completeCodexHookOutput,
@@ -14,7 +15,12 @@ import {
   releaseCodexHookTake,
   returnCodexHookTake,
 } from "../src/legion/codex-phase-news"
-import { CodexRoleBinding, codexRoleBindingPath, readCodexThreadMarker, readPrivateRoleState } from "../src/legion/codex-role-binding"
+import {
+  CodexRoleBinding,
+  codexRoleBindingPath,
+  readCodexThreadMarker,
+  readPrivateRoleState,
+} from "../src/legion/codex-role-binding"
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
 
@@ -31,16 +37,24 @@ async function managedParent(sessionID: string) {
   if (binding.threadId !== sessionID || !Number.isSafeInteger(generation) || generation < 1) {
     throw new Error("The Codex hook has no current parent role receipt")
   }
-  return { home, sessionID, claimToken: binding.claimToken, generation, updateDirectory: `${markerFile}.update` }
+  return {
+    home,
+    sessionID,
+    claimToken: binding.claimToken,
+    generation,
+    updateDirectory: `${markerFile}.update`,
+  }
 }
 
 function isAcceptedDispatchMessage(
   item: CodexInboxItem,
   sessionId: string,
 ): item is CodexInboxItem & { readonly dispatchMessageId: string } {
-  return item.dispatchMessageId !== undefined &&
+  return (
+    item.dispatchMessageId !== undefined &&
     item.take?.sessionId === sessionId &&
     item.take.messageId === item.dispatchMessageId
+  )
 }
 
 async function postToolUse(text: string): Promise<void> {
@@ -57,17 +71,19 @@ async function postToolUse(text: string): Promise<void> {
     inbox,
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
-    parent === undefined ? undefined : async (name, item) => {
-      if (!isAcceptedDispatchMessage(item, sessionId)) return
-      if (!turnId) return false
-      const reserved = await prepareCodexHookNews(parent, inbox, name, {
-        messageId: item.dispatchMessageId,
-        turnId,
-        reservation,
-      })
-      if (!reserved) return false
-      return () => releaseCodexHookTake(parent, inbox, name, reservation)
-    },
+    parent === undefined
+      ? undefined
+      : async (name, item) => {
+          if (!isAcceptedDispatchMessage(item, sessionId)) return
+          if (!turnId) return false
+          const reserved = await prepareCodexHookNews(parent, inbox, name, {
+            messageId: item.dispatchMessageId,
+            turnId,
+            reservation,
+          })
+          if (!reserved) return false
+          return () => releaseCodexHookTake(parent, inbox, name, reservation)
+        },
   )
   if (taken.length === 0) return
   const requeue = async (): Promise<void> => {
@@ -94,7 +110,7 @@ async function postToolUse(text: string): Promise<void> {
   let updateMark: string | undefined
   try {
     if (parent !== undefined) updateMark = readUpdateAnsweredMark(parent.updateDirectory)
-    if (await Bun.write(Bun.stdout, context) !== Buffer.byteLength(context)) {
+    if ((await Bun.write(Bun.stdout, context)) !== Buffer.byteLength(context)) {
       throw new Error("The Codex hook context was not written in full")
     }
   } catch (error) {
@@ -122,6 +138,8 @@ async function postToolUse(text: string): Promise<void> {
       }
     }
   }
+  // With host records, only the row that Codex writes proves the take, and the server records it.
+  if (hasCodexHostRecords(pluginData, sessionId)) return
   await Promise.all(
     taken.map(async ({ item }) => {
       if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) return
@@ -130,7 +148,7 @@ async function postToolUse(text: string): Promise<void> {
         (item.dispatchMessageId === undefined
           ? undefined
           : { sessionId, messageId: item.dispatchMessageId })
-      if (take === undefined) return
+      if (take === undefined || hasCodexHostRecords(pluginData, take.sessionId)) return
       try {
         await recordTakenMessage(pluginData, take)
       } catch (error) {

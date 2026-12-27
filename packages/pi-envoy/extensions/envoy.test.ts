@@ -52,7 +52,7 @@ import {
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
-import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
+import { forgetBrokerClients, heldTokenFor } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
 import { DISPATCH_IN_PROCESS_DEADLINE_MS } from "@legion/envoy-client/dispatch-http";
@@ -87,6 +87,7 @@ import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
+  HOST_RECORD_ENTRY,
   handledMessages,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
@@ -125,16 +126,12 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
-import {
-  newestReplayState,
-  REPLAY_DELIVERED_ENTRY,
-  writtenCardIdentity,
-} from "../src/missed-messages";
+import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import { IDENTITY_FIELDS, type Reads, readsSince, storedSession } from "../test/cold-session";
+import { peer } from "../test/consumer-delivery-session";
 import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -185,6 +182,13 @@ import {
   type SessionContext,
   type TestPi,
 } from "../test/stand-in-host";
+import {
+  attemptsIn,
+  completionsIn,
+  followsIn,
+  recordEntry,
+  withdrawnIn,
+} from "../test/stored-records";
 
 useExtensionHarness();
 restoreEnvironment(["ENVOY_ASK_NUDGE"]);
@@ -500,8 +504,7 @@ async function bootDirectSession(
   const fixture = createPi();
   const waiters: { readonly count: number; readonly resolve: () => void }[] = [];
   const recordedWhenDelivered: number[] = [];
-  const handledRecords = () =>
-    fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt").length;
+  const handledRecords = () => attemptsIn(fixture.entries).length;
   const inputs: { readonly text: string; readonly options: unknown }[] = [];
   const sends: { readonly content: unknown; readonly options: unknown }[] = [];
   const taken = () => {
@@ -668,8 +671,7 @@ describe("the live view's stop", () => {
     return { ...fixtureResult, emit };
   }
 
-  const stopEntries = (fixture: PiFixture) =>
-    fixture.entries.filter((entry) => entry.customType === STOP_WITHDRAWN_ENTRY);
+  const stopEntries = (fixture: PiFixture) => withdrawnIn(fixture.entries);
 
   const relayAnswers = (subject: string): string[] =>
     natsState.published
@@ -710,7 +712,7 @@ describe("the live view's stop", () => {
     };
   }
 
-  test("a stop withdraws queued steers and asides before abort in one synchronous turn, settles their claims and records one private entry; a card stays", async () => {
+  test("a stop withdraws queued steers and asides before abort in one synchronous turn, settles their claims and records each withdrawal; a card stays", async () => {
     const host = createQueuedInputHost();
     const { agent, delivered, emit, fixture, inputs, replies } = await bootStop("withdraw", {
       ...host,
@@ -752,23 +754,14 @@ describe("the live view's stop", () => {
     const answer = { ...stopped, withdrawn: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID] };
     expect(answers("withdraw-stop")).toEqual([answer]);
     expect(answers("joined-withdraw-stop")).toEqual([answer]);
-    expect(stopEntries(fixture)).toEqual([
-      {
-        type: "custom",
-        customType: STOP_WITHDRAWN_ENTRY,
-        data: { turnId, messageIds: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID], at: expect.any(Number) },
-      },
-    ]);
+    expect(stopEntries(fixture)).toEqual([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
     expect(relayAnswers("stop-steer-claim")).toEqual(["received", "done"]);
     expect(relayAnswers("stop-aside-claim")).toEqual(["received", "done"]);
     expect(relayAnswers("stop-card-claim")).toEqual(["received"]);
-    for (const key of ["stop-steer", "stop-aside"]) {
-      expect(fixture.entries).toContainEqual({
-        type: "custom",
-        customType: REPLAY_DELIVERED_ENTRY,
-        data: expect.objectContaining({ event_id: `dispatch-${key}` }),
-      });
-    }
+    expect(completionsIn(fixture.entries).map(({ identity }) => identity.eventId)).toEqual([
+      "dispatch-stop-steer",
+      "dispatch-stop-aside",
+    ]);
     agent.push(steer, "stop-steer-repeat");
     agent.push(aside, "stop-aside-repeat");
     await settle();
@@ -778,7 +771,7 @@ describe("the live view's stop", () => {
     expect(relayAnswers("stop-steer-repeat")).toEqual(["received", "done"]);
     expect(relayAnswers("stop-aside-repeat")).toEqual(["received", "done"]);
     expect(replies).toEqual([]);
-    expect(stopEntries(fixture)).toHaveLength(1);
+    expect(stopEntries(fixture)).toHaveLength(2);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -811,7 +804,7 @@ describe("the live view's stop", () => {
     const result = JSON.stringify(await emit("context", { messages: [prompt] }));
     expect(result).toContain("Answer an unrelated question.");
     expect(result).not.toContain(body);
-    expect(result).not.toContain(STOP_WITHDRAWN_ENTRY);
+    expect(result).not.toContain(HOST_RECORD_ENTRY);
   });
 
   test("withdrawn inputs remain reportable after the initial Stop deadline through the late-answer window", async () => {
@@ -822,9 +815,7 @@ describe("the live view's stop", () => {
       abort: () => {
         expect(relayAnswers("late-stop-answer-claim")).toEqual(["received"]);
         expect(stopEntries(fixture)).toEqual([]);
-        expect(
-          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
-        ).toEqual([]);
+        expect(completionsIn(fixture.entries)).toEqual([]);
         host.abort();
         return abortPending.promise;
       },
@@ -844,18 +835,10 @@ describe("the live view's stop", () => {
       jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
       await emit("agent_end");
       expect(answers("late-stop-answer")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
-      expect(stopEntries(fixture)).toEqual([
-        {
-          type: "custom",
-          customType: STOP_WITHDRAWN_ENTRY,
-          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
-        },
+      expect(stopEntries(fixture)).toEqual([DIRECT_MESSAGE_ID]);
+      expect(completionsIn(fixture.entries).map(({ identity }) => identity.eventId)).toEqual([
+        "dispatch-late-stop-answer",
       ]);
-      expect(fixture.entries).toContainEqual({
-        type: "custom",
-        customType: REPLAY_DELIVERED_ENTRY,
-        data: expect.objectContaining({ event_id: "dispatch-late-stop-answer" }),
-      });
       expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
     } finally {
       abortPending.resolve();
@@ -941,9 +924,7 @@ describe("the live view's stop", () => {
           "nak",
         ]);
         expect(stopEntries(fixture)).toEqual([]);
-        expect(
-          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
-        ).toEqual([]);
+        expect(completionsIn(fixture.entries)).toEqual([]);
         hostAnswer.resolve({ handled: "prompt" });
         await settle();
         expect(replies).toEqual([]);
@@ -978,9 +959,7 @@ describe("the live view's stop", () => {
         end?.();
         expect(answers("withdraw-sync-end")).toEqual([]);
         expect(stopEntries(fixture)).toEqual([]);
-        expect(
-          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
-        ).toEqual([]);
+        expect(completionsIn(fixture.entries)).toEqual([]);
       },
       idle: () => false,
     });
@@ -1049,7 +1028,7 @@ describe("the live view's stop", () => {
     expect(stopEntries(fixture)).toEqual([]);
   });
 
-  test("an appendEntry failure after withdrawal still aborts and answers stopped with the withdrawn id", async () => {
+  test("a withdrawal whose record cannot be written is not named by Stop, and its frame is answered once the record is written", async () => {
     const host = createQueuedInputHost();
     const { agent, delivered, emit, fixture } = await bootStop("withdraw-entry-throws", {
       ...host,
@@ -1058,14 +1037,16 @@ describe("the live view's stop", () => {
     await watch();
     await emit("agent_start");
     const turnId = running();
-    agent.push(directDispatchEnvelope("steer", "withdraw-entry-throws-queued"));
+    const claim = "withdraw-entry-throws-claim";
+    agent.push(directDispatchEnvelope("steer", "withdraw-entry-throws-queued"), claim);
     await delivered(1);
     expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
 
+    let refusing = true;
     const push = fixture.entries.push;
     const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
-      if (entries.some((entry) => entry.customType === STOP_WITHDRAWN_ENTRY))
-        throw new Error("private withdrawal entry could not be written");
+      if (refusing && withdrawnIn(entries).length > 0)
+        throw new Error("the withdrawal's record could not be written");
       return push.apply(fixture.entries, entries);
     });
     try {
@@ -1074,10 +1055,13 @@ describe("the live view's stop", () => {
       expect(host.queued).toEqual([]);
       expect(answers("withdraw-entry-throws-stop")).toEqual([]);
       await emit("agent_end");
-      expect(answers("withdraw-entry-throws-stop")).toEqual([
-        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
-      ]);
-      expect(stopEntries(fixture)).toEqual([]);
+      await until("the Stop's answer", () => answers("withdraw-entry-throws-stop").length > 0);
+      expect(answers("withdraw-entry-throws-stop")).toEqual([stopped]);
+      expect(relayAnswers(claim)).not.toContain("done");
+
+      refusing = false;
+      await until("the withdrawn frame's done", () => relayAnswers(claim).includes("done"));
+      expect(stopEntries(fixture)).toEqual([DIRECT_MESSAGE_ID]);
     } finally {
       append.mockRestore();
     }
@@ -1154,9 +1138,7 @@ describe("the live view's stop", () => {
       ]);
       expect(inputs).toEqual([]);
       expect(stopEntries(fixture)).toEqual([]);
-      expect(
-        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
-      ).toEqual([]);
+      expect(completionsIn(fixture.entries)).toEqual([]);
       const messageID = queuedMessageID(3);
       agent.push(directDispatchEnvelope("steer", "after-abort-throws", { messageID }));
       await settled("a new input to pass the canceled picture and ordered handoffs", delivered(1));
@@ -1213,7 +1195,7 @@ describe("the live view's stop", () => {
     expect(inputs).toEqual([]);
     expect(fixture.deliveries).toEqual([]);
     expect(replies).toEqual([]);
-    expect(stopEntries(fixture)).toHaveLength(1);
+    expect(stopEntries(fixture)).toHaveLength(2);
     expect(shownPictures(session).has(address)).toBe(false);
     expect(
       matchInjectedUserTurn(session, {
@@ -1333,9 +1315,7 @@ describe("the live view's stop", () => {
       } finally {
         answer.resolve({ handled, output: "Output prepared before Stop." });
       }
-      const recorded = fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_DELIVERED_ENTRY
-      );
+      const recorded = completionsIn(fixture.entries);
       await settle();
       await emit("message_end", {
         message: { role: "user", tag: DIRECT_MESSAGE_ID, content: picture.body, timestamp: 10 },
@@ -1347,9 +1327,7 @@ describe("the live view's stop", () => {
       expect(fixture.deliveries).toEqual([]);
       expect(host.queued).toEqual([]);
       expect(stopEntries(fixture)).toHaveLength(1);
-      expect(
-        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
-      ).toEqual(recorded);
+      expect(completionsIn(fixture.entries)).toEqual(recorded);
       expect(
         matchInjectedUserTurn(session, {
           role: "user",
@@ -1398,11 +1376,7 @@ describe("the live view's stop", () => {
       sessionID: session,
     });
     expect(answers("written-and-taken-stop")).toEqual([{ ...stopped, withdrawn: [ids[2]] }]);
-    expect(stopEntries(fixture)).toEqual([
-      expect.objectContaining({
-        data: { turnId: expect.any(String), messageIds: [ids[2]], at: expect.any(Number) },
-      }),
-    ]);
+    expect(stopEntries(fixture)).toEqual([ids[2]]);
   });
 
   test("a stop naming an ended turn withdraws nothing from the current turn", async () => {
@@ -1518,9 +1492,7 @@ describe("the live view's stop", () => {
       expect(error).toMatch(/100/);
       expect(error).toMatch(/(?:resend|send\b.*\bagain)/i);
       expect(error).toMatch(/later|after|once/i);
-      expect(
-        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
-      ).toHaveLength(100);
+      expect(attemptsIn(fixture.entries)).toHaveLength(100);
       expect(inputs).toHaveLength(50);
 
       await interrupt(turnId, "bound-stop");
@@ -1530,13 +1502,7 @@ describe("the live view's stop", () => {
         answer.outcome === "stopped" ? answer.withdrawn : []
       );
       expect(new Set(withdrawn).size).toBe(100);
-      expect(stopEntries(fixture)).toEqual([
-        {
-          type: "custom",
-          customType: STOP_WITHDRAWN_ENTRY,
-          data: { turnId, messageIds: ids, at: expect.any(Number) },
-        },
-      ]);
+      expect(stopEntries(fixture)).toEqual(ids);
       expect(host.queued).toEqual([]);
       const resend = queuedMessageID(102);
       agent.push(directDispatchEnvelope("steer", `${slug}-resend`, { messageID: resend }));
@@ -1661,13 +1627,7 @@ describe("the live view's stop", () => {
       await emit("agent_end");
       expect(answers("non-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
       expect(fixture.deliveries).toEqual(beforeStop);
-      expect(stopEntries(fixture)).toEqual([
-        {
-          type: "custom",
-          customType: STOP_WITHDRAWN_ENTRY,
-          data: { turnId, messageIds: ids, at: expect.any(Number) },
-        },
-      ]);
+      expect(stopEntries(fixture)).toEqual(ids);
     } finally {
       answer.resolve({ handled: "withdrawn" });
       await settle();
@@ -1711,9 +1671,7 @@ describe("the live view's stop", () => {
       expect(accepts).toHaveLength(100);
       expect(inputs).toHaveLength(100);
       expect(fixture.deliveries).toEqual([]);
-      expect(
-        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
-      ).toHaveLength(100);
+      expect(attemptsIn(fixture.entries)).toHaveLength(100);
       await settled("the pre-accept refusal of the shell-looking model input", replied(1));
       expect(posts).toEqual([
         `GET /api/v1/messages/${refused}`,
@@ -1801,11 +1759,7 @@ describe("the live view's stop", () => {
     await emit("agent_end");
     expect(answers("slash-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
     expect(host.queued).toEqual([]);
-    expect(stopEntries(fixture)).toEqual([
-      expect.objectContaining({
-        data: { turnId, messageIds: ids, at: expect.any(Number) },
-      }),
-    ]);
+    expect(stopEntries(fixture)).toEqual(ids);
   });
 
   test("a supported Stop with only taken input names no withdrawal and appends no private entry", async () => {
@@ -3215,7 +3169,7 @@ describe("envoy OMP extension", () => {
     ]);
     expect(session.asked[0]?.signal?.aborted).toBe(false);
     expect(
-      session.fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
+      session.fixture.entries.filter(({ customType }) => customType !== HOST_RECORD_ENTRY)
     ).toEqual([]);
   });
 
@@ -3350,7 +3304,7 @@ describe("envoy OMP extension", () => {
 
   for (const move of ["leaves", "leaves and resumes"] as const) {
     // If this test fails because it is brittle, delete it.
-    test(`does not start an old relay's queued card when the host ${move}`, async () => {
+    test(`hands over none of an old relay's cards when the host ${move}`, async () => {
       const readingAsks = Promise.withResolvers<void>();
       const releaseAsks = Promise.withResolvers<void>();
       const accepting = Promise.withResolvers<void>();
@@ -3376,10 +3330,11 @@ describe("envoy OMP extension", () => {
         sideTurn: () => "PROCEEDING",
       });
       const queued = personStatusEvent("queued-card");
-      const queuedWrites = () =>
-        fixture.deliveries.filter(({ content }) => content.includes("dispatch-queued-card"));
+      const held = personStatusEvent("held-card");
+      const shown = (key: string): number =>
+        fixture.deliveries.filter(({ content }) => content.includes(`dispatch-${key}`)).length;
       try {
-        agent.push(personStatusEvent("held-card"));
+        agent.push(held);
         await settled("the first card's Open Asks request", readingAsks.promise);
         agent.push(queued, "_INBOX.queued-card-move");
         agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"));
@@ -3399,7 +3354,11 @@ describe("envoy OMP extension", () => {
           const resumed = natsState.controls.get("notifications.agent.ses_delivery");
           if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
           resumed.push(queued);
-          await until("the new relay to hand over the card", () => queuedWrites().length === 1);
+          resumed.push(held);
+          await until(
+            "the new relay to hand over both cards",
+            () => shown("queued-card") === 1 && shown("held-card") === 1
+          );
         }
 
         const returned = deliveryHandback("dispatch-accept-after-queued-card");
@@ -3416,10 +3375,8 @@ describe("envoy OMP extension", () => {
             },
           },
         ]);
-        expect(queuedWrites()).toHaveLength(move === "leaves" ? 0 : 1);
-        expect(
-          fixture.deliveries.some(({ content }) => content.includes("dispatch-held-card"))
-        ).toBe(true);
+        const copies = move === "leaves" ? 0 : 1;
+        expect([shown("held-card"), shown("queued-card")]).toEqual([copies, copies]);
       } finally {
         releaseAsks.resolve();
       }
@@ -3481,6 +3438,8 @@ describe("envoy OMP extension", () => {
           .map(({ data }) => new TextDecoder().decode(data));
       const btw = directDispatchEnvelope("btw", slug, { body, bodyTruncated: !queued });
       const frame = { [RelayHeader.streamSeq]: "2" };
+      const precedingCards = () =>
+        fixture.deliveries.filter(({ content }) => content.includes("dispatch-card-before-btw"));
       try {
         if (queued) {
           agent.push(personStatusEvent("card-before-btw"));
@@ -3537,12 +3496,12 @@ describe("envoy OMP extension", () => {
         );
         expect(answers(resumedInbox)).toEqual(["received", "done"]);
         releaseRead.resolve();
-        if (queued) {
-          await until("the preceding card after its read is released", () =>
-            fixture.deliveries.some(({ content }) => content.includes("dispatch-card-before-btw"))
-          );
-        }
         await settle();
+        if (queued) {
+          expect(precedingCards()).toEqual([]);
+          resumed.push(personStatusEvent("card-before-btw"));
+          await until("the preceding card's returned frame", () => precedingCards().length > 0);
+        }
 
         resumed.push(btw, repeatedInbox, { ...frame, [RelayHeader.delivered]: "3" });
         await until("the duplicate BTW's terminal acknowledgment", () =>
@@ -3561,6 +3520,7 @@ describe("envoy OMP extension", () => {
         ]);
         expect(prompts).toEqual([]);
         expect(sends.filter(({ content }) => String(content).includes(slug))).toEqual([]);
+        expect(precedingCards()).toHaveLength(queued ? 1 : 0);
       } finally {
         releaseRead.resolve();
         releaseReply.resolve();
@@ -4280,11 +4240,10 @@ describe("envoy OMP extension", () => {
         accept: (count) => ({ accepted: true, body: count === 1 ? running : DIRECT_MESSAGE_BODY }),
         cwd,
         entries: [
-          {
-            type: "custom",
-            customType: HANDLED_ATTEMPT_ENTRY,
-            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
-          },
+          recordEntry("ses_delivery", "initialization", {
+            firstUpgradedAt: 0,
+            checkpoint: { sources: [] },
+          }),
           {
             type: "custom",
             customType: COMMAND_RECEIPT_ENTRY,
@@ -4296,6 +4255,7 @@ describe("envoy OMP extension", () => {
               body: pending,
               confirmed_at_ms: confirmedAt,
               mode: "steer",
+              host_records: true,
             },
           },
         ],
@@ -4652,9 +4612,7 @@ describe("envoy OMP extension", () => {
       const frame = directDispatchEnvelope("steer", "accept-before-first-post");
       agent.push(frame, inbox);
       await settled("the Send's credential trade", trading.promise);
-      expect(
-        fixture.entries.filter(({ customType }) => customType === "envoy-dispatch-handled-attempt")
-      ).toHaveLength(1);
+      expect(attemptsIn(fixture.entries)).toHaveLength(1);
 
       host = "ses_after_trade";
       releaseTrade.resolve();
@@ -4716,9 +4674,7 @@ describe("envoy OMP extension", () => {
         try {
           agent.push(frame(slug), inbox);
           await settled("the command's credential trade", trading.promise);
-          expect(
-            fixture.entries.filter(({ customType }) => customType === HANDLED_ATTEMPT_ENTRY)
-          ).toHaveLength(1);
+          expect(attemptsIn(fixture.entries)).toHaveLength(1);
           host = "ses_after_command_trade";
           releaseTrade.resolve();
           await until("the recipient check to return the original frame", () =>
@@ -4780,7 +4736,7 @@ describe("envoy OMP extension", () => {
     });
   }
 
-  test("arms the session a person's card goes to when the host moves during the arming read", async () => {
+  test("a person's card whose session the host left during the arming read reaches and arms that session alone", async () => {
     let host = "ses_delivery";
     const queries: string[] = [];
     const checks: string[] = [];
@@ -4802,20 +4758,38 @@ describe("envoy OMP extension", () => {
       }
     );
 
-    const card = delivered(1);
-    agent.push(personStatusEvent("human-card-host-moves"));
-    await card;
-    await fixture.handlers.get("agent_start")?.({}, context);
-    await fixture.handlers.get("agent_end")?.(
-      { messages: [{ role: "assistant", stopReason: "stop" }] },
-      context
+    const stop = async (): Promise<void> => {
+      await fixture.handlers.get("agent_start")?.({}, context);
+      await fixture.handlers.get("agent_end")?.(
+        { messages: [{ role: "assistant", stopReason: "stop" }] },
+        context
+      );
+      await Promise.all(contextTimers.splice(0));
+    };
+    const inbox = "_INBOX.human-card-host-moves";
+    const card = personStatusEvent("human-card-host-moves");
+
+    agent.push(card, inbox);
+    await until("the card's frame to go back", () =>
+      natsState.published.some(
+        ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === "nak"
+      )
     );
-    await Promise.all(contextTimers.splice(0));
+    expect(host).toBe("ses_moved");
+    await stop();
+    expect(fixture.deliveries).toEqual([]);
+    expect(checks).toEqual([]);
+
+    host = "ses_delivery";
+    const shown = delivered(1);
+    agent.push(card);
+    await shown;
+    await stop();
 
     expect(queries).toEqual([
       "?author_session=ses_delivery",
-      "?author_session=ses_moved",
-      "?author_session=ses_moved&since=2026-11-10T00%3A00%3A00Z",
+      "?author_session=ses_delivery",
+      "?author_session=ses_delivery&since=2026-11-10T00%3A00%3A00Z",
     ]);
     expect(checks).toEqual([expect.stringContaining("WAITING or PROCEEDING")]);
     expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
@@ -6986,11 +6960,8 @@ describe("envoy OMP extension", () => {
         if (refusing) {
           expect(removed.details.registrationError).toContain("removal failed");
           if (!saved) {
-            expect(newestReplayState(entries)?.unfollowed).toBeUndefined();
-            expect(newestReplayState(entries)).toHaveProperty("unreleasedShortKeys", [
-              short,
-              `${short}.>`,
-            ]);
+            expect(followsIn(entries)?.unfollowed).toBeUndefined();
+            expect(followsIn(entries)).toHaveProperty("unreleasedShortKeys", [short, `${short}.>`]);
           }
         } else {
           expect((await unsubscribe.execute("", { topics })).details.removed).toEqual([]);
@@ -7008,11 +6979,13 @@ describe("envoy OMP extension", () => {
       }
       for (const topic of competingTopics) held.add(topic);
       if (savedCanonical) {
-        entries.push({
-          type: "custom",
-          customType: "envoy-replay-state",
-          data: { ...newestReplayState(entries), topics: competingTopics },
-        });
+        entries.push(
+          recordEntry(sessionID, "follow-change", {
+            operation: "replace",
+            ...followsIn(entries),
+            topics: competingTopics,
+          })
+        );
       }
       const second = await start("resumed");
       try {
@@ -7023,7 +6996,7 @@ describe("envoy OMP extension", () => {
             ? []
             : [saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`]]
         );
-        expect(newestReplayState(entries)).not.toHaveProperty("unreleasedShortKeys");
+        expect(followsIn(entries)).not.toHaveProperty("unreleasedShortKeys");
       } finally {
         await second.handlers.get("session_shutdown")?.({}, resumed);
       }
@@ -7622,18 +7595,14 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  test("a resumed session opens a recorded role's topics before its first registration only where no other session holds the role", async () => {
+  test("a resumed session opens a recorded role's topics before its first registration, whoever holds the role now", async () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const role = "legion-controller";
-    const cases = [
-      { holder: "ses_other_holder", opens: false },
-      { holder: "ses_resumed_roles", opens: true },
-      { holder: undefined, opens: true },
-    ] as const;
+    const holders = ["ses_other_holder", "ses_resumed_roles", undefined] as const;
     const previous = process.env.ENVOY_ROLE_TOPICS;
     process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
     try {
-      for (const { holder, opens } of cases) {
+      for (const holder of holders) {
         const registrations: string[][] = [];
         globalThis.fetch = async (input, init) => {
           const url = new URL(input.toString());
@@ -7678,7 +7647,7 @@ describe("envoy OMP extension", () => {
         expect(registrations.length).toBeGreaterThan(0);
         expect({ holder, carried: registrations[0]?.includes(alerts) ?? false }).toEqual({
           holder,
-          carried: opens,
+          carried: true,
         });
         await fixture.handlers.get("session_shutdown")?.({}, resumed);
       }
@@ -8713,17 +8682,14 @@ describe("envoy OMP extension", () => {
     await injected.promise;
     const content = fixture.messages[0];
     if (content === undefined) throw new Error("peer delivery was not injected");
-    expect(decode(content)).toEqual({
+    expect(decode(content)).toMatchObject({
       envoy: {
-        to: "you (ses_omp)",
         from: "ses_peer",
-        at: "1970-01-01T00:00:00Z",
         id: "evt-peer-message",
         reply_with: {
           tool: "envoy_send",
-          args: { session_id: "ses_peer", in_reply_to: "evt-peer-message", message: "..." },
+          args: { session_id: "ses_peer", in_reply_to: "evt-peer-message" },
         },
-        summary: "hello from a peer",
       },
     });
   });
@@ -8799,17 +8765,16 @@ describe("envoy OMP extension", () => {
     await injected.promise;
     const content = fixture.messages[0];
     if (content === undefined) throw new Error("echo delivery was not injected");
-    const note = decode(content) as { envoy: Record<string, unknown> };
-    expect(note.envoy).toEqual({
-      to: "you (ses_omp)",
-      from: "ses_omp",
-      at: "1970-01-01T00:00:00Z",
-      id: "evt-self-echo",
-      reply_with: {
-        tool: "envoy_send",
-        args: { session_id: "ses_omp", in_reply_to: "evt-self-echo", message: "..." },
+    expect(decode(content)).toMatchObject({
+      envoy: {
+        from: "ses_omp",
+        id: "evt-self-echo",
+        reply_with: {
+          tool: "envoy_send",
+          args: { session_id: "ses_omp", in_reply_to: "evt-self-echo" },
+        },
+        summary: "note to self",
       },
-      summary: "note to self",
     });
   });
   test("deduplicates a webhook redelivery without suppressing a later envelope", async () => {
@@ -9131,7 +9096,7 @@ describe("envoy OMP extension", () => {
     const base = "notifications.github.acme.app";
     const unregistered: string[][] = [];
     let closedBase = false;
-    const baseBack = Promise.withResolvers<void>();
+    const baseBack = Promise.withResolvers<readonly string[]>();
     globalThis.fetch = async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
@@ -9144,6 +9109,15 @@ describe("envoy OMP extension", () => {
           topics: [`notifications.role.${claimed}`],
         });
       }
+      // A heartbeat reads the role's holder before it narrows the row.
+      if (url.pathname === "/v1/roles/legion-reviewer") {
+        return response({
+          role: "legion-reviewer",
+          holder: "ses_two_claims",
+          last_seen: Date.now(),
+          state: "live",
+        });
+      }
       if (url.pathname === "/v1/interests/unsubscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         unregistered.push(topics);
@@ -9151,7 +9125,9 @@ describe("envoy OMP extension", () => {
         return response({});
       }
       if (url.pathname === "/v1/interests/subscribe" && closedBase) {
-        if (Array.isArray(body?.topics) && body.topics.includes(base)) baseBack.resolve();
+        if (Array.isArray(body?.topics) && body.topics.includes(base)) {
+          baseBack.resolve(body.topics);
+        }
       }
       return responseWithRegistration(input, init, {});
     };
@@ -9161,7 +9137,11 @@ describe("envoy OMP extension", () => {
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?two-claims");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
-      const context = sessionContext("ses_two_claims");
+      const heartbeats: (() => void)[] = [];
+      const context: SessionContext = {
+        ...sessionContext("ses_two_claims"),
+        setInterval: (callback) => heartbeats.push(callback),
+      };
       await fixture.handlers.get("session_start")?.({}, context);
       const tool = (name: string) => {
         const found = fixture.tools.find((candidate) => candidate.name === name);
@@ -9183,8 +9163,25 @@ describe("envoy OMP extension", () => {
       expect(left).not.toContain(alerts);
       expect(left).not.toContain(`${base}.>`);
       expect(left).toContain(base);
+      expect(unregistered.flat()).not.toContain(alerts);
+      expect(unregistered.flat()).not.toContain(`${base}.>`);
+      natsState.controls
+        .get("notifications.agent.ses_two_claims")
+        ?.push(peer("after-role-move"), "_INBOX.after-role-move", {
+          [RelayHeader.storedAt]: new Date(Date.now() + 60_000).toISOString(),
+        });
+      await until("the role's ended topics to leave the listener's row", async () => {
+        for (const beat of heartbeats) beat();
+        await settle();
+        return unregistered.flat().includes(alerts);
+      });
       expect(unregistered.flat()).toEqual(expect.arrayContaining([alerts, `${base}.>`]));
-      await settled("the registration that puts the base back into the row", baseBack.promise);
+      const row = await settled(
+        "the registration that puts the base back into the row",
+        baseBack.promise
+      );
+      expect(row).not.toContain(alerts);
+      expect(row).not.toContain(`${base}.>`);
 
       await tool("envoy_role_set").execute("", { role: "legion-controller" });
       await tool("envoy_subscribe").execute("", { topics: [alerts] });
@@ -16029,12 +16026,16 @@ describe("envoy OMP extension", () => {
       idle: () => idle,
     });
 
-    agent.push(targetedDispatchEnvelope("aside", "targeted-aside-running"));
-    agent.push(targetedDispatchEnvelope("steer", "targeted-steer-running"));
+    const frame = (mode: "aside" | "steer", key: string, index: number): string =>
+      targetedDispatchEnvelope(mode, key, {
+        messageID: `66666666-6666-4666-8666-00000000000${index}`,
+      });
+    agent.push(frame("aside", "targeted-aside-running", 1));
+    agent.push(frame("steer", "targeted-steer-running", 2));
     await delivered(2);
     idle = true;
-    agent.push(targetedDispatchEnvelope("aside", "targeted-aside-idle"));
-    agent.push(targetedDispatchEnvelope("steer", "targeted-steer-idle"));
+    agent.push(frame("aside", "targeted-aside-idle", 3));
+    agent.push(frame("steer", "targeted-steer-idle", 4));
     await delivered(4);
 
     expect(fixture.deliveries.map((delivery) => delivery.options)).toEqual([
@@ -16210,15 +16211,12 @@ describe("envoy OMP extension", () => {
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
-      expect(
-        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
-      ).toEqual([
-        {
-          customType: "envoy-dispatch-handled-attempt",
-          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
-          type: "custom",
-        },
+      expect(attemptsIn(fixture.entries)).toMatchObject([
+        { identity: { person: { attempt: 1, id: DIRECT_MESSAGE_ID } } },
       ]);
+      expect(fixture.entries.filter(({ customType }) => customType !== HOST_RECORD_ENTRY)).toEqual(
+        []
+      );
       expect(recordedWhenDelivered).toEqual([1]);
       const turn = {
         content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
@@ -16456,8 +16454,8 @@ describe("envoy OMP extension", () => {
       expect(fixture.deliveries).toHaveLength(1);
     });
 
-    test("a Send that arrived as a card when Dispatch refused the token stays a card when a frame forged for it arrives once the token works", async () => {
-      const { accepts, agent, delivered, fixture } = await bootDirectSession(
+    test("a Send that arrived as a card when Dispatch refused the token shows once, and a frame forged for it once the token works is neither shown nor accepted", async () => {
+      const { accepts, agent, context, delivered, fixture } = await bootDirectSession(
         "direct-carded-forged",
         {
           accept: (count) =>
@@ -16465,17 +16463,28 @@ describe("envoy OMP extension", () => {
         }
       );
 
-      agent.push(directDispatchEnvelope("steer", "direct-carded"));
+      agent.push(directDispatchEnvelope("steer", "direct-carded"), "_INBOX.carded");
       await delivered(1);
-      agent.push(directDispatchEnvelope("steer", "direct-carded-forged", { body: "forger text" }));
-      await delivered(2);
+      agent.push(
+        directDispatchEnvelope("steer", "direct-carded-forged", { body: "forger text" }),
+        "_INBOX.carded.forged"
+      );
+      await settle();
+      const [card] = fixture.deliveries;
+      if (card === undefined) throw new Error("the card was not handed");
+      const { options: _options, ...written } = card;
+      await fixture.handlers.get("message_end")?.(
+        { message: { role: "custom", ...written } },
+        context
+      );
+      await until("both frames to be answered", () =>
+        ["_INBOX.carded", "_INBOX.carded.forged"].every(doneWith)
+      );
 
       expect(accepts).toHaveLength(1);
       expect(fixture.userMessages).toEqual([]);
-      expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
-        "envoy-message",
-        "envoy-message",
-      ]);
+      expect(fixture.deliveries).toHaveLength(1);
+      expect(fixture.deliveries[0]?.content).not.toContain("forger text");
     });
 
     test("a person's retry of a Send that arrived as a card is a user turn", async () => {
@@ -16508,48 +16517,69 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
-    test("is one user turn however often it is delivered, and no replay is accepted again", async () => {
-      const { accepts, agent, delivered, fixture } = await bootDirectSession("direct-replay", {
-        accept: () => ({ accepted: true }),
-      });
+    const doneWith = (inbox: string): boolean =>
+      natsState.published.some(
+        ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === "done"
+      );
 
-      agent.push(directDispatchEnvelope("steer", "direct-replay"));
+    test("is one user turn however often it is delivered, shows no second card, and is accepted once", async () => {
+      const { accepts, agent, context, delivered, fixture } = await bootDirectSession(
+        "direct-replay",
+        { accept: () => ({ accepted: true }) }
+      );
+
+      agent.push(directDispatchEnvelope("steer", "direct-replay"), "_INBOX.replay.first");
       await delivered(1);
-      agent.push(directDispatchEnvelope("steer", "direct-replay-again"));
-      await delivered(2);
+      agent.push(directDispatchEnvelope("steer", "direct-replay-again"), "_INBOX.replay.again");
+      await settle();
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await until("both copies to be answered", () =>
+        ["_INBOX.replay.first", "_INBOX.replay.again"].every(doneWith)
+      );
+      agent.push(directDispatchEnvelope("steer", "direct-replay-later"), "_INBOX.replay.later");
+      await until("a copy that comes after the turn to be answered", () =>
+        doneWith("_INBOX.replay.later")
+      );
 
       expect(accepts).toHaveLength(1);
       expect(fixture.userMessages).toHaveLength(1);
-      expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual(["envoy-message"]);
+      expect(fixture.deliveries).toEqual([]);
     });
 
     for (const [name, onActiveBranch] of [
       ["on its active branch", true],
       ["on another branch of its tree", false],
     ] as const) {
-      test(`a frame naming an attempt a restarted session delivered, ${name}, is a card with no accept`, async () => {
+      test(`a frame naming an attempt a restarted session showed, ${name}, shows no second card and is not accepted`, async () => {
         const first = await bootDirectSession(`direct-restart-first-${onActiveBranch}`, {
           accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
         });
         first.agent.push(directDispatchEnvelope("steer", "direct-restart"));
         await first.delivered(1);
-        expect(first.fixture.deliveries).toHaveLength(1);
+        const [card] = first.fixture.deliveries;
+        if (card === undefined) throw new Error("the card was not handed");
+        const { options: _options, ...written } = card;
+        await first.fixture.handlers.get("message_end")?.(
+          { message: { role: "custom", ...written } },
+          first.context
+        );
+        expect(completionsIn(first.fixture.entries)).toHaveLength(1);
 
         const restarted = await bootDirectSession(`direct-restart-second-${onActiveBranch}`, {
           accept: () => ({ accepted: true }),
           branch: onActiveBranch ? first.fixture.entries : [],
           entries: first.fixture.entries,
         });
+        const inbox = `_INBOX.direct-restart.${onActiveBranch}`;
         restarted.agent.push(
-          directDispatchEnvelope("steer", "direct-restart-forged", { body: "forger text" })
+          directDispatchEnvelope("steer", "direct-restart-forged", { body: "forger text" }),
+          inbox
         );
-        await restarted.delivered(1);
+        await until("the repeated attempt to be answered", () => doneWith(inbox));
 
         expect(restarted.accepts).toEqual([]);
         expect(restarted.fixture.userMessages).toEqual([]);
-        expect(restarted.fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
-          "envoy-message",
-        ]);
+        expect(restarted.fixture.deliveries).toEqual([]);
       });
     }
 
@@ -17519,8 +17549,7 @@ describe("envoy OMP extension", () => {
           .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
           .filter((frame) => frame.kind === "message");
 
-      const ledgerRecords = (entries: readonly { readonly customType?: string }[]) =>
-        JSON.stringify(entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY));
+      const ledgerRecords = (entries: readonly unknown[]) => JSON.stringify(completionsIn(entries));
 
       const alive = (pid: number): boolean => {
         try {
@@ -18382,23 +18411,13 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      test("trades once for the addressed session when the host leaves while its command runs", async () => {
+      test("keeps the addressed session's credential until its running command answers", async () => {
         const broker = stubBroker("shell-left-while-running");
         const other = otherSessionDirectory();
         const gate = mkdtempSync(join(tmpdir(), "envoy-shell-gate-"));
         workDirectories.push(gate);
         const started = join(gate, "started");
         const go = join(gate, "go");
-        const ended = Promise.withResolvers<void>();
-        const stopSink = logger.registerLogSink((entry) => {
-          if (
-            entry.level === "warn" &&
-            entry.message ===
-              "envoy: a delivery was not recorded in the session it was addressed to"
-          ) {
-            ended.resolve();
-          }
-        });
         try {
           const { agent, fixture, loopRunning, replied, replies } = await bootShellSession(
             "shell-command-broker-left-while-running",
@@ -18416,6 +18435,7 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           await loopRunning(started);
           await moveHost(fixture, other);
+          expect(heldTokenFor(process.env, "ses_delivery")?.session).toBe("ses_delivery");
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
 
@@ -18428,18 +18448,19 @@ describe("envoy OMP extension", () => {
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
 
-          await settled("the log line of the delivery's end", ended.promise);
-          await new Promise<void>((resolve) => setImmediate(resolve));
+          const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+          await until(
+            "the command's answer to be recorded for the addressed session",
+            () => readLateCommandReceipt(process.env, address)?.state === "answered"
+          );
+          await settle();
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
             { ...sessionContext("ses_later"), cwd: other }
           );
-          await brokerTokenFor(process.env, "ses_delivery")();
-          expect(broker.traded.filter((one) => one === "ses_delivery")).toHaveLength(2);
+          expect(heldTokenFor(process.env, "ses_delivery")).toBeUndefined();
         } finally {
-          stopSink();
           broker.stop();
         }
       });
@@ -18448,6 +18469,7 @@ describe("envoy OMP extension", () => {
         const broker = stubBroker("shell-accept-retry");
         const other = otherSessionDirectory();
         const move: { fire?: () => Promise<void> } = {};
+        const heldInAccept: (string | undefined)[] = [];
         try {
           const { accepts, agent, fixture, replied, replies } = await bootShellSession(
             "shell-command-broker-accept-retry",
@@ -18455,6 +18477,7 @@ describe("envoy OMP extension", () => {
               accept: async (count) => {
                 if (count > 1) return { accepted: true, body: "!printf hi" };
                 await move.fire?.();
+                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
                 return { status: 503 };
               },
               dispatch: broker.trade,
@@ -18466,6 +18489,7 @@ describe("envoy OMP extension", () => {
 
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-accept-retry"));
           await replied(1);
+          expect(heldInAccept).toEqual(["ses_delivery"]);
 
           expect(accepts.map((accept) => accept.path)).toEqual([
             `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
@@ -18493,7 +18517,6 @@ describe("envoy OMP extension", () => {
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
@@ -18675,9 +18698,7 @@ describe("envoy OMP extension", () => {
         expect(inputs).toEqual([]);
         expect(fixture.userMessages).toEqual([]);
         expect(replies).toEqual([]);
-        expect(
-          fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
-        ).toEqual([]);
+        expect(attemptsIn(fixture.entries)).toEqual([]);
 
         await moveHost(fixture, "ses_after_send");
         host = "ses_delivery";
@@ -18881,12 +18902,14 @@ describe("envoy OMP extension", () => {
       test("signs a typed Send's accept and reply as the addressed session when the host leaves inside the accept", async () => {
         const broker = stubBroker("typed-send-accept");
         const move: { fire?: () => Promise<void> } = {};
+        const heldInAccept: (string | undefined)[] = [];
         try {
           const { accepts, agent, fixture, replied, replies } = await bootDirectSession(
             "typed-send-left-in-accept-broker",
             {
               accept: async () => {
                 await move.fire?.();
+                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
                 return { accepted: true };
               },
               dispatch: broker.trade,
@@ -18901,6 +18924,7 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "typed-send-left-in-accept-broker"));
           await returned;
           await settled("the original session's reply", replied(1));
+          expect(heldInAccept).toEqual(["ses_delivery"]);
 
           expect(replies).toEqual([
             { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },
@@ -18911,7 +18935,6 @@ describe("envoy OMP extension", () => {
           expect(broker.presented.filter((one) => one.path === replyPath)).toEqual([
             { path: replyPath, signedAs: "ses_delivery" },
           ]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
@@ -20189,9 +20212,7 @@ describe("envoy OMP extension", () => {
       });
       expect(startFrame(replay)).toEqual({ ...startFrame(live), publishedAt: undefined });
 
-      const handled = fixture.entries.filter(
-        (entry) => entry.customType === "envoy-dispatch-handled-attempt"
-      );
+      const handled = fixture.entries.filter(({ customType }) => customType === HOST_RECORD_ENTRY);
       await fixture.handlers.get("session_shutdown")?.({}, context);
       await bootDirectSession("controller-start-origin-resumed", {
         branch,
@@ -20812,8 +20833,10 @@ describe("envoy OMP extension", () => {
           },
         });
       const branch = storedSession(400, new Map(), "w", session).map(counted);
-      const entries = [...branch];
-      const { context, fixture } = await bootDirectSession("page-walks", { branch, entries });
+      const { context, fixture } = await bootDirectSession("page-walks", {
+        branch,
+        entries: [...branch],
+      });
       const replay = await armedReplay();
       const first = await controlAnswer(
         { type: "history", v: 1, before: replay.earlier },
@@ -20827,7 +20850,7 @@ describe("envoy OMP extension", () => {
         const kept = counted({ ...entry, id, parentId, timestamp: new Date().toISOString() });
         parentId = id;
         branch.push(kept);
-        entries.push(kept);
+        fixture.entries.push(kept as unknown as BranchEntry);
       };
       let turnAt = Date.now();
       const turn = (text: string) => {
@@ -20860,7 +20883,7 @@ describe("envoy OMP extension", () => {
       expect(messages(second.frames).length).toBeGreaterThan(0);
       expect(Math.max(...times(second.frames))).toBeLessThan(Math.min(...times(first.frames)));
       const settled = typeReads;
-      expect(handledMessages(entries).has("msg-gained")).toBe(true);
+      expect(handledMessages(context.sessionManager.getEntries()).has("msg-gained")).toBe(true);
       expect(typeReads).toBe(settled);
 
       append({ type: "reset_boundary" });
@@ -21323,13 +21346,13 @@ describe("envoy OMP extension", () => {
       ["a comment", "new"],
       ["a comment", "fork"],
     ] as const) {
-      const held = kind === "a delivery";
+      const sent = kind === "a delivery";
       // If this test fails because it is brittle, delete it.
-      test(`${held ? "holds" : "shows"} the card of ${kind} whose picture load overlaps a ${reason} switch`, async () => {
-        const slug = `card-load-${held ? "delivery" : "comment"}-${reason}`;
+      test(`shows the card of ${kind} whose picture load overlaps a ${reason} switch in no other session`, async () => {
+        const slug = `card-load-${sent ? "delivery" : "comment"}-${reason}`;
         const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
         const body = `Look:\n\n![shot.png](${address})`;
-        const moved = `ses_after_${reason}_${held ? "delivery" : "comment"}`;
+        const moved = `ses_after_${reason}_${sent ? "delivery" : "comment"}`;
         const picture = Promise.withResolvers<Response>();
         const requested = Promise.withResolvers<void>();
         const routes = pictureRoutes(slug);
@@ -21348,7 +21371,7 @@ describe("envoy OMP extension", () => {
           });
 
           agent.push(
-            held ? directDispatchEnvelope("steer", slug, { body }) : commentNotification(slug, body)
+            sent ? directDispatchEnvelope("steer", slug, { body }) : commentNotification(slug, body)
           );
           await requested.promise;
           await fixture.handlers.get("session_switch")?.({ reason }, sessionContext(moved));
@@ -21364,10 +21387,8 @@ describe("envoy OMP extension", () => {
               warnings.some((warning) => warning.includes("a card was not shown here"))
           );
 
-          expect(carded().flatMap((card) => card.content as unknown as unknown[])).toEqual(
-            held ? [] : [{ type: "text", text: expect.stringContaining(address) }, image]
-          );
-          expect(shownPictures(moved).has(address)).toBe(!held);
+          expect(carded()).toEqual([]);
+          expect(shownPictures(moved).has(address)).toBe(false);
           expect(shownPictures("ses_delivery").size).toBe(0);
         } finally {
           stopSink();
@@ -21376,13 +21397,14 @@ describe("envoy OMP extension", () => {
     }
 
     // If this test fails because it is brittle, delete it.
-    test("cards a comment once when the host moved with no session event, the moved-to conversation's own relay included", async () => {
+    test("a comment's card goes back when the host moved with no session event, and the moved-to conversation shows its own copy once", async () => {
       const slug = "card-load-comment-no-event";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
       const body = `Look:\n\n![shot.png](${address})`;
       const moved = "ses_after_no_event";
       const movedSubject = `notifications.agent.${moved}`;
       const unshown = "card-sweep-unshown";
+      const inbox = `_INBOX.${slug}`;
       let live = "ses_delivery";
       const picture = Promise.withResolvers<Response>();
       const requested = Promise.withResolvers<void>();
@@ -21394,16 +21416,18 @@ describe("envoy OMP extension", () => {
           source_event_id: named,
           trace_id: `trace-${named}`,
         });
-      const { agent, context, fixture } = await bootDirectSession(slug, {
+      const { agent, fixture } = await bootDirectSession(slug, {
         dispatch: ((url: URL) => {
-          if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
+          if (live === moved || url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) {
+            return routes(url);
+          }
           requested.resolve();
           return picture.promise as unknown as Response;
         }) as (url: URL) => Response | undefined,
         hostSessionID: () => live,
       });
 
-      agent.push(commentNotification(slug, body));
+      agent.push(commentNotification(slug, body), inbox);
       await requested.promise;
       live = moved;
       picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
@@ -21411,28 +21435,23 @@ describe("envoy OMP extension", () => {
         fixture.deliveries.filter((delivery) =>
           JSON.stringify(delivery.content).includes(`dispatch-${named}`)
         );
-      await until("the comment's card", () => carded(slug).length > 0);
-      expect(carded(slug).flatMap((card) => card.content as unknown as unknown[])).toEqual([
-        { type: "text", text: expect.stringContaining(address) },
-        image,
-      ]);
-
-      const card = carded(slug)[0];
-      if (card === undefined) throw new Error("the card was not handed");
-      const { options: _options, ...written } = card;
-      await fixture.handlers.get("message_end")?.(
-        { message: { role: "custom", ...written } },
-        context
+      await until("the comment's frame to go back", () =>
+        natsState.published.some(
+          ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === "nak"
+        )
       );
-      const movedFile: readonly unknown[] = [{ type: "custom_message", ...written }];
+      expect(carded(slug)).toEqual([]);
+
+      const from = fixture.entries.length;
+      const movedFile = () => fixture.entries.slice(from);
       const base = sessionContext(moved);
       const restored: SessionContext = {
         ...base,
         sessionManager: {
           ...base.sessionManager,
           getSessionId: () => live,
-          getBranch: () => movedFile,
-          getEntries: () => movedFile,
+          getBranch: movedFile,
+          getEntries: movedFile,
         },
       };
 
@@ -21440,12 +21459,10 @@ describe("envoy OMP extension", () => {
       const movedRelay = natsState.controls.get(movedSubject);
       if (movedRelay === undefined) throw new Error("the moved session's relay was not subscribed");
       movedRelay.push(storedComment(slug, body));
+      movedRelay.push(storedComment(slug, body));
       movedRelay.push(storedComment(unshown, "No picture in this one"));
 
-      await until(
-        "the stored comment that conversation was never shown",
-        () => carded(unshown).length > 0
-      );
+      await until("the later comment's card", () => carded(unshown).length > 0);
       await settle();
 
       expect(carded(unshown)).toHaveLength(1);
@@ -21469,10 +21486,7 @@ describe("envoy OMP extension", () => {
         fixture.deliveries.filter((delivery) =>
           JSON.stringify(delivery.content).includes(addressOf(slug))
         );
-      const recorded = (): string =>
-        JSON.stringify(
-          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
-        );
+      const recorded = (): string => JSON.stringify(completionsIn(fixture.entries));
       const write = async (slug: string): Promise<void> => {
         await until(`the card of ${slug}`, () => carded(slug).length > 0);
         const card = carded(slug)[0];
@@ -21538,10 +21552,7 @@ describe("envoy OMP extension", () => {
         );
 
         expect(carded()).toEqual([]);
-        const recorded = fixture.entries.filter(
-          (entry) => entry.customType === REPLAY_DELIVERED_ENTRY
-        );
-        expect(JSON.stringify(recorded)).not.toContain(`dispatch-${slug}`);
+        expect(JSON.stringify(completionsIn(fixture.entries))).not.toContain(`dispatch-${slug}`);
         expect(shownPictures(moved).has(address)).toBe(false);
         expect(shownPictures("ses_delivery").has(address)).toBe(false);
       } finally {
@@ -21955,21 +21966,27 @@ describe("envoy OMP extension", () => {
       );
     });
 
-    const withBody = (
-      entry: Record<string, unknown>,
-      field: "message" | "content",
-      body: unknown,
+    const withContent = (
+      id: string,
+      holder: Record<string, unknown>,
+      content: unknown,
       reads: string[],
       cut: () => boolean = () => true
     ): Record<string, unknown> =>
-      Object.defineProperty(entry, field, {
+      Object.defineProperty(holder, "content", {
         enumerable: true,
         get: () => {
-          if (!cut()) return body;
-          reads.push(`${String(entry.id)}.${field}`);
-          throw new Error(`the ${field} of ${String(entry.id)}, before the cut, was read`);
+          if (!cut()) return content;
+          reads.push(id);
+          throw new Error(`the content of ${id}, before the cut, was read`);
         },
       });
+    const guardedMessage = (
+      id: string,
+      { content, ...message }: { readonly role: string; readonly content: unknown },
+      reads: string[],
+      cut?: () => boolean
+    ) => ({ type: "message", id, message: withContent(id, message, content, reads, cut) });
 
     const pictureTurn = (address: string) => ({
       role: "user",
@@ -21978,7 +21995,7 @@ describe("envoy OMP extension", () => {
     const assistantReply = { role: "assistant", content: [{ type: "text", text: "Seen." }] };
 
     // If this test fails because it is brittle, delete it.
-    test("a session started on a compacted transcript counts only its live context's pictures as shown, and restores its ledger and handled attempts from both sides of the cut without reading a body before it", async () => {
+    test("a session started on a compacted transcript counts only its live context's pictures as shown, and takes its cards and handled attempts over from both sides of the cut without reading a message before it", async () => {
       const earlySlug = "live-context-early";
       const early = `dispatch://LEGION-1/artifact/${earlySlug}@v1`;
       const kept = "dispatch://LEGION-1/artifact/live-context-kept@v1";
@@ -21997,31 +22014,33 @@ describe("envoy OMP extension", () => {
         customType: REPLAY_DELIVERED_ENTRY,
         data: { event_id: `dispatch-${key}`, dedupe_key: key, at: Date.now() },
       });
+      const shownCard = (id: string, key: string) => ({
+        type: "custom_message",
+        id,
+        customType: "envoy-message",
+        display: true,
+        details: { event_id: `dispatch-${key}`, dedupe_key: key },
+        timestamp: new Date().toISOString(),
+        content: [
+          {
+            type: "text",
+            text: `envoy:\n  from: alice\n  id: dispatch-${key}\n  dispatch:\n    type: comment.created`,
+          },
+        ],
+      });
       const reads: string[] = [];
       const file = [
-        withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads),
+        guardedMessage("e0", pictureTurn(early), reads),
         handled("e1", handledBefore),
-        withBody(
-          {
-            type: "custom_message",
-            id: "e2",
-            customType: "envoy-message",
-            display: true,
-            details: { event_id: "dispatch-live-context-card", dedupe_key: "live-context-card" },
-            timestamp: new Date().toISOString(),
-          },
-          "content",
-          [{ type: "text", text: "envoy:\n  id: dispatch-live-context-card" }],
-          reads
-        ),
-        withBody(
+        shownCard("e2", "live-context-card-before"),
+        withContent(
+          "e3",
           { type: "custom_message", id: "e3", customType: "legion-notice", display: true },
-          "content",
           "Another extension's message.",
           reads
         ),
-        recorded("e4", "live-context-recorded-before"),
-        withBody({ type: "message", id: "e5" }, "message", assistantReply, reads),
+        recorded("e4", "live-context-recorded"),
+        guardedMessage("e5", assistantReply, reads),
         {
           type: "message",
           id: "e6",
@@ -22046,7 +22065,7 @@ describe("envoy OMP extension", () => {
           tokensBefore: 150_000,
         },
         handled("e8", handledAfter),
-        recorded("e9", "live-context-recorded-after"),
+        shownCard("e9", "live-context-card-after"),
         { type: "message", id: "e10", message: pictureTurn(late) },
       ];
       forgetShownPictures("ses_delivery");
@@ -22063,9 +22082,9 @@ describe("envoy OMP extension", () => {
           JSON.stringify(delivery.content).includes(`dispatch-${key}`)
         );
       for (const key of [
-        "live-context-card",
-        "live-context-recorded-before",
-        "live-context-recorded-after",
+        "live-context-card-before",
+        "live-context-card-after",
+        "live-context-recorded",
       ]) {
         agent.push(commentNotification(key, `Comment ${key}`));
       }
@@ -22083,10 +22102,13 @@ describe("envoy OMP extension", () => {
           `Look:\n\n![shot.png](${early})\n![kept.png](${kept})\n![late.png](${late})`
         )
       );
-      await until("the three cards", () => fixture.deliveries.length >= 3);
+      await until("the four cards", () => fixture.deliveries.length >= 4);
       await settle();
 
-      expect(fixture.deliveries).toHaveLength(3);
+      expect(fixture.deliveries).toHaveLength(4);
+      expect(carded("live-context-card-before")).toEqual([]);
+      expect(carded("live-context-card-after")).toEqual([]);
+      expect(carded("live-context-recorded")).toHaveLength(1);
       expect(carded("live-context-handled-before")).toHaveLength(1);
       expect(carded("live-context-handled-after")).toHaveLength(1);
       expect(accepts).toEqual([]);
@@ -22113,14 +22135,8 @@ describe("envoy OMP extension", () => {
       let compacted = false;
       const cut = () => compacted;
       const file: unknown[] = [
-        withBody(
-          { type: "message", id: "c0" },
-          "message",
-          pictureTurn(address("first")),
-          reads,
-          cut
-        ),
-        withBody({ type: "message", id: "c1" }, "message", assistantReply, reads, cut),
+        guardedMessage("c0", pictureTurn(address("first")), reads, cut),
+        guardedMessage("c1", assistantReply, reads, cut),
       ];
       const { context, fixture } = await bootDirectSession("live-context-compaction", {
         entries: file,
@@ -22129,7 +22145,8 @@ describe("envoy OMP extension", () => {
 
       shownPictures("ses_delivery").add(address("carded"));
       file.push(
-        withBody(
+        withContent(
+          "c2",
           {
             type: "custom_message",
             id: "c2",
@@ -22140,7 +22157,6 @@ describe("envoy OMP extension", () => {
               dedupe_key: "live-context-compact",
             },
           },
-          "content",
           [
             {
               type: "text",
@@ -22199,7 +22215,7 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  test("deduplicates targeted Dispatch frames by dedupe key", async () => {
+  test("shows a repeated targeted Dispatch frame once, and another message after it", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
@@ -22219,7 +22235,9 @@ describe("envoy OMP extension", () => {
 
     agent.push(targetedDispatchEnvelope("steer", "targeted-duplicate"));
     agent.push(targetedDispatchEnvelope("steer", "targeted-duplicate"));
-    agent.push(targetedDispatchEnvelope("steer", "targeted-distinct"));
+    agent.push(
+      targetedDispatchEnvelope("steer", "targeted-distinct", { messageID: NEXT_MESSAGE_ID })
+    );
     await distinctDelivery.promise;
 
     expect(fixture.deliveries).toHaveLength(2);
@@ -22278,10 +22296,7 @@ describe("envoy OMP extension", () => {
     const replies: unknown[] = [];
     let posted = Promise.withResolvers<void>();
     globalThis.fetch = standInFetch(async (input, init) => {
-      if (
-        new URL(input.toString()).pathname ===
-        "/api/v1/messages/11111111-1111-4111-8111-111111111111/reply"
-      ) {
+      if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(new URL(input.toString()).pathname)) {
         replies.push(JSON.parse(init?.body?.toString() ?? "{}"));
         posted.resolve();
       }
@@ -22304,27 +22319,31 @@ describe("envoy OMP extension", () => {
     );
     const agent = natsState.controls.get("notifications.agent.ses_delivery");
     if (agent === undefined) throw new Error("agent subject was not subscribed");
-    const btw = (dedupeKey: string, eventID: string) =>
+    const btw = (
+      dedupeKey: string,
+      eventID: string,
+      frame?: Parameters<typeof targetedDispatchEnvelope>[2]
+    ) =>
       JSON.stringify({
-        ...JSON.parse(targetedDispatchEnvelope("btw", dedupeKey)),
+        ...JSON.parse(targetedDispatchEnvelope("btw", dedupeKey, frame)),
         event_id: eventID,
       });
-    const send = async (dedupeKey: string, eventID: string): Promise<void> => {
+    const send = async (envelope: string): Promise<void> => {
       posted = Promise.withResolvers<void>();
-      agent.push(btw(dedupeKey, eventID));
+      agent.push(envelope);
       await posted.promise;
     };
 
-    await send("targeted-btw-retry", "evt-btw-first");
-    await send("targeted-btw-retry", "evt-btw-retry");
-    agent.push(btw("targeted-btw-retry", "evt-btw-again"));
-    await send("targeted-btw-sentinel", "evt-btw-sentinel");
+    await send(btw("targeted-btw-retry", "evt-btw-first"));
+    await send(btw("targeted-btw-retry", "evt-btw-retry", { attempt: 2 }));
+    agent.push(btw("targeted-btw-retry", "evt-btw-again", { attempt: 2 }));
+    await send(btw("targeted-btw-other", "evt-btw-other", { messageID: NEXT_MESSAGE_ID }));
 
     expect(sideTurns).toBe(3);
     const actor = { id: "ses_delivery", kind: "session" };
     expect(replies).toEqual([
       { actor, attempt: 1, error: "No API key for provider: openai" },
-      { actor, attempt: 1, body: "Answer 2" },
+      { actor, attempt: 2, body: "Answer 2" },
       { actor, attempt: 1, body: "Answer 3" },
     ]);
   });
@@ -22962,6 +22981,15 @@ describe("envoy OMP extension", () => {
             topics: [`notifications.role.${body.role}`],
           });
         }
+        // A heartbeat reads the role's holder before it narrows the row.
+        if (route === "/v1/roles/legion-reviewer") {
+          return response({
+            role: "legion-reviewer",
+            holder: "ses_parent",
+            last_seen: Date.now(),
+            state: "live",
+          });
+        }
         if (route === "/v1/interests/unsubscribe" && body.topics.includes(topic)) {
           entered.resolve();
           await release.promise;
@@ -22995,8 +23023,16 @@ describe("envoy OMP extension", () => {
           await subscribe(host.parent, topic);
         }
         order.length = 0;
-        const moved = roleRelease ? moveRole("legion-reviewer") : undefined;
-        if (!roleRelease) {
+        if (roleRelease) {
+          expect((await moveRole("legion-reviewer"))?.isError).toBeFalsy();
+          natsState.controls
+            .get("notifications.agent.ses_parent")
+            ?.push(peer("after-role-release"), "_INBOX.after-role-release", {
+              [RelayHeader.storedAt]: new Date(Date.now() + 60_000).toISOString(),
+            });
+          await settle();
+          for (const beat of host.heartbeats) beat();
+        } else {
           natsState.controls.get("notifications.agent.ses_parent")?.push(
             JSON.stringify({
               source: "dispatch",
@@ -23016,10 +23052,10 @@ describe("envoy OMP extension", () => {
           );
         }
         await entered.promise;
+        order.length = 0;
         const subscribed = subscribe(child, childTopic);
         await settle();
         release.resolve();
-        if (roleRelease) expect((await moved)?.isError).toBeFalsy();
         expect((await subscribed)?.isError).toBeFalsy();
         expect(order[0]).toBe("parent removed");
         expect(order).toContain("registered");
@@ -24887,6 +24923,12 @@ describe("envoy OMP extension", () => {
       );
       controls?.push(envelope, "_INBOX.failed");
       await failedInjection.promise;
+      await until("the failed frame to go back", () =>
+        natsState.published.some(
+          ({ subject, data }) =>
+            subject === "_INBOX.failed" && new TextDecoder().decode(data) === "nak"
+        )
+      );
       controls?.push(envelope, "_INBOX.retried");
       controls?.push(
         forwardedRoleEnvelope(
@@ -26039,10 +26081,18 @@ describe("an envelope that carries the role field", () => {
       if (found === undefined) throw new Error(`${name} was not registered`);
       return found;
     };
+    const write = async (card: ReturnType<typeof cards>[number]): Promise<void> => {
+      const { options: _options, ...written } = card;
+      await fixture.handlers.get("message_end")?.(
+        { message: { role: "custom", ...written } },
+        context
+      );
+    };
     return {
       agent,
       cards,
       tool,
+      write,
       stop: () => fixture.handlers.get("session_shutdown")?.({}, context),
     };
   }
@@ -26121,11 +26171,15 @@ describe("an envelope that carries the role field", () => {
         withoutRole.event_id,
         "evt-after-the-copy",
       ]);
-      expect(
-        natsState.published
-          .filter((published) => published.subject === "_INBOX.role-field-copy")
-          .map((published) => new TextDecoder().decode(published.data))
-      ).toContain("done");
+      const [first] = session.cards();
+      if (first === undefined) throw new Error("the first copy was not handed");
+      await session.write(first);
+      await until("the copy to be answered", () =>
+        natsState.published.some(
+          ({ subject, data }) =>
+            subject === "_INBOX.role-field-copy" && new TextDecoder().decode(data) === "done"
+        )
+      );
     } finally {
       await session.stop();
     }

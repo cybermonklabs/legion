@@ -7,19 +7,15 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_PROTOCOL,
 } from "@legion/contracts";
-import {
-  call,
-  newestMessage,
-  ownMessages,
-  transcriptRecordsIn,
-} from "@legion/pi-shared/test/omp-harness";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { call, newestMessage, ownMessages } from "@legion/pi-shared/test/omp-harness";
 import {
   AssistantEntry,
   createLiveStopFixture,
   stopped,
   UserEntry,
 } from "../test/live-stop-omp-fixture";
+import { withdrawnIn } from "../test/stored-records";
 
 const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
 
@@ -188,13 +184,7 @@ test.skipIf(skip)(
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line));
-    const withdrawals = transcriptRecordsIn(afterStop, STOP_WITHDRAWN_ENTRY);
-    expect(withdrawals).toHaveLength(1);
-    expect(withdrawals[0]?.data).toEqual({
-      turnId,
-      messageIds: [withdrawnID],
-      at: expect.any(Number),
-    });
+    expect(withdrawnIn(afterStop)).toEqual([withdrawnID]);
     const stoppedUsers = afterStop.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);
       return user.success ? [user.data.message] : [];
@@ -228,7 +218,7 @@ test.skipIf(skip)(
     expect(
       users.filter((message) => JSON.stringify(message.content).includes(resend))
     ).toHaveLength(1);
-    expect(transcriptRecordsIn(finalEntries, STOP_WITHDRAWN_ENTRY)).toEqual(withdrawals);
+    expect(withdrawnIn(finalEntries)).toEqual([withdrawnID]);
     const modelRequests = session.requests.filter(
       (request) => request.path === "/anthropic/v1/messages"
     );
@@ -236,7 +226,7 @@ test.skipIf(skip)(
     for (const request of modelRequests) {
       const serialized = JSON.stringify(request.body);
       expect(serialized).not.toContain(queued);
-      expect(serialized).not.toContain(STOP_WITHDRAWN_ENTRY);
+      expect(serialized).not.toContain(HOST_RECORD_ENTRY);
       expect(serialized).not.toContain(withdrawnID);
     }
     expect(

@@ -1,0 +1,24 @@
+# lib/host-records-relay-wire.ts
+
+`Relay` publishes test mail and observes the real relay in the [local proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+`Relay.open(rig, evidence)` connects to `rig.localNats` and subscribes to delivery, reply and host-frame subjects.
+It records deliveries and replies, matching answers only to reply subjects seen in a delivery.
+It does not implement the listener or host's settlement rules.
+
+`agent`, `person`, `retryPerson`, `messageThread` and `interrupt` call the isolated listener or scratch Dispatch APIs.
+HTTP requests have a 30-second deadline; the shared `post` and `get` methods retain status and body evidence.
+`ensureIssue` and `commentIssue` create the scratch project and issue traffic used by schedules.
+`watchTurns` sends control watches until its returned stop function is called.
+`observeReceipts` hands every delivery, reply and host frame to one observer until its returned stop function is called.
+`Relay` then keeps and records none of them, so the [receipt replay](host-records-receipt-workload.md) writes its own evidence.
+
+`publish` stores a fresh envelope in JetStream; `replay` republishes the same envelope at a new sequence as an ordinary repeat.
+`deliverDirectly` sends a relay-shaped frame to the host with an independent reply inbox and caller-selectable stream metadata.
+This direct path tests host decisions that stream or listener deduplication could otherwise conceal; it is not operator replay.
+`expireStreamThrough` temporarily shortens the real stream's retention and restores its original settings in `finally`.
+Shortening retention affects the isolated stream, not only the message whose sequence the caller supplies.
+`deleteInterestRow` purges only the named session's fixture interest row.
+
+`delivery` waits for the observed frame, `done` requires a `done` reply and rejects `nak`, and `assertHeld` rejects either settled answer.
+Subscription errors fail subsequent waits.
+`close()` flushes and closes the proof's NATS connection.

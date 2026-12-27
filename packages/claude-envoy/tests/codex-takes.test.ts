@@ -11,10 +11,12 @@ import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/cod
 import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import { codexConversations, inputRows, NO_ANSWER } from "./codex-record-fixture"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
+const openConversation = codexConversations()
 
 function userLine(id: string, text: string, clientId?: string): string {
   return `${JSON.stringify({
@@ -433,3 +435,20 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
     })
   }
 }
+
+test("recovers a delayed completed client id after restart", async () => {
+  const run = openConversation("01a2b5d3-56bd-7681-b489-339810d0ce49")
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const sends = {
+    taken: run.person("019c0000-0000-7000-8000-000000000001", "Ship it."),
+    waiting: run.person("019c0000-0000-7000-8000-000000000002", "Ship it."),
+  }
+  const taken = await run.handOver(sends.taken, NO_ANSWER)
+  await run.handOver(sends.waiting, NO_ANSWER)
+  await run.kill()
+  const takenAt = Date.now() + 45_000
+  journal.append(...inputRows(taken.message, taken.clientId, takenAt))
+  await run.start(journal)
+  expect(await run.fates(sends)).toEqual({ taken: "done", waiting: "queued" })
+})

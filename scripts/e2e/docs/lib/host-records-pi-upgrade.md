@@ -1,0 +1,15 @@
+# lib/host-records-pi-upgrade.ts
+
+Oh My Pi takeover and rollback schedules for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+Both exported runners take `PiScenarios` and an evidence directory.
+
+`legacyTakeover` requires the exact packed base plugin.
+The base really handles cards, person messages and commands, follows topics and writes its journal entries before the candidate resumes it.
+Separate cases truncate a stopped journal after the base's pending command receipt, remove delivered-list entries while keeping the real card, and add a listed key without a line.
+The candidate must retain shown messages and owed posts, report unknown command results without rerunning commands, and stop adding the base entry types.
+A forged-before-upgrade case reuses predicted scratch Dispatch IDs as session mail and requires the later genuine event to show.
+
+`newOldNew` requires an immutable base image and pod placement.
+It runs candidate, base and candidate against the same isolated SQL session, with new pods and disposable disks between starts.
+Messages and follows from both builds must remain, an interrupted base command must not run again, and record-only follows must survive deletion of the listener's fixture interest row.
+Raw journals, rows, command counts and captures are the evidence; the stopped-journal mutations are explicit fixture inputs.

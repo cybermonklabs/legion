@@ -3,18 +3,24 @@ import { record, text, type Json } from "./host-records-runtime";
 
 export class Model {
   readonly requests: Json[] = [];
-  readonly held = new Map<string, PromiseWithResolvers<void>>();
+  readonly held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   readonly server;
   readonly url: string;
+  private summarized = false;
   constructor(readonly evidence: string, hostname = "127.0.0.1", advertise = hostname) {
     this.server = Bun.serve({
       hostname, port: 0, idleTimeout: 0,
       fetch: async (request) => {
         if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/messages")) return new Response("Not a Messages request", { status: 404 });
-        const input = await request.json() as Json;
-        const seen = { at: Date.now(), input };
-        this.requests.push(seen);
-        record(evidence, seen);
+        const body = await request.text();
+        const input = JSON.parse(body) as Json;
+        const at = Date.now();
+        if (this.summarized) record(evidence, { at, messages: input.messages?.length ?? 0, bytes: Buffer.byteLength(body) });
+        else {
+          const seen = { at, input };
+          this.requests.push(seen);
+          record(evidence, seen);
+        }
         const last = [...(input.messages ?? [])].reverse().find((message: Json) => message.role === "user");
         const words = text(last?.content);
         const hold = [...this.held].find(([marker]) => words.includes(marker))?.[1];
@@ -50,6 +56,11 @@ export class Model {
       },
     });
     this.url = `http://${advertise}:${this.server.port}`;
+  }
+  /** Until the returned call, keeps the time, message count and size of each request only: a receipt run sends its whole growing conversation again on every turn. */
+  summarize(): () => void {
+    this.summarized = true;
+    return () => { this.summarized = false; };
   }
   hold(marker: string): void { this.held.set(marker, Promise.withResolvers<void>()); }
   release(marker: string): void { this.held.get(marker)?.resolve(); this.held.delete(marker); }

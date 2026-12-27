@@ -1,11 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { decideDelivery } from "./identity";
-import { projectRecords } from "./records";
-import { BINDING, EFFECT, HOUR, PERSON, T0, completion, found } from "./records-test-fixtures";
-
 import { createDeliveryCoordinator } from "./record-delivery";
-import { deterministicStore, immediate } from "./records-test-fixtures";
 import type { ConfirmedOutcome } from "./records";
+import { projectRecords } from "./records";
+import {
+  BINDING,
+  completion,
+  deterministicStore,
+  EFFECT,
+  found,
+  HOUR,
+  immediate,
+  PERSON,
+  T0,
+} from "./records-test-fixtures";
+
 const shown = { kind: "conversation", shown: true, effect: EFFECT } as const;
 
 describe("corrected send identity", () => {
@@ -14,21 +23,29 @@ describe("corrected send identity", () => {
       ...PERSON,
       eventId: "edited-event",
       dedupeKey: "dispatch:comment:edited-publication",
-      person: { ...PERSON.person!, edited_at: "2026-12-27T12:01:00Z" },
+      person: { ...PERSON.person, edited_at: "2026-12-27T12:01:00Z" },
     };
     const before = found(projectRecords(BINDING, [completion(PERSON, shown)]));
     expect(decideDelivery(before, newer, undefined, T0 + HOUR).kind).toBe("unseen");
-    const after = found(projectRecords(BINDING, [
-      completion(PERSON, shown), completion(newer, shown, "edited-completion"),
-    ]));
+    const after = found(
+      projectRecords(BINDING, [
+        completion(PERSON, shown),
+        completion(newer, shown, "edited-completion"),
+      ])
+    );
     expect(decideDelivery(after, PERSON, undefined, T0 + 100 * HOUR).kind).toBe("handled");
   });
 
   test("treats missing edit time as oldest and applies the 72 hour key window to newer text", () => {
-    const oldest = { ...PERSON, person: { ...PERSON.person!, edited_at: undefined } };
-    const newer = { ...PERSON, eventId: "edited-again", person: {
-      ...PERSON.person!, edited_at: "2026-12-27T12:01:00Z",
-    } };
+    const oldest = { ...PERSON, person: { ...PERSON.person, edited_at: undefined } };
+    const newer = {
+      ...PERSON,
+      eventId: "edited-again",
+      person: {
+        ...PERSON.person,
+        edited_at: "2026-12-27T12:01:00Z",
+      },
+    };
     const before = found(projectRecords(BINDING, [completion(oldest, shown)]));
     expect(decideDelivery(before, newer, undefined, T0 + 71 * HOUR).kind).toBe("handled");
     expect(decideDelivery(before, newer, undefined, T0 + 73 * HOUR).kind).toBe("unseen");
@@ -47,9 +64,15 @@ describe("corrected send identity", () => {
   test("does not export a no display attempt event to an ordinary copy", () => {
     const ordinary = { ...PERSON, person: undefined, dedupeKey: "dispatch:ordinary-copy" };
     for (const kind of ["failed", "withdrawn", "passed-over"] as const) {
-      const view = found(projectRecords(BINDING, [completion(PERSON, {
-        kind, shown: false, reason: "no effect",
-      })]));
+      const view = found(
+        projectRecords(BINDING, [
+          completion(PERSON, {
+            kind,
+            shown: false,
+            reason: "no effect",
+          }),
+        ])
+      );
       expect(decideDelivery(view, PERSON, undefined, T0 + 73 * HOUR).kind).toBe("handled");
       expect(decideDelivery(view, ordinary, undefined, T0 + HOUR).kind).toBe("unseen");
     }
@@ -62,14 +85,22 @@ describe("versioned pending joins", () => {
     const pending = Promise.withResolvers<ConfirmedOutcome>();
     const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
     let effects = 0;
-    const first = coordinator.deliver({ binding: BINDING, identity: PERSON, effect: () => {
-      effects += 1;
-      return { admitted: Promise.resolve(), effect: pending.promise };
-    } });
+    const first = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => {
+        effects += 1;
+        return { admitted: Promise.resolve(), effect: pending.promise };
+      },
+    });
     await first.admitted;
-    const ordinary = coordinator.deliver({ binding: BINDING,
+    const ordinary = coordinator.deliver({
+      binding: BINDING,
       identity: { ...PERSON, person: undefined, dedupeKey: "dispatch:ordinary-copy" },
-      effect: () => { effects += 1; return immediate(shown); },
+      effect: () => {
+        effects += 1;
+        return immediate(shown);
+      },
     });
     pending.resolve(shown);
     await Promise.all([first.effect, ordinary.effect]);
@@ -81,14 +112,22 @@ describe("versioned pending joins", () => {
     const pending = Promise.withResolvers<ConfirmedOutcome>();
     const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
     let effects = 0;
-    const first = coordinator.deliver({ binding: BINDING, identity: PERSON, effect: () => {
-      effects += 1;
-      return { admitted: Promise.resolve(), effect: pending.promise };
-    } });
+    const first = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => {
+        effects += 1;
+        return { admitted: Promise.resolve(), effect: pending.promise };
+      },
+    });
     await first.admitted;
-    const ordinary = coordinator.deliver({ binding: BINDING,
+    const ordinary = coordinator.deliver({
+      binding: BINDING,
       identity: { ...PERSON, person: undefined, dedupeKey: "dispatch:ordinary-copy" },
-      effect: () => { effects += 1; return immediate(shown); },
+      effect: () => {
+        effects += 1;
+        return immediate(shown);
+      },
     });
     pending.resolve({ kind: "failed", shown: false, reason: "did nothing" });
     await Promise.all([first.effect, ordinary.effect]);
@@ -100,15 +139,28 @@ describe("versioned pending joins", () => {
     const pending = Promise.withResolvers<ConfirmedOutcome>();
     const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
     let effects = 0;
-    const first = coordinator.deliver({ binding: BINDING, identity: PERSON, effect: () => {
-      effects += 1;
-      return { admitted: Promise.resolve(), effect: pending.promise };
-    } });
+    const first = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => {
+        effects += 1;
+        return { admitted: Promise.resolve(), effect: pending.promise };
+      },
+    });
     await first.admitted;
-    const next = coordinator.deliver({ binding: BINDING, identity: {
-      ...PERSON, eventId: "edited-pending-event", dedupeKey: "dispatch:edited-pending-key",
-      person: { ...PERSON.person!, edited_at: "2026-12-27T12:05:00Z" },
-    }, effect: () => { effects += 1; return immediate(shown); } });
+    const next = coordinator.deliver({
+      binding: BINDING,
+      identity: {
+        ...PERSON,
+        eventId: "edited-pending-event",
+        dedupeKey: "dispatch:edited-pending-key",
+        person: { ...PERSON.person, edited_at: "2026-12-27T12:05:00Z" },
+      },
+      effect: () => {
+        effects += 1;
+        return immediate(shown);
+      },
+    });
     pending.resolve(shown);
     await Promise.all([first.effect, next.effect]);
     expect(effects).toBe(2);

@@ -3,10 +3,7 @@ import {
   ConsumerDeliverySnapshotSchema,
 } from "@legion/envoy-client/consumer-delivery";
 import {
-  type LedgerEntry,
-  LedgerEntrySchema,
   type LedgerIdentity,
-  type LedgerSnapshot,
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
@@ -37,17 +34,6 @@ export function newestReplayState(entries: readonly unknown[]): LedgerState | un
   return undefined;
 }
 
-export function replaySnapshot(entries: readonly unknown[], now = Date.now()): LedgerSnapshot {
-  const ledger: LedgerEntry[] = [];
-  for (const data of customEntries(entries, REPLAY_DELIVERED_ENTRY)) {
-    const parsed = LedgerEntrySchema.safeParse(data);
-    if (parsed.success) ledger.push(parsed.data);
-  }
-  ledger.push(...writtenCards(entries, ledger, now));
-  const state = newestReplayState(entries);
-  return state === undefined ? { ledger } : { state, ledger };
-}
-
 export function writtenCardIdentity(message: unknown): LedgerIdentity | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
@@ -61,37 +47,6 @@ export function writtenCardIdentity(message: unknown): LedgerIdentity | undefine
     };
   }
   return cardEvent === undefined ? undefined : { event_id: cardEvent };
-}
-
-function writtenCards(
-  entries: readonly unknown[],
-  recorded: readonly LedgerEntry[],
-  now: number
-): LedgerEntry[] {
-  const events = new Set<string>();
-  const keys = new Set<string>();
-  const note = (identity: LedgerIdentity) => {
-    if (identity.event_id !== undefined) events.add(identity.event_id);
-    if (identity.dedupe_key !== undefined) keys.add(identity.dedupe_key);
-  };
-  for (const entry of recorded) note(entry);
-  const found: LedgerEntry[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (stringField(entry, "type") !== "custom_message") continue;
-    const identity = writtenCardIdentity(entry);
-    if (identity === undefined) continue;
-    if (
-      (identity.event_id !== undefined && events.has(identity.event_id)) ||
-      (identity.dedupe_key !== undefined && keys.has(identity.dedupe_key))
-    ) {
-      continue;
-    }
-    note(identity);
-    const written = Date.parse(stringField(entry, "timestamp") ?? "");
-    found.push({ ...identity, at: Number.isNaN(written) ? now : written });
-  }
-  return found;
 }
 
 export function heldReplayNotices(entries: readonly unknown[]): HeldReplayNotice[] {

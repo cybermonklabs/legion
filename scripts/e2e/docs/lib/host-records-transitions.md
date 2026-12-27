@@ -1,0 +1,24 @@
+# lib/host-records-transitions.ts
+
+State-transition schedules called by `Scenarios` for the [relay proof](../host-records-relay.md) and, where selected, the [pod proof](../host-records-pod-kind.md).
+Inputs are the shared scenario context and a real started host; these functions do not select placement or own the service stack.
+
+`stopRetry` checks early withdrawal, mail still held by Envoy, late side questions and terminal stop-not-known recovery against real records, rows and scratch Dispatch answers.
+`legacyTakeover` starts from the packed base plugin's files, adds interrupted-state fixtures while the host is stopped, and checks that the candidate neither reruns commands nor keeps writing the old state files.
+`quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
+
+`rollback` requires pod placement and an immutable base image.
+It runs candidate, base and candidate hosts against the isolated SQL session store, checks that listener unavailability delays takeover, and checks that an old live keeper cannot overwrite the replacement's saved bytes.
+`expiryLosses` uses real JetStream expiry for two losses, checks stable gap counts after restart, and keeps a quiet-session control.
+`reconnectLosses` instead cuts only the losing session's NATS route twice, and uses the schedule's own host as the quiet control.
+`lossesTold` requires each Claude gap record to name one complete conversation row of its own, with no further row that tells a loss.
+`requireKeyedGaps` refuses a listener without the keyed-gap capability.
+
+`newEventsAfterRestore` restores scratch Dispatch for any host that supplies its follow, row, settlement and SQL operations; `databaseRestore` adapts Claude and Oh My Pi, and the [Codex transitions](host-records-codex-transitions.md) adapt Codex.
+It stays inside the limits that the start repair states: at least three minutes between the last start before the backup and the start after the restore, more than one second after the latest start, and at most 500 drawn ids per second.
+It reads those times from the database's own clock, waits until they are inside the limits, and saves them in `event-id-restore.jsonl`.
+The schedule therefore takes more than three minutes.
+The restored start itself must raise the sequence above every lost id, and each new comment must show in a host that still holds the lost events' records.
+Its negative control puts the sequence back to its position before the first lost comment, requires a new comment to draw that lost id, and requires that neither the stream nor the host shows it.
+The control then puts the raised sequence back for later schedules.
+Stored-state edits and controls are private proof inputs, not evidence that the real effects occurred.

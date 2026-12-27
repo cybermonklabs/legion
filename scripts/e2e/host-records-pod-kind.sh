@@ -4,12 +4,15 @@ root=$(cd "$(dirname "$0")/../.." && pwd -P)
 fail() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 1; }
 refuse() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 2; }
 note() { printf '%s\n' "$*"; }
-case ${1:-} in --help|-h) printf '%s\n' 'usage: host-records-pod-kind.sh --host claude --case conformance|handled|lost-record|follows|rollback|receipt-time|all [--schedule name] [--base-image image@sha256:digest] --evidence-dir directory'; exit 0 ;; esac
+case ${1:-} in --help|-h) printf '%s\n' 'usage: host-records-pod-kind.sh [--host pi|claude] --case conformance|handled|lost-record|follows|rollback|receipt-time|all [--schedule name] [--base-image image@sha256:digest] --evidence-dir directory'; exit 0 ;; esac
+command -v bun >/dev/null 2>&1 || refuse 'required executable bun is not on PATH'
+selection=$(HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_VALIDATE_ONLY=1 bun "$root/scripts/e2e/host-records-relay.ts" "$@")
+if [ "${HOST_RECORDS_VALIDATE_ONLY:-}" = 1 ]; then printf '%s\n' "$selection"; exit 0; fi
 [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || refuse 'this proof requires native amd64 Linux with privileged Docker; no gVisor issue pod or ordinary build Job'
 for tool in docker go bun npm psql jq curl python3 socat setsid sha256sum sha512sum tar git kubectl zstd timeout; do command -v "$tool" >/dev/null 2>&1 || refuse "required executable $tool is not on PATH"; done
+# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 args=("$@")
-HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_VALIDATE_ONLY=1 bun "$root/scripts/e2e/host-records-relay.ts" "${args[@]}"
 evidence=
 base_image=
 for ((i=0;i<${#args[@]};i++)); do
@@ -41,11 +44,22 @@ revision=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.i
 printf '%s\n' "$image_id" >"$evidence/images/image-id.txt"
 docker run --rm --entrypoint /opt/legion/bin/legion "$image" version >"$evidence/images/version.txt"
 [[ $(cat "$evidence/images/version.txt") == *"$head"* ]] || refuse 'the candidate image version does not name the selected source commit'
-for file in claude-code/package.json claude-code/package-lock.json claude-envoy/dist/build-commit; do
-  docker run --rm --entrypoint cat "$image" "/opt/legion/$file" >"$evidence/images/${file//\//-}"
-done
-[ "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$evidence/images/claude-code-package.json")" = 2.1.311 ] || refuse 'the candidate worker does not pin Claude Code 2.1.311'
-[ "$(cat "$evidence/images/claude-envoy-dist-build-commit")" = "$head" ] || refuse 'the production plugin was built from another commit'
+selected_hosts=$(jq -er '[.schedules[].host] | unique | join(",")' <<<"$selection")
+if [[ ,$selected_hosts, == *,claude,* ]]; then
+  for file in claude-code/package.json claude-code/package-lock.json claude-envoy/dist/build-commit; do
+    docker run --rm --entrypoint cat "$image" "/opt/legion/$file" >"$evidence/images/${file//\//-}"
+  done
+  [ "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$evidence/images/claude-code-package.json")" = 2.1.311 ] || refuse 'the candidate worker does not pin Claude Code 2.1.311'
+  [ "$(cat "$evidence/images/claude-envoy-dist-build-commit")" = "$head" ] || refuse 'the Claude plugin was built from another commit'
+fi
+if [[ ,$selected_hosts, == *,pi,* ]]; then
+  docker run --rm --entrypoint /opt/omp/bin/omp "$image" --version >"$evidence/images/omp-version.txt"
+  omp_version=$(<"$root/.omp-pin")
+  omp_version=${omp_version##*@}
+  tr ' /@' '\n' <"$evidence/images/omp-version.txt" | grep -Fqx -e "$omp_version" -e "v$omp_version" || refuse 'the actual worker omp executable differs from .omp-pin'
+  docker run --rm --entrypoint cat "$image" /opt/legion/pi-envoy/dist/build-commit >"$evidence/images/pi-envoy-dist-build-commit"
+  [ "$(cat "$evidence/images/pi-envoy-dist-build-commit")" = "$head" ] || refuse 'the Pi plugin was built from another commit'
+fi
 if [ -n "$base_image" ]; then [[ $base_image =~ @sha256:[0-9a-f]{64}$ ]] || refuse '--base-image must be an exact immutable digest'; fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/host-records-kind.XXXXXXXX")
 pg=host-records-pg-$$
@@ -84,10 +98,10 @@ docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g -p 
   postgres -c max_connections=400 >"$evidence/postgres-container.txt"
 for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
 docker exec "$pg" pg_isready -U postgres >/dev/null || fail 'isolated PostgreSQL did not become ready'
-pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$pg")
-[ -n "$pg_ip" ] || fail 'the isolated PostgreSQL container has no kind-network address'
-host_ip=$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')
-[ -n "$host_ip" ] || fail 'the kind network has no host gateway'
+docker network inspect kind >"$evidence/kind-network.json"
+docker inspect --format '{{json (index .NetworkSettings.Networks "kind")}}' "$pg" >"$evidence/postgres-endpoint.json"
+pg_ip=$(jq -er '.IPAddress | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the isolated PostgreSQL container has no kind-network address'
+host_ip=$(jq -er '.Gateway | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the kind endpoint has no host gateway'
 pg_port=$(docker port "$pg" 5432/tcp)
 pg_port=${pg_port##*:}
 export HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_IMAGE="$image" HOST_RECORDS_ADVERTISE_HOST="$host_ip"

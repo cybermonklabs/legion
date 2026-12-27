@@ -1,0 +1,32 @@
+# lib/host-records-scenarios.ts
+
+`Scenarios` drives the Claude schedules of the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+`PiScenarios` reuses the host-independent schedules through its `PiHost` overrides.
+The constructor takes the isolated rig, scripted model, observed relay, selection and async stack-operation callback.
+
+`host` tracks each real host for cleanup.
+`shown` requires the exact count of eligible durable rows; `committed` requires a single production completion record.
+`boundary` matches production seam events, while `crash` checks the row and record state before killing and resuming the host.
+`crash` takes a session message, a person's steer or aside, or a post on a followed topic.
+For a person's message, it holds the row before it holds the completion, because the accepted attempt is appended first, and it compares the saved input UUID with the row.
+The Claude `handled` kill schedules run it for a session message and then for a person's message, whose captures start with `person-`.
+A pod resume must use a different pod UID and disposable disk.
+Outage schedules require progress without settlement and then one durable effect after recovery.
+The queue-operation control retains text and SQL byte positions without retaining a completed user row.
+
+`startup/keeper-message` sets `localKeeper` and starts the real loopback launcher and SQL keeper.
+It sends one relay message and holds after the production row confirmation, then after the completion append.
+At each hold, `shown` and `committed` read SQL and the relay must remain unsettled.
+The completion's receipt must name the actual keeper generation and owner.
+After SQL captures finish, the schedule releases the hold and requires `done`.
+It also requires the real keeper to refuse a capability request for another session.
+`startup-proof.json` retains both boundaries, the row, completion, capability and ordered relay answer.
+
+The remaining schedules cover burst ordering, bridge echoes, follows, record loss, keeper fencing and save behaviour.
+The [Claude handled helper](host-records-claude-handled.md), and the transition and terminal helpers, hold the longer schedules.
+`receipt` gives the started host to the shared [receipt replay](host-records-receipt-workload.md) and requires a storage-to-receipt p99 of at most 2,000 ms.
+`run` reads the replay's `HOST_RECORDS_WORKLOAD_FILE` first, so an unusable file is refused before a host starts.
+`periodic-save-control` disables requested saves and replays only the quiet part of the window, without bursts.
+Its p99 must exceed 2,000 ms, and the keeper's own events must show that it left the saves to its periodic tick.
+Unknown runners and missing required capabilities are refused rather than counted as passes.
+`close()` kills tracked active hosts in reverse order; the shared entrypoint records verdicts and owns the model, relay and stack lifetimes.

@@ -1,0 +1,20 @@
+# lib/host-records-codex-scenarios.ts
+
+`openCodexScenarios(context)` prepares the pinned Codex installation and creates the runner used by the [relay proof](../host-records-relay.md).
+The context supplies the isolated rig, relay, selection, evidence directory and async stack-operation callback.
+Codex has no [pod proof](../host-records-pod-kind.md) placement.
+
+`CodexScenarios` owns its scripted Responses model and tracks real `CodexHost` instances.
+`shown`, `committed`, `settled` and `boundary` require exact independent rollout, production-record, relay-answer and seam evidence.
+`names` distinguishes source identities and person-message identities; session mail also uses sender and words.
+`repeated` republishes an ordinary repeat, while `handed` bypasses stream deduplication to exercise the host's own decision.
+Neither is operator replay.
+
+`run(schedule, dir)` dispatches every selected Codex row, including capture and transition helpers, and captures active hosts in `finally`.
+Generic schedules cover crash boundaries, unavailable stores, queue and hook routes, long messages, server modes, bursts, collisions, side questions and stream restore.
+The record-count load and 71/73-hour cases explicitly mutate isolated saved records; the messages under test remain real.
+Unknown runners are refused.
+
+`close()` disposes tracked hosts in reverse order so a shared home's parent is last.
+`stop()` separately stops the scripted model and must be called by the entrypoint after cleanup.
+`dispatchDatabase` derives credentials only from the stack's private scratch Dispatch DSN file; `deleteRecords` requires a stopped host.

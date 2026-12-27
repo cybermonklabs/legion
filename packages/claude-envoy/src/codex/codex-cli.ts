@@ -1,13 +1,21 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { codexPhaseNewsDirectory, type PhaseSource, readCodexPhaseNews } from "../legion/codex-phase-news"
-import { CodexRoleBinding, codexRoleBindingPath, readPrivateRoleState } from "../legion/codex-role-binding"
+import {
+  codexPhaseNewsDirectory,
+  type PhaseSource,
+  readCodexPhaseNews,
+} from "../legion/codex-phase-news"
+import {
+  CodexRoleBinding,
+  codexRoleBindingPath,
+  readPrivateRoleState,
+} from "../legion/codex-role-binding"
 import { writeAtomicStateFile } from "../session-state"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
 
@@ -47,6 +55,15 @@ function childEnv(command: CodexCommand): Record<string, string> {
   return env
 }
 
+/** Codex's own answer that it stored nothing, so the input can never show. */
+export class CodexQueueRefusedError extends Error {
+  override readonly name = "CodexQueueRefusedError"
+}
+
+/** What `codex queue` prints, with exit code 1 and nothing on stdout, for a queue that is full. */
+const QUEUE_FULL_STDERR =
+  "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)\n"
+
 export function isCodexQueueRemote(value: string | undefined): value is string {
   return (
     value?.startsWith(UNIX_REMOTE_PREFIX) === true &&
@@ -73,12 +90,13 @@ export function queueMessage(
         stdio: ["ignore", "pipe", "pipe"],
       },
     )
-    let output = ""
+    let stdout = ""
+    let stderr = ""
     child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+      stdout += chunk.toString()
     })
     child.stderr.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+      stderr += chunk.toString()
     })
     const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
@@ -89,11 +107,12 @@ export function queueMessage(
       clearTimeout(timer)
       if (code === 0) resolve()
       else {
-        reject(
-          new Error(
-            `${command.executable} queue exited ${signal ?? code}: ${output.trim().slice(-500)}`,
-          ),
-        )
+        // After any other failure Codex may hold the input all the same.
+        const refused =
+          code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
+        const Failure = refused ? CodexQueueRefusedError : Error
+        const said = `${stdout}${stderr}`.trim().slice(-500)
+        reject(new Failure(`${command.executable} queue exited ${signal ?? code}: ${said}`))
       }
     })
   })
@@ -160,9 +179,10 @@ export async function prepareCodexRelayDelivery(
   return {
     claimToken: source.claimToken,
     generation,
-    target: wait.id === null
-      ? { kind: "declaration", sequence: wait.sequence }
-      : { kind: "wait", id: wait.id },
+    target:
+      wait.id === null
+        ? { kind: "declaration", sequence: wait.sequence }
+        : { kind: "wait", id: wait.id },
   }
 }
 
@@ -228,14 +248,18 @@ export async function readCodexRelayDelivery(
   }
   const receipt = QueueDeliveryReceipt.parse(state)
   if (receipt.threadId !== threadId) return undefined
-  const observation = await readPrivateRoleState(consumedFile, "Codex relay consumption receipt").catch(
-    (error: unknown) => {
-      if (hasErrnoCode(error, "ENOENT")) return undefined
-      throw error
-    },
-  )
+  const observation = await readPrivateRoleState(
+    consumedFile,
+    "Codex relay consumption receipt",
+  ).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  })
   const consumed = observation === undefined ? undefined : RelayConsumption.parse(observation)
-  if (consumed !== undefined && (consumed.threadId !== threadId || consumed.clientId !== clientId)) {
+  if (
+    consumed !== undefined &&
+    (consumed.threadId !== threadId || consumed.clientId !== clientId)
+  ) {
     throw new Error("The Codex relay consumption receipt names a different delivery")
   }
   return {
@@ -268,10 +292,12 @@ export async function readRecoverableCodexRelayDeliveries(
   for (const file of files.sort()) {
     if (!file.endsWith(".json")) continue
     const delivery = await readCodexRelayDelivery(home, threadId, file.slice(0, -5))
-    if (delivery !== undefined && (
-      delivery.binding !== undefined ||
-      (delivery.consumed && (delivery.prepared !== undefined || delivery.declarationSequence !== undefined))
-    )) {
+    if (
+      delivery !== undefined &&
+      (delivery.binding !== undefined ||
+        (delivery.consumed &&
+          (delivery.prepared !== undefined || delivery.declarationSequence !== undefined)))
+    ) {
       deliveries.push(delivery)
     }
   }
@@ -286,7 +312,10 @@ export async function codexRelayDeliveryWasHandled(
   if (!relayClientID.safeParse(clientId).success) return false
   const file = join(codexPhaseNewsDirectory(home, threadId), `handled-${clientId}.json`)
   try {
-    return QueueDeliveryReceipt.parse(await readPrivateRoleState(file, "Codex handled relay receipt")).threadId === threadId
+    return (
+      QueueDeliveryReceipt.parse(await readPrivateRoleState(file, "Codex handled relay receipt"))
+        .threadId === threadId
+    )
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) return false
     throw error
@@ -307,7 +336,11 @@ export async function queueCodexRelayDelivery(
   if (!isCodexQueueRemote(remote)) throw new Error("The Codex relay requires a private Unix queue")
   const socketPath = remote.slice(UNIX_REMOTE_PREFIX.length)
   const parent = await stat(dirname(socketPath))
-  if (!parent.isDirectory() || (parent.mode & 0o777) !== 0o700 || parent.uid !== process.getuid?.()) {
+  if (
+    !parent.isDirectory() ||
+    (parent.mode & 0o777) !== 0o700 ||
+    parent.uid !== process.getuid?.()
+  ) {
     throw new Error("The Codex queue directory must be private and owned by the worker")
   }
   const bound = AbortSignal.any([signal, AbortSignal.timeout(QUEUE_RUN_MAX_MS)])
@@ -326,7 +359,8 @@ export async function queueCodexRelayDelivery(
   const file = join(directory, `${clientId}.json`)
   let submitted = false
   let refused = false
-  const writeReceipt = () => writeAtomicStateFile(file, JSON.stringify({ threadId, deliveryKey, prepared }))
+  const writeReceipt = () =>
+    writeAtomicStateFile(file, JSON.stringify({ threadId, deliveryKey, prepared }))
   if (admission === undefined) await writeReceipt()
   try {
     bound.throwIfAborted()
@@ -394,9 +428,11 @@ export async function queueCodexRelayDelivery(
         } else if (id === 2 && submitted) {
           if (error !== undefined) {
             // Codex validates input before insertion, and its capacity check inserts zero rows.
-            refused = result === undefined && QueueAddRefusedBeforeAdmission.safeParse(error).success
+            refused =
+              result === undefined && QueueAddRefusedBeforeAdmission.safeParse(error).success
             if (refused) await admission?.retry()
-            throw new Error("Codex refused the relay delivery")
+            const Refusal = refused ? CodexQueueRefusedError : Error
+            throw new Refusal("Codex refused the relay delivery")
           }
           const accepted = QueueAccepted.parse(result)
           if (accepted.queuedSubmission.clientUserMessageId !== clientId) {
@@ -409,7 +445,9 @@ export async function queueCodexRelayDelivery(
         reply.reject(error)
       }
     })
-    socket.on("error", () => reply.reject(new Error("The private Codex queue could not be reached")))
+    socket.on("error", () =>
+      reply.reject(new Error("The private Codex queue could not be reached")),
+    )
     socket.on("close", () =>
       reply.reject(new Error("The private Codex queue closed before replying")),
     )
@@ -474,7 +512,14 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   }
   mkdirSync(spillDirectory, { mode: 0o700, recursive: true })
   const file = join(spillDirectory, `${Date.now()}-${randomBytes(4).toString("hex")}.txt`)
-  writeFileSync(file, text, { mode: 0o600 })
+  const fd = openSync(file, "wx", 0o600)
+  try {
+    const bytes = Buffer.from(text, "utf8")
+    for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at, bytes.length - at)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
   return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
 }
 
