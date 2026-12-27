@@ -20,9 +20,9 @@
 -- document at the cut and its first retirement (events_artifact_id_seq_key), and the first
 -- retirement of an issue's document on its issue (events_issue_key_seq_key).
 --
--- No foreign key: a key to events would lock events at each insert of a history row and refuse
--- nothing a writer could get wrong, since each row is a copy of its event. The unique key on
--- event_id makes the trigger's rows and the fill's one to one, whatever their times.
+-- No foreign key: a key to events would lock events at each insert of a history row.
+-- 20261227153205 deletes a row when its event leaves the log. The unique key on event_id makes the
+-- trigger's rows and the fill's one to one, whatever their times.
 --
 -- The release before names this table nowhere, and its appends write rows here only through
 -- 20261214100112's trigger, as this release's do, so the two builds run over it together, and

@@ -21,9 +21,9 @@
 -- newest event of a project at the cut (last_seq), and its newest setting at the cut and any after
 -- it, as events_project_setting served them on events.
 --
--- No foreign key: a key to events would lock events at each insert of a history row and refuse
--- nothing a writer could get wrong, since each row is a copy of its event. The unique key on
--- event_id makes the trigger's rows and the fill's one to one, whatever their times.
+-- No foreign key: a key to events would lock events at each insert of a history row.
+-- 20261227153205 deletes a row when its event leaves the log. The unique key on event_id makes the
+-- trigger's rows and the fill's one to one, whatever their times.
 --
 -- The release before names this table nowhere, and its appends write rows here only through
 -- 20261214100105's trigger, as this release's do, so the two builds run over it together, and

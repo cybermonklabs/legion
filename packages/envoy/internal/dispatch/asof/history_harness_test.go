@@ -425,7 +425,9 @@ func (r *historyRun) applyFill() {
 func (r *historyRun) applyProgressRows() {
 	r.t.Helper()
 	ctx := context.Background()
-	if err := r.w.database.MigrateThrough(ctx, r.versions.throughRemovals); err != nil {
+	if err := testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error {
+		return r.w.database.MigrateThrough(ctx, r.versions.throughRemovals)
+	}); err != nil {
 		r.t.Fatalf("migrate through the history fills' progress rows and the removals (%d): %v", r.versions.throughRemovals, err)
 	}
 	if _, err := r.w.database.Pool.Exec(ctx, `update public.`+r.entity.table+`_history_fill set migration_xid = '0'::xid8`); err != nil {

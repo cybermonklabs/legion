@@ -30,9 +30,9 @@
 -- The index serves each read of one comment's rows, by its id in event order, as
 -- events_comment_state served the shadow's reads of its events.
 --
--- No foreign key: a key to events would lock events at each insert of a history row and refuse
--- nothing a writer could get wrong, since each row is a copy of its event. The unique key on
--- event_id makes the trigger's rows and the fill's one to one, whatever their times.
+-- No foreign key: a key to events would lock events at each insert of a history row.
+-- 20261227153205 deletes a row when its event leaves the log. The unique key on event_id makes the
+-- trigger's rows and the fill's one to one, whatever their times.
 --
 -- The release before names this table nowhere, and its appends write rows here only through
 -- 20261214100108's trigger, as this release's do, so the two builds run over it together, and
