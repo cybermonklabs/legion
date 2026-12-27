@@ -430,7 +430,7 @@ func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Ac
 		if kind == graphstore.KindRisk {
 			placing.riskPlacement = `true`
 		}
-		kept = `pinned.version is not null or (placed_parent.state_held is distinct from $3 and ` + placing.parentHeld(`placed.to_kind`, `placed.to_id`) + `)`
+		kept = `pinned.version is not null or (placed_parent.state_held is distinct from $3)`
 	}
 	issue := standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, placing)
 	if placing != nil {
