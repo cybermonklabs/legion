@@ -49,29 +49,37 @@ var ErrLinkRefused = errors.New("rolelease: the succession link check refuses th
 // The create lands only where no link holds the key, so a later registration keeps the link's
 // creation baseline and never extends it. A principal read that fails is returned as it is.
 func DecideSuccessionLink(successor, predecessor string, principal PrincipalOf, now time.Time) (Batch, error) {
-	if successor == predecessor {
-		return Batch{}, fmt.Errorf("%w: session %s cannot succeed itself", ErrLinkRefused, successor)
-	}
-	key, err := FormatKey(KeyInfo{Kind: KindSuccessionLink, Successor: successor, Predecessor: predecessor})
+	key, err := checkSuccessionLink(successor, predecessor, principal)
 	if err != nil {
 		return Batch{}, err
-	}
-	successorPrincipal, successorKnown, err := recordedPrincipal(principal, successor)
-	if err != nil {
-		return Batch{}, err
-	}
-	predecessorPrincipal, predecessorKnown, err := recordedPrincipal(principal, predecessor)
-	switch {
-	case err != nil:
-		return Batch{}, err
-	case !successorKnown || !predecessorKnown || successorPrincipal != predecessorPrincipal:
-		return Batch{}, fmt.Errorf("%w: sessions %s and %s have no one recorded principal", ErrLinkRefused, successor, predecessor)
 	}
 	value, err := EncodeSuccessionLink(key, SuccessionLink{Successor: successor, Predecessor: predecessor, CreatedAt: now, End: now.Add(SessionCopyTTL)})
 	if err != nil {
 		return Batch{}, err
 	}
 	return NewBatch(SuccessionBucket, []WriteKind{WriteSuccessionLink}, CreateOp(key, value)), nil
+}
+
+func checkSuccessionLink(successor, predecessor string, principal PrincipalOf) (string, error) {
+	if successor == predecessor {
+		return "", fmt.Errorf("%w: session %s cannot succeed itself", ErrLinkRefused, successor)
+	}
+	key, err := FormatKey(KeyInfo{Kind: KindSuccessionLink, Successor: successor, Predecessor: predecessor})
+	if err != nil {
+		return "", err
+	}
+	successorPrincipal, successorKnown, err := recordedPrincipal(principal, successor)
+	if err != nil {
+		return "", err
+	}
+	predecessorPrincipal, predecessorKnown, err := recordedPrincipal(principal, predecessor)
+	switch {
+	case err != nil:
+		return "", err
+	case !successorKnown || !predecessorKnown || successorPrincipal != predecessorPrincipal:
+		return "", fmt.Errorf("%w: sessions %s and %s have no one recorded principal", ErrLinkRefused, successor, predecessor)
+	}
+	return key, nil
 }
 
 func recordedPrincipal(principal PrincipalOf, session string) (string, bool, error) {
@@ -106,32 +114,56 @@ func ReadSuccessionCoverage(value []byte, found bool, now time.Time) SuccessionC
 
 // SuccessionRead is one read that the succession decisions take: the whole listing of the links of
 // envoy_role_succession; the coverage that the checkpoint's read selects; each session's current
-// principal and retained mail; and the read's instant. Every decision refuses a listing that is not
-// whole and a session's mail that ends before its stream's tail: a missing link hides a live session,
-// and missing mail ends a link early.
+// principal and retained mail; the owed links that the leases note, which a sweep and the decision of an
+// owed link need; and the read's instant, no later than the first of its reads, since a message stored
+// between the two would be missing from an end that is already past. Every decision refuses a listing
+// that is not whole and a session's mail that ends before its stream's tail: a missing link hides a live
+// session, and missing mail ends a link early.
 type SuccessionRead struct {
 	Links     Listing
 	Coverage  SuccessionCoverage
 	Principal PrincipalOf
 	Mail      SessionMail
+	Leases    LeaseNotes
 	Now       time.Time
 }
 
+// FirstMade is when the first of the links was made that this one continues or took the place of while
+// the ended one's row was there. No rewrite and no sweep changes it.
+func (l SuccessionLink) FirstMade() time.Time {
+	if l.FirstCreatedAt.IsZero() {
+		return l.CreatedAt
+	}
+	return l.FirstCreatedAt
+}
+
 // LinkEnd is one link as read, with its key, the revision that a write-back or a delete conditions
-// on, and its logical end at the read. The end starts at the recorded end and counts the eligible
-// stored times of every same-principal predecessor that a walk from the link's predecessor
-// reaches, the link's successor counted as visited. In exact mode a time counts only before the
-// end of each link that reaches its mailbox, and the ends of all links are one fixed point: from the
-// recorded ends, each time before an end extends it to that time plus SessionCopyTTL until no end
-// changes, whatever the order of the times or of the walk, and where two paths reach one mailbox the
-// path that stays in force longer decides. In retained-only mode the end is the later of the
-// recorded end and the latest time plus SessionCopyTTL. A registration, a sighting, a link rewrite
-// and a marker, such as the gap of a copy dropped at the project cut, never extend it.
+// on, and its logical end at the read. The end starts at the recorded end. What extends it is a time
+// below it, on a walk from the link's predecessor over same-principal links that counts the link's
+// successor as visited: a message or a gap marker stored in a mailbox there, since the successor has to be
+// told of the gap, and the creation of a link there, since its successor reads the same predecessors. In
+// exact mode a time counts only before the end of each link above it, and the ends of all links are one
+// fixed point: from the recorded ends, each time before an end extends it to that time plus
+// SessionCopyTTL until no end changes, whatever the order of the times or of the walk, and where two
+// paths reach one mailbox the path that stays in force longer decides. In retained-only mode each time
+// counts, but for a link whose recorded end the checkpoint's coverage reached: that one has ended. A link
+// in place of an ended one counts the times before its creation only up to that one's end. A
+// registration, a sighting, a link rewrite and the gap of a copy dropped at the project cut never extend
+// an end, and nothing moves one that the sweep wrote as final.
+//
+// Ended says that the end is not after the read. RowUntil is until when the row of an ended link stays in
+// a catch-up's chain read, zero for a link in force: for SessionCopyTTL after its end, or for twice that
+// after the last gap marker that was stored, while the row stood, in the mailbox of its predecessor or of
+// one below it, whichever is later. In retained-only mode it stays for SessionCopyTTL after the read, since
+// that read cannot see what has expired, unless the checkpoint's coverage reached the time at which it
+// left.
 type LinkEnd struct {
 	Key      string
 	Link     SuccessionLink
 	Revision uint64
 	End      time.Time
+	RowUntil time.Time
+	Ended    bool
 }
 
 // SuccessionRecovery is the evaluation data of one link that a retained-only read evaluated, for
@@ -149,20 +181,27 @@ type SuccessionRecovery struct {
 
 // SuccessionChain is one complete walk of a successor's same-principal chain: each link in force
 // at the read by which the walk first reached a session, in walk order from the successor backwards;
-// in Joins each other link in force, by which the walk reached a session again; and the evaluation
-// data of a retained-only read. A session's mail comes once, by its link in Links, and Joins shows
-// who else reads it.
+// in Joins each other link in force, by which the walk reached a session again; in Ended the ended rows,
+// in walk order; and the evaluation data of a retained-only read. A session's mail comes once, by its
+// link in Links, and Joins shows who else reads it.
+//
+// Links alone name whom the successor can reply for. Ended is for a catch-up's read: the rows that an
+// ended link leads to, itself included, each with the end that the successor's way over it has. The walk
+// goes on below an ended row only to a link that was made before that row's end, and through a link that
+// took an ended one's place after that end it takes the ended one's end.
 type SuccessionChain struct {
 	Successor  string
 	Links      []LinkEnd
 	Joins      []LinkEnd
+	Ended      []LinkEnd
 	Recoveries []SuccessionRecovery
 }
 
 // ReadSuccessionChain walks the same-principal chain of successor with a visited set and no length
 // cap. It follows each link whose predecessor has the successor's current principal and whose
-// logical end is after the read, and stops at a principal change, at a visited session and at an
-// ended link. A link that does not decode on the walk makes the read fail, never a shorter chain.
+// logical end is after the read, and stops at a principal change and at a visited session. Then it
+// follows the ended rows that still stand, each way by itself, so an ended way hides no way in force to the
+// same mailbox. A link that does not decode on the walk makes the read fail, never a shorter chain.
 func ReadSuccessionChain(successor string, read SuccessionRead) (SuccessionChain, error) {
 	chain := SuccessionChain{Successor: successor}
 	g, err := newSuccessionGraph(read)
@@ -175,31 +214,32 @@ func ReadSuccessionChain(successor string, read SuccessionRead) (SuccessionChain
 	if err := g.settle(successor); err != nil {
 		return chain, err
 	}
-	visited := map[string]bool{successor: true}
-	for queue := []string{successor}; len(queue) > 0; queue = queue[1:] {
-		for _, link := range g.joined[queue[0]] {
+	via, reached := map[string]string{successor: ""}, []string{successor}
+	for n := 0; n < len(reached); n++ {
+		for _, link := range g.joined[reached[n]] {
 			predecessor := link.Link.Predecessor
-			if visited[predecessor] {
-				if link.End.After(read.Now) {
+			if _, visited := via[predecessor]; visited {
+				if !link.Ended {
 					chain.Joins = append(chain.Joins, *link)
 				}
 				continue
 			}
 			chain.Recoveries = g.recovery(chain.Recoveries, *link)
-			if !link.End.After(read.Now) {
+			if link.Ended {
 				continue
 			}
-			visited[predecessor] = true
+			via[predecessor] = reached[n]
 			chain.Links = append(chain.Links, *link)
-			queue = append(queue, predecessor)
+			reached = append(reached, predecessor)
 		}
 	}
+	g.endedRows(&chain, reached, via)
 	return chain, nil
 }
 
 // SuccessionSweep is a sweep pass's decisions on every link: its logical end, the write-back of
-// each end above the recorded one and the delete of each ended link, each conditioned on the
-// revision read, and the evaluation data of a retained-only pass.
+// each end and each row's time that passed the recorded one, and the delete of each ended link whose row
+// may leave, each conditioned on the revision read, and the evaluation data of a retained-only pass.
 type SuccessionSweep struct {
 	Ends       []LinkEnd
 	WriteBacks []Batch
@@ -208,9 +248,13 @@ type SuccessionSweep struct {
 }
 
 // SweepSuccession computes the logical end of every link of the read. It writes back each end that
-// passes the recorded one and deletes each link that has ended, at the revision read. Each delete is
-// outside the registry of write kinds: a refused one leaves the link to the next pass. It refuses a
-// read that holds a link that does not decode.
+// passes the recorded one. It writes the end of an ended link as final, so that a lost checkpoint revives
+// none, with the time until which its row stays, which has to stand before the gap marker that moved it
+// expires; and it deletes the link once its row may leave. While a lease notes a link owed from a claim
+// before an end, that link can still move the end: it is not final. A row that an owed link takes the place
+// of stays until that link is decided. Each write is at the revision read. Each delete is outside the
+// registry of write kinds: a refused one leaves the link to the next pass. It refuses a read that holds a
+// link or a lease that does not decode.
 func SweepSuccession(read SuccessionRead) (SuccessionSweep, error) {
 	g, err := newSuccessionGraph(read)
 	if err != nil {
@@ -223,26 +267,43 @@ func SweepSuccession(read SuccessionRead) (SuccessionSweep, error) {
 	if err := g.settle(successors...); err != nil {
 		return SuccessionSweep{}, err
 	}
+	owed, err := read.Leases.owed()
+	if err != nil {
+		return SuccessionSweep{}, err
+	}
 	var sweep SuccessionSweep
 	for _, successor := range successors {
 		for _, link := range g.links[successor] {
 			sweep.Recoveries = g.recovery(sweep.Recoveries, link)
-			switch {
-			case !link.End.After(read.Now):
+			final := link.Ended && !slices.ContainsFunc(owed, func(o OwedLink) bool { return time.Time(o.ClaimedAt).Before(link.End) })
+			replaced := slices.ContainsFunc(owed, func(o OwedLink) bool {
+				return o.Successor == link.Link.Successor && o.Predecessor == link.Link.Predecessor
+			})
+			if final && !replaced && !read.Now.Before(link.RowUntil) {
 				sweep.Deletes = append(sweep.Deletes, NewBatch(SuccessionBucket, []WriteKind{WriteSuccessionDelete}, DeleteOp(link.Key, link.Revision)))
-			case link.End.After(link.Link.End):
-				extended := link.Link
-				extended.End = link.End
-				value, err := EncodeSuccessionLink(link.Key, extended)
-				if err != nil {
-					return SuccessionSweep{}, err
-				}
-				sweep.WriteBacks = append(sweep.WriteBacks, NewBatch(SuccessionBucket, []WriteKind{WriteSuccessionEnd}, UpdateOp(link.Key, value, link.Revision)))
+			} else if write, err := link.writeBack(final); err != nil {
+				return SuccessionSweep{}, err
+			} else if write != nil {
+				sweep.WriteBacks = append(sweep.WriteBacks, *write)
 			}
 			sweep.Ends = append(sweep.Ends, link)
 		}
 	}
 	return sweep, nil
+}
+
+func (l LinkEnd) writeBack(final bool) (*Batch, error) {
+	next := l.Link
+	next.End, next.RowUntil, next.Final = l.End, l.RowUntil, l.Link.Final || final
+	if next == l.Link {
+		return nil, nil
+	}
+	value, err := EncodeSuccessionLink(l.Key, next)
+	if err != nil {
+		return nil, err
+	}
+	write := NewBatch(SuccessionBucket, []WriteKind{WriteSuccessionEnd}, UpdateOp(l.Key, value, l.Revision))
+	return &write, nil
 }
 
 // SuccessionPass is one sweep pass as its driver ran it: when it read each source that it
@@ -291,11 +352,11 @@ type ChainDelivery struct {
 	Waits bool
 }
 
-// DecideSuccessionDelivery decides for each link of chain whether the successor's read delivers its
-// predecessor's mail now. It waits while the predecessor is live, or in any state but unresponsive,
-// gone or stopped, and while a session that waits reaches it by any link in force, since a live
-// session still reads the mail that reaches it. The waiting of every session is settled before the
-// first delivery is listed.
+// DecideSuccessionDelivery decides for each link and each ended row of chain whether the successor's
+// read delivers its predecessor's mail now. It waits while the predecessor is live, or in any state but
+// unresponsive, gone or stopped, and while a session that waits reaches it by any link in force, since a
+// live session still reads the mail that reaches it. The waiting of every session is settled before the
+// first delivery is listed. An ended row makes no session below it wait.
 func DecideSuccessionDelivery(chain SuccessionChain, state PresenceStateOf) ([]ChainDelivery, error) {
 	reads := map[string][]string{}
 	for _, link := range slices.Concat(chain.Links, chain.Joins) {
@@ -304,7 +365,7 @@ func DecideSuccessionDelivery(chain SuccessionChain, state PresenceStateOf) ([]C
 	delivery := make([]ChainDelivery, 0, len(chain.Links))
 	waits := map[string]bool{}
 	var queue []string
-	for _, link := range chain.Links {
+	for _, link := range slices.Concat(chain.Links, chain.Ended) {
 		session := link.Link.Predecessor
 		predecessor, err := state(session)
 		if err != nil {
@@ -330,37 +391,55 @@ func DecideSuccessionDelivery(chain SuccessionChain, state PresenceStateOf) ([]C
 	return delivery, nil
 }
 
-// PredecessorMail is the mail of one predecessor that a succession read shows, and the copies that
-// it withholds from the successor's token.
+// PredecessorMail is the mail of one predecessor that a succession read shows, the copies that
+// it withholds from the successor's token, and the gap markers of the predecessor's mailbox, of which the
+// successor has to be told.
 type PredecessorMail struct {
 	Predecessor string
 	Copies      []MailboxCopy
 	Withheld    []MailboxCopy
+	Gaps        []MailboxCopy
 }
 
 // ReadSuccessionMail reads the mail that a successor's read delivers: for each predecessor whose
 // delivery does not wait, its retained mail filtered by scope, the projects that the successor's
 // token currently sees, never the predecessor's. Each copy keeps its original subject, sequence and
-// identity, and the read makes no copy.
+// identity, and the read makes no copy. An ended row gives no copy stored at or after its end. A
+// predecessor's mail comes once, by the link in force or else by the row that ended last.
 func ReadSuccessionMail(delivery []ChainDelivery, scope ReadScope, mail SessionMail) ([]PredecessorMail, error) {
+	gives := map[string]int{}
+	for n, d := range delivery {
+		if best, ok := gives[d.Link.Predecessor]; !ok || delivery[best].Ended && (!d.Ended || d.End.After(delivery[best].End)) {
+			gives[d.Link.Predecessor] = n
+		}
+	}
 	var predecessors []PredecessorMail
-	for _, d := range delivery {
-		if d.Waits {
+	for n, d := range delivery {
+		session := d.Link.Predecessor
+		if d.Waits || gives[session] != n {
 			continue
 		}
-		read, err := mail(d.Link.Predecessor)
+		read, err := mail(session)
 		if err != nil {
 			return nil, err
 		}
-		if err := read.whole(d.Link.Predecessor); err != nil {
+		if err := read.whole(session); err != nil {
 			return nil, err
 		}
-		eligible := slices.DeleteFunc(slices.Clone(read.Copies), func(c MailboxCopy) bool { return !successionMail(d.Link.Predecessor, c) })
+		var eligible, gaps []MailboxCopy
+		for _, c := range read.Copies {
+			switch {
+			case successionGap(session, c):
+				gaps = append(gaps, c)
+			case successionMail(session, c) && (!d.Ended || c.StoredAt.Before(d.End)):
+				eligible = append(eligible, c)
+			}
+		}
 		filtered, err := FilterRead(ReadPathSuccession, scope, Read{Copies: eligible})
 		if err != nil {
 			return nil, err
 		}
-		predecessors = append(predecessors, PredecessorMail{Predecessor: d.Link.Predecessor, Copies: filtered.Copies, Withheld: filtered.Withheld})
+		predecessors = append(predecessors, PredecessorMail{Predecessor: session, Copies: filtered.Copies, Withheld: filtered.Withheld, Gaps: gaps})
 	}
 	return predecessors, nil
 }
@@ -373,9 +452,32 @@ func SessionPositionRetained(lastWrite, now time.Time) bool {
 }
 
 func successionMail(session string, c MailboxCopy) bool {
+	return inSessionMailbox(session, c) && len(headerValues(c, native.HeaderMarker)) == 0
+}
+
+// successionGap reports whether c is a gap marker that fan-out stores in a session's mailbox, which a
+// successor has to be told of. The gap of a copy withheld at the project cut is none.
+func successionGap(session string, c MailboxCopy) bool {
+	if !inSessionMailbox(session, c) || !slices.Equal(headerValues(c, native.HeaderMarker), []string{native.MarkerGap}) {
+		return false
+	}
+	kinds := headerValues(c, native.HeaderGapKind)
+	return len(kinds) == 1 && slices.Contains([]string{native.GapKindRetention, native.GapKindStreamReplaced, native.GapKindRepositoryWithheld, native.GapKindContextUnknown}, kinds[0])
+}
+
+func inSessionMailbox(session string, c MailboxCopy) bool {
 	contextID, ok := strings.CutPrefix(c.Subject, native.SessionMailboxPrefix+session+".")
-	return ok && native.ValidContextID(contextID) &&
-		!slices.ContainsFunc(c.Headers, func(h native.HeaderField) bool { return h.Name == native.HeaderMarker })
+	return ok && native.ValidContextID(contextID)
+}
+
+func headerValues(c MailboxCopy, name string) []string {
+	var values []string
+	for _, h := range c.Headers {
+		if h.Name == name {
+			values = append(values, h.Value)
+		}
+	}
+	return values
 }
 
 type successionGraph struct {
@@ -385,11 +487,17 @@ type successionGraph struct {
 	joining    map[string][]*LinkEnd
 	broken     map[string]error
 	principals map[string]string
+	events     []successionEvent
 }
 
-type sessionTime struct {
+// successionEvent is a time that can extend each link that reaches session: a message or a gap marker
+// stored in its mailbox, or the creation of its link to barred. No way of a link from barred itself leads
+// over that link, since a walk stops at a session on its way.
+type successionEvent struct {
 	session string
+	barred  string
 	at      time.Time
+	gap     bool
 }
 
 const successionLinks = "link.>"
@@ -434,30 +542,25 @@ func (g *successionGraph) principal(session string) (string, bool, error) {
 	return principal, ok, nil
 }
 
-func (g *successionGraph) eligibleTimes(session string) ([]sessionTime, error) {
+func (g *successionGraph) readMail(session string) error {
 	mail, err := g.read.Mail(session)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := mail.whole(session); err != nil {
-		return nil, err
+		return err
 	}
-	var times []sessionTime
 	for _, c := range mail.Copies {
-		if successionMail(session, c) {
-			times = append(times, sessionTime{session: session, at: c.StoredAt})
+		if gap := successionGap(session, c); gap || successionMail(session, c) {
+			g.events = append(g.events, successionEvent{session: session, at: c.StoredAt, gap: gap})
 		}
 	}
-	if g.read.Coverage.Mode != SuccessionExact && len(times) > 0 {
-		times = []sessionTime{slices.MaxFunc(times, sessionTime.compare)}
-	}
-	return times, nil
+	return nil
 }
 
-func (t sessionTime) compare(other sessionTime) int { return t.at.Compare(other.at) }
+func (t successionEvent) compare(other successionEvent) int { return t.at.Compare(other.at) }
 
 func (g *successionGraph) settle(roots ...string) error {
-	var times []sessionTime
 	seen := map[string]bool{}
 	for queue := slices.Clone(roots); len(queue) > 0; queue = queue[1:] {
 		session := queue[0]
@@ -486,40 +589,162 @@ func (g *successionGraph) settle(roots ...string) error {
 				continue
 			}
 			if len(g.joining[predecessor]) == 0 {
-				stored, err := g.eligibleTimes(predecessor)
-				if err != nil {
+				if err := g.readMail(predecessor); err != nil {
 					return err
 				}
-				times = append(times, stored...)
+			}
+			g.events = append(g.events, successionEvent{session: session, barred: predecessor, at: link.Link.CreatedAt})
+			if first := link.Link.FirstCreatedAt; !first.IsZero() {
+				g.events = append(g.events, successionEvent{session: session, barred: predecessor, at: first})
 			}
 			g.joined[session] = append(g.joined[session], link)
 			g.joining[predecessor] = append(g.joining[predecessor], link)
 			queue = append(queue, predecessor)
 		}
 	}
-	slices.SortFunc(times, sessionTime.compare)
-	for _, t := range times {
+	slices.SortFunc(g.events, successionEvent.compare)
+	for _, t := range g.events {
 		g.extend(t)
 	}
+	g.settleRows()
 	return nil
 }
 
-func (g *successionGraph) extend(t sessionTime) {
+func (g *successionGraph) settleRows() {
+	now, coverage := g.read.Now, g.read.Coverage
+	for _, links := range g.links {
+		for i := range links {
+			link := &links[i]
+			if link.Ended = !link.End.After(now); !link.Ended {
+				continue
+			}
+			recorded := link.Link.RowUntil
+			link.RowUntil = later(recorded, link.End.Add(SessionCopyTTL))
+			if coverage.Mode != SuccessionExact && (recorded.IsZero() || recorded.After(coverage.CoveredThrough)) {
+				link.RowUntil = later(link.RowUntil, now.Add(SessionCopyTTL))
+			}
+		}
+	}
+	for _, t := range g.events {
+		if t.gap {
+			g.keepRows(t)
+		}
+	}
+}
+
+// keepRows keeps each ended row by which a successor hears of the gap marker t: every row on the way stood
+// when the marker was stored, and each link below an ended one was first made before that one's end. made
+// holds, for each session, the first making of the newest link on its best way down to the marker.
+func (g *successionGraph) keepRows(t successionEvent) {
+	made := map[string]time.Time{t.session: {}}
+	for queue := []string{t.session}; len(queue) > 0; queue = queue[1:] {
+		below := made[queue[0]]
+		for _, link := range g.joining[queue[0]] {
+			successor := link.Link.Successor
+			if successor == t.session || link.Ended && !(t.at.Before(link.RowUntil) && below.Before(link.End)) {
+				continue
+			}
+			if link.Ended {
+				link.RowUntil = later(link.RowUntil, t.at.Add(2*SessionCopyTTL))
+			}
+			newest := later(below, link.Link.FirstMade())
+			if known, reached := made[successor]; !reached || newest.Before(known) {
+				made[successor] = newest
+				queue = append(queue, successor)
+			}
+		}
+	}
+}
+
+// over is the end that a way over link has, zero while it is in force, where above is the earliest end of
+// the rows above link on that way, zero where each of them is in force. It is false where the way does not
+// lead over link.
+func (g *successionGraph) over(above time.Time, link *LinkEnd) (time.Time, bool) {
+	switch {
+	case link.Ended && !g.read.Now.Before(link.RowUntil):
+		return time.Time{}, false
+	case above.IsZero() && !link.Ended:
+		return time.Time{}, true
+	case above.IsZero():
+		return link.End, true
+	case !link.Link.FirstMade().Before(above):
+		return time.Time{}, false
+	}
+	end := link.End
+	if !link.Link.PriorEnd.IsZero() && !link.Link.CreatedAt.Before(above) {
+		end = link.Link.PriorEnd
+	}
+	if above.Before(end) {
+		end = above
+	}
+	return end, true
+}
+
+// endedRows adds the ended rows to chain, whose walk in force reached the sessions of reached in order, each
+// by way of via. Of the ways to one session the one that ended last decides, since it gives all that the
+// others give.
+func (g *successionGraph) endedRows(chain *SuccessionChain, reached []string, via map[string]string) {
+	ends := map[string]time.Time{}
+	for _, session := range reached {
+		ends[session] = time.Time{}
+	}
+	for queue := slices.Clone(reached); len(queue) > 0; queue = queue[1:] {
+		for _, link := range g.joined[queue[0]] {
+			predecessor := link.Link.Predecessor
+			end, ok := g.over(ends[queue[0]], link)
+			known, seen := ends[predecessor]
+			if !ok || end.IsZero() || seen && (known.IsZero() || !end.After(known)) {
+				continue
+			}
+			if !seen {
+				reached = append(reached, predecessor)
+			}
+			ends[predecessor], via[predecessor] = end, queue[0]
+			queue = append(queue, predecessor)
+		}
+	}
+	onWay := func(session, to string) bool {
+		for ; session != "" && session != to; session = via[session] {
+		}
+		return session == to
+	}
+	for _, session := range reached {
+		for _, link := range g.joined[session] {
+			if !ends[session].IsZero() {
+				chain.Recoveries = g.recovery(chain.Recoveries, *link)
+			}
+			if end, ok := g.over(ends[session], link); ok && !end.IsZero() && !onWay(session, link.Link.Predecessor) {
+				row := *link
+				row.End, row.Ended = end, true
+				chain.Ended = append(chain.Ended, row)
+			}
+		}
+	}
+}
+
+func later(t, other time.Time) time.Time {
+	if other.After(t) {
+		return other
+	}
+	return t
+}
+
+func (g *successionGraph) extend(t successionEvent) {
 	end := t.at.Add(SessionCopyTTL)
 	next := map[string]string{t.session: ""}
 	for queue := []string{t.session}; len(queue) > 0; queue = queue[1:] {
 		for _, link := range g.joining[queue[0]] {
-			if !g.counts(link, t.at) {
+			successor := link.Link.Successor
+			if successor == t.barred || !g.counts(link, t.at) {
 				continue
 			}
-			successor := link.Link.Successor
 			if _, reached := next[successor]; !reached {
 				next[successor] = queue[0]
 				queue = append(queue, successor)
 			} else if !g.reachesAround(queue[0], successor, t, next) {
 				continue
 			}
-			if end.After(link.End) {
+			if !link.Link.Final && end.After(link.End) {
 				link.End = end
 			}
 		}
@@ -527,16 +752,23 @@ func (g *successionGraph) extend(t sessionTime) {
 }
 
 func (g *successionGraph) counts(link *LinkEnd, at time.Time) bool {
-	return g.read.Coverage.Mode != SuccessionExact || at.Before(link.End)
+	stored, coverage := link.Link, g.read.Coverage
+	if !stored.PriorEnd.IsZero() && at.Before(stored.CreatedAt) {
+		return at.Before(stored.PriorEnd)
+	}
+	if coverage.Mode == SuccessionExact || stored.Final || !stored.End.After(coverage.CoveredThrough) {
+		return at.Before(link.End)
+	}
+	return true
 }
 
-func (g *successionGraph) reachesAround(from, around string, t sessionTime, next map[string]string) bool {
+func (g *successionGraph) reachesAround(from, around string, t successionEvent, next map[string]string) bool {
 	for session := from; session != around; session = next[session] {
 		if session == t.session {
 			return true
 		}
 	}
-	seen := map[string]bool{from: true, around: true}
+	seen := map[string]bool{from: true, around: true, t.barred: true}
 	for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
 		if queue[0] == t.session {
 			return true
