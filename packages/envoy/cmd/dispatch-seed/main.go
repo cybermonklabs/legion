@@ -35,14 +35,12 @@
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
 //
-// Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
-// carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
-// default, and every pool the store opens copies it. The role that migrates the database gets a
-// 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
-// statements, while the seed is a one-off bulk load of a database it alone writes, whose
-// statements grow with --scale. The parameter is appended to the string as given: pgx reads a
-// postgres:// URL by libpq's rules, where a key's last value wins and "#" and "+" are literal,
-// so decoding and encoding a URL again would change the settings around it.
+// Every connection the seed opens runs with no statement_timeout: openSeedStore opens its store
+// with store.WithNoStatementTimeout, which sends statement_timeout=0 as a startup parameter that
+// overrides the role's default, and every pool the store opens copies it. The role that migrates
+// the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
+// a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// statements grow with --scale.
 //
 // Usage:
 //
@@ -247,29 +245,7 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 var seedTables = []string{"projects", "issues"}
 
 func openSeedStore(ctx context.Context, databaseURL string, opts ...store.OpenOption) (*store.Store, error) {
-	return store.Open(ctx, withNoStatementTimeout(databaseURL), opts...)
-}
-
-func withNoStatementTimeout(databaseURL string) string {
-	rest, isURL := strings.CutPrefix(databaseURL, "postgresql://")
-	if !isURL {
-		rest, isURL = strings.CutPrefix(databaseURL, "postgres://")
-	}
-	if !isURL {
-		return databaseURL + " statement_timeout=0"
-	}
-	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
-		rest = rest[i+1:]
-	}
-	query := strings.IndexByte(rest, '?')
-	switch {
-	case query < 0:
-		return databaseURL + "?statement_timeout=0"
-	case query == len(rest)-1, strings.HasSuffix(rest, "&"):
-		return databaseURL + "statement_timeout=0"
-	default:
-		return databaseURL + "&statement_timeout=0"
-	}
+	return store.Open(ctx, databaseURL, append(opts, store.WithNoStatementTimeout())...)
 }
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {

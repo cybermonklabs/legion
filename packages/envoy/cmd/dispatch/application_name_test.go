@@ -51,30 +51,17 @@ func dispatchPostgresOptions(t *testing.T) dispatchOptions {
 
 func waitForApplicationChildBehind(t *testing.T, database *store.Store, holder pgx.Tx, process *cmdtest.Process, application string) {
 	t.Helper()
-	testwait.Until(t, "the named child backend to queue behind the held table", func() (uint32, bool) {
+	testwait.Until(t, "the named child backend to queue behind the held table", func() ([]uint32, bool) {
 		select {
 		case <-process.Exited:
 			t.Fatalf("the child exited before reaching the held table:\n%s", process.Output)
 		default:
 		}
-		rows, err := database.Pool.Query(t.Context(), `select pid from pg_stat_activity where datname = current_database() and application_name = $1`, application)
+		pids, err := storetest.ApplicationSessionsBehind(t.Context(), database, holder, application)
 		if err != nil {
 			t.Fatal(err)
 		}
-		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, pid := range pids {
-			queued, err := storetest.QueuedBehind(t.Context(), holder, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if queued {
-				return pid, true
-			}
-		}
-		return 0, false
+		return pids, len(pids) > 0
 	})
 }
 
@@ -176,16 +163,10 @@ func TestMigrateChildrenSelectApplicationName(t *testing.T) {
 			if _, err := holder.Exec(t.Context(), `lock table schema_migrations in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			options := dispatchPostgresOptions(t)
 			env := migrateEnv(t, database.Pool.Config().ConnString())
-			for name, value := range env {
-				options.Env[name] = value
-			}
 			const application = "dispatch-migrate-child-identity"
-			options.Env["DISPATCH_TEST_HOOKS"] = "1"
-			command := releaseCommand(t, namedApplication(options.Env, application), row.args...)
-			command.Dir = options.Dir
-			process := cmdtest.Start(t, row.name, command)
+			env["DISPATCH_TEST_HOOKS"] = "1"
+			process := startReleaseCommand(t, namedApplication(env, application), row.args...)
 			waitForApplicationChildBehind(t, database, holder, process, application)
 			if err := process.Cmd.Process.Kill(); err != nil {
 				t.Fatal(err)

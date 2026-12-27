@@ -26,7 +26,7 @@ go run ./cmd/dispatch-seed --database-url <url> [--application-name <name>] [--p
 `--application-name` optionally selects the root PostgreSQL application name after the executable expands the supplied DSN, service and inherited environment.
 The name option leaves the DSN and opaque `options` unchanged; later intentionally named connections, including the seed's vacuum connection, keep their own names.
 Omit the flag to preserve the supplied root name; `--application-name=` explicitly clears it.
-Independently, the seed appends `statement_timeout=0` to disable the role's statement bound during its bulk load.
+Independently, the seed sets `statement_timeout=0` after connection settings expand to disable the role's statement bound during its bulk load.
 An explicitly supplied flag, including an empty one, cannot be used with `--plan`.
 `--scale` defaults to 1, takes a value from 0.0001 to 1000, and multiplies the selected profile's row counts.
 A scale outside that range is refused with exit status 2 before any row is written.

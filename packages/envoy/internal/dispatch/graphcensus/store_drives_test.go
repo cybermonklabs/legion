@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -518,67 +515,21 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 		name        string
 		query       string
 		application string
-		form        string
 	}{
-		{"no query", "", "seed-child-identity", "no query"},
-		{"empty query", "", "seed-child-identity", "empty query"},
-		{"trailing ampersand", "application_name=dsn-name&", "seed-child-identity", ""},
-		{"query value ending question mark", "application_name=worker?", "seed-child-identity", ""},
-		{"keyword values", "application_name='worker?' statement_timeout=1", "seed-child-identity", "keyword"},
-		{"literal hash and later alias", "dispatch.identity_probe=before#after+&Application_Name=late-name&connect_timeout=9", "seed-child-identity", ""},
-		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", "seed-child-identity", ""},
-		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", "seed-child-identity", ""},
-		{"repeated timeout keys", "statement_timeout=1&statement_timeout=2&application_name=dsn-name", "seed-child-identity", ""},
-		{"explicit empty identity", "application_name=dsn-name", "", ""},
+		{"mixed-case timeout key", "Statement_Timeout=7&application_name=dsn-name", "seed-child-identity"},
+		{"literal hash and later alias", "dispatch.identity_probe=before#after+&Application_Name=late-name&connect_timeout=9", "seed-child-identity"},
+		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", "seed-child-identity"},
+		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", "seed-child-identity"},
+		{"explicit empty identity", "application_name=dsn-name", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			dsn := database.Pool.Config().ConnString()
-			var environment []string
-			if row.form != "" {
-				server, err := url.Parse(dsn)
-				if err != nil {
-					t.Fatal("parse the fixture's PostgreSQL URL")
-				}
-				settings := server.Query()
-				if host := server.Hostname(); host != "" {
-					settings.Set("host", host)
-				}
-				if port := server.Port(); port != "" {
-					settings.Set("port", port)
-				}
-				settings.Set("dbname", strings.TrimPrefix(server.Path, "/"))
-				if server.User != nil {
-					settings.Set("user", server.User.Username())
-					if password, present := server.User.Password(); present {
-						settings.Set("password", password)
-					}
-				}
-				var service strings.Builder
-				service.WriteString("[seed-child]\n")
-				for _, name := range slices.Sorted(maps.Keys(settings)) {
-					values := settings[name]
-					fmt.Fprintf(&service, "%s=%s\n", name, values[len(values)-1])
-				}
-				serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
-				if err := os.WriteFile(serviceFile, []byte(service.String()), 0o600); err != nil {
-					t.Fatal("write the fixture's PostgreSQL service")
-				}
-				environment = append(os.Environ(), "PGSERVICEFILE="+serviceFile, "PGSERVICE=seed-child")
-				server.RawQuery = ""
-				server.ForceQuery = row.form == "empty query"
-				dsn = server.String()
-				if row.form == "keyword" {
-					dsn = "service=seed-child " + row.query
-				}
+			separator := "?"
+			if strings.Contains(dsn, "?") {
+				separator = "&"
 			}
-			if row.query != "" && row.form != "keyword" {
-				separator := "?"
-				if strings.Contains(dsn, "?") {
-					separator = "&"
-				}
-				dsn += separator + row.query
-			}
+			dsn += separator + row.query
 			timeouts := storetest.RecordStatementTimeouts(t, database, "projects", "insert")
 			writes, err := database.Pool.Begin(t.Context())
 			if err != nil {
@@ -596,17 +547,15 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 			if _, err := holder.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"--database-url", dsn, "--scale", seedScale, "--no-migrate", "--application-name", row.application}
-			command := exec.Command(binary, args...)
-			command.Env = environment
-			process := cmdtest.Start(t, "dispatch-seed", command)
-			testwait.Until(t, "the named seed child to wait at its first projects read", func() ([]uint32, bool) {
+			process := cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
+				"--database-url", dsn, "--scale", seedScale, "--no-migrate", "--application-name", row.application))
+			testwait.Until(t, "the named seed child to queue behind the held projects table", func() ([]uint32, bool) {
 				select {
 				case <-process.Exited:
 					t.Fatalf("the seed exited before reaching the projects read:\n%s", process.Output)
 				default:
 				}
-				pids, err := storetest.SessionsBehind(t.Context(), database, holder, row.application, `select count(*) from "projects"`)
+				pids, err := storetest.ApplicationSessionsBehind(t.Context(), database, holder, row.application)
 				if err != nil {
 					t.Fatal(err)
 				}

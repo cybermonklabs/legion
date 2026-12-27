@@ -12,11 +12,6 @@ body: |-
   million events, then the drain's writes of search items, then the report's count of graph edges
   by kind, and then its count of the candidate words failed with `canceling statement due to
   statement timeout`.
-  The seed appends the timeout parameter without decoding the supplied connection string.
-  A question mark at the end of a nonempty query value is preserved, with an ampersand before
-  the appended parameter; only an empty query or a trailing ampersand needs no separator.
-  `envoy-dispatch migrate` and `migrate wait` apply the test process's selected root PostgreSQL
-  application name through the same connection option as the serving path.
 time: 2026-12-24T05:37:49Z
 custom:
     Issue: INFRA-8087

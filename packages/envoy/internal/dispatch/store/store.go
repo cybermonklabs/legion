@@ -70,6 +70,7 @@ type openOptions struct {
 	hasMaxConnIdleTime bool
 	applicationName    string
 	hasApplicationName bool
+	noStatementTimeout bool
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -92,6 +93,16 @@ func WithApplicationName(application string) OpenOption {
 	return func(options *openOptions) {
 		options.applicationName = application
 		options.hasApplicationName = true
+	}
+}
+
+// WithNoStatementTimeout sets statement_timeout to 0 in the root connection's startup parameters
+// after DSN, environment and service expansion, in place of the role's default and of any spelling
+// of the setting the supplied configuration carries. A separate pool that sends a statement_timeout
+// of its own keeps it.
+func WithNoStatementTimeout() OpenOption {
+	return func(options *openOptions) {
+		options.noStatementTimeout = true
 	}
 }
 
@@ -140,6 +151,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 	}
 	if options.hasApplicationName {
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
+	}
+	if options.noStatementTimeout {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
