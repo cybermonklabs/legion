@@ -47,7 +47,7 @@ func (d Deps) floorGate(h HubFlags, input, floor string) func(context.Context) e
 		if d.AuthBuilds == nil {
 			return ErrNoAuthBuilds
 		}
-		reader, release, err := d.AuthBuilds(ctx, h)
+		reader, release, err := d.AuthBuilds(ctx, h, input)
 		if err != nil {
 			return err
 		}

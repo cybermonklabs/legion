@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -80,19 +80,25 @@ func StaticUserCensus(authConf string, families []Family, captured []string) ([]
 	return census, errors.Join(refusals...)
 }
 
-var released []Family
+var released = natsgrant.ProtectedFamilies()
 
-// ReleasedFamilies returns the rows of the release's own family table, the table the deny read of
-// `envoy-infra topology apply` and `deny-check` judges with: no rows until natsgrant exports the
-// declared ones, those rows after. StaticUserCensus takes them as its families, and refuses them
-// while they are empty.
-func ReleasedFamilies() []Family { return slices.Clone(released) }
+// ReleasedFamilies returns the release's protected families, shared with the auth service.
+func ReleasedFamilies() []Family {
+	families := make([]Family, len(released))
+	for i, family := range released {
+		families[i] = Family{Capture: family.Capture, Writers: slices.Clone(family.Writers)}
+	}
+	return families
+}
 
 // ReplaceReleasedFamiliesForTest puts families in place of the release's family table, for
 // ReleasedFamilies and the deny read that reads it, until restore runs. Only tests call it.
 func ReplaceReleasedFamiliesForTest(families []Family) (restore func()) {
 	held := released
-	released = families
+	released = make([]natsgrant.ProtectedFamily, len(families))
+	for i, family := range families {
+		released[i] = natsgrant.ProtectedFamily{Capture: family.Capture, Writers: slices.Clone(family.Writers)}
+	}
 	return func() { released = held }
 }
 
@@ -122,22 +128,7 @@ func (s StaticUsers) Judge(row Family, subject string) (publishers, refusals []s
 	return publishers, refusals
 }
 
-// Reaches reports whether a publish allow minus deny reaches subject, compared as NATS subject
-// wildcards: an allow entry overlaps subject and no deny covers subject or that entry. An empty
-// allow allows every subject. A deny that covers neither the subject nor the allow entry is judged
-// as no deny: that may refuse an identity whose denies cover the overlap only together, but never
-// passes one that reaches the subject.
+// Reaches reports whether an allow minus its denies reaches any subject of the pattern.
 func Reaches(allow, deny []string, subject string) bool {
-	if len(allow) == 0 {
-		allow = []string{">"}
-	}
-	for _, entry := range allow {
-		if !topology.SubjectsOverlap(entry, subject) {
-			continue
-		}
-		if !slices.ContainsFunc(deny, func(d string) bool { return contracts.FilterCovers(d, subject) || contracts.FilterCovers(d, entry) }) {
-			return true
-		}
-	}
-	return false
+	return !natsgrant.PassesFamily(natsgrant.Permissions{Publish: allow, PublishDeny: deny}, subject)
 }

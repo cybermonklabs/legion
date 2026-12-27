@@ -66,11 +66,6 @@ const (
 	// ClickHouseNotificationsDurable is ClickHouse's durable pull consumer of Stream, which Stream's
 	// row declares with the configuration internal/bus.ClickHouseDurableConfig gives it.
 	ClickHouseNotificationsDurable = "clickhouse-notifications"
-	// ControlStream is the control stream: fan-out's pass copies and partition 0's control fence
-	// and validation records, and catch-up's witness and confirmation records, on ControlSubjects.
-	ControlStream = "ENVOY_CONTROL"
-	// ControlSubjects is ControlStream's one subject, which Stream does not capture.
-	ControlSubjects = "notifications.envoy.control.>"
 	// MailboxStream is the stream of native mailbox copies and fences, a reserved row of the table.
 	MailboxStream = "ENVOY_MAILBOXES"
 
@@ -105,10 +100,6 @@ const (
 	PresenceBucket = "envoy_presence"
 	// PositionsBucket holds each session's positions (listenerwire/native.PositionsBucket).
 	PositionsBucket = "envoy_session_positions"
-	// FanoutStateBucket holds fan-out's partition state.
-	FanoutStateBucket = "envoy_fanout"
-	// FanoutLivenessBucket holds fan-out's partition owners' liveness keys.
-	FanoutLivenessBucket = "envoy_fanout_liveness"
 	// RetirementsBucket holds the one record that the legacy relay is retired, under RetirementKey.
 	RetirementsBucket = "envoy_retirements"
 	// RetirementKey is RetirementsBucket's one key.

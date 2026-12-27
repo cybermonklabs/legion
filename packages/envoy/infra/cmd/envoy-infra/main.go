@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/roles"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -23,18 +24,12 @@ var stores = seed.Stores{seed.AWSSecretsManager: seed.AWS, seed.GCPSecretManager
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl, barrierread.Open)
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener) int {
-	// deps are a real run's Deps of the writer hold's commands: hold, streams update and census,
-	// store and buckets. hub-restore's abort and the census reconcile the daemon stores' stream ids with
-	// the writer deps.Readers.Stores names, and the census reads the recorded session consumers and
-	// fresh names with the others. They are envoy-infra consumer-names', which this build does not
-	// carry, so it sets no deps.Readers: every census, and an abort that has daemon stores to
-	// reconcile, is UNKNOWN.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
 	deps := writerhold.RealDeps()
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
@@ -56,6 +51,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "roles" {
 		return roles.Command(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && (args[0] == "barrier-read" || args[0] == "step-read") {
+		return barrierread.Command(ctx, args[0], args[1:], stdout, stderr, openStack)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -65,7 +63,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, routes, topology, roles, streams, store, buckets or hold, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, routes, topology, roles, streams, store, buckets, hold, barrier-read or step-read, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -77,6 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	heldcmd.Run(ctx, "store", []string{"--help"}, stdout, stderr, deps)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
+	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	if help {
 		return 0
 	}

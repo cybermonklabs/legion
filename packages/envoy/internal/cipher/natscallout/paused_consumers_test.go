@@ -60,13 +60,14 @@ func TestAnAuthServiceFromBeforeTheListAdmitsOnlyTheReleasedOperatorUnderOne(t *
 	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")))
 	for _, deps := range []Deps{older, current} {
 		requireRefused(deps, labelHeld)
-		requireOperator(deps, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+		requireOperator(deps, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld))
 	}
 
 	paused := signedrecord.PausedConsumer{Stream: bus.Stream, Consumer: "clickhouse-notifications"}
 	stub.set(rowOf(signer.reading(t, 4, natsgrant.OperatorPhaseHeld, "hold-1", paused)))
 	requireRefused(current, labelHeld)
-	requireOperator(current, natsgrant.Operator(natsgrant.OperatorPhaseHeld, paused))
+	wantPaused := withPublish(natsgrant.Operator(natsgrant.OperatorPhaseHeld, paused), globalSourceAdditions(t))
+	requireOperator(current, wantPaused)
 	requireRefused(older, labelHoldUnknown)
 	requireOperator(older, natsgrant.Operator(natsgrant.OperatorPhaseReleased))
 }
@@ -81,7 +82,7 @@ func TestTheHeldOperatorResumesOnlyTheConsumersItsRowLists(t *testing.T) {
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	const listed, other, otherStream = "listed", "other", "EXAMPLE_OTHER"
+	const listed, other, otherStream = "clickhouse-notifications", "delivery-events", "EXAMPLE_OTHER"
 	pause := func(stream, consumer string) string { return "$JS.API.CONSUMER.PAUSE." + stream + "." + consumer }
 	paused := func(stream, consumer string) bool {
 		t.Helper()
@@ -110,8 +111,16 @@ func TestTheHeldOperatorResumesOnlyTheConsumersItsRowLists(t *testing.T) {
 	stub.set(rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseHeld, "hold-1")))
 	operator := connectService(t, url, hourLong(operatorAccount), natsgrant.OperatorInbox)
 	operator.refused(t, pause(bus.Stream, listed), resume)
+	for generation, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseReleased} {
+		stub.set(rowOf(signer.reading(t, uint64(generation+2), phase, "hold-1", signedrecord.PausedConsumer{Stream: bus.Stream, Consumer: listed})))
+		operator.reconnect(t)
+		for _, c := range consumers {
+			operator.refused(t, pause(c.stream, c.consumer), resume)
+			require.True(t, paused(c.stream, c.consumer), "the operator resumed %s/%s outside held", c.stream, c.consumer)
+		}
+	}
 
-	stub.set(rowOf(signer.reading(t, 2, natsgrant.OperatorPhaseHeld, "hold-2", signedrecord.PausedConsumer{Stream: bus.Stream, Consumer: listed})))
+	stub.set(rowOf(signer.reading(t, 4, natsgrant.OperatorPhaseHeld, "hold-2", signedrecord.PausedConsumer{Stream: bus.Stream, Consumer: listed})))
 	operator.reconnect(t)
 	operator.refused(t, pause(bus.Stream, other), resume)
 	operator.refused(t, pause(otherStream, listed), resume)

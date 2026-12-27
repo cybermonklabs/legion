@@ -340,7 +340,7 @@ func rowsINFRA7052() []Store {
 		{
 			Stream: &nats.StreamConfig{
 				Name:              ControlStream,
-				Subjects:          []string{ControlSubjects},
+				Subjects:          slices.Clone(ControlSubjects),
 				Retention:         nats.LimitsPolicy,
 				MaxMsgsPerSubject: -1,
 				Discard:           nats.DiscardNew,

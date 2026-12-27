@@ -301,6 +301,19 @@ It lists every ReplicaSet of each auth Deployment twice, waiting the longest ter
 It refuses where the two reads differ in a ReplicaSet or in one's `metadata.generation`.
 It passes only where GitHub compares every image revision of each ReplicaSet with a running or terminating pod at either read as the floor or ahead of it, and otherwise names each ReplicaSet it refuses.
 
+The Deployments of that gate are `--auth-placement-members`, a comma-separated list given apart from the routing rows.
+A deployment whose cipherd runs before it answers the hub's callout names it there.
+The ordinary `--auth-floor` reads `--auth-deployment <namespace>/<name>` alone, and the deny's read takes `ENVOY_AUTH_SERVICES`, the auth services that the hub's callout lists.
+No list is rebuilt from the rows or from what a read finds.
+
+Each `--auth-target` is one row, a JSON object of nonempty `deployment`, `namespace` and `context` strings, and an `--inputs` file repeats the line `auth-target=`.
+Each member of a list matches exactly one row by its name, and `--auth-deployment` matches exactly one by namespace and name.
+The command refuses, before any auth request and before a hold, a malformed or repeated row, a member with no row or two, a context the kubeconfig cannot use, and a row that the operation's lists do not name.
+Every client is of its row's own context, with no fallback to the current context, the hub's client or the in-cluster configuration.
+
+The reader keeps the sets with no pod in both reads, and refuses a termination grace period above 240 seconds before it waits.
+While `ENVOY_AUTH_SERVICES` names cipherd, the deny's read is `wait:cipherd`, which allows no capture and reads no cipherd pod.
+
 Before you roll the broker or the auth service back below that floor while the row lists a consumer, end the hold while a replica of the current build serves: its move to `released` clears the list.
 A move by an older replica keeps the list beside a signature that does not cover it.
 Current replicas read that row as unknown until one of them moves it again.

@@ -71,6 +71,7 @@ func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 		}
 	}
 	everyStreamsInfo := []string{"$JS.API.STREAM.INFO.* collides with $JS.API.STREAM.INFO.KV_envoy_private_projects"}
+	everyConsumersDelete := []string{"$JS.API.CONSUMER.DELETE.*.* collides with $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>"}
 	require.Equal(t, map[string][]string{
 		"Measure()": everyStreamsInfo,
 		"JSRead()":  everyStreamsInfo,
@@ -80,6 +81,7 @@ func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 			"$JS.API.STREAM.UPDATE.KV_envoy_private_projects collides with $JS.API.STREAM.UPDATE.KV_envoy_private_projects",
 			"$JS.API.CONSUMER.DELETE.*.* collides with $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>",
 		},
+		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": everyConsumersDelete,
 		"Topology()": {
 			"$JS.API.STREAM.INFO.KV_envoy_private_projects collides with $JS.API.STREAM.INFO.KV_envoy_private_projects",
 			"$JS.API.STREAM.CREATE.KV_envoy_private_projects collides with $JS.API.STREAM.CREATE.KV_envoy_private_projects",

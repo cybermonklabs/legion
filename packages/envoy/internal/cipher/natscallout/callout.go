@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -91,6 +92,7 @@ type Settings struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
+	Protected                              *natsgrant.ProtectedConsumers
 	Account                                string
 	replica                                *replicaSettings
 }
@@ -177,6 +179,9 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 }
 
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	if settings.Protected == nil {
+		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
+	}
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -208,6 +213,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if _, err := config.ReadSeedFile("BROKER_NATS_SEED_FILE", settings.SeedFile, nkeys.PrefixByteUser); err != nil {
 		return nil, err
 	}
+	if _, err := stepLayouts(); err != nil {
+		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
+	}
 	lookup := func(name string) (string, bool) {
 		switch name {
 		case "NATS_NKEY_SEED_FILE":
@@ -233,7 +241,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s := &Service{
 		conn:  conn,
 		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
+		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, unknownHolds: &tally{clock: clk}, failures: &tally{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
@@ -363,6 +371,7 @@ func (s *Service) Ready(ctx context.Context) error {
 type answerer struct {
 	issuer, xkey                              nkeys.KeyPair
 	account                                   string
+	protected                                 *natsgrant.ProtectedConsumers
 	deps                                      Deps
 	services                                  []config.NATSService
 	decide                                    DecideFunc
@@ -430,7 +439,8 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
-		Name: claims.ConnectOptions.Name,
+		ServerTags: claims.Server.Tags,
+		Name:       claims.ConnectOptions.Name,
 	}
 	kind := credentialKind(req)
 	var decision Decision
@@ -449,7 +459,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, req, anchor, decision, refused)
+	user, refused := admit(a.account, a.protected, req, anchor, decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -505,11 +515,15 @@ func asRefusal(err error) *Refusal {
 
 const userLife = 900 * time.Second
 
-func admit(account string, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
-	if refused := guard(decision.Grant); refused != nil {
+	if decision.Account != "" {
+		account = decision.Account
+	}
+	decision.Grant = natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
+	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
 	expires := anchor.Add(userLife)

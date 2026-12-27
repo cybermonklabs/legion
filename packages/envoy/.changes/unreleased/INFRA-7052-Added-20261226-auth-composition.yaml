@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Held streams commands take explicit `auth-target` JSON routing rows, an independent
+  `auth-placement-members` inventory for placement and the paused-consumer floor, and
+  `auth-deployment` for the ordinary auth floor. Each named context must exist in the
+  invocation's kubeconfig; malformed, missing, ambiguous, repeated or out-of-operation
+  routes are refused before auth requests or a hold begins, without an ambient or
+  in-cluster fallback.
+
+  The production auth-build reader uses complete two-read ReplicaSet sets and the
+  existing registry/GitHub release reader. The barrier deny composes the released
+  denied-families parser and barrier prerequisites. Cipherd in the deny inventory
+  remains `wait:cipherd`, with no proof, capture or cipherd pod read. Census readers
+  remain unavailable in this release.
+time: 2026-12-26T00:30:00Z
+custom:
+  Issue: INFRA-7052

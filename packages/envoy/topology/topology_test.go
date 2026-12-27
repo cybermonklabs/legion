@@ -690,10 +690,10 @@ func TestTheDeclaredStreamsOverlapNoSubject(t *testing.T) {
 	widened := topology.Declared()
 	i := rowIndex(t, widened, topology.Stream)
 	config := *widened[i].Stream
-	config.Subjects = append(slices.Clone(config.Subjects), topology.ControlSubjects)
+	config.Subjects = append(slices.Clone(config.Subjects), topology.ControlSubjects...)
 	widened[i].Stream = &config
-	if found, want := overlaps(widened), []string{topology.Stream + " " + topology.ControlSubjects + " overlaps " + topology.ControlStream + " " + topology.ControlSubjects}; !slices.Equal(found, want) {
-		t.Fatalf("control: ENVOY_NOTIFICATIONS on %s is found overlapping %v, want %v", topology.ControlSubjects, found, want)
+	if found, want := overlaps(widened), []string{topology.Stream + " notifications.envoy.control.> overlaps " + topology.ControlStream + " notifications.envoy.control.>"}; !slices.Equal(found, want) {
+		t.Fatalf("control: ENVOY_NOTIFICATIONS on %v is found overlapping %v, want %v", topology.ControlSubjects, found, want)
 	}
 	for _, row := range []struct {
 		a, b string

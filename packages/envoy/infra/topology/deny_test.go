@@ -198,17 +198,6 @@ func applyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T, h *commandHub) {
 	}
 }
 
-// deny-check reads what the topology Job's run would add and judges each protected family it
-// covers, without a write: each passes on a passing input, a list that lacks one family refuses
-// that family alone and exits 1, wait names each family not judged and exits 0, the release's
-// empty family table refuses every family, a row planted in the release's table is the one
-// ReleasedFamilies returns and the one the command's own deny-check judges by, and an unset layout
-// input refuses. Given the fixture max_msg_size, it judges the families an apply given the same
-// fixture gates. A stream the hub holds without one of its captures adds that capture under off,
-// and nothing under the hold, which passes whatever the input. A pod input under which apply exits
-// without acting adds nothing. The breaks it catches are a refusal that exits 0, a wait that exits
-// 1, a read of what the run adds that misses an update's capture, a deny-check that reads the rows
-// other than its apply, and a ReleasedFamilies or a command default that holds a table of its own.
 func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	denyInput(t, "reserved")
@@ -255,7 +244,8 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 			require.Empty(t, stderr)
 		})
 	}
-	t.Run("the release's empty family table", func(t *testing.T) {
+	t.Run("an empty table override still refuses every family", func(t *testing.T) {
+		command.PlantReleasedFamilies(t, nil, nil)
 		code, stdout, stderr := check(t, released)
 		require.Equal(t, 1, code)
 		require.Empty(t, stdout)

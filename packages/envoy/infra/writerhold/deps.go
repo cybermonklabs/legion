@@ -51,9 +51,10 @@ type Deps struct {
 	// or a later commit, refuse every client but the held operator the hold barrier's subject on
 	// ENVOY_NOTIFICATIONS. A missing read leaves the capture refused.
 	BarrierDeny func(ctx context.Context, h HubFlags, authFloor string) error
-	// AuthBuilds supplies the deployed auth ReplicaSets and their images' revisions and comparisons.
-	// RealDeps has neither read, so no floor passes.
-	AuthBuilds func(ctx context.Context, h HubFlags) (authreplicas.Reader, authreplicas.Release, error)
+	// ValidateAuth checks this operation's declared auth routes before opening the broker or hub.
+	ValidateAuth func(h HubFlags) error
+	// AuthBuilds supplies the ReplicaSet reader and release for input's declared inventory.
+	AuthBuilds func(ctx context.Context, h HubFlags, input string) (authreplicas.Reader, authreplicas.Release, error)
 	// LaneDeny reads the static users' and deployed auth services' deny of lanes at authFloor or
 	// later, including the applied accounts layout proof. A missing read leaves the lanes owed.
 	LaneDeny func(ctx context.Context, h HubFlags, authFloor string, lanes []string) error
@@ -95,11 +96,19 @@ func (d Deps) mayDelete(stream, consumer string) error {
 	return nil
 }
 
-// RealDeps are a real run's Deps (NewDeps): the hold key from Secret Manager (openKeys), the hub
-// through KubeHub with ComputeDisks (openOperator), and the serving broker's read through
-// InClusterRoute. They hold no census readers: Readers is for cmd/envoy-infra to set.
+// RealDeps composes the hold routes, hub and serving-broker reads with explicit auth routing,
+// ReplicaSet builds and barrier deny reads. It leaves the census readers nil.
 func RealDeps() Deps {
-	return NewDeps(openKeys, openOperator, InClusterRoute().Read)
+	d := NewDeps(openKeys, openOperator, InClusterRoute().Read)
+	d.ValidateAuth = func(h HubFlags) error {
+		if len(h.authInputs) == 0 {
+			return nil
+		}
+		return h.validateAuthRoutes()
+	}
+	d.AuthBuilds = openAuthBuilds
+	d.BarrierDeny = readBarrierDeny
+	return d
 }
 
 // NewDeps are the Deps of keys, the signing key's store, operator, the hub's reach, and

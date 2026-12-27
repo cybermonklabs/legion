@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  Deny listener-based grants the publish of each subject family that only a named writer publishes, such as mailboxes, retire records and owner wakes, where the NATS auth service issues a grant or a GCP hub renders a static user. A host's shared user is also refused fence records and notices. A broker that runs the auth service logs the families its build denies as "auth service denied families" at its start and every minute, and natsgrant exports ProtectedFamilies, Builders and ParseDeniedFamilies for a deployment's check.
+custom:
+  Issue: INFRA-9582

@@ -51,6 +51,17 @@ This kind takes no machine ID, requires the all-projects scope `*`, and receives
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
+With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
+`BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list separated by spaces or commas.
+The first lists distinct uppercase project keys; the second lists distinct listener machine ids
+and includes every listener, webhook-listener, dispatch and edge-listener entry's machine id in
+`BROKER_NATS_SERVICES`.
+The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
+Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
+It also logs `auth service denied families` at its start and every minute.
+That record's `denied_families` lists the [protected subject families](../../infra/docs/nats-permissions.md#permission-sets) that the grants of this build deny to every client but their writers.
+Render both variables before deploying a release that requires them; an older release ignores them.
+
 **Introspection and strict readers**
 
 Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.

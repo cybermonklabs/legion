@@ -48,7 +48,10 @@ func runStreams(d Deps, args ...string) (code int, stdout, stderr string) {
 }
 
 // sharedInputs are the inputs each word but the census takes, less those it requires beside them.
-const sharedInputs = `auth-floor required
+const sharedInputs = `auth-deployment optional
+auth-floor required
+auth-placement-members optional
+auth-target repeated
 broker-url required
 configmap optional
 kube-namespace optional
@@ -59,6 +62,7 @@ session-max-age optional
 signing-key-secret required
 statefulset optional
 verify-keys required
+ENVOY_AUTH_SERVICES optional
 ENVOY_TOPOLOGY_REPORT optional
 `
 
@@ -117,7 +121,7 @@ func TestEachStreamsWordListsTheInputsItsFlagsTake(t *testing.T) {
 			var defined []string
 			flags.VisitAll(func(f *flag.Flag) { defined = append(defined, f.Name) })
 			names := listedNames(want.list)
-			require.ElementsMatch(t, append(defined, topologyrecord.Variable), append(slices.Clone(names), want.argvOnly...))
+			require.ElementsMatch(t, append(defined, authServicesInput, topologyrecord.Variable), append(slices.Clone(names), want.argvOnly...))
 			for _, retired := range []string{"replicas", "stream-max-bytes"} {
 				require.NotContains(t, defined, retired)
 			}
@@ -152,6 +156,8 @@ func heldInputs(word string) map[string][]string {
 		"nats": {"nats://127.0.0.1:1", "nats://127.0.0.1:2"}, "notifications-allow-msg-ttl": {"true"}, "paused-consumer-floor": {""},
 		"session-max-age": {"3h"}, "signing-key-secret": {"projects/example/secrets/hold"}, "statefulset": {"hub"},
 		"verify-keys": {"AAAA"}, topologyrecord.Variable: {"envoy/envoy-topology-report"},
+		"auth-deployment": {"example-broker/envoy-broker"}, "auth-placement-members": {"envoy-broker,cipherd"}, authServicesInput: {"envoy-broker"},
+		"auth-target": {`{"deployment":"envoy-broker","namespace":"example-broker","context":"hub"}`, `{"deployment":"cipherd","namespace":"example-cipher","context":"cipher"}`},
 	}
 	if word != "lower" {
 		values["lanes"] = []string{"on"}
@@ -190,6 +196,8 @@ func TestEachStreamsWordTakesFromItsFileWhatItLists(t *testing.T) {
 				BrokerURL: "https://broker.example", TokenFile: "/dev/null", VerifyKeys: "AAAA", KeySecret: "projects/example/secrets/hold",
 				NATS: flagerr.StringList{"nats://127.0.0.1:1", "nats://127.0.0.1:2"}, ProbeTokenFile: "/dev/null",
 				Namespace: "hub", StatefulSet: "hub", ConfigMap: "hub-config",
+				AuthDeployment: "example-broker/envoy-broker", AuthPlacementMembers: "envoy-broker,cipherd", AuthServices: "envoy-broker",
+				AuthTargets: []string{`{"deployment":"envoy-broker","namespace":"example-broker","context":"hub"}`, `{"deployment":"cipherd","namespace":"example-cipher","context":"cipher"}`},
 			}, hub)
 
 			for _, name := range want.argvOnly {

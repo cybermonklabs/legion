@@ -114,6 +114,14 @@ to run that commit or a later one. --paused-consumer-floor COMMIT, which each ma
 commit from which every build reads a hold row that lists paused consumers. No operation of this
 release writes such a row.
 
+--auth-deployment <namespace>/<name> selects the ordinary floor's Deployment.
+--auth-placement-members names the expected placement and paused-consumer-floor Deployments,
+comma-separated; it is required with --paused-consumer-floor. Each --auth-target is one JSON object
+with nonempty deployment, namespace and context strings, repeated for the operation's target union.
+Every member must match exactly one route, and a route outside that union is refused.
+ENVOY_AUTH_SERVICES, from the inputs file or the environment, is the separate deny inventory.
+Every route uses its named kubeconfig context; no ambient or in-cluster fallback is allowed.
+
 settings: --session-max-age and --notifications-allow-msg-ttl. Copies and limits are the topology
 table's, and no setting is read from the environment.
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
@@ -429,6 +437,13 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if o.HubFlags.RefusedNATSURL(stderr, program) {
 		return 1
 	}
+	if d.ValidateAuth != nil {
+		o.authInputs = o.authReadInputs()
+		if err := d.ValidateAuth(o.HubFlags); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", program, err)
+			return 2
+		}
+	}
 	code, err := heldStreams(ctx, o, settings, target, shapes, program, stdout, stderr, d)
 	if err != nil {
 		return ExitCode(stderr, program, err)
@@ -460,6 +475,11 @@ func (o *streamsOptions) register(flags *flag.FlagSet) {
 	flags.StringVar(&o.allowMsgTTL, "notifications-allow-msg-ttl", "", "whether the notification stream allows per-message TTL")
 	flags.StringVar(&o.authFloor, "auth-floor", "", "the full id of a main commit: the deployed auth service runs it or a later one")
 	flags.StringVar(&o.pausedConsumerFloor, "paused-consumer-floor", "", "the full id of the main commit from which every build reads a hold row that lists paused consumers; no operation of this release writes one")
+	if o.word != "census" {
+		flags.Var((*flagerr.StringList)(&o.AuthTargets), authTargetFlag, "an auth route as JSON with nonempty deployment, namespace and context; repeat")
+		flags.StringVar(&o.AuthDeployment, authDeploymentFlag, "", "the ordinary auth-floor target, <namespace>/<name>")
+		flags.StringVar(&o.AuthPlacementMembers, authPlacementMembersFlag, "", "the expected placement and paused-consumer-floor Deployments, comma-separated")
+	}
 }
 
 // heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code.

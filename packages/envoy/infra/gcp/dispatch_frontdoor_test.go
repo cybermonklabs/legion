@@ -88,6 +88,7 @@ func newFrontDoorCertPaths(t *testing.T, secretURL string) dispatchCertPaths {
 	p := dispatchCertPaths{service: tailnetServicePaths{mount: t.TempDir()}, secret: t.TempDir(), tokens: t.TempDir(), secretURL: secretURL}
 	require.NoError(t, os.MkdirAll(p.cache(), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(p.tokens, "token"), []byte(frontDoorTestToken), 0o600))
+	writeFrontDoorCert(t, p.tokens, "ca", "example-ca", time.Now().Add(time.Hour))
 	return p
 }
 

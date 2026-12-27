@@ -1075,6 +1075,8 @@ func (s *stack) startBrokers(ctx context.Context) error {
 			"BROKER_K8S_OIDC_ISSUER=" + s.issuerURL,
 			"BROKER_K8S_OIDC_AUDIENCE=" + brokerAudience,
 			"BROKER_NATS_URLS=" + natsURLs,
+			"BROKER_NATS_LEGION_PROJECTS=FIXTURE",
+			"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachineA + " " + listenerMachineB,
 			"BROKER_NATS_SEED_FILE=" + s.callout.serviceFile,
 			"BROKER_NATS_ISSUER_SEED_FILE=" + s.callout.issuerFile,
 			"BROKER_NATS_XKEY_SEED_FILE=" + s.callout.xkeyFile,

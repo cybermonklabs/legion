@@ -439,19 +439,47 @@ A missing or malformed one is a usage error before the command takes a hold.
 `streams update --barrier-capture` adds the capture of `notifications.envoy.hold.barrier` to
 `ENVOY_NOTIFICATIONS`, and nothing else, behind two reads:
 
-- the auth service's builds (`Deps.AuthBuilds`, `authreplicas.FloorGate`): each ReplicaSet of each
-  auth Deployment that has a running or terminating pod, listed twice a termination grace period
-  apart, runs only images whose revision GitHub compares as the floor or ahead of it;
+- the ordinary floor's builds (`Deps.AuthBuilds`, `authreplicas.FloorGate`): every ReplicaSet with a
+  running or terminating pod of `--auth-deployment <namespace>/<name>` runs only images whose
+  revision GitHub compares as the floor or ahead of it;
 - then the deny itself (`Deps.BarrierDeny`), right before the capture: the hub's static users and the
   auth service refuse the subject to every other client.
 
-Where either does not pass, the stream stays as it was and `streams lower` does not start. This build
-has neither read, so on a hub whose stream lacks the capture the command refuses.
+Where either does not pass, the stream stays as it was and `streams lower` does not start.
+The deny's read takes two sources: the newest denied-families record of each ready pod of the deny
+inventory, then the hub's static users and rollout, which `barrierread` reads through the context of
+the `--auth-deployment` row.
+Where the deny inventory or `--auth-deployment` names cipherd, the read is `wait:cipherd`: it shows
+no deny, adds no capture and reads no cipherd pod.
 
 Each also takes `--paused-consumer-floor`, the commit from which every build reads a hold row that
 lists paused consumers ([Paused consumers](../docs/writer-hold.md#paused-consumers-a-hold-resumes)).
 A malformed one is refused as the auth floor is.
 No command of this release writes such a row.
+
+The auth reads use three separate inputs.
+`--auth-deployment <namespace>/<name>` selects exactly one routing row for the ordinary floor.
+`--auth-placement-members` is the independently supplied comma-separated expected Deployment list
+for placement and the paused-consumer floor; it is required with `--paused-consumer-floor`.
+`ENVOY_AUTH_SERVICES` names the deny and hold-lift members from the hub's actual callout render.
+A deployment whose cipherd runs before it answers the hub's callout names it in the placement list
+and not in the deny list, and neither list is rebuilt from the rows or from what a read finds.
+
+`--auth-target` is repeated, each value one compact JSON object:
+`{"deployment":"<name>","namespace":"<namespace>","context":"<named-context>"}`.
+Every field is a nonempty string.
+Each expected placement or deny member matches exactly one row by Deployment name; the ordinary
+selector matches exactly one by namespace and Deployment name.
+Duplicate full triples, malformed rows, missing or ambiguous members, and rows outside the
+operation's applicable union are refused.
+An unknown or unusable named context is refused before auth requests or a hold begins.
+The command uses neither the ambient current context nor an in-cluster or hub-client fallback.
+The invocation supplies the kubeconfig and the rows.
+
+The ReplicaSet reader lists the same complete sets twice, zero-count sets included, with unchanged
+generations, and waits the largest observed template grace plus 30 seconds between them.
+It refuses a grace above the 240 seconds counted by precheck, before waiting.
+It reads no auth pod.
 
 ### The limits the journals record
 
@@ -525,6 +553,13 @@ apply's form and the census's flags.
 `ENVOY_TOPOLOGY_REPORT` is an input with no flag. A run with `--inputs` takes it from the file, and
 any other run from the environment. A run with `--inputs` and no `--reason` records its word and
 `GITHUB_RUN_ID` as the reason.
+
+`auth-target` is a repeated input of the four streams words.
+`auth-deployment` and `auth-placement-members` are their scalar selection inputs.
+`ENVOY_AUTH_SERVICES`, like the report name, comes from the file alone with `--inputs`, and from the
+environment without it.
+The producer selects the routing rows for the operation's applicable inventories; a deny-only
+selection carries no placement-only row.
 
 ## Replacing ClickHouse's consumer: `envoy-infra store held-delete`
 

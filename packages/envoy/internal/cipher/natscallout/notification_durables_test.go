@@ -26,7 +26,7 @@ func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 	phases := operatorPhases
 	grants := map[string][]natsgrant.Permissions{}
 	for _, kind := range kinds {
-		admitted := admittedServiceGrants(kind, phases)
+		admitted := admittedServiceGrants(t, kind, phases)
 		require.NotEmpty(t, admitted, "the sample entry of the kind %s was admitted no grant, so none of its grants is read here", kind)
 		grants[string(kind)] = admitted
 	}
@@ -54,7 +54,7 @@ func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 			}
 		}
 	}
-	for _, durable := range []string{natsgrant.OSSVFindDurable, natsgrant.ProofFrontierDurablePrefix + "EXAMPLE", bus.ListenerDurable("example-machine")} {
+	for _, durable := range []string{natsgrant.OSSVFindDurable, natsgrant.ProofFrontierDurablePrefix + reviewedProject, bus.ListenerDurable("example-machine")} {
 		require.True(t, named[durable], "no grant named %s, so the reading of the grants above found nothing: %v", durable, named)
 	}
 }

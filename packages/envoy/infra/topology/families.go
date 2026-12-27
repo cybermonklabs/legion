@@ -55,7 +55,14 @@ func tableOf[F ~struct {
 	return table
 }
 
-var releasedBuilders map[string]natsgrant.Permissions
+var releasedBuilders = func() map[string]natsgrant.Permissions {
+	builders := natsgrant.Builders()
+	grants := make(map[string]natsgrant.Permissions, len(builders))
+	for _, builder := range builders {
+		grants[builder.Name] = builder.Grant
+	}
+	return grants
+}()
 
 func releasedFamilies() familyTable {
 	return tableOf(staticcensus.ReleasedFamilies(), releasedBuilders)
@@ -159,7 +166,7 @@ func (d *denyRead) familyReasons(family string, users staticcensus.StaticUsers) 
 		}
 		for _, name := range slices.Sorted(maps.Keys(d.table.builders)) {
 			grant := d.table.builders[name]
-			if !slices.Contains(row.Writers, name) && staticcensus.Reaches(grant.Publish, grant.PublishDeny, family) {
+			if !slices.Contains(row.Writers, name) && !natsgrant.PassesFamily(grant, family) {
 				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", name, row.Capture))
 			}
 		}

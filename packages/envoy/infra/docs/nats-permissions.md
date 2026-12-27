@@ -9,9 +9,33 @@ Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user take
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
 `packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each.
-The [NATS authorization service](nats-hub.md#the-auth-service) uses the same permission sets as
-static users of the same kind, including deny lists. It adds the private-projects bucket grants
-described below.
+The [NATS authorization service](nats-hub.md#the-auth-service) uses the same grant builders as
+static users of the same kind.
+It adds the private-projects bucket grants described below.
+The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
+The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
+It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
+Of ClickHouse's `clickhouse-notifications`, the topology service keeps the create and the held operator the delete; the operator keeps no create and no delete outside `held`.
+Under `held`, the operator also keeps the pause of each consumer that the verified row lists, and of no other.
+The builders' lists alone are not an issued grant.
+The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
+
+At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
+`Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host` take these, each under `notifications.envoy.`:
+
+- `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;
+
+- `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>` and `hold.barrier`;
+
+- `brokerwake.>`, `mark.*.*`, `mark.owner.>`, `ownerwake.>`, `kept.session.>` and `kept.daemon.>`.
+
+`Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
+No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
+Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
+
+A broker that runs the auth service logs `auth service denied families` at its start and every minute, with the sorted `denied_families` its own grants refuse to every client but a family's writers.
+`natsgrant.ParseDeniedFamilies` reads the newest such record from a pod's log.
+
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 ### Listener grant
@@ -23,8 +47,8 @@ It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
-  publish straight onto NATS (one the stream does not capture), but the two lanes its publish
-  deny names (below);
+  publish straight onto NATS (one the stream does not capture), but the three lanes and the two
+  stream barriers its publish deny names (below);
 - the stream's `$JS.API.STREAM.INFO`, `CREATE` and `UPDATE`, its stored-message get
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, its durable consumer `listener-<m>`'s
   `$JS.API.CONSUMER.INFO` and `CREATE`, the durable's acknowledgements
@@ -187,8 +211,9 @@ Sessions sharing that user can write the same machine's refusal records.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
-Its publish deny names the three lanes of `notifications.>` that one user alone publishes, so the
-server refuses each to every other set built on these entries:
+Its publish deny names the three lanes of `notifications.>` that one user alone publishes, and the
+two stream barriers that only the held operator publishes, so the server refuses each to every
+other set built on these entries:
 
 - `notifications.dispatch.>`, Dispatch's lane. Only Dispatch's user publishes it: `envoy-dispatch`'s
   outbox publishes every issue, document and project event there. `DispatchPermissions` takes
@@ -208,6 +233,12 @@ server refuses each to every other set built on these entries:
   of the CI lane, so Dispatch's grant keeps the lane open until Dispatch's server pin passes this
   release. No session connects as Dispatch's user. `HostPermissions` also denies a subscription to
   the lane (below).
+- `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, the stream
+  barriers, which the writer hold stores on `ENVOY_NOTIFICATIONS` and on `ENVOY_MAILBOXES` to mark
+  where the hold began. Only the held operator publishes them (`held`, below). No set built on
+  these entries takes either off its deny, and every other grant `natsgrant` builds either cannot
+  publish them or denies both. A hub refuses to render a static user whose publish rules admit
+  either unless it denies it explicitly ([The hub's users](nats-hub.md#the-hubs-users)).
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by
@@ -423,6 +454,9 @@ trust domain: any process that reaches the server as it, a listener's own proces
 the host, holds the whole grant above, host sessions included, since sessions run as the Unix user
 that already reads the host's seed. See the [host and listener grant tests](../core/permissions_live_test.go)
 and [integration test instructions](development.md).
+
+Its publish deny also covers public and private project wake lanes,
+`notifications.legion.*.wake` and `private.*.notifications.legion.*.wake`, but keeps the shared lane `notifications.legion.wake`.
 
 ### Dedicated listener user
 
@@ -702,9 +736,11 @@ on every Legion daemon's state lane); the info, unfiltered create, pull and ackn
 `dispatch-ci`, which Dispatch creates itself and never deletes; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
-subscription to every session's agent-stream frames; and publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
-`gcp:NatsHub` user with `dispatchMachineId`
+subscription to every session's agent-stream frames; publication and subscription on
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and the
+control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there. A `gcp:NatsHub` user with
+`dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user every durable Dispatch
 binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci` and
 `merge-bot-runner-events`. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
@@ -865,18 +901,60 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `KV_envoy_webhook_redelivery`; every stream's and consumer's delete; a stored-message get on
   `ENVOY_NOTIFICATIONS` for the storage scrub; and the stored-message get and purge of
   `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
-  `dispatch-ci` may still need before purging ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream));
-  and the snapshot and restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_merge_state`,
-  `KV_envoy_dpop_proofs` and `KV_envoy_webhook_redelivery`. Back up copied buckets
-  (`envoy-infra buckets backup`) and purge CI copies only under a hold. Where the row lists paused
-  consumers, `held` adds the literal `$JS.API.CONSUMER.PAUSE.<stream>.<consumer>` of each, by which
-  the operator resumes it; no other grant of the operator holds a `CONSUMER.PAUSE`
-  ([Paused consumers a hold resumes](writer-hold.md#paused-consumers-a-hold-resumes)). `held` also
-  reads the retirement key back, by
+  `dispatch-ci` may still need before purging
+  ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
+  of every other protected stream; and last the publishes of the two stream barriers,
+  `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, and of the
+  agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
+  `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
+  the last message of a family it moves and the storage scrub reads the stream, and the put of the
+  role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
+  sit in their new accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra
+  buckets backup`), and every purge of the CI copy stream is taken under a hold.
+  Where the row lists paused consumers, `held` adds each literal
+  `$JS.API.CONSUMER.PAUSE.<stream>.<consumer>`, by which the operator resumes it; no other phase
+  holds that call. A store account's held user keeps it only for streams that account stores.
+  `held` also reads the retirement key through
   `$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay` and the bucket's
-  info, and writes nothing in that bucket, the barrier key included.
+  info, and writes nothing in that bucket.
 
-No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
+Every phase's grant also takes the flow-control deny and the role-lease deny every grant
+`natsgrant` builds takes: an explicit deny of each flow-control form of the context records and of
+each role-lease key (`natsgrant.RoleLeaseKeys()`) its publish allow overlaps. Under a hold, an allow
+entry that lies inside a role-lease key is the held operator's own row on that key and selects no
+deny of it, while an entry wider than the key still does.
+
+The held operator is one CONNECT user per store account under a layout step, and `service` with no
+step. With no step tag on the request's server, the operator's user `service` sits in the account
+`BROKER_NATS_ACCOUNT` names and holds its phase's grant, `held`'s included. Under a layout step
+(the hub's `accountLayout`), `service` sits in `CLIENTS`, which holds no stream, and a row that reads
+`held` gives it `prepare`'s grant; the held rows go to `operator-<account word>`
+(`natscred.OperatorUserPrefix`, `notifications` for `JETSTREAM`), one user for each account the
+server's step gives JetStream, which the auth service admits only while the row reads `held`, into
+that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
+of the streams its account stores: every `held` entry that names one of those streams, a publish
+going with the stream that captures it (the notification stream's barrier and the agent-input cut
+with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
+no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
+`CONSUMER.DELETE.*.*`, which reach that account's own store alone. Each also holds its side of each
+of the step's moves, so a store's move rows sit only with the two accounts of its move: in the
+account a move takes a store out of, the store's snapshot `$JS.API.STREAM.SNAPSHOT.<store>`, the
+acknowledgements of its chunks `$JS.SNAPSHOT.ACK.<store>.>` and its delete
+(`natsgrant.MoveSourceRows`); in the account the move brings it into, its restore
+`$JS.API.STREAM.RESTORE.<store>`, the chunks `$JS.SNAPSHOT.RESTORE.<store>.*` and its delete
+(`natsgrant.MoveDestinationRows`). With no step tag, a row that reads `held` also gives `service`,
+which then sits in the global account, that account's side of every carried step's moves out of it,
+less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
+
+No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
+that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
+`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ` and `$SYS.REQ.SERVER.*.KICK`, and
+subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's account asks for it with the
+CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth service admits only while the
+row reads `held`, into the system account `$SYS`, whatever the server's step, and the auth service
+answers no other grant in `$SYS`. `packages/envoy/natscensus` reads every declared server's
+connections and accounts through it, with the two `PING` requests alone.
+
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
 a subject nothing else uses, so the probe only shows whether the hub admits a connection.
 
@@ -903,12 +981,22 @@ The `proof-frontier` service can read Dispatch issue events for the start page. 
 `BROKER_NATS_SERVICES`. The first `-` means no machine ID. List 1–16 distinct uppercase project
 keys. The scope cannot be `*`, `-`, or empty.
 
-The grant allows consumer info, pull, and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
-on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed durable exists on
-that stream, uses explicit acknowledgements, and has exactly the filter
-`notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
-The broker authorizes by durable name. It does not create consumers or check their filters.
-The writer hold's census keeps each such durable and names one of any other shape on a `LEFT` line ([`envoy-infra streams census`](writer-hold.md#envoy-infra-streams)).
+The grant allows consumer info, pull and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
+on `ENVOY_NOTIFICATIONS`, and creates that durable only with the filter
+`notifications.dispatch.issue.<PROJECT>.>` in the request subject.
+Before adding the entry, verify that every listed durable exists on that stream, uses explicit
+acknowledgements and has exactly that filter, with the same uppercase key as its name.
+Create a missing durable with the proof-frontier credential and a filtered request, not
+`nats consumer add`, whose stream lookup the grant does not allow:
+
+```sh
+nats req --inbox-prefix _INBOX_proof_frontier '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-<PROJECT>.notifications.dispatch.issue.<PROJECT>.>' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"proof-frontier-dispatch-<PROJECT>","ack_policy":"explicit","filter_subject":"notifications.dispatch.issue.<PROJECT>.>"}}'
+```
+
+The broker authorizes the create subject; it creates no consumer itself.
+The grant includes neither the unfiltered create nor `CONSUMER.DURABLE.CREATE`.
+The writer hold's census keeps each such durable and names one of any other shape on a `LEFT` line
+([`envoy-infra streams census`](writer-hold.md#envoy-infra-streams)).
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`

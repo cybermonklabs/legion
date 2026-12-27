@@ -27,7 +27,11 @@ import (
 	"k8s.io/client-go/rest"
 	fakerest "k8s.io/client-go/rest/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/sjawhar/envoy/infra/authreplicas"
 )
+
+const authServiceNamespace = "dispatch"
 
 // logKube is a fake API whose pods/log answers what log does, which the fake clientset's own cannot
 // tell by pod.
@@ -156,9 +160,13 @@ func (b *brokerFamilies) read(_, pod, container string) (string, error) {
 }
 
 func (b *brokerFamilies) denies(services ...string) AuthDenies {
+	client := logKube{Interface: fake.NewClientset(b.objects...), log: b.read}
+	var deployments []authreplicas.Deployment
+	for _, service := range services {
+		deployments = append(deployments, authreplicas.Deployment{Client: client, Namespace: authServiceNamespace, Name: service})
+	}
 	return AuthDenies{
-		Kube:     logKube{Interface: fake.NewClientset(b.objects...), log: b.read},
-		Services: services, Parse: recordedFamilies, Interval: time.Minute,
+		Deployments: deployments, Parse: recordedFamilies, Interval: time.Minute,
 		Wait: func(_ context.Context, d time.Duration) error { b.waited = append(b.waited, d); return nil },
 	}
 }
@@ -280,7 +288,7 @@ func TestTheDeniedFamiliesReaderHoldsWhatItCannotRead(t *testing.T) {
 		return true, nil, apierrors.NewForbidden(corev1.Resource("pods"), "", errors.New("no list"))
 	})
 	refused := b.denies("envoy-broker")
-	refused.Kube = forbidden
+	refused.Deployments[0].Client = forbidden
 	_, err = refused.Read(t.Context())
 	require.True(t, apierrors.IsForbidden(err), "%v", err)
 	b.pod("envoy-broker", "new", true, familyLine(barrierFamily))

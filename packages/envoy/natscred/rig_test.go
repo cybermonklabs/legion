@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -86,6 +87,25 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	}
 	listed, err := config.ParseNATSServices(services, boot.Settings{})
 	require.NoError(t, err)
+	var projects, machines []string
+	for _, entry := range listed {
+		for _, project := range entry.Projects {
+			if !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+		}
+		if entry.MachineID != "" && !slices.Contains(machines, entry.MachineID) {
+			machines = append(machines, entry.MachineID)
+		}
+	}
+	if len(projects) == 0 {
+		projects = []string{"FIXTURE"}
+	}
+	if len(machines) == 0 {
+		machines = []string{"fixture-listener"}
+	}
+	protected, err := natsgrant.NewProtectedConsumers(projects, machines)
+	require.NoError(t, err)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
 	deps.Log = slog.New(slog.NewTextHandler(log, nil))
@@ -96,6 +116,7 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
+			Protected: protected,
 		},
 		deps: deps,
 	}
