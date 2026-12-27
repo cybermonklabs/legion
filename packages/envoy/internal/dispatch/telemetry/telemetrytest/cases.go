@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -290,6 +292,7 @@ func (c Case) Check(t testing.TB, s *Store) {
 
 func (c Case) check(t testing.TB, s *Store, when string) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE check")()
 	if when != "" {
 		when = " " + when
 	}
@@ -335,10 +338,7 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	if s.caseMessages == nil {
 		s.caseMessages = make(map[heldMessageKey]bool)
 	}
-	var first []Message
-	for _, publish := range c.Publishes {
-		first = append(first, c.redeliver(t, s, views, publish, send)...)
-	}
+	first := c.redeliver(t, s, views, send)
 	afterFirst := s.caseCounts(t, views, first)
 	c.check(t, s, "after the stream delivered each message again")
 	envelopes := map[string]bool{}
@@ -346,12 +346,10 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 		envelopes[envelopeID(message)] = true
 	}
 	all, newEnvelope := slices.Clone(first), false
-	for _, publish := range c.Publishes {
-		for _, message := range c.publishAgain(t, s, views, publish, send, first, afterFirst) {
-			s.caseMessages[heldMessageKey{message.Subject, string(message.Data)}] = true
-			newEnvelope = newEnvelope || !envelopes[envelopeID(message)]
-			all = append(all, message)
-		}
+	for _, message := range c.publishAgain(t, s, views, send, first, afterFirst) {
+		s.caseMessages[heldMessageKey{message.Subject, string(message.Data)}] = true
+		newEnvelope = newEnvelope || !envelopes[envelopeID(message)]
+		all = append(all, message)
 	}
 	c.check(t, s, "after each message was published again through its route")
 	counts := s.caseCounts(t, views, all)
@@ -376,10 +374,11 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	return counts
 }
 
-func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish Publish, send Sender) []Message {
+func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, send Sender) []Message {
 	t.Helper()
-	name := c.publishName(publish)
-	subjects := c.heldSubjects(t, s, publish)
+	defer telemetry.ScratchPhase("PHASE first way")()
+	name := filepath.Base(c.Dir)
+	subjects := c.allHeldSubjects(t, s)
 	for _, table := range slices.Sorted(maps.Keys(TypedTables)) {
 		s.exec(t, "SYSTEM STOP MERGES events."+table)
 	}
@@ -389,21 +388,79 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		}
 	}()
 	began := s.Query(t, Admin, "SELECT now64(3, 'UTC')")
-	storedBefore := s.storedOn(t, subjects)
 	baseline := s.deliveryBaseline(t, subjects)
 	release := func() {}
 	if len(subjects) > 0 {
+		made := telemetry.ScratchPhase("PHASE make the hold")
 		release = s.HoldAcks(t, subjects, ackWait, ackHold)
+		made()
 	}
 	defer release()
+	var held, unread []Message
+	publishOf := map[string]int{}
+	for index, publish := range c.Publishes {
+		again, sent := c.deliveredAgain(t, s, publish, send, subjects)
+		held = append(held, again...)
+		for _, message := range again {
+			publishOf[bodyHash(message.Data)] = index
+		}
+		for _, message := range sent {
+			if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
+				unread = append(unread, message)
+			}
+		}
+	}
+	ended := telemetry.ScratchPhase("PHASE end the hold")
+	release()
+	ended()
+	received := s.awaitEveryDelivery(t, name, subjects, baseline)
+	s.Settle(t)
+	for _, d := range slices.SortedFunc(maps.Keys(received), func(a, b durable) int { return strings.Compare(a.name, b.name) }) {
+		heldOn := uint64(0)
+		for _, message := range held {
+			if durableOf(s, message.Subject) == d {
+				heldOn++
+			}
+		}
+		made := received[d] - baseline[d].received
+		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages", name, made, d.name, heldOn)
+		if made < 2*heldOn {
+			t.Errorf("%s: first way: the reader received %d messages from %s for %d held messages, want each at least twice", name, made, d.name, heldOn)
+		}
+	}
+	if len(held) > 0 {
+		for line := range strings.Lines(s.Query(t, Admin, "SELECT hex(MD5(body)) AS hash, subject, count(), arrayStringConcat(arraySort(groupArray(toString(written_at))), ', '), dateDiff('millisecond', fromUnixTimestamp64Milli(any(JSONExtractInt(body, 'issued_at')), 'UTC'), min(written_at)) FROM events.bus WHERE hash IN ("+bodyHashes(held)+") GROUP BY hash, subject ORDER BY min(written_at), subject")) {
+			row := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+			if len(row) != 5 {
+				t.Fatalf("%s: read the copies of the case's messages: %q", name, row)
+			}
+			t.Logf("%s: first way: the message on %s is %s copies in events.bus, inserted at %s; the first was inserted %s ms after its envelope's issued_at", c.publishName(c.Publishes[publishOf[row[0]]]), row[1], row[2], row[3], row[4])
+		}
+	}
+	s.insertTimes(t, views, name, began, held, publishOf)
+	for _, message := range unread {
+		if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
+			t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
+		}
+	}
+	return held
+}
+
+func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sender, subjects []string) (held, messages []Message) {
+	t.Helper()
+	defer telemetry.ScratchPhase("PHASE first way, one publish")()
+	name := c.publishName(publish)
+	own := c.heldSubjects(t, s, publish)
+	storedBefore := s.storedOn(t, own)
 	sent := send(t, s, publish)
 	if sent.Duplicate || sent.Stored != len(sent.Messages) {
 		t.Fatalf("%s: first way: the route stored %d of the %d messages it holds for the publish (duplicate %t), want each stored anew", name, sent.Stored, len(sent.Messages), sent.Duplicate)
 	}
-	held := s.read(sent.Messages)
+	held = s.read(sent.Messages)
 	for _, message := range held {
 		requireUniqueHeld(t, s.caseMessages, message)
 	}
+	secondCopies := telemetry.ScratchPhase("PHASE until the second copies")
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
@@ -414,121 +471,106 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 			return copies, copies >= 2
 		})
 	}
-	release()
-	received := s.awaitEveryDelivery(t, name, subjects, baseline)
+	secondCopies()
 	s.Settle(t)
-
-	storedAfter := s.storedOn(t, subjects)
-	for _, subject := range subjects {
+	storedAfter := s.storedOn(t, own)
+	for _, subject := range own {
 		want := uint64(onSubject(held, subject))
 		if got := storedAfter[subject] - storedBefore[subject]; got != want {
 			t.Errorf("%s: first way: the stream stored %d messages on %s, want the %d the publish stored: the copies in events.bus are not one message delivered again", name, got, subject, want)
 		}
 	}
-	t.Logf("%s: first way: the stream stored %d messages on %v, the %d the publish stored", name, len(held), subjects, sent.Stored)
-	for _, d := range slices.SortedFunc(maps.Keys(received), func(a, b durable) int { return strings.Compare(a.name, b.name) }) {
-		heldOn := uint64(0)
-		for _, message := range held {
-			if durableOf(s, message.Subject) == d {
-				heldOn++
-			}
-		}
-		made := received[d] - baseline[d].received
-		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages", name, made, d.name, heldOn)
-		if made <= heldOn {
-			t.Errorf("%s: first way: the reader received %d messages from %s for %d held messages: the stream delivered nothing again", name, made, d.name, heldOn)
-		}
-	}
-	for _, message := range held {
-		row := strings.Split(s.Query(t, Admin, "SELECT count(), arrayStringConcat(arraySort(groupArray(toString(written_at))), ', '), dateDiff('millisecond', fromUnixTimestamp64Milli(any(JSONExtractInt(body, 'issued_at')), 'UTC'), min(written_at)) FROM events.bus WHERE "+copiesOf(message)), "\t")
-		if len(row) != 3 {
-			t.Fatalf("%s: read the copies of the message on %s: %q", name, message.Subject, row)
-		}
-		t.Logf("%s: first way: the message on %s is %s copies in events.bus, inserted at %s; the first was inserted %s ms after its envelope's issued_at", name, message.Subject, row[0], row[1], row[2])
-	}
-	s.insertTimes(t, views, name, began, held)
-	for _, message := range sent.Messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
-				t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
-			}
-		}
-	}
-	return held
+	t.Logf("%s: first way: the stream stored %d messages on %v, the %d the publish stored", name, len(held), own, sent.Stored)
+	return held, sent.Messages
 }
 
-func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began string, held []Message) {
+func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began string, held []Message, publishOf map[string]int) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE insertTimes")()
 	if len(held) == 0 {
 		return
 	}
 	hashes := bodyHashes(held)
+	var bodies, publishes []string
+	for _, hash := range slices.Sorted(maps.Keys(publishOf)) {
+		bodies, publishes = append(bodies, quote(hash)), append(publishes, strconv.Itoa(publishOf[hash]))
+	}
+	publish := "transform(c.body_md5, [" + strings.Join(bodies, ", ") + "], [" + strings.Join(publishes, ", ") + "], -1)"
 	for _, table := range slices.Sorted(maps.Keys(TypedTables)) {
 		owner := TypedTables[table].Owner
-		want := s.Query(t, Admin, "SELECT owner_id, arrayStringConcat(arraySort(groupUniqArray(toString(written_at))), ', ') FROM ("+
-			"SELECT c.owner_id AS owner_id, b.written_at AS written_at FROM "+
+		answer := s.Query(t, Admin, "SELECT owner_id, arrayStringConcat(arraySort(groupUniqArrayArray(times)), ', '), min(length(times)) FROM ("+
+			"SELECT c.owner_id AS owner_id, "+publish+" AS publish, groupUniqArray(toString(b.written_at)) AS times FROM "+
 			"(SELECT DISTINCT toString(tuple("+owner+")) AS owner_id, bus_subject, body_md5 FROM ("+views[table]+") WHERE body_md5 IN ("+hashes+")) AS c "+
 			"INNER JOIN (SELECT subject AS bus_subject, hex(MD5(body)) AS body_md5, written_at FROM events.bus WHERE body_md5 IN ("+hashes+")) AS b "+
-			"ON c.bus_subject = b.bus_subject AND c.body_md5 = b.body_md5) GROUP BY owner_id ORDER BY owner_id")
-		if want == "" {
+			"ON c.bus_subject = b.bus_subject AND c.body_md5 = b.body_md5 GROUP BY owner_id, publish) GROUP BY owner_id ORDER BY owner_id")
+		if answer == "" {
 			continue
 		}
+		var lines []string
+		fewest := math.MaxInt
+		for line := range strings.Lines(answer) {
+			line = strings.TrimSuffix(line, "\n")
+			at := strings.LastIndexByte(line, '\t')
+			n, err := strconv.Atoi(line[at+1:])
+			if err != nil {
+				t.Fatalf("%s: read the insert times of %s's owner ids: %q", name, table, line)
+			}
+			lines, fewest = append(lines, line[:at]), min(fewest, n)
+		}
+		want := strings.Join(lines, "\n")
 		got := s.Query(t, Admin, "SELECT toString(tuple("+owner+")) AS owner_id, arrayStringConcat(arraySort(groupUniqArray(toString(written_at))), ', ') FROM events."+table+
 			" WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC') AND ("+owner+") IN (SELECT "+owner+" FROM ("+views[table]+") WHERE body_md5 IN ("+hashes+"))"+
 			" GROUP BY owner_id ORDER BY owner_id")
 		if got != want {
-			t.Errorf("%s: first way: events.%s's rows written since the publish began do not carry exactly the insert times of its copies in events.bus, so a copy the stream delivered again did not reach it.\nwant (owner id, insert times):\n%s\ngot:\n%s", name, table, want, got)
+			t.Errorf("%s: first way: events.%s's rows written since the case began do not carry exactly the insert times of its copies in events.bus, so a copy the stream delivered again did not reach it.\nwant (owner id, insert times):\n%s\ngot:\n%s", name, table, want, got)
 			continue
-		}
-		owners, fewest := 0, 0
-		for line := range strings.Lines(want) {
-			_, times, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-			n := len(strings.Split(times, ", "))
-			if owners == 0 || n < fewest {
-				fewest = n
-			}
-			owners++
 		}
 		if fewest < 2 {
-			t.Errorf("%s: first way: an owner id of events.%s carries %d insert time; a message delivered again carries at least 2:\n%s", name, table, fewest, want)
+			t.Errorf("%s: first way: an owner id of events.%s carries %d insert time of one publish; a message delivered again carries at least 2:\n%s", name, table, fewest, want)
 			continue
 		}
-		t.Logf("%s: first way: events.%s: %d owner ids, each carrying exactly the insert times of its copies, at least %d", name, table, owners, fewest)
+		t.Logf("%s: first way: events.%s: %d owner ids, each carrying exactly the insert times of its copies, at least %d of each publish", name, table, len(lines), fewest)
 	}
 }
 
-func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, publish Publish, send Sender, first []Message, afterFirst CaseCounts) []Message {
+func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, send Sender, first []Message, afterFirst CaseCounts) []Message {
 	t.Helper()
-	name := c.publishName(publish)
-	subjects := c.heldSubjects(t, s, publish)
+	defer telemetry.ScratchPhase("PHASE second way")()
+	name := filepath.Base(c.Dir)
+	subjects := c.allHeldSubjects(t, s)
 	storedBefore := s.storedOn(t, subjects)
-	sent := send(t, s, publish)
+	wantOn := map[string]uint64{}
+	var held []Message
+	for _, publish := range c.Publishes {
+		sent := send(t, s, publish)
+		want := len(sent.Messages)
+		if sent.Duplicate {
+			want = 0
+		}
+		if sent.Stored != want {
+			t.Errorf("%s: second way: the route answered %d stored of the %d messages it holds for the publish, duplicate %t: a duplicate stores none, and a new publish each", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
+		}
+		t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t)", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
+		for _, message := range s.read(sent.Messages) {
+			held = append(held, message)
+			if !sent.Duplicate {
+				wantOn[message.Subject]++
+			}
+		}
+	}
 	s.Settle(t)
 	storedAfter := s.storedOn(t, subjects)
-	want := len(sent.Messages)
-	if sent.Duplicate {
-		want = 0
-	}
-	if sent.Stored != want {
-		t.Errorf("%s: second way: the route answered %d stored of the %d messages it holds for the publish, duplicate %t: a duplicate stores none, and a new publish each", name, sent.Stored, len(sent.Messages), sent.Duplicate)
-	}
-	held := s.read(sent.Messages)
 	for _, subject := range subjects {
-		wantOn := uint64(0)
-		if !sent.Duplicate {
-			wantOn = uint64(onSubject(held, subject))
-		}
-		if got := storedAfter[subject] - storedBefore[subject]; got != wantOn {
-			t.Errorf("%s: second way: the stream stored %d messages on %s, want the %d the route answered", name, got, subject, wantOn)
+		if got := storedAfter[subject] - storedBefore[subject]; got != wantOn[subject] {
+			t.Errorf("%s: second way: the stream stored %d messages on %s, want the %d the routes answered", name, got, subject, wantOn[subject])
 		}
 	}
-	t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t) on %v", name, sent.Stored, len(sent.Messages), sent.Duplicate, subjects)
 	hashes := bodyHashes(first)
 	for _, table := range slices.Sorted(maps.Keys(afterFirst)) {
 		final := s.final(t, views, table, hashes)
 		t.Logf("%s: second way: events.%s holds %d of the case's rows FINAL, %d after the first way", name, table, final, afterFirst[table].Final)
 		if final != afterFirst[table].Final {
-			t.Errorf("%s: second way: events.%s holds %d of the case's rows FINAL, %d after the first way: the publish made a row of its own", name, table, final, afterFirst[table].Final)
+			t.Errorf("%s: second way: events.%s holds %d of the case's rows FINAL, %d after the first way: a publish made a row of its own", name, table, final, afterFirst[table].Final)
 		}
 	}
 	return held
@@ -536,6 +578,7 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, publ
 
 func (s *Store) caseCounts(t testing.TB, views map[string]string, messages []Message) CaseCounts {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE caseCounts")()
 	counts := CaseCounts{}
 	if len(messages) == 0 {
 		return counts
@@ -677,6 +720,19 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 	return subjects
 }
 
+func (c Case) allHeldSubjects(t testing.TB, s *Store) []string {
+	t.Helper()
+	var subjects []string
+	for _, publish := range c.Publishes {
+		for _, subject := range c.heldSubjects(t, s, publish) {
+			if !slices.Contains(subjects, subject) {
+				subjects = append(subjects, subject)
+			}
+		}
+	}
+	return subjects
+}
+
 func (s *Store) read(messages []Message) []Message {
 	var read []Message
 	for _, message := range messages {
@@ -734,6 +790,7 @@ func (s *Store) streamCopies(t testing.TB, d durable) uint64 {
 
 func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]deliveryCount {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE deliveryBaseline")()
 	return testwait.Until(t, "the reader and bus to have a settled baseline between deliveries", func() (map[durable]deliveryCount, bool) {
 		received := s.receivedBy(t, subjects)
 		s.Settle(t)
@@ -747,6 +804,7 @@ func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]de
 
 func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]uint64 {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE awaitEveryDelivery")()
 	deadline := time.Now().Add(redeliveryDeadline)
 	var delivered map[durable]uint64
 	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
