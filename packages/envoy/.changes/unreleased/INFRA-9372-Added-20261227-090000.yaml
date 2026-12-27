@@ -1,0 +1,5 @@
+kind: Added
+body: Shared comment-delivery constructors encode marked sends and Retry identities consistently across Dispatch builds. The transport's pure identity helper preserves path prefixes, separates modes and numbered Retries, and retains existing keys for unmarked sends. Attempt lookup helpers translate stored target-local and post-wide addresses without consulting a post's current target.
+time: 2026-12-27T09:00:00Z
+custom:
+  Issue: INFRA-9372

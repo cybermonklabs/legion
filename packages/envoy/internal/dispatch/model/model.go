@@ -3669,6 +3669,13 @@ func NamedDocumentOf(scope TextScope) NamedDocument {
 	return NamedDocument{QuestionDocument: scope}
 }
 
+// SendKeyFormMessage and SendKeyFormComment are the forms a comment can record for the keys of its
+// sends (comments.send_key_form). PostSendKey reads them.
+const (
+	SendKeyFormMessage = "message"
+	SendKeyFormComment = "comment"
+)
+
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`

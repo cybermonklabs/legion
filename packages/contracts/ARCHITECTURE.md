@@ -22,6 +22,9 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
+- Marked comment sends share the optional delivery members and copy send list from `src/dispatch-api-comment-delivery.ts`.
+  The Go delivery types and identity prefixes are generated from those schemas, so Dispatch and the listener use the same wire names without importing each other's implementation.
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 

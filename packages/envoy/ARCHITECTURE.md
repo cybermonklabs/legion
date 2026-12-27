@@ -191,6 +191,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
+- The pure comment-delivery constructors in `internal/dispatch/model` receive the stored first-target event and text version from their caller, never from a clock or a lookup.
+  A separate finished event supplies the frame's payload, including a carried post with no stored creation event.
+  `internal/bus.CommentSendMsgID` interprets the generated delivery contract without importing Dispatch or reading its tables; callers decide whether the source may supply those members.
+
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
