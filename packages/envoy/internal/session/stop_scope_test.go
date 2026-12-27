@@ -20,7 +20,7 @@ func newStopScopeRig(t *testing.T) stopScopeRig {
 	t.Helper()
 	clock := time.Now()
 	now := func() time.Time { return clock }
-	return stopScopeRig{r: openBindingRegistry(t, setupNATS(t), WithSessionClock(now)), known: openKnown(t, now)}
+	return stopScopeRig{r: openBindingRegistry(t, givenUpClient(t), WithSessionClock(now)), known: openKnown(t, now)}
 }
 
 func (s stopScopeRig) registers(t *testing.T, admission string, projects ...string) {
