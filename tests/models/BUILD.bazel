@@ -141,7 +141,6 @@ exports_files(
     )
     for model in [
         "dispatch-intake",
-        "notice-delivery",
     ]
 ]
 

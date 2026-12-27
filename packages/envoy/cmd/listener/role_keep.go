@@ -1420,6 +1420,9 @@ func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep
 
 func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder string, storedAt, took time.Time) (contracts.Envelope, string, bool) {
 	topic, daemon := daemonReports(item, bus.Keep{Receipts: true})
+	if owed.Project != "" {
+		topic, daemon = bus.LegionReportSubject(owed.Project), true
+	}
 	if !daemon {
 		return contracts.Envelope{}, "", false
 	}

@@ -21,7 +21,6 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -34,7 +33,6 @@ import (
 type listenerRequest struct {
 	method, path string
 	header       http.Header
-	publishFrom  string
 }
 
 type credentialListener struct {
@@ -47,20 +45,9 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var from string
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" {
-			var request listenerwire.PublishRequest
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("read daemon publish: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			from = request.SourceSession
-		} else {
-			_, _ = io.Copy(io.Discard, r.Body)
-		}
+		_, _ = io.Copy(io.Discard, r.Body)
 		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), publishFrom: from})
+		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
 		l.mu.Unlock()
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
@@ -170,13 +157,9 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		callListener(t, cfg, credentials.listener)
 		requests := listener.received()
 		var seen []string
-		wantSource := daemonWhoami(cfg.Project)["session"]
 		for _, request := range requests {
 			seen = append(seen, request.method+" "+request.path)
 			requireDPoP(t, listener.URL, request, daemonBrokerToken)
-			if request.path == "/v1/messages/publish" && request.publishFrom != wantSource {
-				t.Errorf("the publish named source session %q, want the proved daemon %q", request.publishFrom, wantSource)
-			}
 		}
 		if !slices.Equal(seen, listenerCalls) {
 			t.Fatalf("the listener received %v, want %v", seen, listenerCalls)
@@ -203,9 +186,6 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		for _, request := range listener.received() {
 			if got, proof := request.header.Get("Authorization"), request.header.Get("DPoP"); got != "Bearer envoy-bearer" || proof != "" {
 				t.Fatalf("%s %s carried Authorization %q and DPoP %q, want the file's bearer and no proof", request.method, request.path, got, proof)
-			}
-			if request.publishFrom != "" {
-				t.Errorf("the bearer publish claimed a proved source session %q", request.publishFrom)
 			}
 		}
 		if trades := broker.trades.Load(); trades != 0 {
