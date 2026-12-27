@@ -124,15 +124,17 @@ type ClaimTaskResponse struct {
 // ClaimTaskReadResponse is the body the read-only form answers. State says what the agent should
 // be doing. DeliveryID and Task are the claim's current task and its text, set only where State is
 // TaskStateTask. Started says that this delivery was already reported started, so the agent
-// continues it rather than beginning it again. Kind names which pending delivery it is. Directory
-// is the working copy the turn runs in, answered for every claim, including one with no issue tree
-// of its own. Wait is the claim's declared wait, where one stands. Held says what holds a claim
-// whose State is TaskStateHeld.
+// continues it rather than beginning it again. More says that the claim has another task behind
+// this message, so the plugin asks again when the message's turn ends. Kind names which pending
+// delivery it is. Directory is the working copy the turn runs in, absent where the daemon knows
+// none. Wait is the claim's declared wait, where one stands. Held says what holds a claim whose
+// State is TaskStateHeld.
 type ClaimTaskReadResponse struct {
 	State      ClaimTaskState `json:"state"`
 	DeliveryID string         `json:"deliveryId,omitempty"`
 	Task       string         `json:"task"`
 	Started    bool           `json:"started"`
+	More       bool           `json:"more,omitempty"`
 	Kind       ClaimTaskKind  `json:"kind,omitempty"`
 	Directory  string         `json:"directory,omitempty"`
 	Wait       *WaitView      `json:"wait,omitempty"`
@@ -169,9 +171,21 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req, s.claimSecretCheck) {
 		return
 	}
-	m, c, ok := s.askingClaim(w, r, req.ClaimToken, req.SessionID, req.Secret, AnswerClaimTask, ClaimTaskResponse{},
+	id, nothing := AnswerClaimTask, any(ClaimTaskResponse{})
+	if req.Read {
+		id, nothing = AnswerClaimTaskRead, ClaimTaskReadResponse{State: TaskStateNone}
+	}
+	m, c, ok := s.askingClaim(w, r, req.ClaimToken, req.SessionID, req.Secret, id, nothing,
 		"a task request", "the task request")
 	if !ok {
+		return
+	}
+	switch {
+	case req.Read:
+		s.readClaimTask(w, r, m, c)
+		return
+	case req.Started != "":
+		s.startClaimTask(w, r, m, c, req.Started)
 		return
 	}
 	if req.Forget != "" || req.Carried != "" {

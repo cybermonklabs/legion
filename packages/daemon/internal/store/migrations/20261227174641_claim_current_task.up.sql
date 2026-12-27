@@ -14,5 +14,11 @@
 -- and answers no task of an entry older than the newest the claim was given, which both releases
 -- record (Claim.GivenEntry).
 --
--- It carries no way back: rolling the image back needs no restore of the schema.
+-- The way back drops the column, and with it each task that no agent has reported: the release
+-- before keeps none. It runs twice with no error, and the roll forward applies this file again.
+--
+-- begin;
+-- alter table claims drop column if exists current_task;
+-- delete from schema_version where version = 20261227174641;
+-- commit;
 alter table claims add column current_task jsonb;

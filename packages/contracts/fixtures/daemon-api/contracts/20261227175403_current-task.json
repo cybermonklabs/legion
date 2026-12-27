@@ -1,0 +1,58 @@
+{
+  "answers": [
+    {
+      "answer": "claim-task-read",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "deliveryId",
+        "directory",
+        "held",
+        "kind",
+        "more",
+        "started",
+        "state",
+        "task",
+        "wait",
+        "wait.attempt",
+        "wait.claim",
+        "wait.declaredAt",
+        "wait.generation",
+        "wait.id",
+        "wait.issue",
+        "wait.kind",
+        "wait.position",
+        "wait.takenDelivery",
+        "wait.takenEntry",
+        "wait.task",
+        "wait.waitingOn",
+        "wait.wakeAt"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/task",
+      "addFieldPaths": [
+        "read",
+        "started"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/handoff/complete",
+      "addFieldPaths": [
+        "deliveryId"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "claim-task-read",
+      "routes": [
+        "POST /legion/v1/claims/task"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

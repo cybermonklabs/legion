@@ -1,4 +1,4 @@
--- 20261224093705_claim_prompt_counts_removed.up.sql — the claim's prompt counters go: the columns
+-- 20261227181139_claim_prompt_counts_removed.up.sql — the claim's prompt counters go: the columns
 -- claims.prompt_failures and claims.prompt_retires, which 0002_claims.up.sql added. The daemon no
 -- longer charges a worker for a task it left untaken, nor retires and relaunches a worker for such
 -- tasks, so no write of this release sets either column and no read of this release reads one. A
@@ -10,12 +10,15 @@
 -- forward run this file again. This table holds the claims of every project that shares the
 -- database, so stop every daemon of the database before the way back.
 --
+-- An unreleased build of this change dropped the columns as version 20261224093705, so the drop
+-- takes a database that lacks them.
+--
 -- begin;
 -- alter table claims add column if not exists prompt_failures integer not null default 0
 --   constraint claims_prompt_failures_check check (prompt_failures >= 0);
 -- alter table claims add column if not exists prompt_retires integer not null default 0
 --   constraint claims_prompt_retires_check check (prompt_retires >= 0);
 -- alter table claims alter column prompt_failures drop default, alter column prompt_retires drop default;
--- delete from schema_version where version = 20261224093705;
+-- delete from schema_version where version = 20261227181139;
 -- commit;
-alter table claims drop column prompt_failures, drop column prompt_retires;
+alter table claims drop column if exists prompt_failures, drop column if exists prompt_retires;

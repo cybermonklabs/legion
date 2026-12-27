@@ -156,6 +156,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, terminalCapabilityHashVersion)
 	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	applyVersion(t, st, claimPromptCountsRemovedVersion)
+	applyVersion(t, st, claimCurrentTaskVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)

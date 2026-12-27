@@ -27,8 +27,8 @@ const reviewedHeadMigration = 20261116234034
 var rolledBackMigrations = []string{
 	"_phase_entry.up.sql", "_phase_reviewed_head.up.sql", "_claim_session_agent.up.sql", "_task_held.up.sql",
 	"_step_runs.up.sql", "_plan_run_generation_bounds.up.sql", "_phase_handoff_report.up.sql",
-	"_core_runner.up.sql", "_no_round_count.up.sql", "_delivery_envoy_event.up.sql", "_claim_prompt_counts_removed.up.sql",
-	"_claim_suspension_removed.up.sql",
+	"_core_runner.up.sql", "_no_round_count.up.sql", "_delivery_envoy_event.up.sql", "_claim_suspension_removed.up.sql",
+	"_claim_prompt_counts_removed.up.sql",
 }
 
 func unrecordedMigrations(t *testing.T, pool *store.Pool) []string {
@@ -60,7 +60,7 @@ func namesRolledBack(names []string) bool {
 
 const envoyEventMigration = 20261221162418
 
-const claimPromptCountsRemovedMigration = 20261224093705
+const claimPromptCountsRemovedMigration = 20261227181139
 
 func headerWayBack(t *testing.T, version int) string {
 	t.Helper()

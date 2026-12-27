@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const claimCurrentTaskVersion = 20261227174641
+
 // The write that ends a turn moves the unreported task from its delivery row to the claim's row.
 func TestAnUnreportedTaskMovesFromItsDeliveryRowToItsClaimsRow(t *testing.T) {
 	t.Parallel()

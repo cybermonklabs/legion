@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const claimPromptCountsRemovedVersion = 20261224093705
+const claimPromptCountsRemovedVersion = 20261227181139
 
 func TestTheClaimPromptCountsMigrationDropsBothColumnsAndKeepsEveryClaim(t *testing.T) {
 	t.Parallel()

@@ -31,7 +31,7 @@ body: >-
   or retires a worker for a task it left untaken, so `legion.yaml` accepts `prompt_failure_limit`
   and `prompt_retire_limit` and ignores them with a warning, and migration 20261224075233 takes
   their budgets off each queued notice's failure record. The claim's prompt failure and prompt
-  retirement counts go too: migration 20261224093705 drops both columns, the operator claim
+  retirement counts go too: migration 20261227181139 drops both columns, the operator claim
   answer no longer has `promptFailures` or `promptRetires` in `budgets`, and the state and issue
   record no longer have them in a failed claim's `failure.attempts`, except as 0 for a caller built
   before this release.

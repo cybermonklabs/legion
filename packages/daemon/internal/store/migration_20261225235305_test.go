@@ -38,6 +38,8 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
 	}
 	applyVersion(t, st, claimsReleaseStoppedVersion)
+	applyVersion(t, st, claimCurrentTaskVersion)
+	applyVersion(t, st, claimPromptCountsRemovedVersion)
 	for token, want := range map[string]bool{
 		"legion-legion-legion-2-implementer": true,
 		"legion-legion-legion-2-planner":     false,

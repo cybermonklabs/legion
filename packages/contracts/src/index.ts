@@ -25,6 +25,7 @@ export * from "./github-repository-names";
 export * from "./going";
 export * from "./legion-handoff";
 export * from "./legion-roles";
+export * from "./legion-task-wake";
 export * from "./reference-spans";
 export * from "./related-forms";
 export * from "./repo";

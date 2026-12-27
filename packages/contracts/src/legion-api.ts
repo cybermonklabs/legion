@@ -1565,6 +1565,8 @@ export const LegionClaimTaskReadResponse = z
     deliveryId: nonEmptyString.optional(),
     task: z.string(),
     started: z.boolean(),
+    /** Another task stands behind this message: ask again when the message's turn ends. */
+    more: z.boolean().optional(),
     kind: z.enum(LEGION_CLAIM_TASK_KINDS).optional(),
     directory: z.string().optional(),
     wait: legionWaitView.optional(),
@@ -2335,6 +2337,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "deliveryId",
     "task",
     "started",
+    "more",
     "kind",
     "directory",
     "wait",

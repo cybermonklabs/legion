@@ -1,0 +1,24 @@
+{
+  "state": "task",
+  "deliveryId": "outbox:43",
+  "task": "Your declared wait has elapsed.",
+  "started": true,
+  "more": true,
+  "kind": "news",
+  "directory": "/workspace/LEGION-208",
+  "wait": {
+    "id": "wait-a",
+    "issue": "LEGION-208",
+    "generation": 1,
+    "task": "main",
+    "kind": "testing",
+    "position": 2,
+    "attempt": 1,
+    "claim": "legion-legion-legion-208-tester",
+    "waitingOn": "the check result",
+    "wakeAt": "2026-12-27T19:00:00Z",
+    "declaredAt": "2026-12-27T18:00:00Z",
+    "takenEntry": 3,
+    "takenDelivery": "outbox:42"
+  }
+}
