@@ -714,14 +714,16 @@ expect_cold() {
   cold=$(readback "$step: the cold upgrade check's classes" "$database" "$(cold_classes_sql)" "$cold_shown")
   expect_step "$step" "the findings of cold-check classes are exactly its refusing classes with in-workflow rows, with those rows and issues" '
     ($cold | map(.class)) as $names
-    | ([.result.findings[] | select(.condition as $c | $names | index($c) != null) | {condition, rows, issues: (.issues | sort)}] | sort_by(.condition))
-      == ([$cold[] | select(.stops and .in_workflow > 0) | {condition: .class, rows: .in_workflow, issues: (.issues_in | sort)}] | sort_by(.condition))' \
+    | ([.result.findings[] | select(.condition as $c | $names | index($c) != null)] | group_by(.condition)
+       | map({condition: .[0].condition, rows: (map(.rows) | add), issues: (map(.issues[]) | unique)}))
+      == ([$cold[] | select(.stops and .in_workflow > 0) | {condition: .class, rows: .in_workflow, issues: (.issues_in | unique)}] | sort_by(.condition))' \
     --argjson cold "$cold"
-  expect_step "$step" "reported holds each class that never refuses twice, its in-workflow then its out-of-workflow rows, and each refusing class once, its out-of-workflow rows, all at 0 rows too, with those rows and issues, and nothing else" '
-    ([.result.reported[] | {condition, out_of_workflow, rows, issues: (.issues | sort)}] | sort_by(.condition, .out_of_workflow))
-      == ([$cold[] | if .stops then {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | sort)}
-           else ({condition: .class, out_of_workflow: false, rows: .in_workflow, issues: (.issues_in | sort)},
-                 {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | sort)}) end]
+  expect_step "$step" "reported holds each class that never refuses twice, its in-workflow then its out-of-workflow rows, and each refusing class once, its out-of-workflow rows, all at 0 rows too, with those rows and issues summed over the migrations it is read at, and nothing else" '
+    ([.result.reported[]] | group_by(.condition, .out_of_workflow)
+      | map({condition: .[0].condition, out_of_workflow: .[0].out_of_workflow, rows: (map(.rows) | add), issues: (map(.issues[]) | unique)}))
+      == ([$cold[] | if .stops then {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | unique)}
+           else ({condition: .class, out_of_workflow: false, rows: .in_workflow, issues: (.issues_in | unique)},
+                 {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | unique)}) end]
           | sort_by(.condition, .out_of_workflow))' \
     --argjson cold "$cold"
   expect_step "$step" "reported is in order of migration, then of the cold check's classes, then in-workflow before out-of-workflow" '
@@ -730,8 +732,9 @@ expect_cold() {
     | all($keys[]; .[1] != null) and $keys == ($keys | sort)' \
     --argjson cold "$cold"
   if [ "$cold_map" != null ]; then
-    expect_step "$step" "each finding and reported entry of a cold-check class names a migration the cold check names for it" '
-      all((.result.findings + .result.reported)[] | select($map[.condition] != null); .migration as $m | $map[.condition].versions | index($m) != null)' \
+    expect_step "$step" "each cold-check class is read at the migration the cold check names for it, among any other its rows go at" '
+      [(.result.findings + .result.reported)[] | select($map[.condition] != null)] | group_by(.condition)
+      | all(.[]; (map(.migration) | unique) as $named | all($map[.[0].condition].versions[]; . as $v | $named | index($v) != null))' \
       --argjson map "$cold_map"
   fi
 }
