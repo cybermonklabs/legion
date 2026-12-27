@@ -60,6 +60,7 @@ func registrationViewState() State {
 }
 
 func TestTheRegistrationViewUsesTheStoredCountAndFencesTheIncarnation(t *testing.T) {
+	t.Parallel()
 	state := registrationViewState()
 	architect := *state.Issues["LEGION-208"].Architect
 	if architect.LaunchFailures == nil || *architect.LaunchFailures != 0 {
@@ -122,6 +123,7 @@ func TestTheRegistrationViewUsesTheStoredCountAndFencesTheIncarnation(t *testing
 }
 
 func TestAnOlderContractReceivesNoRegistrationViewKeys(t *testing.T) {
+	t.Parallel()
 	state := registrationViewState()
 	entry := entryNumber(claimRegistrationViewContract)
 	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion()} {

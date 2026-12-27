@@ -21,7 +21,7 @@ const holdBarrierID = "hold-123"
 func TestTheHoldBarrierKeyIsNoSession(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
-	reg := followingRegistry(t, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	reg := openBindingRegistry(t, setupNATS(t), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	kv := reg.watcher.KV()
 	if _, err := kv.Put(kvrecords.HoldBarrierKey, []byte(holdBarrierID)); err != nil {
 		t.Fatalf("put the barrier key: %v", err)
