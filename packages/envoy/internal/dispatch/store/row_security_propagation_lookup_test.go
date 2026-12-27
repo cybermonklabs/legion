@@ -214,14 +214,18 @@ func (p propagationPlanner) passesNothing(t *testing.T, lookup propagationLookup
 	return !slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Relation != "" })
 }
 
-func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias string, by *regexp.Regexp) []string {
+// unsearched describes the reads of alias in plan that no index searches by a column that by finds. A kind finds too
+// many rows to count as a search, and so does each column of broad.
+func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias string, by *regexp.Regexp, broad ...string) []string {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
 	children := explaintest.Children(nodes)
 	searched := func(at int) bool {
 		node := nodes[at]
 		return node.IndexCond != "" && explaintest.CondNamesFirstKey(node.IndexCond, p.keys.FirstKey(t, node.Index)) &&
-			slices.ContainsFunc(by.FindAllStringSubmatch(node.IndexCond, -1), func(column []string) bool { return column[1] != "kind" })
+			slices.ContainsFunc(by.FindAllStringSubmatch(node.IndexCond, -1), func(column []string) bool {
+				return column[1] != "kind" && !slices.Contains(broad, column[1])
+			})
 	}
 	var bitmap func(at int) bool
 	bitmap = func(at int) bool {

@@ -592,11 +592,11 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		"set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), " +
 		"set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), " +
 		"set_config('dispatch.viewer_open', $5, true)"
-	if want := []string{access.VisibleProjectsSQL, "batch of 3 statements"}; !slices.Equal(trips, want) {
-		t.Errorf("row read round trips = %v; want its grant read and one three-statement batch", issueReadStatementNames(trips))
+	if want := []string{access.VisibleProjectsSQL, "batch of 2 statements"}; !slices.Equal(trips, want) {
+		t.Errorf("row read round trips = %v; want its grant read and one batch of its two statements", issueReadStatementNames(trips))
 	}
-	if want := []string{settings, issueRowStatement, issueExternalLinksStatement}; !slices.Equal(batched, want) {
-		t.Errorf("row read batch = %v; want viewer/role installation, issue row and external links only", issueReadStatementNames(batched))
+	if want := []string{issueRowStatement, issueExternalLinksStatement}; !slices.Equal(batched, want) {
+		t.Errorf("row read batch = %v; want issue row and external links only", issueReadStatementNames(batched))
 	}
 	wire := sent.Statements()[beforeStatements:]
 	wireSQL := make([]string, len(wire))

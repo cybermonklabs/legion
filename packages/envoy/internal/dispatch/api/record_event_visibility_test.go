@@ -281,8 +281,9 @@ func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 			if gotProject != wantProject {
 				t.Errorf("%s: subject_project = %q, want %q", tc.name, gotProject, wantProject)
 			}
-			if outsiderHTTP[id] != wantOutsider {
-				t.Errorf("%s: /api/v1/events/log outsider visible = %t, want %t", tc.name, outsiderHTTP[id], wantOutsider)
+			// The log also asks for the issue that a record names, so the lost parent shows in SQL alone.
+			if outsiderHTTP[id] != tc.wantOutsiderSees {
+				t.Errorf("%s: /api/v1/events/log outsider visible = %t, want %t", tc.name, outsiderHTTP[id], tc.wantOutsiderSees)
 			}
 			if outsiderSQL[id] != wantOutsider {
 				t.Errorf("%s: dispatch_app SQL outsider visible = %t, want %t", tc.name, outsiderSQL[id], wantOutsider)

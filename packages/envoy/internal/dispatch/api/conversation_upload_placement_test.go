@@ -318,15 +318,37 @@ func TestAnOutsiderWritesNoVersionOfAMembersFile(t *testing.T) {
 	}
 }
 
-func TestAFileToAnUnusedIDStaysListedWhenAHiddenSessionTakesIt(t *testing.T) {
+// TestWhatWasSentToAnUnusedIDStaysListedWhenAHiddenSessionTakesIt holds it for the sender, for a member of the
+// session's project and for the session itself, each of whom may read it.
+func TestWhatWasSentToAnUnusedIDStaysListedWhenAHiddenSessionTakesIt(t *testing.T) {
 	t.Parallel()
 	rig := newConversationPlacementRig(t)
-	file, _ := uploadToConversation(t, rig, "v1", absentSession, "carol", "early.txt", "Words before the session's first use.")
+	const words, token = "Words before the session's first use.", "a-token-of-the-session-that-takes-the-id"
+	file, _ := uploadToConversation(t, rig, "v1", absentSession, "carol", "early.txt", words)
+	message := createdID(t, postAgentMessage(t, rig.handler, absentSession, map[string]any{"body": words, "delivery": "btw"}, "carol"))
 	seedExec(t, rig.database, "a hidden session takes the id", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice')`, absentSession, privateTestProject)
-	for _, reader := range []string{"carol", "alice"} {
-		if status, listed := conversationFiles(t, rig, absentSession, reader); status != http.StatusOK || !slices.Contains(listed, file) {
-			t.Errorf("%s lists %d %v, want the file %s that carol sent before the session had a row", reader, status, listed, file)
+	itself := personScopedTokenAnswer(rig.caller.jkt)
+	itself.Session = absentSession
+	rig.broker.Says(token, itself)
+	person := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+		}
+	}
+	for reader, get := range map[string]func(string) *httptest.ResponseRecorder{
+		"the sender": person("carol"), "a member of the session's project": person("alice"),
+		"the session": func(path string) *httptest.ResponseRecorder { return rig.send(t, token, http.MethodGet, path, nil) },
+	} {
+		if shown := readsThatShow(t, rig, get, absentSession, file); !slices.Equal(shown, conversationFileReads) {
+			t.Errorf("%s finds the file by %v, want %v", reader, shown, conversationFileReads)
+		}
+		for _, version := range []string{"v1", "v2"} {
+			listed := get("/api/" + version + "/agents/" + absentSession + "/messages")
+			requireTaken(t, reader+" lists the messages on "+version, listed, http.StatusOK)
+			if !strings.Contains(listed.Body.String(), `"id":"`+message+`"`) {
+				t.Errorf("%s does not find the message %s on %s: %s", reader, message, version, listed.Body)
+			}
 		}
 	}
 }

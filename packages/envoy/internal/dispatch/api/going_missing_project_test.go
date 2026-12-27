@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,16 +44,18 @@ func TestAbsentHeldProjectGoingKeepsAuthorOnlyReadsAndNoProjectPrivacy(t *testin
 	}
 
 	var storedProject, storedOwner, writerProject, writerOrigin string
+	var storedParties []string
 	var writerDecides bool
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select coalesce(project_key, ''), coalesce(owner, ''), coalesce(writer_project, ''), writer_decides, coalesce(writer_origin, '')
+		select coalesce(project_key, ''), coalesce(owner, ''), parties, coalesce(writer_project, ''), writer_decides, coalesce(writer_origin, '')
 		from going_requests where id = $1::uuid
-	`, created.ID).Scan(&storedProject, &storedOwner, &writerProject, &writerDecides, &writerOrigin); err != nil {
+	`, created.ID).Scan(&storedProject, &storedOwner, &storedParties, &writerProject, &writerDecides, &writerOrigin); err != nil {
 		t.Fatal(err)
 	}
-	if storedProject != "" || storedOwner != "person:"+brokerTestPerson || writerProject != brokerTestProject || !writerDecides || writerOrigin != "missing-project" {
-		t.Fatalf("stored going_request project=%q owner=%q writer_project=%q writer_decides=%t writer_origin=%q, want projectless owner=%q origin=missing-project",
-			storedProject, storedOwner, writerProject, writerDecides, writerOrigin, "person:"+brokerTestPerson)
+	if storedProject != "" || storedOwner != "session:"+brokerTestSession || !slices.Equal(storedParties, []string{"person:" + brokerTestPerson}) ||
+		writerProject != brokerTestProject || !writerDecides || writerOrigin != "missing-project" {
+		t.Fatalf("stored going_request project=%q owner=%q parties=%q writer_project=%q writer_decides=%t writer_origin=%q, want no project, the session as owner, its person as the only party, origin=missing-project",
+			storedProject, storedOwner, storedParties, writerProject, writerDecides, writerOrigin)
 	}
 
 	goingRoutesRig{handler: rig.handler, server: rig.served, database: rig.database}.awaitTerminal(t, created.ID)

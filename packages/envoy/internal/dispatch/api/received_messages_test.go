@@ -328,12 +328,18 @@ func TestADelegatedReplyAnswersAMessageThatItsSubjectsPersonMayNotRead(t *testin
 	rig := newDelegationAPIRig(t)
 	seedProject(t, rig.brokerTokenRig, "ACME", "Delegated text answers")
 	seedMember(t, rig.database, rig.deps, rig.person, "restricted", "ACME")
-	for _, version := range []string{"v1", "v2"} {
+	versions := []string{"v1", "v2"}
+	wordsOver := func(version string) string { return "The conversation question over " + version + "." }
+	// The subject's first use places its session in the person's project, and the person reads what comes after that.
+	received := map[string]string{}
+	for _, version := range versions {
+		received[version] = rig.deliveredMessage(t, func() string {
+			return createdID(t, postAgentMessage(t, rig.handler, rig.subject, map[string]any{"body": wordsOver(version), "delivery": "btw"}, brokerTestPerson))
+		})
+	}
+	for _, version := range versions {
 		t.Run(version, func(t *testing.T) {
-			words := "The conversation question over " + version + "."
-			asked := rig.deliveredMessage(t, func() string {
-				return createdID(t, postAgentMessage(t, rig.handler, rig.subject, map[string]any{"body": words, "delivery": "btw"}, brokerTestPerson))
-			})
+			words, asked := wordsOver(version), received[version]
 			requireAnsweredAsMissing(t, "the subject's read of the message", asked, func(message string) *httptest.ResponseRecorder {
 				return rig.send(t, http.MethodGet, "/api/"+version+"/messages/"+message, nil, "")
 			})

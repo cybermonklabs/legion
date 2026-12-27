@@ -222,7 +222,9 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 		return root, findings, list, nil
 	}
 	viewer, _ := viewerFrom(ctx)
-	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and $2::jsonb is not null`,
+	// The statement names its viewer itself: heldToAskReaders judges for the readers of a question in the transaction of
+	// the caller who writes it, whose own view the row policy applies.
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and `+access.ProjectClause("a.project_key", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, specFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)

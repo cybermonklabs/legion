@@ -567,22 +567,6 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
-	start, end, found := topLevelMember(body, "write_recipients")
-	if !found {
-		return body
-	}
-	var stored *model.WriteRecipients
-	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
-		return body
-	}
-	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, stored))
-	if err != nil {
-		return body
-	}
-	return slices.Concat(body[:start], fresh, body[end:])
-}
-
 func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
 	recipients := s.writeRecipients(ctx, stored.EventIDs)
 	if !stored.Known {

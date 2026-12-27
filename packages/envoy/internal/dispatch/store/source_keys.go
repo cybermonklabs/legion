@@ -246,8 +246,12 @@ func (s *Store) readSources(ctx context.Context, table string, ids []string, fou
 	if RowSecurityClasses.HoldsOwner(table) {
 		owner = "t.owner, t." + class.PartiesColumn()
 	}
-	if class.HasTargets() {
+	switch {
+	case class.HasTargets():
 		targets = "t." + class.TargetColumn() + ", coalesce(t.target_owner_required, false), t.target_parties"
+	case table == "agent_sessions":
+		// No rule on the session's own row reads these projects. A copy of its title follows them all the same.
+		targets = "t.target_project_keys, false, null::text[]"
 	}
 	rows, err := s.Pool.Query(ctx, "select named.place - 1, t."+class.KeyColumn()+", "+owner+", "+targets+
 		" from unnest($1::text[]) with ordinality named(id, place) join public."+table+" t on t."+column+" = named.id::"+kind, ids)

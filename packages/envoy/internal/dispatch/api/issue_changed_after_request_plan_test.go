@@ -50,13 +50,15 @@ func TestTheChangedAfterWalksKeepTheirIndexesUnderRowSecurity(t *testing.T) {
 			cursor, horizon, limit,
 		}
 		examined := v2IssueListRead{filters: walk.filters, projects: walk.projects, viewer: viewer}.examinedArguments(cursor, horizon)
+		hiding := walk.filters
+		hiding.HidesRows = true
 		for _, read := range []struct {
 			name      string
 			key       v2IssueListTextKey
 			arguments []any
 		}{
 			{"the page", v2IssueListTextKey{filters: walk.filters}, page},
-			{"a limited reader's page", v2IssueListTextKey{filters: walk.filters, limited: true}, page},
+			{"the page of a reader from whom rows are hidden", v2IssueListTextKey{filters: hiding}, page},
 			{"the examined count", v2IssueListTextKey{filters: walk.filters, examined: true}, examined},
 		} {
 			t.Run(read.name+" of "+walk.name, func(t *testing.T) {

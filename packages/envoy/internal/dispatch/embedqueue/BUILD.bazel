@@ -75,6 +75,7 @@ go_test(
         "row_security_lock_test.go",
         "sqlstate_sites_test.go",
         "statement_bounds_test.go",
+        "window_writer_lock_test.go",
         "write_counts_test.go",
     ],
     args = [

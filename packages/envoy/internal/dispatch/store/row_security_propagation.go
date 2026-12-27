@@ -36,15 +36,18 @@ var lookupHints = []struct {
 	{regexp.MustCompile(`^p\.kind = t\.to_kind and p\.id = t\.to_id$`), `t.to_kind <> 'value'`},
 }
 
+// lookupCondition puts the hints of an edge before its condition, because PostgreSQL can check conditions in the order in
+// which they are written.
 func lookupCondition(edges []RowSecurityParent) string {
 	conditions := make([]string, len(edges))
 	for index, edge := range edges {
-		conditions[index] = edge.On
+		var terms []string
 		for _, hint := range lookupHints {
 			if found := hint.on.FindStringSubmatchIndex(edge.On); found != nil {
-				conditions[index] += " and " + string(hint.on.ExpandString(nil, hint.hint, edge.On, found))
+				terms = append(terms, string(hint.on.ExpandString(nil, hint.hint, edge.On, found)))
 			}
 		}
+		conditions[index] = strings.Join(append(terms, edge.On), " and ")
 	}
 	if len(conditions) == 1 {
 		return conditions[0]

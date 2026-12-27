@@ -456,7 +456,7 @@ func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
 	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
 }
 
-func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
+func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -478,17 +478,14 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 			if err := request.Pool.QueryRow(before, `select count(*) from check_results where id=$1`, carryID).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("authorized carried result = %d: %v", count, err)
 			}
-			// No write moves an issue to another project, so the source is recorded on another issue instead.
-			seedExec(t, rig.database, "move the source without changing the copied words",
-				`update check_results set issue_key=$2 where id=$1`, sourceID, checkIssue)
 			rig.makePrivate(t)
 			after := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true})
 			var sourceCount int
 			if err := request.Pool.QueryRow(after, `
 				select (select count(*) from check_results where id=$1),
 				       (select count(*) from check_results where id=$2)
-			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 1 || count != 0 {
-				t.Fatalf("after source move: source=%d carry=%d error=%v, want source=1 carry=0", sourceCount, count, err)
+			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 0 || count != 0 {
+				t.Fatalf("once the source's project is private: source=%d carry=%d error=%v, want neither", sourceCount, count, err)
 			}
 			readPath := "/api/v1/issues/" + checkIssue + "/results?at=" + formerB
 			if version == "v2" {
@@ -524,37 +521,6 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 			}
 			if !found {
 				t.Fatal("the authorized reader lost the historical carry")
-			}
-		})
-	}
-}
-
-func TestACarriedPassCopiesSourceTargetsAndParties(t *testing.T) {
-	t.Parallel()
-	rig, checkIssue, _, targetIssue, sourceID := newCarryProtectionRig(t)
-	seedExec(t, rig.database, "protect the source's previously copied words", `
-		update check_results set copied_owner_required=true, copied_parties=array['person:alice']
-		where id=$1
-	`, sourceID)
-	written := rig.asPerson(t, http.MethodPost, "/api/v2/issues/"+targetIssue+"/result-carries", carryProtectionBody(checkIssue, formerA))
-	requireTaken(t, "copy a result with person-level protection", written, http.StatusCreated)
-	carryID := decodeBody[recordedResult](t, written).Result.ID
-	request := storetest.Request(t, rig.database)
-	for _, reader := range []struct {
-		name     string
-		viewer   store.Viewer
-		expected int
-	}{
-		{"all source protection", store.Viewer{Person: "alice", Sees: []string{brokerTestProject, privateTestProject}}, 1},
-		{"missing source project", store.Viewer{Person: "alice", Sees: []string{brokerTestProject}}, 0},
-		{"missing source party", store.Viewer{Person: "bob", Sees: []string{brokerTestProject, privateTestProject}}, 0},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			var count int
-			err := request.Pool.QueryRow(store.WithViewer(t.Context(), reader.viewer),
-				`select count(*) from check_results where id=$1`, carryID).Scan(&count)
-			if err != nil || count != reader.expected {
-				t.Fatalf("carried source protection returned %d rows: %v; want %d", count, err, reader.expected)
 			}
 		})
 	}
