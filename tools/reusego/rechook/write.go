@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 )
 
 var started atomic.Bool
@@ -32,8 +33,6 @@ var raw = struct {
 
 // marksDir is the directory of the marks as an absolute path without "." or "..", whatever the variable
 // says, because a test can change the directory that the process is in before the first line is written.
-// And Saw knows by that path what this package itself looks at: it may not wait for a lock there that the
-// same goroutine holds.
 func marksDir() string {
 	dir := os.Getenv("LEGION_RECORD_RAW")
 	if dir == "" {
@@ -202,12 +201,24 @@ func write(line any) error {
 	return err
 }
 
+// create makes this process's file. It asks the kernel itself. The os package would tell the test logger of each
+// look, which would then stand among the looks of a test, or wait for raw.mu, which is held here.
 func create() (*os.File, error) {
-	if err := os.MkdirAll(raw.dir, 0o755); err != nil {
-		return nil, err
+	for at, c := range raw.dir + "/" {
+		if c == '/' && at > 0 {
+			_ = syscall.Mkdir(raw.dir[:at], 0o755) // Open says whether the directory is there.
+		}
 	}
-	path := raw.dir + string(os.PathSeparator) + strconv.Itoa(os.Getpid()) + ".jsonl"
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	path := raw.dir + "/" + strconv.Itoa(os.Getpid()) + ".jsonl"
+	for {
+		fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_CLOEXEC, 0o644)
+		if err == nil {
+			return os.NewFile(uintptr(fd), path), nil
+		}
+		if err != syscall.EINTR {
+			return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		}
+	}
 }
 
 func stop(cause error) {
