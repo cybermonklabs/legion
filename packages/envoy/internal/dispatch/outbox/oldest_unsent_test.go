@@ -3,16 +3,21 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,9 +33,9 @@ func requireOldestUnsent(t *testing.T, unsent *oldestUnsent, want int64, sampled
 // The gauge of the oldest unsent event is the age of the oldest event the outbox owes, on the
 // holder's clock: 0 with none owed; an event owed 12 s is 12; the only owed event, backed off with
 // its next attempt 30 s ahead, is its age still; one that reached a destination of its own and
-// owes another is counted while it owes it; a drained outbox is 0 again. A process that no longer
-// holds the publisher hold serves no sample, nor does one whose last read failed or is older than
-// 30 s. Every read is the outbox's own, on the database, and every moment the fake clock's, set
+// owes another is counted while it owes it; a drained outbox is 0 again, at a read less than 5 s
+// after the one before it. A process that no longer holds the publisher hold serves no sample, nor
+// does one whose last read failed or is older than 30 s. Every read is the outbox's own, on the database, and every moment the fake clock's, set
 // from the event's own created_at.
 func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	t.Parallel()
@@ -44,8 +49,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	fake := clocktest.New(began)
 	unsent := newOldestUnsent(fake)
 	requireOldestUnsent(t, unsent, 0, false, "before the holder's loop runs")
-	unsent.serve(true)
-	unsent.readIfDue(ctx, database.Pool, fake.Now())
+	unsent.readAt(ctx, database.Pool, fake.Now())
 	requireOldestUnsent(t, unsent, 0, true, "no event owed")
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
@@ -64,7 +68,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 			}
 		}
 		fake.Set(created.Add(after))
-		unsent.readIfDue(ctx, database.Pool, fake.Now())
+		unsent.readAt(ctx, database.Pool, fake.Now())
 	}
 	step(12*time.Second, "")
 	requireOldestUnsent(t, unsent, 12, true, "one event owed for 12 s")
@@ -72,19 +76,16 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	requireOldestUnsent(t, unsent, 18, true, "the only owed event backed off 30 s ahead")
 	step(24*time.Second, `update events set published_destinations = array['notifications.dispatch.issue.T-1.message.created'] where id = $1`)
 	requireOldestUnsent(t, unsent, 24, true, "an event that reached one destination and owes another")
-	step(30*time.Second, `update events set published_at = now(), next_attempt_at = null where id = $1`)
-	requireOldestUnsent(t, unsent, 0, true, "the outbox drained")
+	step(28*time.Second, `update events set published_at = now(), next_attempt_at = null where id = $1`)
+	requireOldestUnsent(t, unsent, 0, true, "the outbox drained, read 4 s after the read before it")
 
-	unsent.serve(false)
-	requireOldestUnsent(t, unsent, 0, false, "this process no longer holding the publisher hold")
-	unsent.serve(true)
 	failed, cancel := context.WithCancel(ctx)
 	cancel()
 	fake.Set(created.Add(36 * time.Second))
-	unsent.readIfDue(failed, database.Pool, fake.Now())
+	unsent.readAt(failed, database.Pool, fake.Now())
 	requireOldestUnsent(t, unsent, 0, false, "the last read failed")
 	fake.Set(created.Add(42 * time.Second))
-	unsent.readIfDue(ctx, database.Pool, fake.Now())
+	unsent.readAt(ctx, database.Pool, fake.Now())
 	requireOldestUnsent(t, unsent, 0, true, "the read after it answered")
 	fake.Set(created.Add(42*time.Second + oldestUnsentStale + time.Second))
 	requireOldestUnsent(t, unsent, 0, false, "the last read older than 30 s")
@@ -178,11 +179,9 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 	stop()
 }
 
-// A tick that the gauge's reader takes late skips no read: reads are spaced on the ticker's grid,
-// so the tick after a late one, taken on time, still reads. The reader takes its tick at began+5 s
-// 2 s late, an event is committed after that read, and the tick at began+10 s must find it. Were
-// the spacing measured on the clock's reading at each read, that tick would come 3 s after the
-// late read, skip its read, and the gauge would still read 0.
+// Every tick of the gauge's reader reads, whatever the time since the read before it. The reader
+// takes its tick at began+5 s 2 s late, an event is committed after that read, and the tick at
+// began+10 s, 3 s after the late read, must find it.
 func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -194,7 +193,6 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 	}
 	fake := clocktest.New(began)
 	unsent := newOldestUnsent(fake)
-	unsent.serve(true)
 	reads, endReads := context.WithCancel(ctx)
 	var reader sync.WaitGroup
 	reader.Go(func() { unsent.readEvery(reads, database.Pool) })
@@ -220,4 +218,49 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 	fake.Set(next)
 	fake.AwaitArmedAt(t, "the tick after the read taken on time", next.Add(oldestUnsentReadEvery))
 	requireOldestUnsent(t, unsent, int64(next.Sub(created)/time.Second), true, "the event committed after the late tick, read by the tick after it")
+}
+
+type blockedWarning struct {
+	message string
+	once    sync.Once
+	writing chan struct{}
+	gate    chan struct{}
+}
+
+func (b *blockedWarning) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), b.message) {
+		b.once.Do(func() { close(b.writing) })
+		<-b.gate
+	}
+	return len(line), nil
+}
+
+// A log that takes no line does not hold /metrics: the holder's read of its oldest unsent event
+// fails on a closed pool, its warning waits for an output that takes nothing, as a full stderr
+// pipe does, and a scrape beside it answers, with no sample of the gauge.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestABlockedLogHoldsNoScrapeOfTheOldestUnsentGauge(t *testing.T) {
+	database := storetest.Open(t)
+	connections, err := pgxpool.New(context.Background(), database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the pool the gauge's read fails on: %v", err)
+	}
+	connections.Close()
+	log := &blockedWarning{message: "read the oldest unsent event", writing: make(chan struct{}), gate: make(chan struct{})}
+	logtest.SetDefault(t, slog.NewTextHandler(log, nil))
+	registry := metrics.New()
+	outbox := New(withHeldRoles(Deps{
+		Store: database, Publisher: &heldPublisher{}, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+		Metrics: registry, UnsentReads: store.NewPool(connections),
+	}))
+	stop := runOn(t, outbox)
+	defer stop()
+	defer close(log.gate)
+	testwait.Receive(t, "the failed read's warning to reach its blocked output", log.writing)
+	scraped := make(chan string, 1)
+	go func() { scraped <- string(registry.Text(OldestUnsentMetric)) }()
+	if text := testwait.Receive(t, "a scrape beside the blocked warning", scraped); strings.Contains(text, "\n"+OldestUnsentMetric+" ") {
+		t.Fatalf("the gauge has a sample after its only read failed:\n%s", text)
+	}
 }

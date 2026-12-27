@@ -30,48 +30,29 @@ const readOldestUnsentSQL = `
 `
 
 type oldestUnsent struct {
-	clock   clock.Clock
-	mu      sync.Mutex
-	serving bool
-	tried   time.Time
-	read    time.Time
-	failed  bool
-	oldest  *time.Time
+	clock  clock.Clock
+	mu     sync.Mutex
+	read   time.Time
+	failed bool
+	oldest *time.Time
 }
 
 func newOldestUnsent(c clock.Clock) *oldestUnsent {
 	return &oldestUnsent{clock: c}
 }
 
-func (u *oldestUnsent) serve(serving bool) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.serving = serving
-	u.tried = time.Time{}
-}
-
-func (u *oldestUnsent) readIfDue(ctx context.Context, pool *store.Pool, at time.Time) {
-	u.mu.Lock()
-	due := u.serving && (u.tried.IsZero() || at.Sub(u.tried) >= oldestUnsentReadEvery)
-	if due {
-		u.tried = at
-	}
-	u.mu.Unlock()
-	if !due {
-		return
-	}
+func (u *oldestUnsent) readAt(ctx context.Context, pool *store.Pool, at time.Time) {
 	var oldest *time.Time
 	err := pool.QueryRow(ctx, readOldestUnsentSQL).Scan(&oldest)
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if err != nil {
-		u.failed = true
-		if ctx.Err() == nil {
-			slog.Warn("dispatch outbox: read the oldest unsent event", "error", err)
-		}
-		return
+	u.failed = err != nil
+	if err == nil {
+		u.read, u.oldest = at, oldest
 	}
-	u.failed, u.read, u.oldest = false, at, oldest
+	u.mu.Unlock()
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("dispatch outbox: read the oldest unsent event", "error", err)
+	}
 }
 
 func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
@@ -86,7 +67,7 @@ func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
 				return
 			}
 			ticks.Took()
-			u.readIfDue(ctx, pool, fired)
+			u.readAt(ctx, pool, fired)
 			ticks.Next()
 		}
 	}
@@ -96,7 +77,7 @@ func (u *oldestUnsent) value() (int64, bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	now := u.clock.Now()
-	if !u.serving || u.failed || u.read.IsZero() || now.Sub(u.read) > oldestUnsentStale {
+	if u.failed || u.read.IsZero() || now.Sub(u.read) > oldestUnsentStale {
 		return 0, false
 	}
 	if u.oldest == nil {

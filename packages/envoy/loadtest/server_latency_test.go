@@ -432,7 +432,7 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 	const route = "GET /api/v1/references/questions"
 	var text strings.Builder
 	writeLatencyRequestLine(&text, route, 200, 12, 4)
-	jsonLine := accessJSON(time.Date(2026, 12, 18, 17, 42, 14, 0, time.UTC), "GET", "/api/v1/references/questions", 200, 82)
+	jsonLine := `{"time":"2026-12-18T17:42:14Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/references/questions","path":"/api/v1/references/questions","caller_kind":"token","caller":"person@example.com","user_agent":"loadgen test","status":200,"elapsed_ms":82,"bytes":10,"db_ms":1,"db_calls":1}`
 	warning := `time=2026-12-18T17:42:15Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami`
 	log := text.String() + jsonLine + "\n" + warning + "\n"
 	out, err := runLatencyFixture(t, log, []string{route}, nil)

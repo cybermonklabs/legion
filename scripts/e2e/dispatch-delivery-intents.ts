@@ -84,6 +84,8 @@ const copyWaitMs = 60_000;
 const repeatWaitMs = 4_000;
 /** How long a create waits for the relay before it answers pending. */
 const relayWaitMs = 1_000;
+/** How long the timing run waits for the request lines of the creates it made. */
+const accessLineWaitMs = 10_000;
 /** How long the server has to log that it holds a delivery write before its commit. */
 const holdLineWaitMs = 30_000;
 /** How long the run gives the server to report that it no longer publishes the outbox once the
@@ -734,15 +736,25 @@ if (mode === "timing") {
   }
   const wall = Date.now() - started;
   // The server's own time of each create, from the one line each served request writes after
-  // byte `from` of the log.
-  const serverTimes = (from: number): number[] => {
-    const times: number[] = [];
-    for (const line of readFileSync(dispatchLogFile).subarray(from).toString("utf8").split("\n")) {
-      const request = dispatchRequestLine(line);
-      const elapsed = requestNumber(request?.elapsed_ms);
-      if (request?.route === agentMessageRoute && elapsed !== undefined) times.push(elapsed);
+  // byte `from` of the log. The server writes a line after it answers, so the run waits for the
+  // `count` it expects, for up to `accessLineWaitMs`.
+  const serverTimes = async (from: number, count: number): Promise<number[]> => {
+    const deadline = Date.now() + accessLineWaitMs;
+    for (;;) {
+      const times: number[] = [];
+      for (const line of readFileSync(dispatchLogFile)
+        .subarray(from)
+        .toString("utf8")
+        .split("\n")) {
+        const request = dispatchRequestLine(line);
+        const elapsed = requestNumber(request?.elapsed_ms);
+        if (request?.route === agentMessageRoute && elapsed !== undefined) times.push(elapsed);
+      }
+      if (times.length >= count || Date.now() >= deadline) {
+        return times.sort((left, right) => left - right);
+      }
+      await Bun.sleep(50);
     }
-    return times.sort((left, right) => left - right);
   };
   // The nearest-rank percentile: the smallest time at or above the fraction of the run.
   const percentileOf = (sorted: number[], fraction: number): number => {
@@ -750,7 +762,7 @@ if (mode === "timing") {
     if (at === undefined) throw new Error(`no percentile of ${sorted.length} times`);
     return at;
   };
-  const times = serverTimes(0);
+  const times = await serverTimes(0, timingCreates);
   if (times.length !== timingCreates) {
     setupFailed(
       "the access lines",
@@ -797,7 +809,7 @@ if (mode === "timing") {
     const counts = () =>
       Array.from({ length: size }, (_, index) => countOf(sessionA, burstMarker(index)));
     await settledWithin(() => counts().every((count) => count >= 1), repeatWaitMs);
-    const burstTimes = serverTimes(from);
+    const burstTimes = await serverTimes(from, size);
     console.log(
       `burst: ${size} direct messages at once to ${sessionA}; answers ${[...states].map(([state, count]) => `${state} x${count}`).join(", ")}; the server's own time of each create: p50 ${percentileOf(burstTimes, 0.5)}ms p95 ${percentileOf(burstTimes, 0.95)}ms p99 ${percentileOf(burstTimes, 0.99)}ms (max ${burstTimes[burstTimes.length - 1]}ms)`
     );

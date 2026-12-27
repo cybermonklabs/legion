@@ -62,11 +62,11 @@ func plainSendKind(subject string) string {
 	return sendSession
 }
 
-func (d Deps) observeSend(kind string, created time.Time) {
+func (d Deps) observeSend(kind string, created, read time.Time) {
 	if d.SendTimes == nil {
 		return
 	}
-	d.SendTimes.series(kind).Observe(max(d.now().Sub(created), 0).Seconds())
+	d.SendTimes.series(kind).Observe(max(read.Sub(created), 0).Seconds())
 }
 
 func eventCreatedAt(item contracts.Envelope) time.Time { return time.UnixMilli(item.IssuedAt) }

@@ -125,7 +125,6 @@ upload "$out/step.log" "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$o
 
 from=$(jq -er .window_start "$step/meta.json")
 to=$(jq -er .window_end "$step/meta.json")
-# The text form is a commit's before the JSON request line.
 agents=$({
   awk '/msg="dispatch: request"/ && / route=\/api\/v1\/agents / && / status=200 / {
     for (i = 1; i <= NF; i++) if ($i ~ /^(bytes|elapsed_ms|db_ms|roster_wait_ms)=/) { split($i, kv, "="); v[kv[1]] = kv[2] }

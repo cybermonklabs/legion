@@ -129,6 +129,19 @@ func TestOpenDocsReadsBothFormsOfTheSocketLine(t *testing.T) {
 			}
 		})
 	}
+	encoded, err := json.Marshal(jsonLine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, line := range map[string]string{
+		"text": textLine[:strings.Index(textLine, " status=")], "JSON": jsonLine[:len(jsonLine)-20], "encoded JSON": string(encoded[:len(encoded)-20]),
+	} {
+		t.Run("a cut request line, "+name, func(t *testing.T) {
+			if sock, ok, err := openDocsParseAccessLine("", "dispatch-pod-a", line); err == nil || ok {
+				t.Errorf("a cut request line read as %+v, accepted = %t, with no error", sock, ok)
+			}
+		})
+	}
 	jsonRoom := "00000000-0000-4000-8000-000000000001"
 	jsonClose := openDocsTestMustTime(t, "2026-12-18T17:42:23.583981246Z")
 	check := func(t *testing.T, sockets []openDocsSocket, count int) {

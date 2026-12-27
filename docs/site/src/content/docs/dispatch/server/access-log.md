@@ -17,6 +17,7 @@ Stored logs and rollback processes can also contain the same fields in slog text
 Every reader of stored or production access lines in this repository accepts both forms and reads fields by name, never by position.
 Match the message exactly: `"message":"dispatch: request"` on stderr, `jsonPayload.message="dispatch: request"` in Cloud Logging, or `msg="dispatch: request"` in a text line.
 The previous-shared-token warning starts with the same words but is not an access line.
+A saved Cloud Logging search for the text form, such as `msg="dispatch: request"` or `elapsed_ms=`, finds only lines from before the JSON form: search for `jsonPayload.message="dispatch: request"` and the other `jsonPayload` fields to find the lines written since.
 
 The log covers API, WebSocket, sign-in and GitHub proxy requests, not dashboard page loads or routine probes.
 It records the caller and request timing without logging token or cookie values, bodies or raw query strings.

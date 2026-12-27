@@ -156,7 +156,7 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 		fence.OnDelivered = func(destination string) {
 			switch destination {
 			case sendSession, sendRoleForward, sendRoleKept:
-				deps.observeSend(destination, *intent.EventCreatedAt)
+				deps.observeSend(destination, *intent.EventCreatedAt, deps.now())
 			}
 		}
 	}

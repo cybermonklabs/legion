@@ -72,11 +72,8 @@ func (l accessLine) fault() bool { return l.Status >= statusFaultLowest || l.Abo
 
 func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) }
 
-// isJSONLine reports whether a line of Dispatch's log is in the JSON form.
 func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
 
-// jsonFields reads a line in the JSON form as the fields its text form holds: a string member as
-// its text, any other value as it is written, and message as msg too, the text form's name for it.
 func jsonFields(line string) (map[string]string, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(line), &members); err != nil {

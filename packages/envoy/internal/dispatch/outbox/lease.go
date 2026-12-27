@@ -186,8 +186,7 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
-	// unsent serves the age of the oldest event the outbox still owes (OldestUnsentMetric).
-	unsent *oldestUnsent
+	unsent     *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -647,8 +646,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
-	o.unsent.serve(true)
-	defer o.unsent.serve(false)
 	var reader sync.WaitGroup
 	defer reader.Wait()
 	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))

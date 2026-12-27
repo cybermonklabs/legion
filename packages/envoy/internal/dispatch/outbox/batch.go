@@ -283,10 +283,7 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
-	// published is the destination kind (SendTimes) of the plain publish whose answer the loop has
-	// still to read, "" for a send with none: a forward and an intent are timed where their own
-	// answers are read (roleForward, intentFence).
-	published string
+	published     string
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -859,7 +856,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send := c.sends[c.next]
 		send.launchedAhead = false
 		if err == nil && send.published != "" {
-			deps.observeSend(send.published, eventCreatedAt(send.event.item))
+			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
 		}
 		settle(index, err)
 	}

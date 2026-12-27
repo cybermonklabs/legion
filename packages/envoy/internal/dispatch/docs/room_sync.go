@@ -379,7 +379,3 @@ func (p *PgVersioned) countDocumentChange() {
 	countRoomSyncSends(counter, documentHeadChannel, 1)
 	countRoomSyncSends(counter, documentChangedChannel, 1)
 }
-
-func (p *appendPlan) announcesChange() bool {
-	return len(p.statements) > 0 && p.statements[0].sql == appendUpdatesStatement
-}

@@ -1089,9 +1089,6 @@ doc_base_verdict() {
 }
 
 
-# request_lines(LOG): the request lines of a log of Dispatch in the text form its readers here take,
-# time=... msg="dispatch: request" method=..., whichever form the server wrote them in: a commit
-# before the JSON request line writes the text form itself.
 request_lines() {
   jq -R -r 'if startswith("{") then
       fromjson? | objects | select(.message == "dispatch: request") | to_entries

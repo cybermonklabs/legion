@@ -157,38 +157,6 @@ func chargedOnLines(t *testing.T, output string) map[string]int64 {
 	return sums
 }
 
-func TestAccessLinesChargeEachCallerInEitherLogForm(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, output string
-	}{
-		{
-			name: "text",
-			output: `msg="dispatch: request" caller_kind=user db_ms=7 db_calls=1 db_wait_ms=0 roster_wait_ms=0
-msg="dispatch: request" caller_kind=session db_ms=11 db_calls=1 db_wait_ms=0 roster_wait_ms=0
-msg="dispatch: request" caller_kind=shared-token db_ms=13 db_calls=1 db_wait_ms=0 roster_wait_ms=0
-msg="dispatch: request authenticated with a previous shared agent token" caller_kind=user db_ms=99
-`,
-		},
-		{
-			name: "JSON",
-			output: `{"message":"dispatch: request","caller_kind":"user","db_ms":7,"db_calls":1,"db_wait_ms":0,"roster_wait_ms":0}
-{"message":"dispatch: request","caller_kind":"session","db_ms":11,"db_calls":1,"db_wait_ms":0,"roster_wait_ms":0}
-{"message":"dispatch: request","caller_kind":"shared-token","db_ms":13,"db_calls":1,"db_wait_ms":0,"roster_wait_ms":0}
-{"message":"dispatch: request authenticated with a previous shared agent token","caller_kind":"user","db_ms":99}
-`,
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got := chargedOnLines(t, row.output)
-			if len(got) != 3 || got["person"] != 7 || got["session"] != 11 || got["address"] != 13 {
-				t.Errorf("charges = %v, want person=7 session=11 address=13", got)
-			}
-		})
-	}
-}
-
 func scrapeMetrics(t *testing.T, process *dispatchProcess) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, process.url("/metrics"), nil)

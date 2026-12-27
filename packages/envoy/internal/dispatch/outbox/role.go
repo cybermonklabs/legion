@@ -857,10 +857,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
+		now := deps.now()
 		if err == nil {
-			deps.observeSend(sendRoleForward, eventCreatedAt(item))
+			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
 		}
-		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
+		if err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
 				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
 		}
@@ -912,7 +913,7 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 	go func() {
 		err := <-stored
 		if err == nil {
-			deps.observeSend(sendRoleKept, eventCreatedAt(item))
+			deps.observeSend(sendRoleKept, eventCreatedAt(item), deps.now())
 			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
 		}
 		answer <- err

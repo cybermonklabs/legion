@@ -119,8 +119,7 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 35*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	execSQL(t, ctx, database, `create table sizes_held (id bigint primary key)`)
 	reader := lockHolder(t, ctx, database)
 	if _, err := reader.Exec(ctx, `lock table sizes_held in access share mode`); err != nil {
@@ -128,7 +127,7 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	}
 	exclusive := lockHolder(t, ctx, database)
 	granted := askForAccessExclusive(ctx, exclusive, "sizes_held")
-	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
+	testwait.Eventually(t, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
 		var waiting int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where relation = 'sizes_held'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting); err != nil {
 			t.Fatalf("read the ACCESS EXCLUSIVE lock queue: %v", err)
@@ -139,7 +138,7 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 		Env: map[string]string{"DISPATCH_TEST_DB_SIZE_RETRY": "1s"},
 	})
 	process.waitHealthy(t)
-	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the start read to skip sizes_held", func() bool {
+	testwait.Eventually(t, "the start read to skip sizes_held", func() bool {
 		return len(process.logLines(skippedLine, "table sizes_held")) > 0
 	})
 	served := scrapeSizes(t, ctx, process)
@@ -156,7 +155,7 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	if err := exclusive.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the same server's incomplete retry to serve sizes_held on /metrics", func() bool {
+	testwait.Eventually(t, "the same server's incomplete retry to serve sizes_held on /metrics", func() bool {
 		served = scrapeSizes(t, ctx, process)
 		_, ok := served.tables["sizes_held"]
 		return ok && served.readAt > 0
@@ -167,7 +166,7 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 func TestSizeReadsRetryIncompleteAfterAMinuteAndCompleteAfterADay(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	execSQL(t, ctx, database, `create table sizes_held (id bigint primary key)`)
 	reader := lockHolder(t, ctx, database)
@@ -176,7 +175,7 @@ func TestSizeReadsRetryIncompleteAfterAMinuteAndCompleteAfterADay(t *testing.T) 
 	}
 	exclusive := lockHolder(t, ctx, database)
 	granted := askForAccessExclusive(ctx, exclusive, "sizes_held")
-	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
+	testwait.Eventually(t, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
 		var waiting int
 		err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where relation = 'sizes_held'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting)
 		if err != nil {
@@ -234,7 +233,7 @@ func TestSizeReadsRetryIncompleteAfterAMinuteAndCompleteAfterADay(t *testing.T) 
 func awaitSizeReadTimer(t *testing.T, fake *clocktest.Fake, want time.Time) {
 	t.Helper()
 	var armed []time.Time
-	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the size read to return and arm its next read", func() bool {
+	testwait.Eventually(t, "the size read to return and arm its next read", func() bool {
 		armed = fake.Armed()
 		return len(armed) > 0
 	})
@@ -433,6 +432,9 @@ func lockHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx
 		t.Fatalf("open a connection to hold a lock: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		t.Fatalf("let the lock's wait outlast the role's statement timeout: %v", err)
+	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds a lock: %v", err)

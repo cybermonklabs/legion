@@ -261,8 +261,7 @@ type Reconciler struct {
 	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
-	passClock clock.Clock
-	// unreadPerPass is a test's bound on the heads one pass takes up, and UnreadPerPass when 0.
+	passClock     clock.Clock
 	unreadPerPass int
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
