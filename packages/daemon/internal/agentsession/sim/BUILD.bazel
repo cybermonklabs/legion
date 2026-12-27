@@ -77,12 +77,16 @@ go_test(
     size = "small",  # keep
     srcs = [
         "check_test.go",
+        "checkpoint_check_test.go",
+        "checkpoint_invariant_test.go",
         "model_test.go",
         "random_test.go",
         "replay_test.go",
         "sim_native_test.go",  # keep
         "sim_parts_test.go",
         "sim_test.go",
+        "trace_invariants_check_test.go",
+        "trace_invariants_test.go",
         "world_test.go",
     ],
     args = [
