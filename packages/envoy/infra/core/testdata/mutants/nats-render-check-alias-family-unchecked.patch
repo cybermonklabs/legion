@@ -1,0 +1,17 @@
+# nats-render-check-alias-family-unchecked: the render's check passes an alias that lies in a protected family.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-in-protected-family
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -531,11 +531,6 @@
+ 				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, s.arrives)
+ 			}
+ 		}
+-		for _, f := range c.in.Families {
+-			if server.SubjectMatchesFilter(alias, f.Pattern) {
+-				refuse(clauseAliasFamily, "its alias %s lies in the protected family %s", alias, f.Pattern)
+-			}
+-		}
+ 		for _, name := range aliasNames(tokens) {
+ 			if slices.Contains(c.in.Streams[a.name], name) {
+ 				refuse(clauseAliasNames, "its alias names %s, a stream the account holds", name)

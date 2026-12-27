@@ -790,12 +790,10 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
-		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-					t.Fatalf("start the turn: %v", err)
-				}
-				return
+		testwait.Returns(t, "the worker's sends", machine.Wait)
+		if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
+				t.Fatalf("start the turn: %v", err)
 			}
 		}
 	}
@@ -1236,6 +1234,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
+			wantPrompt := replacing.Task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 			conn := fake.NewConn()
 			ready := func() {
 				t.Helper()
@@ -1254,7 +1253,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				}
 				prompts := conn.Prompts()
 				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
-					!strings.HasSuffix(prompts[0].Message, replacing.Task) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
+					!strings.HasSuffix(prompts[0].Message, wantPrompt) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
 					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
 				}
 				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)
