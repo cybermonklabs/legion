@@ -624,7 +624,7 @@ func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *te
 	subject := contracts.AgentSubject(project, sid(0))
 	s := r.publishMsg(t, &natsgo.Msg{Subject: subject, Data: envelope(sender)})
 	r.process(t, aArm, s)
-	r.commit(t, a, aw, s)
+	commitRecoveryPoint(t, r, a, aw, s)
 	old := r.streamID(t, bus.Stream)
 	before := r.copyIn(t, mailbox, old, s)
 	wantDigest := digestOf(t, sender, native.PositionPublicationID(old, s), subject)
@@ -640,7 +640,10 @@ func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *te
 	}
 
 	_, bw := r.owner(t, 1, holderB)
-	r.recoverAndRebuild(t, bw, aArm.State())
+	rec, _ := r.recoverAndRebuild(t, bw, aArm.State())
+	if want := (protocol.Position{StreamID: restored}); rec.After != want {
+		t.Fatalf("the rebuild starts after %+v, want %+v: no recovery point covers only what the restored %s holds", rec.After, want, native.MailboxStream)
+	}
 	rebuilt := r.copyIn(t, mailbox, restored, s)
 	requireHeader(t, "the rebuilt copy", rebuilt, native.HeaderPublicationDigest, wantDigest.String())
 	requireHeader(t, "the rebuilt copy", rebuilt, jetstream.MsgIDHeader, wantID)
@@ -976,19 +979,19 @@ func TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 // A commit while a live owner's rebuild in place runs moves the partition's checkpoint to the
 // source the owner had reached when it recovered in place, never behind the one it committed, and
 // names the identities before the restore, so the restore stays owed until the rebuild ends.
-// Partition 1's routed owner, on a storage connection that reconnects, applies a registration and
-// copies s1; ENVOY_MAILBOXES is snapshotted; the owner copies s2 and commits it, then copies s3. The
-// stream is restored from the snapshot under a new identity while the owner's connection is held,
-// and the owner recovers in place: its rebuild starts before s1, whose copy is the newest the
-// restored stream holds, below its checkpoint. A commit step before the rebuild's first step moves
-// the checkpoint to s3 under the old mailbox identity, and the router's commit step then moves
-// nothing. Then either the owner goes on, and once its rebuild has ended a commit names the
-// restored identity and the restore's recovery; or it stops there, and the owner that takes the
-// partition over recovers from that checkpoint, still owes the restore, and rebuilds the copies of
-// s2 and s3 the restore lost. In the last row the owner rebuilds s2 before those commit steps,
-// which store s2 as the open rebuild's progress under the checkpoint at s3, and it stops there: the
-// owner that takes the partition over resumes after s2, not after s3, and rebuilds s3's copy. Each
-// mailbox ends holding every copy once.
+// Partition 1's routed owner, on a storage connection that reconnects, applies a registration,
+// copies s1 and commits it with a recovery point; ENVOY_MAILBOXES is snapshotted; the owner copies
+// s2 and commits it, then copies s3. The stream is restored from the snapshot under a new identity
+// while the owner's connection is held, and the owner recovers in place: its rebuild starts after
+// s1, at that point, whose copy the restored stream holds, below its checkpoint. A commit step
+// before the rebuild's first step moves the checkpoint to s3 under the old mailbox identity, and
+// the router's commit step then moves nothing. Then either the owner goes on, and once its rebuild
+// has ended a commit names the restored identity and the restore's recovery; or it stops there,
+// and the owner that takes the partition over recovers from that checkpoint, still owes the
+// restore, and rebuilds the copies of s2 and s3 the restore lost. In the last row the owner
+// rebuilds s2 before those commit steps, which store s2 as the open rebuild's progress under the
+// checkpoint at s3, and it stops there: the owner that takes the partition over resumes after s2,
+// not after s3, and rebuilds s3's copy. Each mailbox ends holding every copy once.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 	for _, row := range []struct {
@@ -1002,12 +1005,22 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := startRestoreRig(t)
-			o := confirmingOwnerIn(t, r.world, reconnecting()...)
+			clock := fixturePointClock(t)
+			var logs logtest.Recorder
+			o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+				cfg.Clock, cfg.Logger = clock, slog.New(&logs)
+				return cfg
+			}, reconnecting()...)
 			ctx := testnats.Context(t)
 			o.decideThrough(t, o.c.Register(restoreTopic))
 			mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
 			s1 := r.publish(t, restoreTopic, bus.Stream)
 			o.decide(t, s1)
+			if err := o.owner.CommitStep(ctx); err != nil {
+				t.Fatalf("commit through s1: %v", err)
+			}
+			notifications := r.streamID(t, bus.Stream)
+			point := awaitFixturePoint(t, r, clock, s1, r.copyIn(t, mailbox, notifications, s1).Sequence)
 			snap := r.snapshot(t, native.MailboxStream)
 			s2 := r.publish(t, restoreTopic, bus.Stream)
 			o.decide(t, s2)
@@ -1021,11 +1034,12 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 				t.Fatalf("partition 1's checkpoint is %+v (present %t), want s2's, %d", before, ok, s2)
 			}
 			const restored, recovery = "mailboxes-restored", "restore-mailboxes-1"
-			r.restore(t, native.MailboxStream, snap, restored, recovery)
+			link := r.restore(t, native.MailboxStream, snap, restored, recovery)
 			r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
 			if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
 				t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
 			}
+			point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: s1}, link.RestoredThrough)
 			if row.rebuilt {
 				for o.owner.Seen() < s2 {
 					if _, err := o.owner.RebuildStep(ctx); err != nil && !errors.Is(err, store.ErrUndecided) {
@@ -1074,7 +1088,6 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 			if got, ok := r.checkpoint(t, 1); !ok || got.SourceSeq < s3 || got.MailboxStreamID != restored || got.RecoveryID != recovery {
 				t.Fatalf("once the rebuild has ended, partition 1's checkpoint is %+v (present %t), want one at or past s3, %d, under %s and recovery %s", got, ok, s3, restored, recovery)
 			}
-			notifications := r.streamID(t, bus.Stream)
 			r.requireLog(t, mailbox,
 				native.MarkerRegistration, copyAt(notifications, s1),
 				"gap "+native.GapKindStreamReplaced,
@@ -1208,28 +1221,35 @@ func testAutomaticRebuildInPlaceClose(t *testing.T, refuseClose bool) {
 }
 
 // A restarted owner rebuilds through ENVOY_NOTIFICATIONS' tail, past its checkpoint, and loses no
-// copy. Owner A copies s1; ENVOY_MAILBOXES is snapshotted; A copies s2 and checkpoints it, then
-// copies s3, which no checkpoint covers. ENVOY_MAILBOXES is restored from the snapshot, which lacks
-// the copies of s2 and s3. Owner B recovers: its rebuild runs past s2, the checkpoint, through the
-// stream's tail, so rebuild_complete follows the copies of s2 and s3.
+// copy. Owner A copies s1 and checkpoints it with a recovery point; ENVOY_MAILBOXES is snapshotted;
+// A copies s2 and checkpoints it, then copies s3, which no checkpoint covers. ENVOY_MAILBOXES is
+// restored from the snapshot, which lacks the copies of s2 and s3. Owner B recovers from the point
+// at s1: its rebuild runs past s2, the checkpoint, through the stream's tail, so rebuild_complete
+// follows the copies of s2 and s3.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
-	a, aw := r.owner(t, 0, holderA)
+	a, aw, at := fixturePointOwner(t, r)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.register(t, aArm, c1, restoreTopic)
 	s1 := r.processNew(t, aArm, restoreTopic)
+	commitRecoveryPoint(t, r, a, aw, s1)
+	point := requireFixturePoint(t, r, 0, at, s1, r.lastOn(t, native.MailboxStream, mailbox))
 	snap := r.snapshot(t, native.MailboxStream)
 	s2 := r.processNew(t, aArm, restoreTopic)
-	r.commit(t, a, aw, s2)
+	commitRecoveryPoint(t, r, a, aw, s2)
 	atCheckpoint := aArm.State()
 	s3 := r.processNew(t, aArm, restoreTopic)
-	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	link := r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
 
-	_, bw := r.owner(t, 1, holderB)
-	rec, _ := r.recoverAndRebuild(t, bw, atCheckpoint)
+	var logs logtest.Recorder
+	cfg := config(0, holderB)
+	cfg.Logger = slog.New(&logs)
+	b, _, _ := r.acquire(t, 1, cfg)
+	rec, _ := r.recoverAndRebuild(t, writerOf(t, b, 0), atCheckpoint)
+	point.requireRecovery(t, rec, &logs, link.RestoredThrough)
 	if rec.Through < s3 {
 		t.Fatalf("the restarted owner's rebuild ends at %d, want at or past s3, at %d", rec.Through, s3)
 	}
@@ -1451,7 +1471,7 @@ func TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut(t *testing.T) {
 	r.register(t, aArm, c1)
 	mailboxSnap := r.snapshot(t, native.MailboxStream)
 	f1 := r.processNew(t, aArm, family)
-	r.commit(t, a, aw, f1)
+	commitRecoveryPoint(t, r, a, aw, f1)
 	old := r.streamID(t, bus.Stream)
 	r.copyIn(t, mailbox, old, f1)
 	notificationsSnap := r.snapshot(t, bus.Stream)
@@ -1461,7 +1481,10 @@ func TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut(t *testing.T) {
 	f2 := r.publish(t, family, bus.Stream)
 
 	_, bw := r.owner(t, 1, holderB)
-	r.recoverAndRebuild(t, bw, aArm.State())
+	rec, _ := r.recoverAndRebuild(t, bw, aArm.State())
+	if want := (protocol.Position{StreamID: restored}); rec.After != want {
+		t.Fatalf("the rebuild starts after %+v, want %+v: no recovery point covers only what the restored %s holds", rec.After, want, native.MailboxStream)
+	}
 	r.requireLog(t, mailbox,
 		native.MarkerRegistration,
 		"gap "+native.GapKindStreamReplaced, "gap "+native.GapKindStreamReplaced,

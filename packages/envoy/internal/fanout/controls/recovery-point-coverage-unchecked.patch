@@ -1,0 +1,20 @@
+Control recovery-point-coverage-unchecked: a mailbox restore takes a recovery point whatever its
+covered copy sequence, so a point whose copies the restored stream lacks decides the rebuild's
+start, and the rebuild starts after sources whose copies the restore lost.
+It must fail each restore whose only recovery point covers a copy the restored stream lacks, at its
+check of the rebuild's start:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point_recovery.go
++++ b/packages/envoy/internal/fanout/store/point_recovery.go
+@@ -112,7 +112,8 @@
+ 			if oldest == nil || candidate.minute < oldest.minute {
+ 				oldest = &candidate
+ 			}
+-			if covered <= through {
++			// Control recovery-point-coverage-unchecked: a point qualifies whatever its coverage.
++			if true {
+ 				candidates = append(candidates, candidate)
+ 			}
+ 		}

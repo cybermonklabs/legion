@@ -3,6 +3,7 @@
 package store_test
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -10,7 +11,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -57,22 +60,33 @@ func TestABackfillCopyStoredAgainUnderANonceSettlesWithItsRegistration(t *testin
 // A copy or marker a rebuild in place stores again under a nonce settles past the rebuild, not with
 // the source it names: a commit during the rebuild names the source the owner had reached, which
 // the restore still owes. Partition 1's routed owner, on a storage connection that reconnects,
-// applies a registration and copies s1; ENVOY_MAILBOXES is snapshotted; the owner copies s2 and
-// commits it, then copies s3. The stream is restored from the snapshot under a new identity, the
-// role-service stand-in stores a foreign message under the id of s2's copy and one under the id of
-// the rebuild's stream_replaced marker, and the owner recovers in place. Its rebuild stores that
-// marker and s2's copy again, each under a nonce whose key it creates, and a commit step then moves
-// the checkpoint to s3: both keys stay, settled past s3. The owner stops there, and the owner that
-// takes the partition over rebuilds both under their recorded nonces: the mailbox holds each once.
+// applies a registration, copies s1 and commits it with a recovery point; ENVOY_MAILBOXES is
+// snapshotted; the owner copies s2 and commits it, then copies s3. The stream is restored from the
+// snapshot under a new identity, the role-service stand-in stores a foreign message under the id
+// of s2's copy and one under the id of the rebuild's stream_replaced marker, and the owner recovers
+// in place from that point. Its rebuild stores that marker and s2's copy again, each under a nonce
+// whose key it creates, and a commit step then moves the checkpoint to s3: both keys stay, settled
+// past s3. The owner stops there, and the owner that takes the partition over rebuilds both under
+// their recorded nonces: the mailbox holds each once.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testing.T) {
 	r := startRestoreRig(t)
-	o := confirmingOwnerIn(t, r.world, reconnecting()...)
+	clock := fixturePointClock(t)
+	var logs logtest.Recorder
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.Clock, cfg.Logger = clock, slog.New(&logs)
+		return cfg
+	}, reconnecting()...)
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register(restoreTopic))
 	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
 	s1 := r.publish(t, restoreTopic, bus.Stream)
 	o.decide(t, s1)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("commit through s1: %v", err)
+	}
+	notifications := r.streamID(t, bus.Stream)
+	point := awaitFixturePoint(t, r, clock, s1, r.copyIn(t, mailbox, notifications, s1).Sequence)
 	snap := r.snapshot(t, native.MailboxStream)
 	s2 := r.publish(t, restoreTopic, bus.Stream)
 	o.decide(t, s2)
@@ -97,6 +111,7 @@ func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testi
 	if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
 		t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
 	}
+	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: s1}, link.RestoredThrough)
 	for {
 		if _, ok := r.nonceKeys(t, 1)[id]; ok {
 			break
@@ -128,7 +143,6 @@ func TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace(t *testi
 		t.Fatalf("activate partition 1 as %s after the owner stopped mid-rebuild: %v", holderB, err)
 	}
 	t.Cleanup(b.Close)
-	notifications := r.streamID(t, bus.Stream)
 	r.requireLog(t, mailbox,
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced,
