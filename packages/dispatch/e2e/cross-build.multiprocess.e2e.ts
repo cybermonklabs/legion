@@ -78,13 +78,13 @@ import {
   removeDocumentRow,
   removedDocument,
   rowName,
+  rowsNotStored,
   rowsOnALostHistory,
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
   seedRows,
   storedRows,
-  storedTree,
   typedOffline,
 } from "./kept-edits";
 import {
@@ -2102,16 +2102,15 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
   try {
     const storedUpdates = () =>
       sql(`select count(*) from doc_updates where artifact_id = '${document.id}'`);
+    const lost = rowsOnALostHistory(document.id, typed);
     const expectNotStored = async (when: string) => {
+      expect(await rowsNotStored(document.id, lost), `doc_updates, ${when}`).toEqual(lost);
       const { markdown } = await getArtifactText(document.id, { process: "a" });
-      const tree = await storedTree(document.id);
       for (const text of typed) {
         expect(markdown, `the document, ${when}`).not.toContain(text.trim());
-        expect(tree, `doc_updates, ${when}`).not.toContain(text.trim());
       }
     };
     await expectNotStored("before the rows typed on a lost history were saved");
-    const lost = rowsOnALostHistory(document.id, typed);
     const ours = await context.newPage();
     await ours.goto("/favicon.svg");
     await seedRows(ours, lost);

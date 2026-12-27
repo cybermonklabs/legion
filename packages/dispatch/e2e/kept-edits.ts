@@ -359,13 +359,11 @@ export async function typeRows(page: Page, id: string, text: string): Promise<St
  *  so tabs whose rows must stay unsent each open before any of them types. */
 export async function openedOffline(
   context: BrowserContext,
-  document: SavedEditDocument,
-  online: (page: Page) => Promise<void> = async () => {}
+  document: SavedEditDocument
 ): Promise<{ page: Page; type: (text: string) => Promise<StoredEditRow[]> }> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
   await openWritable(page, document);
-  await online(page);
   transport.hold();
   await transport.sever();
   return { page, type: (text) => typeRows(page, document.id, text) };
