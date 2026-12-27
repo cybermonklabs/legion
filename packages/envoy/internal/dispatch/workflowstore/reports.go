@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -193,18 +194,52 @@ type ReportPullIdentity struct {
 
 func (id ReportPullIdentity) Known() bool { return id.RepositoryID > 0 && id.PullID > 0 }
 
+// ErrReportPullObservationsDisagree means Dispatch holds observations of one pull request, under its
+// spellings or under a name a rename read it through, that carry different IDs.
+var ErrReportPullObservationsDisagree = errors.New("Dispatch's observations of the pull request carry different IDs")
+
+// ReadReportPullIdentity reads the IDs Dispatch holds for repo#number. GitHub treats a repository name
+// without regard to case, and a row a rename moved keeps the old name in read_via, so every such row
+// counts; the rows that hold both IDs must agree.
 func ReadReportPullIdentity(ctx context.Context, q store.Queryer, issue, repo string, number int) (ReportPullIdentity, error) {
 	var id ReportPullIdentity
-	var count int
+	var pairs int
 	err := q.QueryRow(ctx, `
-		select count(*), coalesce(min(pull_repository_id), 0), coalesce(min(pull_request_id), 0),
+		select count(distinct (pull_repository_id, pull_request_id)) filter (where pull_repository_id > 0 and pull_request_id > 0),
+		       coalesce(min(pull_repository_id) filter (where pull_repository_id > 0 and pull_request_id > 0), 0),
+		       coalesce(min(pull_request_id) filter (where pull_repository_id > 0 and pull_request_id > 0), 0),
 		       coalesce(bool_and(issue_key = $1 and attribution_complete), false)
-		from pull_request_heads where lower(pull_request_heads.repo) = lower($2) and number = $3
-	`, issue, repo, number).Scan(&count, &id.RepositoryID, &id.PullID, &id.Attributed)
-	if count != 1 {
+		from pull_request_heads
+		where (lower(repo) = lower($2) or lower(read_via) = lower($2)) and number = $3
+	`, issue, repo, number).Scan(&pairs, &id.RepositoryID, &id.PullID, &id.Attributed)
+	switch {
+	case err != nil:
 		return ReportPullIdentity{}, err
+	case pairs == 0:
+		return ReportPullIdentity{}, nil
+	case pairs > 1:
+		return ReportPullIdentity{}, ErrReportPullObservationsDisagree
 	}
-	return id, err
+	return id, nil
+}
+
+// HeldRepositoryIDs lists the GitHub repository IDs Dispatch already holds for repo in the scope of
+// one task attempt: the IDs its earlier receipts recorded, then those of the issue's own attributed
+// pull requests of repo, under any spelling or a name a rename read them through.
+func HeldRepositoryIDs(ctx context.Context, q store.Queryer, issue, run, repo string) ([]int64, error) {
+	rows, err := q.Query(ctx, `
+		select pull_repository_id from workflow_run_reports
+		where issue_key = $1 and run_id = $2 and pull_repository_id > 0
+		union
+		select pull_repository_id from pull_request_heads
+		where issue_key = $1 and attribution_complete and pull_repository_id > 0
+		  and (lower(repo) = lower($3) or lower(read_via) = lower($3))
+		order by 1
+	`, issue, run, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, afterReceipt string, identity ReportPullIdentity) (string, error) {

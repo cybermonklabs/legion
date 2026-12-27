@@ -674,9 +674,10 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 				facts.PullRequest = &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull}
 			}
 			if tc.launchOutage || tc.replaceRepository || tc.conflictingReads {
-				// GitHub answering a different pull at the name is a conflict; an answer nobody can read waits.
+				// GitHub naming a different pull, or two repositories at once, is a conflict; an answer nobody
+				// can read waits.
 				status, code := http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
-				if tc.replaceRepository {
+				if tc.replaceRepository || tc.conflictingReads {
 					status, code = http.StatusConflict, "RUN_REPORT_CONFLICT"
 				}
 				requireRefused(t, f.submit(t, attempt, binding, worker, facts), status, code)
