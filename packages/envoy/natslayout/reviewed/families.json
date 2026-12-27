@@ -80,6 +80,14 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.kept.fence.>",
+    "writers": [],
+    "except": [],
+    "class": "no-crossing",
+    "writer_accounts": { "first-hold": [], "containment": [] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.kept.expired.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "role-storage"],
     "except": [],
