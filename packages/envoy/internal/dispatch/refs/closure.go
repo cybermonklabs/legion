@@ -236,16 +236,7 @@ func linksIn(viewer func() string) string {
 		ownItems = append(ownItems, own+` as (
 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 		)`)
-		targets = append(targets,
-			`select '`+string(item)+`', o.id::text from `+own+` o`,
-			`select '`+item.BlockKind()+`', b.node_id
-			from `+own+` o
-			cross join lateral (
-				select b.node_id from `+tables.blocks+` b
-				where b.`+tables.item+` = o.id and `+itemBlockCurrent+`
-				offset 0
-			) b
-			where `+itemBlockVisibleByID(item, `b.node_id`, closureSeen))
+		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
 					` + itemBlockCurrent + ` and ` + itemBlockVisibleByID(item, `r.from_node`, closureSeen)
@@ -322,8 +313,8 @@ func linksIn(viewer func() string) string {
 				) src on true
 			) r (node_kind, node_id, kind, via)
 			where r.node_id is not null` + readable + `
-		)` + oneRowPerNode(`not exists (select 1 from targets x where x.kind not in `+blockNodeKinds+` and x.kind = f.node_kind and x.id = f.node_id)
-		  and (f.node_kind not in `+blockNodeKinds+` or not exists (select 1 from targets b where b.kind = f.node_kind and b.id = f.node_id))`, `null::text`)
+		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is not null)
+		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(`f.node_kind`, `f.node_id`)+`)`, `null::text`)
 }
 
 func ownBlock(kindExpr, idExpr string) string {
