@@ -6,6 +6,7 @@ go_library(
         "embeddings.go",
         "ids.go",
         "inbox_reader.go",
+        "itemwriters_exemptions.go",
         "main.go",
         "plan.go",
         "report.go",

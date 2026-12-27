@@ -24,6 +24,7 @@ EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 go_library(
     name = "outbox",
     srcs = [
+        "approvalreaders_exemptions.go",
         "batch.go",
         "batch_read.go",
         "controller_wake.go",
@@ -36,6 +37,7 @@ go_library(
         "intents_claims.go",
         "intents_copy.go",
         "intents_relay.go",
+        "itemwriters_exemptions.go",
         "lease.go",
         "lease_expiry_pass.go",
         "lockwaits_exemptions.go",

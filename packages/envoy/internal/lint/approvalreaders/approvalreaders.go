@@ -187,7 +187,7 @@ func packageAnchors(pass *analysis.Pass, sources []*ast.File, names map[*ast.Fil
 	}
 	production := map[string]bool{}
 	for _, file := range sources {
-		if name := strings.TrimPrefix(names[file], fileRoot); path.Dir(name) == dir && path.Base(name) != exemptionFile {
+		if name := strings.TrimPrefix(names[file], fileRoot); path.Dir(name) == dir && !slices.Contains(astread.AnalysisTables, path.Base(name)) {
 			production[path.Base(name)] = true
 		}
 	}
@@ -195,7 +195,7 @@ func packageAnchors(pass *analysis.Pass, sources []*ast.File, names map[*ast.Fil
 	seen := map[[3]string]bool{}
 	for _, row := range rows {
 		id, file, text := row.Fields[0], row.Fields[1], row.Fields[2]
-		if file != anyFile && (!strings.HasSuffix(file, ".go") || file == ".go" || strings.HasSuffix(file, "_test.go") || strings.ContainsAny(file, `/\`) || file == exemptionFile) {
+		if file != anyFile && (!strings.HasSuffix(file, ".go") || file == ".go" || strings.HasSuffix(file, "_test.go") || strings.ContainsAny(file, `/\`) || slices.Contains(astread.AnalysisTables, file)) {
 			report.Reportf(pass, row.At, "an approval reader anchor must name a non-test .go basename or %s, not %q", anyFile, file)
 			continue
 		}
@@ -217,15 +217,24 @@ func packageAnchors(pass *analysis.Pass, sources []*ast.File, names map[*ast.Fil
 // anchorOffsets finds where each anchor's text stands in the package's non-test files, by file
 // name, reporting an anchor whose text does not stand in its file, or for anyFile in any of them,
 // and an anchor whose text stands there more than once, which could anchor a reader it never meant.
+// It reads only the files an anchor names, and never a package's analysis tables, whose rows quote
+// the very text the anchors cite.
 func anchorOffsets(pass *analysis.Pass, sources []*ast.File, names map[*ast.File]string, dir, table string, anchors []anchor) map[string][]int {
 	offsets := map[string][]int{}
-	if len(anchors) == 0 {
-		return offsets
-	}
 	stands := make([]int, len(anchors))
 	for _, file := range sources {
 		name := names[file]
-		if path.Dir(strings.TrimPrefix(name, fileRoot)) != dir || path.Base(name) == exemptionFile {
+		base := path.Base(name)
+		if path.Dir(strings.TrimPrefix(name, fileRoot)) != dir || slices.Contains(astread.AnalysisTables, base) {
+			continue
+		}
+		var named []int
+		for i, anchor := range anchors {
+			if anchor.file == anyFile || anchor.file == base {
+				named = append(named, i)
+			}
+		}
+		if len(named) == 0 {
 			continue
 		}
 		content, err := pass.ReadFile(pass.Fset.File(file.Pos()).Name())
@@ -233,18 +242,17 @@ func anchorOffsets(pass *analysis.Pass, sources []*ast.File, names map[*ast.File
 			report.Reportf(pass, file.Package, "the rule cannot read %s for its anchors: %v", name, err)
 			continue
 		}
-		for i, anchor := range anchors {
-			if anchor.file != anyFile && anchor.file != path.Base(name) {
-				continue
-			}
+		source := string(content)
+		for _, i := range named {
+			text := anchors[i].text
 			for offset := 0; ; {
-				index := strings.Index(string(content[offset:]), anchor.text)
+				index := strings.Index(source[offset:], text)
 				if index < 0 {
 					break
 				}
 				offsets[name] = append(offsets[name], offset+index)
 				stands[i]++
-				offset += index + len(anchor.text)
+				offset += index + len(text)
 			}
 		}
 	}

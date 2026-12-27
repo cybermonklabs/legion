@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "followers.go",
         "invalid.go",
+        "itemwriters_exemptions.go",
         "lockwaits_exemptions.go",
         "node_answer.go",
         "settle.go",

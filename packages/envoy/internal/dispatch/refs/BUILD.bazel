@@ -39,6 +39,7 @@ go_library(
         "issues.go",
         "item_block_nodes.go",
         "item_blocks.go",
+        "itemwriters_exemptions.go",
         "kept_counts.go",
         "kept_counts_worker.go",
         "lockwaits_exemptions.go",

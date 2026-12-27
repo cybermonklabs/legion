@@ -1,5 +1,5 @@
 {
-  "about": "The approval reader inventory. Anchor paths are relative to packages/. Envoy's anchors live in packages/envoy/internal/lint/approvalreaders/approvalreaders.go.",
+  "about": "The approval reader inventory. Anchor paths are relative to packages/. Envoy's anchors live in the approvalreaders_exemptions.go of each Envoy package they name.",
   "readers": [
     {
       "id": "G1",

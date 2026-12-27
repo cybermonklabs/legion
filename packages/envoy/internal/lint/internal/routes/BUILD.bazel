@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "routes",
@@ -9,5 +9,20 @@ go_library(
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "routes_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["routes_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":routes"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

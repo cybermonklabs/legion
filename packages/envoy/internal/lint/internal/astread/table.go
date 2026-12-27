@@ -19,6 +19,17 @@ type TableRow struct {
 	Fields []string
 }
 
+// AnalysisTables are the tables a package owns for the code-rule analyzers, the names
+// packages/envoy/source_checks.bzl's _ANALYSIS_TABLES requires in the owning library's srcs. A rule
+// that reads a file's text skips them: their rows quote the text other rules look for.
+var AnalysisTables = []string{
+	"approvalreaders_exemptions.go",
+	"headcuts_exemptions.go",
+	"itemwriters_exemptions.go",
+	"lockwaits_exemptions.go",
+	"routes_exemptions.go",
+}
+
 // TableProblem is why a package-owned table declares no rows: a finding at At, or at the package
 // as a whole where At is token.NoPos.
 type TableProblem struct {

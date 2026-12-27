@@ -8,6 +8,7 @@ go_library(
         "cut.go",
         "driver.go",
         "inventory.go",
+        "itemwriters_exemptions.go",
         "main.go",
         "prove.go",
         "varying.go",

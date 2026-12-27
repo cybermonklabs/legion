@@ -4,6 +4,7 @@ go_library(
     name = "pgmigratetest",
     srcs = [
         "identity.go",
+        "itemwriters_exemptions.go",
         "pgmigratetest.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest",

@@ -47,6 +47,7 @@ go_library(
         "absence_census.go",
         "api.go",
         "apiauth.go",
+        "approvalreaders_exemptions.go",
         "body_limit.go",
         "brokerauth.go",
         "ci_copy_epoch.go",

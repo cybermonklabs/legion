@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "displaymodel",
     srcs = [
+        "approvalreaders_exemptions.go",
         "approvals.go",
         "checks.go",
         "coverage.go",

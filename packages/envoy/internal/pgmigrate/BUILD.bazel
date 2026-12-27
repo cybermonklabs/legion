@@ -8,6 +8,7 @@ go_library(
         "doc.go",
         "edits.go",
         "identity.go",
+        "itemwriters_exemptions.go",
         "landed.go",
         "lock.go",
         "lockwaits_exemptions.go",

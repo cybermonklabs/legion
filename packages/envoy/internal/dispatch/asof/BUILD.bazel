@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "absent.go",
         "answer.go",
+        "approvalreaders_exemptions.go",
         "asof.go",
         "bind.go",
         "doc.go",

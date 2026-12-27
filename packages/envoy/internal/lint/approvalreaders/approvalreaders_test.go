@@ -21,6 +21,7 @@ func TestPackageAnchors(t *testing.T) {
 		"internal/dispatch/malformed: internal/dispatch/malformed/readers.go:5: approvalreaders: anchored holds model.ArtifactReview",
 		"internal/dispatch/model: internal/dispatch/model/approvalreaders_exemptions.go:4: approvalreaders: approval reader anchor G2 (packages/envoy/internal/dispatch/model/approvalreaders_exemptions.go) cites \"type ArtifactApproval struct{\", which no non-test file of envoy/internal/dispatch/model/ holds",
 		table+"10: approvalreaders: an approval reader anchor must name a non-test .go basename or *.go, not \"readers_test.go\"",
+		table+"11: approvalreaders: an approval reader anchor must name a non-test .go basename or *.go, not \"itemwriters_exemptions.go\"",
 		table+"5: approvalreaders: duplicate approval reader anchor G1 for readers.go \"func anchored(\"",
 		table+"6: approvalreaders: approval reader anchor G3 (packages/envoy/internal/dispatch/readers/approvalreaders_exemptions.go) cites \"func gone(\", which envoy/internal/dispatch/readers/readers.go does not hold",
 		table+"7: approvalreaders: approval reader anchor G4 for before_move.go names no production file in this package",
