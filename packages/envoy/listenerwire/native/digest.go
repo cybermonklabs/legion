@@ -109,7 +109,8 @@ func SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint64) (Public
 }
 
 func StatedSender(body []byte) string {
-	raw, present := statedEnvelopeFields(body)["sender"]
+	fields, _ := ReadEnvelope(body)
+	raw, present := fields["sender"]
 	if !present {
 		return ""
 	}
@@ -122,9 +123,9 @@ func StatedSender(body []byte) string {
 	return sessionID
 }
 
-// encoding/json matches struct fields without regard to case; the envelope requires the exact key.
 func StatedEventID(body []byte) string {
-	raw, present := statedEnvelopeFields(body)["event_id"]
+	fields, _ := ReadEnvelope(body)
+	raw, present := fields["event_id"]
 	var eventID string
 	if !present || CheckJSONText(raw) != nil || json.Unmarshal(raw, &eventID) != nil {
 		return ""

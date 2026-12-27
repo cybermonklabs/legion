@@ -6,143 +6,275 @@ package native
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
 
+// envelopeShape is one field of the schema, or the items of a list or a record.
 type envelopeShape struct {
-	kind       string
-	minLength  int
-	minimum    float64
-	required   []string
-	properties map[string]envelopeShape
-	items      *envelopeShape
-	values     []string
+	key      string
+	required bool
+	kind     string
+	// text refuses a blank string.
+	text             bool
+	minLength        int
+	minimum, maximum float64
+	values           []string
+	// oldForms is the value each form that senders no longer write is read as, empty for an absent field.
+	oldForms map[string]string
+	fields   []envelopeShape
+	items    *envelopeShape
 }
 
-var envelopeWireShape = envelopeShape{kind: "object",
-	required: []string{"event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "payload_summary", "trace_id"},
-	properties: map[string]envelopeShape{"format": {kind: "integer",
-		minimum: 1},
-		"event_id": {kind: "string",
-			minLength: 1},
-		"source": {kind: "string",
-			values: []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}},
-		"source_event_id": {kind: "string",
-			minLength: 1},
-		"source_session": {kind: "string"},
-		"source_dedupe_key": {kind: "string",
-			minLength: 1},
-		"topic": {kind: "string",
-			minLength: 1},
-		"dedupe_key": {kind: "string",
-			minLength: 1},
-		"issued_at":  {kind: "integer"},
-		"expires_at": {kind: "integer"},
-		"kept_at":    {kind: "integer"},
-		"holder_epoch": {kind: "integer",
-			minimum: 1},
-		"mention_dedupe_keys": {kind: "object",
-			items: &envelopeShape{kind: "string"}},
-		"role": {kind: "string",
-			minLength: 1},
-		"payload_summary": {kind: "string",
-			minLength: 1},
-		"payload_ref": {kind: "string"},
-		"payload":     {kind: "string"},
-		"trace_id": {kind: "string",
-			minLength: 1},
-		"sender": {kind: "object",
-			required: []string{"session_id"},
-			properties: map[string]envelopeShape{"session_id": {kind: "string",
-				minLength: 1},
-				"machine": {kind: "string"},
-				"cwd":     {kind: "string"},
-				"title":   {kind: "string"},
-				"roles": {kind: "array",
-					items: &envelopeShape{kind: "string"}}}},
-		"in_reply_to": {kind: "string",
-			minLength: 1},
-		"supersedes": {kind: "string",
-			minLength: 1},
-		"urgency": {kind: "string",
-			values: []string{"low", "med", "high", "blocking"}},
-		"expects_reply": {kind: "enum",
-			values: []string{"false", "\"optional\"", "\"required\""}},
-		"github_event": {kind: "string",
-			minLength: 1},
-		"github_body": {kind: "string",
-			minLength: 2},
-		"github_body_omitted": {kind: "object",
-			required: []string{"body_omitted", "body_bytes", "event", "delivery", "repository"},
-			properties: map[string]envelopeShape{"body_omitted": {kind: "string",
-				minLength: 1},
-				"body_bytes": {kind: "integer",
-					minimum: 0},
-				"event": {kind: "string",
-					minLength: 1},
-				"action": {kind: "string"},
-				"delivery": {kind: "string",
-					minLength: 1},
-				"repository": {kind: "string",
-					minLength: 1},
-				"object_id":    {kind: "string"},
-				"object_name":  {kind: "string"},
-				"number":       {kind: "string"},
-				"head_sha":     {kind: "string"},
-				"before":       {kind: "string"},
-				"pusher":       {kind: "string"},
-				"sender":       {kind: "string"},
-				"head_subject": {kind: "string"}}}}}
+var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
+	{key: "event_id", required: true, kind: "string", text: true},
+	{key: "source", required: true, kind: "string", values: []string{"\"agent\"", "\"human\"", "\"envoy\"", "\"github\"", "\"slack\"", "\"whatsapp\"", "\"ghostwispr\"", "\"dispatch\"", "\"dispatch-repair\"", "\"legion-daemon\""}},
+	{key: "source_event_id", required: true, kind: "string", text: true},
+	{key: "source_session", kind: "string"},
+	{key: "source_dedupe_key", kind: "string", text: true},
+	{key: "topic", required: true, kind: "string", text: true},
+	{key: "dedupe_key", required: true, kind: "string", text: true},
+	{key: "issued_at", required: true, kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991},
+	{key: "expires_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991},
+	{key: "kept_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991},
+	{key: "holder_epoch", kind: "integer", minimum: 1, maximum: 9007199254740991},
+	{key: "mention_dedupe_keys", kind: "object", items: &envelopeShape{kind: "string"}},
+	{key: "role", kind: "string", text: true},
+	{key: "payload_summary", required: true, kind: "string", text: true},
+	{key: "payload_ref", kind: "string"},
+	{key: "payload", kind: "string"},
+	{key: "trace_id", required: true, kind: "string", text: true},
+	{key: "sender", kind: "object", fields: []envelopeShape{
+		{key: "session_id", required: true, kind: "string", text: true},
+		{key: "machine", kind: "string"},
+		{key: "cwd", kind: "string"},
+		{key: "title", kind: "string"},
+		{key: "roles", kind: "array", items: &envelopeShape{kind: "string"}},
+	}},
+	{key: "in_reply_to", kind: "string", text: true},
+	{key: "supersedes", kind: "string", text: true},
+	{key: "urgency", kind: "string", values: []string{"\"low\"", "\"med\"", "\"high\"", "\"blocking\""}},
+	{key: "expects_reply", kind: "enum", values: []string{"false", "\"optional\"", "\"required\""}, oldForms: map[string]string{"\"none\"": "false", "null": ""}},
+	{key: "github_event", kind: "string", text: true},
+	{key: "github_body", kind: "string", text: true, minLength: 2},
+	{key: "github_body_omitted", kind: "object", fields: []envelopeShape{
+		{key: "body_omitted", required: true, kind: "string", text: true},
+		{key: "body_bytes", required: true, kind: "integer", minimum: 0, maximum: 9007199254740991},
+		{key: "event", required: true, kind: "string", text: true},
+		{key: "action", kind: "string"},
+		{key: "delivery", required: true, kind: "string", text: true},
+		{key: "repository", required: true, kind: "string", text: true},
+		{key: "object_id", kind: "string"},
+		{key: "object_name", kind: "string"},
+		{key: "number", kind: "string"},
+		{key: "head_sha", kind: "string"},
+		{key: "before", kind: "string"},
+		{key: "pusher", kind: "string"},
+		{key: "sender", kind: "string"},
+		{key: "head_subject", kind: "string"},
+	}},
+}}
 
-// statedEnvelopeFields is body's fields where body is a supported envelope as the TypeScript
-// EnvelopeSchema reads it, and nil for any other body. Fan-out and the role service hash the
-// sender it yields, so both languages take one reading: it builds no typed envelope, since
-// listenerwire.Envelope's Validate and case-folded field names read zero, white space, legacy
-// replies and unknown keys otherwise than the schema does.
-func statedEnvelopeFields(body []byte) map[string]json.RawMessage {
+// UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
+type UnsupportedEnvelopeFormatError struct{ Format float64 }
+
+func (e *UnsupportedEnvelopeFormatError) Error() string {
+	return fmt.Sprintf("unsupported envelope format %v", e.Format)
+}
+
+// ReadEnvelope is the declared fields of body, an envelope of format 1, by their exact keys, the last
+// of a repeated key counting. Each value is in the one form a sender writes: an integer in plain
+// decimal, an old form as the value it stands for, and an object without the keys its schema does
+// not declare. It reads and refuses what the TypeScript EnvelopeSchema does. It judges format first,
+// so a body of a higher format is an UnsupportedEnvelopeFormatError whatever else it holds.
+func ReadEnvelope(body []byte) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(body) {
-		return nil
+		return nil, errors.New("malformed envelope: it is not UTF-8")
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil || fields == nil {
-		return nil
+	if !json.Valid(body) {
+		return nil, errors.New("malformed envelope: it is not JSON")
 	}
-	if raw, present := fields["format"]; present {
+	members, ok := jsObjectMembers(body)
+	if !ok {
+		return nil, errors.New("malformed envelope: it is no JSON object")
+	}
+	if raw, present := members["format"]; present {
 		var format float64
-		if json.Unmarshal(raw, &format) != nil || format != 1 {
-			return nil
+		if json.Unmarshal(raw.value, &format) != nil || format < 1 || math.Trunc(format) != format {
+			return nil, errors.New("malformed envelope: format is no whole number of at least 1")
+		}
+		if format > 1 {
+			return nil, &UnsupportedEnvelopeFormatError{Format: format}
 		}
 	}
-	if !envelopeWireShape.admitsFields(fields) {
-		return nil
+	fields, problem := envelopeWireShape.readFields(members)
+	if problem != "" {
+		return nil, fmt.Errorf("malformed envelope: %s", problem)
 	}
-	return fields
+	return fields, nil
 }
+
+// readFields is each declared field that members holds, and the first problem with them, in the
+// schema's order.
+func (s envelopeShape) readFields(members map[string]jsMember) (map[string]json.RawMessage, string) {
+	fields := make(map[string]json.RawMessage, len(members))
+	for _, field := range s.fields {
+		member, present := members[field.key]
+		if !present {
+			if field.required {
+				return nil, field.key + " is missing"
+			}
+			continue
+		}
+		value, problem := field.read(member.value)
+		if problem != "" {
+			return nil, field.key + problem
+		}
+		if len(value) > 0 {
+			fields[field.key] = value
+		}
+	}
+	return fields, ""
+}
+
+// read is raw in the form a sender writes, empty where it stands for an absent field, and what is
+// wrong with it, which follows the field's name.
+func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
+	raw = bytes.TrimSpace(raw)
+	if s.kind == "enum" {
+		return s.readWord(raw)
+	}
+	if string(raw) == "null" {
+		return nil, " is null"
+	}
+	switch s.kind {
+	case "string":
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return nil, " is no string"
+		}
+		if s.text && strings.TrimSpace(value) == "" {
+			return nil, " is blank"
+		}
+		if utf8.RuneCountInString(value) < s.minLength {
+			return nil, " is shorter than " + strconv.Itoa(s.minLength) + " characters"
+		}
+		if len(s.values) > 0 {
+			return s.readWord(raw)
+		}
+		return raw, ""
+	case "integer":
+		var value float64
+		if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || value < s.minimum || value > s.maximum {
+			return nil, fmt.Sprintf(" is no whole number from %.0f to %.0f", s.minimum, s.maximum)
+		}
+		return strconv.AppendInt(nil, int64(value), 10), ""
+	case "array":
+		var values []json.RawMessage
+		if json.Unmarshal(raw, &values) != nil {
+			return nil, " is no list"
+		}
+		for i, value := range values {
+			read, problem := s.items.read(value)
+			if problem != "" {
+				return nil, "[" + strconv.Itoa(i) + "]" + problem
+			}
+			values[i] = read
+		}
+		return joinJSON('[', values, ']'), ""
+	}
+	members, ok := jsObjectMembers(raw)
+	if !ok {
+		return nil, " is no object"
+	}
+	if s.items != nil {
+		return s.readRecord(members)
+	}
+	fields, problem := s.readFields(members)
+	if problem != "" {
+		return nil, "." + problem
+	}
+	pairs := make([]json.RawMessage, 0, len(fields))
+	for _, field := range s.fields {
+		if value, present := fields[field.key]; present {
+			pairs = append(pairs, slices.Concat(strconv.AppendQuote(nil, field.key), []byte{':'}, value))
+		}
+	}
+	return joinJSON('{', pairs, '}'), ""
+}
+
+func (s envelopeShape) readWord(raw json.RawMessage) (json.RawMessage, string) {
+	word := string(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		word = strconv.Quote(jsString(raw))
+	}
+	if slices.Contains(s.values, word) {
+		return json.RawMessage(word), ""
+	}
+	if read, old := s.oldForms[word]; old {
+		return json.RawMessage(read), ""
+	}
+	return nil, " is none of " + strings.Join(s.values, ", ")
+}
+
+// readRecord leaves out a __proto__ key, as the record that zod reads does.
+func (s envelopeShape) readRecord(members map[string]jsMember) (json.RawMessage, string) {
+	pairs := make([]json.RawMessage, 0, len(members))
+	for _, key := range slices.Sorted(maps.Keys(members)) {
+		if key == "__proto__" {
+			continue
+		}
+		value, problem := s.items.read(members[key].value)
+		if problem != "" {
+			return nil, " holds a value that" + problem
+		}
+		pairs = append(pairs, slices.Concat(members[key].key, []byte{':'}, value))
+	}
+	return joinJSON('{', pairs, '}'), ""
+}
+
+func joinJSON(first byte, parts []json.RawMessage, last byte) json.RawMessage {
+	joined := json.RawMessage{first}
+	for i, part := range parts {
+		if i > 0 {
+			joined = append(joined, ',')
+		}
+		joined = append(joined, part...)
+	}
+	return append(joined, last)
+}
+
+type jsMember struct{ key, value json.RawMessage }
 
 // jsObjectMembers is the JSON object raw's members as JSON.parse keeps them: the last value of each
 // key, a key being its UTF-16 text (jsString). A map that encoding/json fills would merge two keys
 // that differ only in a lone surrogate, which it reads as U+FFFD, where a record that zod reads
 // checks both.
-func jsObjectMembers(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+func jsObjectMembers(raw json.RawMessage) (map[string]jsMember, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return nil, false
 	}
-	members := map[string]json.RawMessage{}
+	members := map[string]jsMember{}
 	for decoder.More() {
 		start := decoder.InputOffset()
 		if _, err := decoder.Token(); err != nil {
 			return nil, false
 		}
 		key := raw[start:decoder.InputOffset()]
+		key = key[bytes.IndexByte(key, '"'):]
 		var value json.RawMessage
 		if decoder.Decode(&value) != nil {
 			return nil, false
 		}
-		members[jsString(key[bytes.IndexByte(key, '"'):])] = value
+		members[jsString(key)] = jsMember{key: key, value: value}
 	}
 	return members, true
 }
@@ -186,78 +318,4 @@ func jsString(token []byte) string {
 		}
 	}
 	return string(text)
-}
-
-func (s envelopeShape) admits(raw json.RawMessage) bool {
-	raw = bytes.TrimSpace(raw)
-	if s.kind == "enum" {
-		var text string
-		if json.Unmarshal(raw, &text) == nil {
-			raw = []byte(strconv.Quote(text))
-		}
-		for _, value := range s.values {
-			if string(raw) == value {
-				return true
-			}
-		}
-		return false
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return false
-	}
-	switch s.kind {
-	case "string":
-		var value string
-		if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength {
-			return false
-		}
-		if len(s.values) > 0 {
-			for _, allowed := range s.values {
-				if allowed == value {
-					return true
-				}
-			}
-			return false
-		}
-		return true
-	case "integer":
-		var value float64
-		if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax {
-			return false
-		}
-		return s.minimum <= 0 || value >= s.minimum
-	case "array":
-		var values []json.RawMessage
-		if json.Unmarshal(raw, &values) != nil || values == nil {
-			return false
-		}
-		for _, value := range values {
-			if !s.items.admits(value) {
-				return false
-			}
-		}
-		return true
-	case "object":
-		fields, ok := jsObjectMembers(raw)
-		return ok && s.admitsFields(fields)
-	}
-	return false
-}
-
-func (s envelopeShape) admitsFields(fields map[string]json.RawMessage) bool {
-	for _, key := range s.required {
-		if _, ok := fields[key]; !ok {
-			return false
-		}
-	}
-	for key, value := range fields {
-		if shape, ok := s.properties[key]; ok {
-			if !shape.admits(value) {
-				return false
-			}
-		} else if s.items != nil && key != "__proto__" && !s.items.admits(value) {
-			return false
-		}
-	}
-	return true
 }
