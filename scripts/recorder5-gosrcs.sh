@@ -24,9 +24,16 @@ read_files() { # <setting> <name>
   fi
 }
 
-bazel query 'kind("go_srcs rule", //...)' 2>/dev/null | sort > "$RUNNER_TEMP/gosrcs"
-echo "PROBE go_srcs targets: $(wc -l < "$RUNNER_TEMP/gosrcs")"
-test -s "$RUNNER_TEMP/gosrcs" || { echo "PROBE UNKNOWN: the query named no go_srcs target"; exit 1; }
+# Every rule that reads the Go sources of its deps, which bazel/go/as_written_check.py lists:
+# go_srcs, and the three that join it, each of whose instances must report the same files with the
+# setting off and on.
+kinds='kind("go_srcs rule", //...) + kind("go_notices rule", //...) + kind("cipher_reference rule", //...) + kind("cipher_refusals_test rule", //...)'
+bazel query "$kinds" 2>/dev/null | sort > "$RUNNER_TEMP/gosrcs"
+echo "PROBE targets that read their deps' Go sources: $(wc -l < "$RUNNER_TEMP/gosrcs")"
+for kind in go_srcs go_notices cipher_reference cipher_refusals_test; do
+  echo "PROBE   $kind: $(bazel query "kind(\"$kind rule\", //...)" 2>/dev/null | grep -c .)"
+done
+test -s "$RUNNER_TEMP/gosrcs" || { echo "PROBE UNKNOWN: the query named no such target"; exit 1; }
 
 read_files false plain
 read_files true recorded
