@@ -26,10 +26,14 @@ if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
   reporters+=,junit
   junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
 fi
+disk() { printf 'startup phase %s disk %s: ' "$EPOCHREALTIME" "$1" >&2; awk '$3 ~ /^(sd[a-z]|nvme[0-9]+n[0-9]+|vd[a-z])$/ {printf "%s reads %s MiB-read %d writes %s MiB-written %d; ", $3, $4, $6/2048, $8, $10/2048} END {print ""}' /proc/diskstats >&2 || true; }
+tar -tvf "$DISPATCH_E2E_PG_TEMPLATE" | awk '{p = $6; sub(/^\.\//, "", p); n = split(p, d, "/"); k = (n > 1 && d[2] != "") ? d[1] : "(top)"; if (d[1] == "base" && n > 2) k = "base/" d[2]; files[k]++; bytes[k] += $3; tf++; tb += $3} END {for (k in files) printf "ARCHIVE %-24s %6d entries %12d bytes\n", k, files[k], bytes[k]; printf "ARCHIVE %-24s %6d entries %12d bytes\n", "all", tf, tb}' | sort >&2
+disk before
 start=$SECONDS
 status=0
 env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=5 \
   --reporter="$reporters" --output="$out/test-results" "$@" || status=$?
+disk after
 printf '%s\n' "$((SECONDS - start))" > "$DISPATCH_E2E_LEG_ROWS_DIR/$leg.seconds"
 for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do
   [[ -d "$log" ]] || continue

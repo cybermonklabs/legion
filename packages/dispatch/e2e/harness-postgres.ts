@@ -577,7 +577,9 @@ function binariesProvider(
           return made;
         });
         const prepared = await template;
+        console.error(`startup phase ${Date.now() / 1000} stack ${index} copy begins`);
         await execFileAsync("cp", ["-a", prepared, data]);
+        console.error(`startup phase ${Date.now() / 1000} stack ${index} copy ready`);
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {
@@ -587,6 +589,7 @@ function binariesProvider(
         const url = socketUrl("postgres", databaseName, stackDir);
         try {
           await ready(url, what, postmasterGone(data), signal);
+          console.error(`startup phase ${Date.now() / 1000} stack ${index} Postgres ready`);
         } catch (error) {
           await stop().catch(() => {});
           throw error;
