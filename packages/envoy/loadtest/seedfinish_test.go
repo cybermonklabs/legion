@@ -62,7 +62,7 @@ func TestDispatchCoverageReadsTheReportAndReportsWhatItCannotRead(t *testing.T) 
 	if coverage.Identity == nil || *coverage.Identity != "azure:stub.invalid/embed-v-4-0" {
 		t.Errorf("read identity %v, want the body's", coverage.Identity)
 	}
-	if !slices.Equal(coverage.NotIndexed, []model.SearchCoverageNotIndexed{{Kind: "document_version", Items: 37}}) {
+	if !slices.Equal(coverage.NotIndexed, []searchCoverageNotIndexed{{Kind: "document_version", Items: 37}}) {
 		t.Errorf("kinds not indexed %+v, want the report's 37 document versions", coverage.NotIndexed)
 	}
 	if lacking := coverageLacking(coverage.Kinds); lacking != "document_block 1 (oldest 42 s), comment_block 1 (oldest 12 s), ask_part 1 (oldest 5 s)" {
@@ -70,7 +70,7 @@ func TestDispatchCoverageReadsTheReportAndReportsWhatItCannotRead(t *testing.T) 
 	}
 	for _, kind := range []struct {
 		name                    string
-		got                     model.SearchCoverageCounts
+		got                     searchCoverageCounts
 		items, current, lacking int64
 		oldest                  int64
 	}{
