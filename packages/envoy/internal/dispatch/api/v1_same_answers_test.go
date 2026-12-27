@@ -164,7 +164,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	state := v1AnswerState{Keys: newDriveKeys(t)}
 	world := newDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, v1SampleSize, false)
 	seedPeople(t, world.raw, drivePerson)
-	state.Machine = world.mintTokens(t, time.Now().Add(30*24*time.Hour))
+	state.Machine = world.mintTokensUntil(t, time.Now().Add(30*24*time.Hour))
 	for i := range v1SampleSize {
 		world.values = make(map[string]string)
 		world.seedSample(t, i)
@@ -622,7 +622,9 @@ func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, credentia
 		want = http.StatusOK
 	}
 	var code string
-	if cut && !rowAnswersAsOf(route) {
+	if want == http.StatusForbidden && route.Caller.Kind.facts().refuses != nil {
+		code, _ = renderCode(route.Version, route.Caller.refusalCode(), 0)
+	} else if cut && !rowAnswersAsOf(route) {
 		want, code = http.StatusBadRequest, contracts.DispatchAsOfNotServed
 		if route.decoded() {
 			code, _ = renderCode(route.Version, apicode.QueryKeyUnknown, 0)

@@ -134,13 +134,13 @@ func newDriveRig(t *testing.T) *driveWorld {
 	raw := storetest.Open(t)
 	world := newDriveRigOn(t, raw, newDriveKeys(t), 1, true)
 	seedPeople(t, raw, drivePerson)
-	world.mintTokens(t, time.Now().Add(pastTheRun))
+	world.mintTokens(t)
 	return world
 }
 
 func newDriveRigOn(t *testing.T, raw *store.Store, keys driveKeys, samples int, trace bool) *driveWorld {
 	t.Helper()
-	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, resultIssues: map[string]string{}, entries: clocktest.New(time.Now())}
+	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
 	key, err := x509.ParseECPrivateKey(keys.Caller)
 	if err != nil {
 		t.Fatalf("parse the caller's saved key: %v", err)
@@ -232,7 +232,12 @@ type driveMachineTokens struct {
 	ReadOnlyAnswer, WriterAnswer ciphertoken.Introspection
 }
 
-func (w *driveWorld) mintTokens(t *testing.T, expiry time.Time) driveMachineTokens {
+func (w *driveWorld) mintTokens(t *testing.T) {
+	t.Helper()
+	w.mintTokensUntil(t, time.Now().Add(pastTheRun))
+}
+
+func (w *driveWorld) mintTokensUntil(t *testing.T, expiry time.Time) driveMachineTokens {
 	t.Helper()
 	tokens := w.machineTokens(t, expiry)
 	w.stageMachineTokens(tokens)
@@ -576,6 +581,9 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 		if recorded := recordResult(t, w.rig.handler, issue.Key, resultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
+	}
+	if w.resultIssues == nil {
+		w.resultIssues = map[string]string{}
 	}
 	w.resultIssues[repo] = issue.Key
 	w.github.serveDriveResults(w.resultIssues)
