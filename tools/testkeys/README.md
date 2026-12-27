@@ -49,7 +49,7 @@ What gives that code a test does not matter: it runs only where code of ours tha
 
 Two more things cost names their key:
 
-- Code of ours takes the method `Run` of a test as a value: it names the method without calling it there, as in `maps.DeleteFunc(m, t.Run)`, in `(*testing.T).Run` or in `x.Run` in generic code. Any code that gets the value can call it, so nothing says where that is. A local variable that the code only calls, as in `run := t.Run; run("x", f)`, is no such value. Nor is a function of ours that calls `t.Run` itself: another module may decide when it runs, but the call is our code, which the keys hold.
+- Code of ours takes the method `Run` of a test as a value: it names the method without calling it there, as in `maps.DeleteFunc(m, t.Run)`, in `(*testing.T).Run` or in `x.Run` in generic code. Any code that gets the value can call it, so nothing says where that is. A local variable of the type of `t.Run` that the code only calls, as in `run := t.Run; run("x", f)`, is no such value. Nor is a function of ours that calls `t.Run` itself: another module may decide when it runs, but the call is our code, which the keys hold.
 - The initialization of a linked module uses such a declaration. It can give it to any code before a test runs, so no name of the binary has a key then.
 
 `require.NoError(t, err)` leaves the names their keys, and so does `testing/synctest.Test`: `Run` panics on the test that it gives its function.
@@ -205,7 +205,7 @@ The command:
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
 - the state that another test left behind (below);
 - whether a subtest ends the test binary by a panic, after which the tests of its run never run at all;
-- a subtest that code registers without a name for `Run` in the source: by reflection on the test, or by a template that names `Run` in a string;
+- a subtest that code registers without a name for `Run` in the source: by reflection on the test, by a template that names `Run` in a string, or by a function that `unsafe` reads out of the method table of an interface value;
 - the state a subtest leaves to a later subtest of the same test in a place that both reach by themselves: a package-level variable, the environment, a file, a server. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; code that uses such a place is not, and the report of tests that share state is over top-level tests alone (below).
 
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
