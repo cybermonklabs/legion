@@ -104,6 +104,7 @@ function routerOn(
           options.accepts?.()
           return { message_id: messageId, body: f.body, delivery: "steer" }
         },
+        getMessageThread: async () => ({ message: { id: messageId, deliveries: [] } }),
       }) as unknown as DispatchClient,
     ...(options.inbox === undefined ? {} : { inbox: options.inbox }),
     reply: options.reply ?? (async () => undefined),

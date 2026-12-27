@@ -37,6 +37,12 @@ import {
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
+import {
+  acceptUnlessStopped,
+  CLAUDE_STOP_NOT_KNOWN,
+  readStopOutcome,
+  type StopOutcome,
+} from "@legion/pi-shared/stop-told"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
@@ -54,7 +60,7 @@ import {
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
 
-const ACCEPT_TIMEOUT_MS = 10_000
+export const ACCEPT_TIMEOUT_MS = 10_000
 
 const PICTURES_TIMEOUT_MS = 20_000
 
@@ -242,7 +248,7 @@ export interface RecordedTurnInput {
 }
 
 export interface PreparedRecordedTurn {
-  readonly kind: "plain" | "command" | "side-question" | "refused" | "recovered"
+  readonly kind: "plain" | "command" | "side-question" | "refused" | "recovered" | "stopped"
   readonly command?: {
     readonly text: string
     readonly authoritativeCreatedAt: number | undefined
@@ -256,6 +262,11 @@ export interface PreparedRecordedTurn {
 
 export interface UserTurnRouter {
   prepareRecorded?(input: RecordedTurnInput): Promise<PreparedRecordedTurn | undefined>
+  /**
+   * What Dispatch shows that a Stop told the person of a message that the records say was begun here.
+   * Only a host with a Stop has it. Rejects with `StopUnreadError` if Dispatch does not answer.
+   */
+  stopOutcome?(identity: HandledIdentity, view: RecordView): Promise<StopOutcome | undefined>
   prepare(
     rendered: RenderInboundResult,
     checkRecipient: () => void,
@@ -640,6 +651,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
+  const stopOutcome: NonNullable<UserTurnRouter["stopOutcome"]> = async (identity, view) => {
+    const key = attemptKey(identity)
+    const { person, sessionId } = identity
+    if (key === undefined || person?.resource !== "message" || !view.attempts.has(key)) {
+      return undefined
+    }
+    return await readStopOutcome(() => options.dispatch(ACCEPT_TIMEOUT_MS), sessionId, person)
+  }
+
   return {
     async prepareRecorded({ rendered, identity, view, check, start, guard, stopped, frame }) {
       const runtime = options.records
@@ -703,6 +723,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const authoritativeCreatedAt = rendered.envelope?.issued_at
       let body = delivery.body
       let turn: AcceptedUserTurn | undefined
+      const key = attemptKey(identity)
       if (body.startsWith("/")) {
         const decision = decideCommand(view, identity, authoritativeCreatedAt)
         if (decision.kind !== "launch") {
@@ -714,7 +735,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             },
           }
         }
-        const key = attemptKey(identity)
         const queued = [...view.commands.values()].find(
           (command) =>
             command.state === "queued" && key !== undefined && attemptKey(command.identity) === key,
@@ -724,25 +744,35 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           turn = { messageId: delivery.id, body, mode: delivery.mode }
         }
       }
-      if (turn === undefined) {
-        const key = attemptKey(identity)
-        if (key !== undefined && view.attempts.has(key)) {
-          const eventId = rendered.envelope?.event_id
-          if (
-            !inPane &&
-            eventId !== undefined &&
-            !view.personAttributions.has(key) &&
-            session.connected()
-          ) {
-            // An earlier release kept this row's id only in the mod's own store.
-            const row = await session.recordedRow(eventId)
-            checked()
-            if (row !== undefined) await runtime.attribute(identity, row)
+      const endStopped = (outcome: StopOutcome): PreparedRecordedTurn => ({
+        kind: "stopped",
+        work: () => work(() => Promise.resolve(outcome)),
+      })
+      if (key !== undefined && view.attempts.has(key)) {
+        const eventId = rendered.envelope?.event_id
+        if (
+          turn === undefined &&
+          !inPane &&
+          eventId !== undefined &&
+          !view.personAttributions.has(key) &&
+          session.connected()
+        ) {
+          // An earlier release kept this row's id only in the mod's own store.
+          const row = await session.recordedRow(eventId)
+          checked()
+          if (row !== undefined) {
+            await runtime.attribute(identity, row)
+            if ((await runtime.find(identity)) !== undefined) return undefined
           }
-          return undefined
         }
+        const told = await stopOutcome(identity, view)
         checked()
-        const accepted = await acceptUserTurn({
+        if (told !== undefined) return endStopped(told)
+        if (turn === undefined) return undefined
+      }
+      if (turn === undefined) {
+        checked()
+        const accepted = await acceptUnlessStopped({
           rendered,
           frame,
           actorId: acceptingSessionId,
@@ -763,6 +793,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         })
         checked()
         if (accepted === undefined) return undefined
+        if ("stopped" in accepted) return endStopped(accepted.stopped)
         turn = accepted.turn
         body = turn.body
       }
@@ -969,16 +1000,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             const effect = await runtime.find(identity)
             if (effect !== undefined) return { kind: "conversation", shown: true, effect }
             if (stop === "withdrawn") return withdrawn()
-            const answer = await postFinal({
-              error:
-                "Claude Code already had this message when stopped. Its outcome is not known. Send a new attempt to try again.",
-            })
+            const answer = await postFinal({ error: CLAUDE_STOP_NOT_KNOWN })
             return "refused" in answer
               ? { kind: "failed", shown: false, reason: answer.refused }
               : { kind: "stop-not-known", shown: false, answer }
           }),
       }
     },
+    stopOutcome,
     withdrawalCandidate(rendered) {
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered

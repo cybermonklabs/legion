@@ -201,6 +201,10 @@
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
     },
+    "./test/recorded-dispatch": {
+      "types": "./test/recorded-dispatch.ts",
+      "bun": "./test/recorded-dispatch.ts"
+    },
     "./test/report-process": {
       "types": "./test/report-process.ts",
       "bun": "./test/report-process.ts"

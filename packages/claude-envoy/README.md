@@ -1045,8 +1045,24 @@ An aborted turn is confirmed by its named `turn-complete` event, after the write
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 A Stop names a message as withdrawn only once the records hold that, and it waits 1.5 s for them.
 A message whose withdrawal is not saved by then is left out of the answer, and Dispatch says at once that its outcome is not known.
-The session does not run it by itself, records it as `stop-not-known`, and a Retry runs it.
+The session does not run it by itself and records it as `stop-not-known`; a Retry reaches the session once.
 A person's message that the mod has not written yet, because its save still waits for the records, does not hold up a Stop: the Stop takes it back, and the mod never writes it.
+
+The process can end, or `/clear` can change its session, before the records hold what a person was told.
+Dispatch holds it by then: the withdrawal of each message that a Stop's answer named, and the plugin's notice as the error of each attempt it was sent to.
+So the plugin reads the message at Dispatch (`@legion/pi-shared/stop-told`) in two places:
+
+- before it goes on with an attempt that its records say was begun here, and that has neither a row nor a completion;
+- after Dispatch refuses an accept because the attempt failed, because a later attempt took its place, or because an attempt of the message was accepted before.
+
+If Dispatch shows the withdrawal or the notice, the message neither runs nor shows, and the records then hold what the person was told.
+While Dispatch does not answer that read, the message goes back to the stream and comes again, and this does not count as a failed delivery.
+If Dispatch shows neither, nobody was told, and the message goes on as any other.
+A first delivery that Dispatch accepts makes no such read.
+
+When it opens a session's records, the plugin makes the same read for each `withdrawn` completion of the last 72 hours.
+If Dispatch shows neither the withdrawal nor an answer of the session, the person has heard nothing: the plugin sends the notice that the outcome is not known and records `stop-not-known`.
+It asks again at each heartbeat for a message that Dispatch did not answer for.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch

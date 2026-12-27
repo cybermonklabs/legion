@@ -15,6 +15,7 @@ import {
   STOP_NOT_SAVED_COMMAND,
   STOP_NOTICES,
 } from "@legion/pi-shared/stop-told";
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span, until } from "@legion/test-fixtures/wait";
@@ -29,7 +30,6 @@ import {
   RECORDED_MESSAGE,
   RECORDED_SESSION,
   RECORDED_STREAM,
-  RecordedDispatch,
   type RecordedHostOptions,
   sessionMail,
 } from "../test/confirmed-host";

@@ -21,7 +21,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
-- As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+- As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
 - The shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
@@ -41,6 +41,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
   The mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
   A Stop takes back a note that is not written yet, and the mod then never writes it.
+  A message that comes again is judged by its row first, and only one without a row by what Dispatch shows of a Stop.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.

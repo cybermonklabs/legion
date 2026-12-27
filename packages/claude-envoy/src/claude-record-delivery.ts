@@ -59,6 +59,11 @@ import {
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
 } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  STOP_NOT_SAVED,
+  STOP_NOT_SAVED_COMMAND,
+  StopUnreadError,
+} from "@legion/pi-shared/stop-told"
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { awaitsRow } from "./claude-host-records"
@@ -606,10 +611,6 @@ export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
 const COMMAND_RESULT_NOT_KNOWN =
   "its result is not known. The session stopped before it recorded one, or the command was sent before this session kept that record, so it does not run again. Send it as a new message to run it."
 
-/** A later attempt of a command whose start is on record never runs, so a command goes as a new message. */
-const stopNotSaved = (command: boolean): string =>
-  `This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send ${command ? "it as a new message" : "a new attempt"} to run it.`
-
 export function createClaudeRecordDelivery(
   input: ClaudeRecordDeliveryOptions,
 ): ClaudeRecordDelivery {
@@ -683,7 +684,10 @@ export function createClaudeRecordDelivery(
                 return true
               },
               leftOut: () => {
-                notKnown = tell(candidate, { error: stopNotSaved(candidate.body.startsWith("/")) })
+                const isCommand = candidate.body.startsWith("/")
+                notKnown = tell(candidate, {
+                  error: isCommand ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED,
+                })
                 notKnown.catch(() => undefined)
               },
               state: "waiting",
@@ -703,9 +707,10 @@ export function createClaudeRecordDelivery(
       const clearOfStops = async (): Promise<void> => {
         for (let held = holding(); held.length > 0; held = holding()) await Promise.race(held)
       }
+      const withdrawn = (): boolean => entry?.state === "withdrawn"
       const guard = async <T>(write: () => Promise<T>): Promise<T | "withdrawn"> => {
         await clearOfStops()
-        if (entry?.state === "withdrawn") return "withdrawn"
+        if (withdrawn()) return "withdrawn"
         check()
         return await write()
       }
@@ -761,7 +766,7 @@ export function createClaudeRecordDelivery(
           return { kind: "handled" }
         }
         check()
-        if (entry?.state === "withdrawn") return { kind: "card" }
+        if (withdrawn()) return { kind: "card" }
         if (await queueFull()) {
           const reason = `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`
           return {
@@ -769,16 +774,24 @@ export function createClaudeRecordDelivery(
             turn: { kind: "refused", work: () => settledWork(refuse(target, reason)) },
           }
         }
-        const turn = await input.router()?.prepareRecorded?.({
-          rendered,
-          identity,
-          view,
-          check,
-          start,
-          guard,
-          stopped: entry?.stopped.promise ?? new Promise(() => undefined),
-          ...(frame === undefined ? {} : { frame }),
-        })
+        let turn: PreparedRecordedTurn | undefined
+        try {
+          turn = await input.router()?.prepareRecorded?.({
+            rendered,
+            identity,
+            view,
+            check,
+            start,
+            guard,
+            stopped: entry?.stopped.promise ?? new Promise(() => undefined),
+            ...(frame === undefined ? {} : { frame }),
+          })
+        } catch (error) {
+          if (!(error instanceof StopUnreadError)) throw error
+          // A Stop can withdraw the message while Dispatch is asked, and then no answer is needed.
+          await clearOfStops()
+          if (!withdrawn()) throw error
+        }
         return turn === undefined ? { kind: "card" } : { kind: "turn", turn }
       }
 
@@ -834,9 +847,8 @@ export function createClaudeRecordDelivery(
         await work.admitted
         admit()
         const outcome = await work.effect
-        if (outcome.kind !== "withdrawn" || entry === undefined || candidate === undefined) {
-          return outcome
-        }
+        if (outcome.kind !== "withdrawn" || turn.kind === "stopped") return outcome
+        if (entry === undefined || candidate === undefined) return outcome
         if (entry.state === "withdrawn") return outcome
         await Promise.all(stops)
         if (namedByStops.delete(entry.id)) return outcome
@@ -897,6 +909,9 @@ export function createClaudeRecordDelivery(
         settledWork(
           (async (): Promise<ConfirmedOutcome> => {
             if (target === undefined) throw new Error("a recorded command names no Dispatch item")
+            const stopped = await input.router()?.stopOutcome?.(identity, await runtime.read())
+            check()
+            if (stopped !== undefined) return stopped
             lifetime.started()
             const body = `${slashCommandFrom(target.body) ?? command.command}: ${COMMAND_RESULT_NOT_KNOWN}`
             const answer = await tell(target, { body, followUp: true })
@@ -933,7 +948,6 @@ export function createClaudeRecordDelivery(
             return error instanceof DispatchWriteLandedError
           }
         }
-        const withdrawn = (): boolean => entry?.state === "withdrawn"
         lifetime.replyOnClose(async () => {
           if (withdrawn()) return "done"
           const prepared = await ahead?.catch(() => undefined)

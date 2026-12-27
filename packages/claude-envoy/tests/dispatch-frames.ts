@@ -7,6 +7,8 @@ export function personSendFrame(send: {
   readonly eventId: string
   readonly messageId: string
   readonly body: string
+  readonly attempt?: number
+  readonly issuedAt?: number
 }): string {
   const topic = legacyAgentSubject(send.session)
   return JSON.stringify({
@@ -15,7 +17,7 @@ export function personSendFrame(send: {
     source_event_id: `src-${send.eventId}`,
     topic,
     dedupe_key: `agent.${send.session}.${send.messageId}:steer`,
-    issued_at: 1_760_000_000_000,
+    issued_at: send.issuedAt ?? 1_760_000_000_000,
     payload_summary: send.body.split("\n")[0],
     payload: JSON.stringify({
       event: {
@@ -33,7 +35,7 @@ export function personSendFrame(send: {
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: { attempt: send.attempt ?? 1, mode: "steer" },
     }),
     trace_id: `trace-${send.eventId}`,
   })

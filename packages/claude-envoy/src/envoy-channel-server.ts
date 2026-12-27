@@ -121,6 +121,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
+import { StopUnreadError, untoldWithdrawals } from "@legion/pi-shared/stop-told"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -159,6 +160,7 @@ import { claudeHostRecordsFile, createClaudeHostRecords } from "./claude-host-re
 import { CLAUDE_SAVE_SOCKET, type ClaudeKeeper, createClaudeKeeper } from "./claude-keeper"
 import {
   type ClaudeRecordDelivery,
+  type ClaudeRecordDeliveryOptions,
   type ClaudeRecordRuntime,
   claudeHandledIdentity,
   createClaudeRecordDelivery,
@@ -249,6 +251,7 @@ import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  ACCEPT_TIMEOUT_MS,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
@@ -1410,6 +1413,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   if (options.startSignal?.aborted === true) void closeRecords()
   else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
   let recordDelivery: ClaudeRecordDelivery | undefined
+  let tellUntold: (() => Promise<void>) | undefined
   let recordsFailure: string | undefined
   const legacyDelivery = createChannelDelivery({
     identity,
@@ -1582,20 +1586,32 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
     recorded = active
     recordRuntimes.add(active)
+    const replyAs: ClaudeRecordDeliveryOptions["reply"] = (target, result, recipient) =>
+      postDispatchReply(
+        { id: recipient, directory: identity.directory },
+        options.configFile,
+        target,
+        result,
+        userAgent,
+        recipient,
+      )
+    tellUntold = untoldWithdrawals(opened.view, active.now(), {
+      sessionId,
+      dispatch: async () => await options.dispatch?.(ACCEPT_TIMEOUT_MS),
+      isCommand: (body) => body.startsWith("/"),
+      tell: (target, notice) => replyAs(target, { error: notice }, sessionId),
+      save: active.complete,
+      failed: (messageId, error) =>
+        sessionStderr(
+          `envoy-channel: could not settle what the person of message ${messageId} heard of a Stop — ${messageFor(error)}\n`,
+        ),
+    })
     recordDelivery = createClaudeRecordDelivery({
       identity,
       runtime: () => active,
       notifier: options.notifier,
       router: () => routing?.router,
-      reply: (target, result, recipient) =>
-        postDispatchReply(
-          { id: recipient, directory: identity.directory },
-          options.configFile,
-          target,
-          result,
-          userAgent,
-          recipient,
-        ),
+      reply: replyAs,
       ...(options.dispatch === undefined ? {} : { dispatch: options.dispatch }),
       ...(options.deliveryWritten === undefined
         ? {}
@@ -1798,6 +1814,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       } catch (error) {
         if (!relayOpen(owner)) {
           await finishClosedHandoff(handoff, closedRelayRefusal())
+          return
+        }
+        if (error instanceof StopUnreadError) {
+          frame.nak("other")
           return
         }
         throw error
@@ -2472,6 +2492,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (options.hostRecords !== undefined) {
       recorded = undefined
       recordDelivery = undefined
+      tellUntold = undefined
       stateWriter = undefined
     }
     identity.set(next)
@@ -2559,6 +2580,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     )
     unopened = undefined
     void recorded?.displaysConfirmed().catch(() => undefined)
+    void tellUntold?.()
   }
 
   let heartbeatInFlight = false
@@ -2568,6 +2590,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (shuttingDown) return
     reopenConnection()
+    void tellUntold?.()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
     const settleHeartbeat = registrations.heartbeatBegan()

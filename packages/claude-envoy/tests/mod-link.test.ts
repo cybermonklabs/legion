@@ -445,7 +445,9 @@ test("a turn's end answers the held poll at once and keeps the polls of the next
     await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, {
       events: [{ kind: "turn-complete", turnId: "t1", stopReason: "answer" }],
     })
-    expect(unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))).toEqual(none)
+    expect(
+      unwrap(await settledInRealTime("the held poll's answer", poll, connection(link))),
+    ).toEqual(none)
   })
   const askedAt = Date.now()
   expect(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})).toEqual(none)

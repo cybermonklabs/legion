@@ -191,6 +191,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
           body: bodies.get(message_id),
           delivery: "steer",
         }),
+        getMessageThread: async (id: string) => ({ message: { id, deliveries: [] } }),
       }) as unknown as DispatchClient,
     reply: async (_target, result) => {
       told.push(result)
