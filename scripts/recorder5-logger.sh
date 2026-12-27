@@ -17,7 +17,9 @@ source .github/scripts/ci-tools.sh
 ci_tools_fetch bazel "$RUNNER_TEMP/bazel"
 chmod +x "$RUNNER_TEMP/bazel"
 bazel() { "$RUNNER_TEMP/bazel" "$@"; }
-out=/work/out/measure
+# Under the test user, and without --artifacts, /work/out is root's: the run keeps its files in
+# the temporary directory the runner gives it and the Job's log carries the table.
+out=${RUNNER_TEMP:-/tmp}/measure
 mkdir -p "$out" || exit 1
 testlogs=$(bazel info --config=ci bazel-testlogs 2>/dev/null)
 echo "PROBE bazel-testlogs: ${testlogs:-none}"
