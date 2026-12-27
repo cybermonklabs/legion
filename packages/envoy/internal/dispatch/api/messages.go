@@ -95,7 +95,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
-	if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, issueKey); err != nil {
+	if err := s.refuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

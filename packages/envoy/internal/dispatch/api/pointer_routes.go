@@ -108,15 +108,6 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
-	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
-		if err := refuseMissingIssue(ctx, s.deps.Store.Pool, key); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = nodeNotFound(key, r.PathValue("id"))
-			}
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -125,6 +116,9 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
 		if err := lockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nodeNotFound(key, r.PathValue("id"))
+			}
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -77,10 +76,6 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	publication := designGatePublication{
 		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key), open: input.Open, openPresent: openPresent,
 	}
-	if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
-		return
-	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -89,14 +84,14 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var issue string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(r.PathValue("key")), `
+	err = refuseMissingIssue(r.Context(), tx, key)
+	if err == nil {
+		err = store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
 		select key from issues where key = $1
-	`, []any{r.PathValue("key")}, &issue); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", r.PathValue("key")))
-			return
-		}
-		s.writeHandlerError(w, r, err)
+	`, []any{key}, &issue)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return
 	}
 	var stored issueDesignGates

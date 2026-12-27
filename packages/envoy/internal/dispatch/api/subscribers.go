@@ -513,7 +513,7 @@ func (s *server) unsubscribeSession(
 	}
 
 	if own.IssueKey != nil {
-		if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, *own.IssueKey); err != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *own.IssueKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

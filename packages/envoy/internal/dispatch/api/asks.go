@@ -253,7 +253,7 @@ func (s *server) openAsk(
 	}
 
 	if owner.IssueKey != nil {
-		if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, *owner.IssueKey); err != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *owner.IssueKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
 		}

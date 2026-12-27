@@ -507,15 +507,6 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
-	if input.PreventedBy != nil {
-		if err := refuseMissingIssue(ctx, s.deps.Store.Pool, key); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = nodeNotFound(key, input.Lens)
-			}
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -524,6 +515,9 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	if input.PreventedBy != nil {
 		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nodeNotFound(key, input.Lens)
+			}
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -419,10 +419,6 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 
-	if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
-		return
-	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -436,13 +432,17 @@ func putIssueRoleHoldersFrom[A any](
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
+	err = refuseMissingIssue(r.Context(), tx, key)
+	if err == nil {
+		err = store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
 		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeRoleHoldersIssueNotFound(w, r, key)
-			return
-		}
+	`, []any{key}, &issue, &project, &provenSessions, &now)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeRoleHoldersIssueNotFound(w, r, key)
+		return
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

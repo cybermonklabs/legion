@@ -214,19 +214,16 @@ func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
 }
 
-func refuseMissingPatchIssues(ctx context.Context, q queryer, key, parent string) error {
+func readPatchIssues(ctx context.Context, q queryer, key, parent string) (bool, error) {
 	var issueFound, parentFound bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1), $2 = '' or exists (select 1 from issues where key = $2)`,
 		key, parent).Scan(&issueFound, &parentFound); err != nil {
-		return fmt.Errorf("read whether %s and its named parent exist: %w", key, err)
+		return false, fmt.Errorf("read whether %s and its named parent exist: %w", key, err)
 	}
 	if !issueFound {
-		return pgx.ErrNoRows
+		return false, pgx.ErrNoRows
 	}
-	if !parentFound {
-		return parentNotFound(parent)
-	}
-	return nil
+	return !parentFound, nil
 }
 
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {

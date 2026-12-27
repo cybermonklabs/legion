@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
 	"slices"
@@ -29,28 +28,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// issueKeyCensusFile records each JSON path of each request type a write route declares
-// (routeShape.Request, and each arm of a body read by kind): "issue" for a field the route takes
-// as an issue key, "none" for every other.
 const issueKeyCensusFile = "testdata/issue_key_census.txt"
 
-// issueKeyPathType is the census's name for a write route's path: each wildcard is recorded by the
-// nearest literal segment before it and its own name, as issues/{key}. The mark's marks/{id}
-// takes an issue key where its {kind} is issue (issueKeyMarkRoute).
 const issueKeyPathType = "path"
 
 const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
 
 // The two tests below send each write that takes an issue key the next key of a project, which no
 // issue has yet, while another transaction holds that key's owner lock. Each write answers without
-// waiting for the lock and stores nothing under the key. One test covers the wildcards of the
+// waiting for the lock and leaves the key in no text column. One test covers the wildcards of the
 // routes' paths and the other the fields of their bodies; together they cover the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
 	t.Parallel()
 	issues := newUnbornIssues(t)
 	tour := issues.tour
-	// A /api/v1 route that the server mounts from the same row as its /api/v2 one, with no row of
-	// its own below, is sent the request of the /api/v2 route's step.
 	twins := map[string]bool{}
 	for _, row := range issueKeyV1PathRows() {
 		twins[row.route] = true
@@ -183,8 +174,6 @@ func newUnbornIssues(t *testing.T) *unbornIssues {
 	return &unbornIssues{tour: tour, naming: keyColumnsCount(t, tour.database), covered: map[string]bool{}}
 }
 
-// key is the first key of project from its next number on that no row names: a fixture can store an
-// issue of a project without numbering it (seedLegionIssue).
 func (u *unbornIssues) key(t *testing.T, project string) string {
 	t.Helper()
 	var next int64
@@ -198,15 +187,9 @@ func (u *unbornIssues) key(t *testing.T, project string) string {
 	}
 }
 
-// reachingCaller is caller, or for a broker token that names a project its twin scoped to its
-// person, as a person's own session token is. For a key no issue has, the project-scope gate refuses
-// a credential that names a project before the handler runs (withinProjectScope), so only the twin
-// reaches the handler's own reads and owner lock, which the census holds to answering at once.
 func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCaller {
 	t.Helper()
-	u.tour.brokerAnswersMu.Lock()
-	answer, told := u.tour.brokerAnswers[caller.Token]
-	u.tour.brokerAnswersMu.Unlock()
+	answer, told := u.tour.brokerAnswer(caller.Token)
 	if caller.Token == "" || !told || len(answer.Projects) == 0 {
 		return caller
 	}
@@ -217,15 +200,19 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCalle
 	return twin
 }
 
-// run sends row's request naming unborn while another transaction holds unborn's owner lock.
 func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
 	t.Helper()
 	u.covered[row.name()] = true
 	awaitBackgroundWrites(t, served)
 	hold := lockstep.HoldOwner(t, u.tour.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
-	answered, backend := sendAlone(t, served.deps, u.tour.request(t, route, request, ""))
+	handler, pid := oneConnectionHandler(t, served.deps)
+	answered := startResultRequest(handler, u.tour.request(t, route, request, ""))
 	what := row.name() + " naming " + unborn
-	answer := requireAnsweredWhileHeld(t, hold, backend, answered, what)
+	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered)
+	if !early {
+		_ = hold.Tx.Rollback(context.Background())
+		t.Fatalf("%s queued behind %s, want its answer at once", what, hold.Name)
+	}
 	var refusal struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
@@ -244,34 +231,6 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	hold.Release()
 }
 
-// sendAlone serves request on a handler whose store holds one connection, and returns the answer's
-// channel and that connection's backend pid.
-func sendAlone(t *testing.T, deps Deps, request *http.Request) (<-chan *httptest.ResponseRecorder, uint32) {
-	t.Helper()
-	handler, pid := oneConnectionHandler(t, deps)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	return answered, pid
-}
-
-// requireAnsweredWhileHeld waits for the request sent on the backend of pid to answer while hold
-// still holds its lock, and fails if it queues behind that lock instead.
-func requireAnsweredWhileHeld(t *testing.T, hold *lockstep.Hold, pid uint32, answered <-chan *httptest.ResponseRecorder, what string) *httptest.ResponseRecorder {
-	t.Helper()
-	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered)
-	if !early {
-		_ = hold.Tx.Rollback(context.Background())
-		t.Fatalf("%s queued behind %s, want its answer at once", what, hold.Name)
-	}
-	return answer
-}
-
-// requireCensusCovered holds the rows that ran to the census's rows of the routes' paths, or to its
-// rows of their bodies.
 func (u *unbornIssues) requireCensusCovered(t *testing.T, paths bool) {
 	t.Helper()
 	wanted := issueKeyRows(t, u.tour.served, readIssueKeyCensus(t))
@@ -291,26 +250,19 @@ func (u *unbornIssues) requireCensusCovered(t *testing.T, paths bool) {
 	}
 }
 
-// issueKeyRow is one write and one place in its request that takes an issue key.
 type issueKeyRow struct {
-	route  string // METHOD and pattern, /api/vN included
-	field  string // a JSON path of its request type, or {wildcard} of its path
-	status int
-	code   string
-	// namesKey asks that the refusal's message name the key the row sent.
+	route    string
+	field    string
+	status   int
+	code     string
 	namesKey bool
-	// setup builds a path row's request naming unborn.
-	setup func(t *testing.T, tour *routeTour, unborn string) tourRequest
-	// base builds a valid request of a body row and names the project whose next key it sends.
-	base   func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest)
-	mutate func(body map[string]any, unborn string)
+	setup    func(t *testing.T, tour *routeTour, unborn string) tourRequest
+	base     func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest)
+	mutate   func(body map[string]any, unborn string)
 }
 
 func (row issueKeyRow) name() string { return row.route + " " + row.field }
 
-// issueKeyRows reads every write route of the server's table and returns the name of each row the
-// census wants: a route and the path wildcard or JSON path that takes an issue key. It fails for
-// each wildcard and JSON path the census does not classify, naming the route and the field.
 func issueKeyRows(t *testing.T, served *server, census map[string]map[string]string) map[string]bool {
 	t.Helper()
 	hooks := map[string]bool{}
@@ -369,8 +321,6 @@ func issueKeyRows(t *testing.T, served *server, census map[string]map[string]str
 	return wanted
 }
 
-// requestTypesOf is each request type route declares: its body's, and each arm's of a body read
-// by kind.
 func requestTypesOf(route apiRoute) []reflect.Type {
 	var types []reflect.Type
 	if request := route.shape().Request; request != nil {
@@ -389,11 +339,6 @@ var (
 	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
-// requestJSONPaths is the JSON path of each field typ decodes: a nested object's fields joined by
-// ".", a list's elements by "[]" and a map's values by "{}". A struct's fields are named by their
-// json tags, also where the struct decodes itself (json.Unmarshaler). A type decoded from a JSON
-// string (encoding.TextUnmarshaler) and any other type that decodes itself is one field, as is a
-// struct that decodes itself and declares no field; "." is a body that is not an object.
 func requestJSONPaths(typ reflect.Type) []string {
 	var paths []string
 	var walk func(typ reflect.Type, prefix string, inside []reflect.Type)
@@ -481,29 +426,27 @@ func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
 	return census
 }
 
-// keyColumnsCount returns a count of the rows whose key column names a given key: every text or
-// text[] column of the public schema whose name says it holds a key or an issue.
 func keyColumnsCount(t *testing.T, database *store.Store) func(t *testing.T, key string) int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select format(case when data_type = 'ARRAY' then '(select count(*) from %I.%I where $1 = any(%I))'
-		                   else '(select count(*) from %I.%I where %I = $1)' end,
-		              table_schema, table_name, column_name)
+		select format('(select count(*) from %I.%I where %s)', table_schema, table_name,
+		              string_agg(case when data_type = 'ARRAY' then format('$1 = any(%I)', column_name)
+		                              else format('%I = $1', column_name) end, ' or ' order by column_name))
 		from information_schema.columns
 		where table_schema = 'public'
 		  and (data_type in ('text', 'character varying') or data_type = 'ARRAY' and udt_name in ('_text', '_varchar'))
-		  and (column_name like '%key%' or column_name like '%issue%' or column_name in ('parent', 'blocked_by', 'needs'))
 		  and (select relkind from pg_class where oid = format('%I.%I', table_schema, table_name)::regclass) = 'r'
-		order by table_name, column_name`)
+		group by table_schema, table_name
+		order by table_name`)
 	if err != nil {
-		t.Fatalf("list the key columns: %v", err)
+		t.Fatalf("list the text columns: %v", err)
 	}
 	counts, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("list the key columns: %v", err)
+		t.Fatalf("list the text columns: %v", err)
 	}
 	if len(counts) == 0 {
-		t.Fatal("the schema holds no key column")
+		t.Fatal("the schema holds no text column")
 	}
 	statement := "select " + strings.Join(counts, " + ")
 	return func(t *testing.T, key string) int64 {
@@ -552,8 +495,6 @@ func tourBodyMap(t *testing.T, body any) map[string]any {
 	return object
 }
 
-// fromStep is a body row's base: the request of the route tour's step of pattern and name, the
-// /api/v2 route itself, or the route a /api/v1 route's successor names, with the same wildcards.
 func fromStep(name string, project func(request tourRequest) string) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
 	return func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
 		t.Helper()
@@ -587,8 +528,6 @@ func setting(fields map[string]any) func(map[string]any, string) {
 	}
 }
 
-// setJSONPath sets path of body to value, with the key "$" in value replaced by unborn, making
-// each object the path passes through.
 func setJSONPath(body map[string]any, path string, value any, unborn string) {
 	value = withKey(value, unborn)
 	parts := strings.Split(path, ".")
@@ -623,8 +562,6 @@ func withKey(value any, unborn string) any {
 	return value
 }
 
-// issueKeyBodyRows is a row for each JSON path the census records as taking an issue key, on
-// each route whose request type holds it.
 func issueKeyBodyRows() []issueKeyRow {
 	only := func(fields map[string]any) func(map[string]any, string) {
 		return func(body map[string]any, unborn string) {
@@ -644,8 +581,6 @@ func issueKeyBodyRows() []issueKeyRow {
 	for _, version := range []string{"v1", "v2"} {
 		create := "POST /api/" + version + "/issues"
 		patch := "PATCH /api/" + version + "/issues/{key}"
-		// A create's key names a project of its own, since the create would number the next key
-		// of the project it files in, and refuse that key as the new issue itself.
 		inAnother := fromStep("", noProject)
 		rows = append(rows,
 			refused(create, "parent", http.StatusBadRequest, "PARENT_INPUT", inAnother, setting(map[string]any{"parent": "$"})),
@@ -745,8 +680,6 @@ func issueKeyBodyRows() []issueKeyRow {
 	return rows
 }
 
-// withVerification is base with a Verification document on the issue its path names, so a write
-// that reviews that document reads the links the row's body names.
 func withVerification(base func(*testing.T, *routeTour, apiRoute) (string, tourRequest)) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
 	return func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
 		t.Helper()
@@ -756,7 +689,6 @@ func withVerification(base func(*testing.T, *routeTour, apiRoute) (string, tourR
 	}
 }
 
-// noProject is the project of a row whose request names none: the row makes a project of its own.
 func noProject(tourRequest) string { return "" }
 
 func inboxBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
@@ -764,16 +696,12 @@ func inboxBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) 
 	return tour.project(t), tourRequest{Body: map[string]any{}, As: tourPerson("alice")}
 }
 
-// issueBase is a request under a new issue.
 func issueBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
 	t.Helper()
 	issue := tour.issue(t)
 	return projectOfKey(t, issue.Key), tourRequest{Path: map[string]string{"key": issue.Key}, Body: map[string]any{}, As: tourPerson("alice")}
 }
 
-// lensBase is a request under a new issue that names a pre-mortem lens invoked on that issue: the
-// node of a node route's path, and the fields body makes of the lens's address, so that the route
-// finds what it reads before the row's field and reads that field.
 func lensBase(body func(lens string) map[string]any) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
 	return func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
 		t.Helper()
@@ -793,8 +721,6 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *routeTour
 	}
 }
 
-// premortemBase is a request under a new issue that names a document of the captured pre-mortem's
-// text, so that a conversion reads its map's checks.
 func premortemBase(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
 	t.Helper()
 	project, request := issueBase(t, tour, route)
@@ -803,7 +729,6 @@ func premortemBase(t *testing.T, tour *routeTour, route apiRoute) (string, tourR
 	return project, request
 }
 
-// issueKeyV1PathRows is a row for each /api/v1 write route whose path takes an issue key.
 func issueKeyV1PathRows() []issueKeyRow {
 	person, agent := tourPerson("alice"), tourBearer("agent-token")
 	on := func(as tourCaller, path func(unborn string) map[string]string, body func(unborn string) any) func(*testing.T, *routeTour, string) tourRequest {
@@ -821,7 +746,6 @@ func issueKeyV1PathRows() []issueKeyRow {
 	row := func(route string, status int, code string, setup func(*testing.T, *routeTour, string) tourRequest) issueKeyRow {
 		return issueKeyRow{route: route, field: "{key}", status: status, code: code, setup: setup}
 	}
-	// node is a row whose path names an issue that exists and, as its node, the issue not yet created.
 	node := func(route string, body map[string]any) issueKeyRow {
 		return issueKeyRow{route: route, field: "{id}", status: http.StatusNotFound, setup: func(t *testing.T, tour *routeTour, unborn string) tourRequest {
 			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key, "id": "dispatch://" + unborn}, Body: body, As: person}

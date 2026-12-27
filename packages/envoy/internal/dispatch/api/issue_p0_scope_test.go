@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 type p0Verdict int
@@ -455,4 +457,28 @@ func TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestTheP0RefusalOfAMoveUnderAParentNotYetCreatedComesAtOnce(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	key := rig.issue(t, nil, "", "")
+	before := readP0Issue(t, rig.database, key)
+	var next int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `select next_number from projects where key = $1`, brokerTestProject).Scan(&next); err != nil {
+		t.Fatalf("read %s's next issue number: %v", brokerTestProject, err)
+	}
+	unborn := fmt.Sprintf("%s-%d", brokerTestProject, next)
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
+	handler, pid := oneConnectionHandler(t, rig.served.deps)
+	request := brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+key,
+		map[string]any{"priority": 0, "parent": unborn, "actor": sessionActor()}, "Bearer agent-token", "")
+	response, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, startResultRequest(handler, request))
+	if !early {
+		_ = hold.Tx.Rollback(context.Background())
+		t.Fatalf("PATCH %s with priority 0 and parent %s queued behind %s, want the p0 refusal at once", key, unborn, hold.Name)
+	}
+	hold.Release()
+	requireP0Refusal(t, response)
+	requireP0IssueKept(t, rig.database, key, before)
 }

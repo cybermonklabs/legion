@@ -282,7 +282,7 @@ func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, key); err != nil {
+	if err := s.refuseMissingIssueOnPool(r.Context(), key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
