@@ -3,7 +3,7 @@
 - `store-precheck.sh`
 
   the candidate `legion store precheck` and the candidate daemon's boot backstop, on PostgreSQL stores that real daemons of an older commit produced:
-  the command refuses or answers not known where an upgrade would lose provenance, it reads only through the local proxy when told to, it opens one read-only transaction and writes nothing, an old daemon keeps serving while it refuses, and the candidate's boot refuses the same stores before any schema change
+  the command refuses or answers not known where an upgrade would lose provenance, it reads only through the local proxy when told to, it opens one read-only transaction and writes nothing, an old daemon keeps serving while it refuses, and the candidate's boot refuses the same stores, before any schema change when its own pre-check refuses, and inside a guarded version's transaction, after the earlier versions were applied, when a writer lands after that pre-check
 
 ```sh
 TMPDIR=<short scratch directory> bash scripts/e2e/store-precheck.sh \

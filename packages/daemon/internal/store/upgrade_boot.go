@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,26 +14,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// UpgradeRefusedError is the boot's refusal to migrate: the precheck that stopped it, and the
-// version whose own transaction refused, which is zero where the read-only pre-check refused
-// before the first pending migration.
+// UpgradeRefusedError is the boot's refusal to migrate. Result is the precheck that stopped it.
+// Version is the migration whose own transaction refused, and zero where the read-only pre-check
+// refused before the first pending migration. Applied is how many migrations this boot applied
+// before the refusal; each committed in its own transaction and stays applied. LastApplied is the
+// newest version schema_version records at the refusal: a release that does not ship it must not
+// start on the store.
 type UpgradeRefusedError struct {
-	Result  UpgradePrecheck
-	Version int64
+	Result      UpgradePrecheck
+	Version     int64
+	Applied     int
+	LastApplied int64
 }
 
-// Error names the precheck's status, its error code, the version that refused where one did, and
-// each finding. It names nothing of the connection, the server or the database.
+// Error says where the boot stopped, how many migrations it applied first and the newest version
+// the store records, then the precheck's status, its error code and each finding. It names nothing
+// of the connection, the server or the database.
 func (e *UpgradeRefusedError) Error() string {
 	var text strings.Builder
-	text.WriteString("the upgrade precheck stopped the boot before any schema change: status ")
+	last := strconv.FormatInt(e.LastApplied, 10)
+	switch {
+	case e.Version == 0:
+		text.WriteString("the upgrade precheck stopped the boot before its first migration, and this boot applied none")
+	case e.Applied == 0:
+		fmt.Fprintf(&text, "the upgrade precheck stopped the boot inside the transaction of migration %d, before this boot applied any migration", e.Version)
+	default:
+		applied := strconv.Itoa(e.Applied) + " migrations"
+		if e.Applied == 1 {
+			applied = "1 migration"
+		}
+		fmt.Fprintf(&text, "the upgrade precheck stopped the boot inside the transaction of migration %d, after this boot applied %s, the last of them %s; "+
+			"they stay applied, so the release that ran before must not start on this store", e.Version, applied, last)
+	}
+	fmt.Fprintf(&text, "; the store records migrations through %s, and no release that lacks migration %s may start on it", last, last)
+	text.WriteString("; status ")
 	text.WriteString(e.Result.Status)
 	text.WriteString(", error ")
 	text.WriteString(e.Code())
-	if e.Version != 0 {
-		text.WriteString(", at migration ")
-		text.WriteString(strconv.FormatInt(e.Version, 10))
-	}
 	for _, finding := range e.FindingLines() {
 		text.WriteString("; ")
 		text.WriteString(finding)
@@ -80,9 +98,11 @@ func (e *UpgradeRefusedError) FindingLines() []string {
 // upgrade that would lose why work was stopped. A database that records no version yet, and one
 // with no guarded version pending, migrate with no check. Otherwise the precheck reads the store
 // once before the first pending migration, and each pending guarded version is checked again
-// inside its own transaction, where a share lock holds back a writer that could still make the
-// loss between the two reads. A refusal answers an *UpgradeRefusedError and applies nothing from
-// the version that refused onwards.
+// inside its own transaction (RecheckUpgradeVersion), where a share lock holds back a writer that
+// could still make the loss between the two reads. A refusal answers an *UpgradeRefusedError. Each
+// migration commits in its own transaction, so a refusal inside version V leaves every pending
+// version below V applied: the error counts them and names the newest version the store records,
+// and the versions from V onwards stay unapplied.
 func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error) {
 	all, err := migrations.All()
 	if err != nil {
@@ -97,10 +117,14 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 		return s.pool.pg.Migrate(ctx, all)
 	}
 	var pending []int64
+	var newest int64
 	for _, migration := range all {
 		if !recorded[migration.Version] {
 			pending = append(pending, int64(migration.Version))
 		}
+	}
+	for version := range recorded {
+		newest = max(newest, int64(version))
 	}
 	guarded := UpgradeGuardedVersions()
 	if !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
@@ -115,20 +139,24 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 		return 0, err
 	}
 	if upgradeStopsTheBoot(result, pending) {
-		return 0, &UpgradeRefusedError{Result: result}
+		return 0, &UpgradeRefusedError{Result: result, LastApplied: newest}
 	}
+	var cleared int64
 	applied, err := s.pool.pg.MigrateGuarded(ctx, all, func(ctx context.Context, tx *pg.MigrationTx, version int) error {
+		newest = max(newest, cleared)
+		cleared = int64(version)
 		if !slices.Contains(guarded, int64(version)) {
 			return nil
 		}
 		again := RecheckUpgradeVersion(ctx, tx, project, int64(version))
 		if again.Stops() {
-			return &UpgradeRefusedError{Result: again, Version: int64(version)}
+			return &UpgradeRefusedError{Result: again, Version: int64(version), LastApplied: newest}
 		}
 		return nil
 	})
 	var refused *UpgradeRefusedError
 	if errors.As(err, &refused) {
+		refused.Applied = applied
 		return applied, refused
 	}
 	return applied, err

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -59,7 +60,22 @@ func execAllOnStore(t *testing.T, st *store.Store, statements ...string) {
 
 func recordedVersionsOfStore(t *testing.T, st *store.Store) []string {
 	t.Helper()
-	return textRows(t, st.Pool(), "select version::text from schema_version order by version")
+	return textRows(t, st.Pool(), "select version::text as recorded from schema_version order by version")
+}
+
+const suspensionRemovedBootMigration = 20261225235259
+
+func embeddedMigrationNamed(t *testing.T, version int, suffix string) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	if !slices.ContainsFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == version && strings.HasSuffix(migration.Name, suffix)
+	}) {
+		t.Fatalf("no embedded migration %d ends %q", version, suffix)
+	}
 }
 
 func newestEmbeddedMigration(t *testing.T) int {
@@ -71,9 +87,10 @@ func newestEmbeddedMigration(t *testing.T) int {
 	return all[len(all)-1].Version
 }
 
-// A daemon whose store holds a row a lossy migration would rewrite stops before any schema
-// change, with one error line naming the precheck, and leaves the recorded versions as they were.
-// Its control is the same store without that row, which boots and migrates.
+// A daemon whose store holds a claim an operator stopped refuses before its first migration,
+// with one error line that names the finding, where it stopped and the newest version the store
+// records, and leaves the recorded versions as they were. Its control is the same store without
+// that row, which boots and migrates.
 func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -119,20 +136,31 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 			if !errors.As(err, &refused) {
 				t.Fatalf("the boot on a store holding a stopped claim answered %v, want an *UpgradeRefusedError", err)
 			}
-			lines := loggedLines(t, logged.String(), "the upgrade precheck stopped the boot before any schema change")
+			lines := slices.DeleteFunc(loggedLines(t, logged.String(), `"last_applied":`), func(line map[string]any) bool {
+				return line["level"] != slog.LevelError.String()
+			})
 			if len(lines) != 1 {
-				t.Fatalf("the boot logged its refusal in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
+				t.Fatalf("the boot logged %d error lines with last_applied, want one; the log reads:\n%s", len(lines), logged.String())
 			}
-			if lines[0]["level"] != slog.LevelError.String() || lines[0]["status"] != refused.Result.Status ||
-				lines[0]["code"] != refused.Code() {
-				t.Errorf("the boot's line of the refusal is %v, want an error line naming the precheck's status and code", lines[0])
+			line := lines[0]
+			newest := recorded[len(recorded)-1]
+			if line["status"] != "refused" || line["migration"] != float64(0) || line["applied"] != float64(0) ||
+				strconv.FormatFloat(line["last_applied"].(float64), 'f', -1, 64) != newest {
+				t.Errorf("the boot's refusal line is %v; want status refused, migration 0, applied 0 and last_applied %s", line, newest)
 			}
-			if lines[0]["checks"] == nil || lines[0]["findings"] == nil {
-				t.Errorf("the boot's line of the refusal is %v, want it to name the checks and the findings", lines[0])
+			embeddedMigrationNamed(t, suspensionRemovedBootMigration, "_suspension_removed.up.sql")
+			findings, _ := line["findings"].([]any)
+			if len(findings) != 1 {
+				t.Fatalf("the boot's refusal line names the findings %v; want the one claim the operator stopped", line["findings"])
+			}
+			text, _ := findings[0].(string)
+			for _, named := range []string{"claim.suspended.operator", "LEGION-1", strconv.Itoa(suspensionRemovedBootMigration)} {
+				if !slices.Contains(strings.Fields(text), named) {
+					t.Errorf("the boot's refusal line names the finding %q; want it to name %s", text, named)
+				}
 			}
 			if got := recordedVersionsOfStore(t, st); !slices.Equal(got, recorded) {
-				t.Fatalf("schema_version records %d versions after the refusal, want the %d it held: the boot changed nothing",
-					len(got), len(recorded))
+				t.Fatalf("schema_version records %v after the refusal, want the %v it held: the boot changed nothing", got, recorded)
 			}
 		})
 	}

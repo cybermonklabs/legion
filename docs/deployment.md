@@ -27,8 +27,17 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
-The boot checks the store before it applies the migrations of this release, and refuses an upgrade that would lose why work was stopped: the daemon logs one error line naming the precheck's status, its error code, each check and each finding, changes no schema and exits non-zero, so the daemon already running keeps serving.
-Read the store the same way before you stop that daemon with `legion store precheck --postgres-dsn-file <file> --project <KEY>`, which exits 0 when the upgrade is clean and 2 when it is refused.
+The boot checks the store before it applies the migrations of this release, checks it again inside the transaction of each migration a check guards, and refuses an upgrade that would lose why work was stopped.
+The daemon then logs one error line with the precheck's `status`, `code`, `checks` and `findings`, and with `migration`, `applied` and `last_applied`, and exits non-zero.
+Each migration commits in its own transaction, so those three fields say how far the boot went.
+`migration` is the version whose own transaction refused, or 0 where the boot refused before its first migration.
+`applied` is how many migrations this boot applied before it refused, and `last_applied` is the newest version the store records.
+Where `applied` is 0, this boot changed no schema.
+Where `applied` is above 0, the migrations it applied stay applied, and the release that ran before must not start on that store.
+In either case, start no release on the store that lacks the migration `last_applied` names: the release that ran before does not refuse a store that records versions it lacks.
+A boot of this release refuses that store again, and applies nothing, until the stop the findings name is gone.
+This release holds no remedy for a store that a refused boot left partly upgraded: no command of it ends that stop or takes an applied migration back while no daemon serves the store.
+Read the store the same way before you stop the daemon that serves it, with `legion store precheck --postgres-dsn-file <file> --project <KEY>`, which exits 0 when the upgrade is clean and 2 when it is refused.
 
 The project's Dispatch issue board is the controller's durable work list.
 The controller keeps each person's request on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.

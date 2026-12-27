@@ -3,14 +3,16 @@ package store
 import (
 	"context"
 	"errors"
-	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -73,33 +75,52 @@ func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads
 	}
 }
 
-// The refusal an operator reads names the precheck's status, its error code, the version that
-// refused and every finding, with the projects a writer census finding names.
+func namesToken(text, token string) bool {
+	return regexp.MustCompile(`(^|[^0-9A-Za-z_-])` + regexp.QuoteMeta(token) + `($|[^0-9A-Za-z_-])`).MatchString(text)
+}
+
+// The refusal an operator reads names the precheck's status, its error code, every finding with
+// the projects a writer census finding names, and where the boot stopped: the version whose own
+// transaction refused with the number of versions the boot applied before it, or the pre-check,
+// and in both the newest version the store records.
 func TestTheBootsRefusalNamesThePrecheckAndNothingElse(t *testing.T) {
 	t.Parallel()
 	code := PrecheckErrorWriterUnknown
-	refused := &UpgradeRefusedError{Version: idleReleaseRemovedVersion, Result: UpgradePrecheck{
+	const refusing, lastApplied, earlier, findingVersion = 20261225235259, 20261225235258, 20261223125516, 20261225235305
+	inside := &UpgradeRefusedError{Version: refusing, Applied: 3, LastApplied: lastApplied, Result: UpgradePrecheck{
 		Status: UpgradeRefused,
 		Error:  &code,
 		Checks: []UpgradeCheck{{Name: CheckWriterCensus, Status: UpgradeRefused}},
-		Findings: []UpgradeFinding{{Migration: idleReleaseRemovedVersion, Condition: "claims_suspended_by_operator",
+		Findings: []UpgradeFinding{{Migration: findingVersion, Condition: "claims_suspended_by_operator",
 			Rows: 2, Issues: []string{"LEGION-1", "LEGION-2"}, Projects: []string{"OTHER"}}},
 	}}
+	before := &UpgradeRefusedError{LastApplied: earlier, Result: UpgradePrecheck{Status: UpgradeUnknown}}
 
-	text := refused.Error()
-
-	for _, named := range []string{UpgradeRefused, code, strconv.Itoa(idleReleaseRemovedVersion),
-		"claims_suspended_by_operator", "2", "LEGION-1", "LEGION-2", "OTHER"} {
-		if !strings.Contains(text, named) {
-			t.Errorf("the refusal %q does not name %q", text, named)
+	for _, tc := range []struct {
+		name   string
+		text   string
+		named  []string
+		absent []string
+	}{
+		{name: "inside a version's transaction", text: inside.Error(), named: []string{UpgradeRefused, code,
+			strconv.Itoa(refusing), "3", strconv.Itoa(lastApplied), strconv.Itoa(findingVersion),
+			"claims_suspended_by_operator", "2", "LEGION-1", "LEGION-2", "OTHER"}},
+		{name: "before the first migration", text: before.Error(), named: []string{UpgradeUnknown, strconv.Itoa(earlier)},
+			absent: []string{strconv.Itoa(refusing), strconv.Itoa(lastApplied)}},
+	} {
+		for _, named := range tc.named {
+			if !namesToken(tc.text, named) {
+				t.Errorf("the refusal %s, %q, does not name %q", tc.name, tc.text, named)
+			}
 		}
-	}
-	if strings.Contains(text, "dsn") || strings.Contains(text, "postgres") {
-		t.Errorf("the refusal %q names a connection setting", text)
-	}
-	clean := (&UpgradeRefusedError{Result: UpgradePrecheck{Status: UpgradeUnknown}}).Error()
-	if !strings.Contains(clean, "none") || strings.Contains(clean, "at migration") {
-		t.Errorf("a refusal with no error code and no version reads %q, want it to name no code as none and no version at all", clean)
+		for _, absent := range tc.absent {
+			if namesToken(tc.text, absent) {
+				t.Errorf("the refusal %s, %q, names %q, a version it did not reach", tc.name, tc.text, absent)
+			}
+		}
+		if strings.Contains(tc.text, "dsn") || strings.Contains(tc.text, "postgres") {
+			t.Errorf("the refusal %s, %q, names a connection setting", tc.name, tc.text)
+		}
 	}
 }
 
@@ -117,15 +138,25 @@ func lossyBootStore(t *testing.T) (*Store, string) {
 	return st, dsn
 }
 
-const seedTheStoppedClaim = `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,
-	session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-	values ('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'suspended', 'operator',
-		'ses_one', 'ses_one.jsonl', jsonb_build_object('runtime', 'tmux', 'claim', 'legion-legion-legion-1-implementer',
-		'incarnation', '1:2'), 0, 0, 0, 0)`
+const stoppedClaimToken = "legion-legion-legion-1-implementer"
+
+func stoppedClaimSeed(suspendedBy string) string {
+	return `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,
+		session, session_file, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('` + stoppedClaimToken + `', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'suspended', '` + suspendedBy + `',
+			'ses_one', 'ses_one.jsonl', jsonb_build_object('runtime', 'tmux', 'claim', '` + stoppedClaimToken + `',
+			'incarnation', '1:2'), 0, 0, 0, 0)`
+}
+
+func keptPhaseTaskSeed() []string {
+	return []string{stoppedClaimSeed("project_release"),
+		`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, phase)
+			values ('` + stoppedClaimToken + `', 'delivery-LEGION-1', 'a', now(), 'implementing')`}
+}
 
 func schemaVersionRows(t *testing.T, st *Store) []string {
 	t.Helper()
-	return rowsAsText(t, st, "select version::text from schema_version order by version")
+	return rowsAsText(t, st, "select version::text as recorded from schema_version order by version")
 }
 
 func newestEmbeddedVersion(t *testing.T) int {
@@ -142,7 +173,7 @@ func newestEmbeddedVersion(t *testing.T) int {
 func TestTheUpgradeTheBootRefusesLosesWhyTheClaimWasStopped(t *testing.T) {
 	t.Parallel()
 	st, _ := lossyBootStore(t)
-	execAll(t, st, seedTheStoppedClaim)
+	execAll(t, st, stoppedClaimSeed("operator"))
 	if got := rowsAsText(t, st, `select suspended_by from claims`); !slices.Equal(got, []string{"operator"}) {
 		t.Fatalf("the seeded claim records %q as the reason it was stopped, want the operator's: the case is not seeded", got)
 	}
@@ -165,7 +196,7 @@ func TestTheUpgradeTheBootRefusesLosesWhyTheClaimWasStopped(t *testing.T) {
 func TestTheBootRefusesAnUpgradeThatWouldLoseWhyAClaimWasStopped(t *testing.T) {
 	t.Parallel()
 	st, _ := lossyBootStore(t)
-	execAll(t, st, seedTheStoppedClaim)
+	execAll(t, st, stoppedClaimSeed("operator"))
 	recorded, shape := schemaVersionRows(t, st), schemaShape(t, st)
 
 	applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
@@ -174,8 +205,12 @@ func TestTheBootRefusesAnUpgradeThatWouldLoseWhyAClaimWasStopped(t *testing.T) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("the boot's migration of a store holding a stopped claim applied %d, %v; want an *UpgradeRefusedError", applied, err)
 	}
-	if applied != 0 {
-		t.Errorf("the refused boot applied %d migrations, want none", applied)
+	if applied != 0 || refused.Version != 0 || refused.Applied != 0 {
+		t.Errorf("the refused boot applied %d migrations and its refusal names version %d after %d applied; want the pre-check, with none applied",
+			applied, refused.Version, refused.Applied)
+	}
+	if newest := recorded[len(recorded)-1]; strconv.FormatInt(refused.LastApplied, 10) != newest {
+		t.Errorf("the refusal names %d as the newest version the store records; schema_version's newest is %s", refused.LastApplied, newest)
 	}
 	if refused.Result.Status != UpgradeRefused || len(refused.Result.Findings) == 0 {
 		t.Fatalf("the refusal reads %q, want a refused status with at least one finding", refused.Error())
@@ -260,100 +295,289 @@ func TestTheHotfixAndEarlySerialStoresBootThroughThePrecheck(t *testing.T) {
 	}
 }
 
-func withoutPoolKeys(t *testing.T, dsn string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatalf("the test database's URL does not parse: %v", err)
-	}
-	query := parsed.Query()
-	for key := range query {
-		if strings.HasPrefix(key, "pool_") {
-			query.Del(key)
-		}
-	}
-	parsed.RawQuery = query.Encode()
-	return parsed.String()
-}
+const lockWaiters = `select count(*) from pg_locks l join pg_class c on c.oid = l.relation
+	where not l.granted and c.relname = $1`
 
-const claimsLockWaiters = `select count(*) from pg_locks l join pg_class c on c.oid = l.relation
-	where not l.granted and c.relname = 'claims'`
-
-func waitingOnClaims(t *testing.T, st *Store) int {
+func waitingOn(t *testing.T, st *Store, relation string) int {
 	t.Helper()
 	var waiting int
-	if err := st.Pool().QueryRow(context.Background(), claimsLockWaiters).Scan(&waiting); err != nil {
-		t.Fatalf("count the sessions waiting for a lock on claims: %v", err)
+	if err := st.Pool().QueryRow(context.Background(), lockWaiters, relation).Scan(&waiting); err != nil {
+		t.Fatalf("count the sessions waiting for a lock on %s: %v", relation, err)
 	}
 	return waiting
 }
 
-// A writer that commits between the read-only pre-check and the version's own transaction is not
-// lost: the version's share lock holds its transaction back, and the recheck inside the
-// transaction sees the row and refuses with nothing recorded. Its control is the same writer
-// rolling back, after which the migration runs to the end.
+func waitingOnAnAdvisoryLock(t *testing.T, st *Store) int {
+	t.Helper()
+	var waiting int
+	if err := st.Pool().QueryRow(context.Background(),
+		`select count(*) from pg_locks where locktype = 'advisory' and not granted`).Scan(&waiting); err != nil {
+		t.Fatalf("count the sessions waiting for an advisory lock: %v", err)
+	}
+	return waiting
+}
+
+type bootOutcome struct {
+	applied int
+	err     error
+}
+
+func bootInBackground(ctx context.Context, st *Store) <-chan bootOutcome {
+	done := make(chan bootOutcome, 1)
+	go func() {
+		applied, err := st.MigrateForBoot(ctx, bootPrecheckProject)
+		done <- bootOutcome{applied: applied, err: err}
+	}()
+	return done
+}
+
+func openTransaction(t *testing.T, ctx context.Context, st *Store, name string, statements ...string) pgx.Tx {
+	t.Helper()
+	tx, err := sessionOn(t, st.Pool().Config().ConnConfig, name).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction of %s: %v", name, err)
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	return tx
+}
+
+func refusalOf(t *testing.T, ended bootOutcome, what string) *UpgradeRefusedError {
+	t.Helper()
+	var refused *UpgradeRefusedError
+	if !errors.As(ended.err, &refused) {
+		t.Fatalf("the boot's migration %s applied %d, %v; want an *UpgradeRefusedError", what, ended.applied, ended.err)
+	}
+	if refused.Applied != ended.applied {
+		t.Fatalf("the refusal %s names %d versions applied; the boot answered %d", what, refused.Applied, ended.applied)
+	}
+	return refused
+}
+
+func embeddedVersionAfter(t *testing.T, version int) int64 {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version > version })
+	if at < 0 {
+		t.Fatalf("no embedded migration follows %d", version)
+	}
+	return int64(all[at].Version)
+}
+
+// A writer that commits between the read-only pre-check and the first guarded version's own
+// transaction is not lost: that transaction's share locks hold it back, and its recheck reads the
+// refusing classes of every version still pending, so it refuses with nothing applied while the
+// stop the writer recorded still stands. That holds for a suspension that kept its phase task too,
+// whose class names a migration after the one that drops why the claim was stopped. The control is
+// the same writer rolling back, after which the migration runs to the end.
 func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		commits bool
+		name      string
+		seed      []string
+		commits   bool
+		condition string
+		stopped   string
 	}{
-		{name: "the writer commits", commits: true},
-		{name: "the writer rolls back"},
+		{name: "an operator's suspension committed", seed: []string{stoppedClaimSeed("operator")}, commits: true,
+			condition: "claim.suspended.operator", stopped: "operator"},
+		{name: "a project release's suspension with a kept phase task committed", seed: keptPhaseTaskSeed(), commits: true,
+			condition: "claim.suspended.kept_phase_task", stopped: "project_release"},
+		{name: "an operator's suspension rolled back", seed: []string{stoppedClaimSeed("operator")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			st, dsn := lossyBootStore(t)
-			writer, err := pgx.Connect(ctx, withoutPoolKeys(t, dsn))
-			if err != nil {
-				t.Fatalf("connect the writer: %v", err)
-			}
-			defer writer.Close(context.Background())
-			tx, err := writer.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the writer's transaction: %v", err)
-			}
-			if _, err := tx.Exec(ctx, seedTheStoppedClaim); err != nil {
-				t.Fatalf("insert the stopped claim the writer holds uncommitted: %v", err)
-			}
+			st, _ := lossyBootStore(t)
+			before := schemaVersionRows(t, st)
+			first := embeddedVersionAfter(t, idleReleaseRemovedVersion-1)
+			tx := openTransaction(t, ctx, st, "a late writer of a stopped claim", row.seed...)
 
-			type outcome struct {
-				applied int
-				err     error
-			}
-			done := make(chan outcome, 1)
-			go func() {
-				applied, err := st.MigrateForBoot(ctx, bootPrecheckProject)
-				done <- outcome{applied: applied, err: err}
-			}()
+			done := bootInBackground(ctx, st)
 			testwait.Eventually(t, "the migration to wait for the writer's lock on claims", func() bool {
-				return waitingOnClaims(t, st) > 0
+				return waitingOn(t, st, "claims") > 0
 			})
 			if row.commits {
-				err = tx.Commit(ctx)
-			} else {
-				err = tx.Rollback(ctx)
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit the writer's claim: %v", err)
+				}
+			} else if err := tx.Rollback(ctx); err != nil {
+				t.Fatalf("roll the writer's claim back: %v", err)
 			}
-			if err != nil {
-				t.Fatalf("end the writer's transaction: %v", err)
+			ended := testwait.Receive(t, "the boot's migration to answer", done)
+
+			if !row.commits {
+				if ended.err != nil || ended.applied == 0 {
+					t.Fatalf("the boot's migration over a write that rolled back applied %d, %v; want every pending migration",
+						ended.applied, ended.err)
+				}
+				return
+			}
+			refused := refusalOf(t, ended, "over a write that landed after the pre-check")
+			if refused.Version != first || refused.Applied != 0 {
+				t.Fatalf("the refusal %q came in version %d after %d applied; want version %d, the first pending, with none applied",
+					refused.Error(), refused.Version, refused.Applied, first)
+			}
+			lost := upgradeClassCases()[row.condition].version
+			if found := findingsOfClass(refused.Result, lost, row.condition); len(found) != 1 ||
+				!slices.Equal(found[0].Issues, []string{"LEGION-1"}) {
+				t.Fatalf("the refusal %q names %+v under %s of migration %d; want one finding over LEGION-1",
+					refused.Error(), found, row.condition, lost)
+			}
+			if got := schemaVersionRows(t, st); !slices.Equal(got, before) ||
+				strconv.FormatInt(refused.LastApplied, 10) != before[len(before)-1] {
+				t.Fatalf("after the refusal schema_version holds %d versions, newest %v, and the refusal names %d; want the %d it held, newest %s",
+					len(got), got[len(got)-1:], refused.LastApplied, len(before), before[len(before)-1])
+			}
+			if got := rowsAsText(t, st, `select state || ' ' || suspended_by from claims where issue = 'LEGION-1'`); !slices.Equal(got, []string{"suspended " + row.stopped}) {
+				t.Fatalf("the late claim stands %v after the refusal; want it suspended by %s", got, row.stopped)
+			}
+		})
+	}
+}
+
+// A writer that lands after one guarded version committed is refused inside the next version's
+// transaction, and the refusal names that version, how many versions the boot applied and the
+// newest one the store records. A second boot of the same store refuses before its first
+// migration, applies nothing, and names that same newest version, so nobody reads it as a store no
+// migration of this upgrade has touched.
+func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppliesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	st, _ := lossyBootStore(t)
+	before := schemaVersionRows(t, st)
+	first := embeddedVersionAfter(t, idleReleaseRemovedVersion-1)
+	next := embeddedVersionAfter(t, int(first))
+
+	reader := openTransaction(t, ctx, st, "a reader of pod_resumes", `lock table pod_resumes in access share mode`)
+	done := bootInBackground(ctx, st)
+	testwait.Eventually(t, "the first version's migration to wait for the reader of a table it drops", func() bool {
+		return waitingOn(t, st, "pod_resumes") > 0
+	})
+	writer := openTransaction(t, ctx, st, "a late writer of a stopped claim")
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := writer.Exec(ctx, stoppedClaimSeed("operator"))
+		wrote <- err
+	}()
+	testwait.Eventually(t, "the late writer to wait for the first version's lock on claims", func() bool {
+		return waitingOn(t, st, "claims") > 0
+	})
+	if err := reader.Rollback(ctx); err != nil {
+		t.Fatalf("end the reader of pod_resumes: %v", err)
+	}
+	if err := testwait.Receive(t, "the late write to land once the first version committed", wrote); err != nil {
+		t.Fatalf("write the stopped claim: %v", err)
+	}
+	testwait.Eventually(t, "the next version's recheck to wait for the late writer", func() bool {
+		return waitingOn(t, st, "claims") > 0
+	})
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the late writer's claim: %v", err)
+	}
+
+	refused := refusalOf(t, testwait.Receive(t, "the boot's migration to answer", done),
+		"over a write that landed after one version committed")
+	recorded := schemaVersionRows(t, st)
+	firstText := strconv.FormatInt(first, 10)
+	if want := append(slices.Clone(before), firstText); !slices.Equal(recorded, want) {
+		t.Fatalf("schema_version holds %v after the refusal; want the versions it held and %s", recorded[len(before)-1:], firstText)
+	}
+	if refused.Version != next || refused.Applied != 1 || refused.LastApplied != first {
+		t.Fatalf("the refusal came in version %d after %d applied, the newest recorded %d; want version %d after 1 applied, the newest %d",
+			refused.Version, refused.Applied, refused.LastApplied, next, first)
+	}
+	text := refused.Error()
+	for _, named := range []string{strconv.FormatInt(next, 10), firstText, "1"} {
+		if !namesToken(text, named) {
+			t.Errorf("the refusal %q does not name %s", text, named)
+		}
+	}
+	if strings.Contains(text, "before any schema change") {
+		t.Errorf("the refusal %q says no schema changed, after the boot applied %s", text, firstText)
+	}
+
+	again, err := st.MigrateForBoot(ctx, bootPrecheckProject)
+
+	second := refusalOf(t, bootOutcome{applied: again, err: err}, "of the store the first boot left")
+	if second.Version != 0 || second.Applied != 0 || second.LastApplied != first {
+		t.Fatalf("the second boot refused in version %d after %d applied, the newest recorded %d; want the pre-check, none applied, the newest %d",
+			second.Version, second.Applied, second.LastApplied, first)
+	}
+	if got := schemaVersionRows(t, st); !slices.Equal(got, recorded) {
+		t.Fatalf("schema_version holds %v after the second boot; want %v", got[len(before)-1:], recorded[len(before)-1:])
+	}
+	if !namesToken(second.Error(), firstText) {
+		t.Fatalf("the second boot's refusal %q does not name %s, the newest version the store records", second.Error(), firstText)
+	}
+}
+
+const foreignWriterAnswer = 10 * time.Second
+
+// A late writer beside a live daemon of another project does not hold the version's transaction
+// back: the recheck runs the writer census, which takes no table lock, before its share locks, so
+// the boot refuses at once and names that project. The control is the same writer with no other
+// daemon: the recheck waits for it and then reads its row.
+func TestALateWriterBesideAnotherProjectsDaemonIsRefusedWithoutAWait(t *testing.T) {
+	t.Parallel()
+	if foreignWriterAnswer >= recheckLockTimeout {
+		t.Fatalf("this test waits %s for the census, no less than the recheck's lock bound %s, so it cannot tell the census from a lock timeout",
+			foreignWriterAnswer, recheckLockTimeout)
+	}
+	for _, row := range []struct {
+		name    string
+		foreign bool
+	}{
+		{name: "another project's daemon holds its key", foreign: true},
+		{name: "no other daemon"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			st, _ := lossyBootStore(t)
+			gate := openTransaction(t, ctx, st, "a holder of the migration lock")
+			if err := pg.TakeLock(ctx, gate, pg.KeyMigrate); err != nil {
+				t.Fatalf("take the migration lock: %v", err)
+			}
+			done := bootInBackground(ctx, st)
+			testwait.Eventually(t, "the first version's transaction to wait for the migration lock", func() bool {
+				return waitingOnAnAdvisoryLock(t, st) > 0
+			})
+			writer := openTransaction(t, ctx, st, "a late writer of a stopped claim", stoppedClaimSeed("operator"))
+			if row.foreign {
+				holdOf(t, st, censusOther, 31, "other.example")
+			}
+			if err := gate.Rollback(ctx); err != nil {
+				t.Fatalf("let the migration lock go: %v", err)
 			}
 
-			ended := testwait.Receive(t, "the boot's migration to answer", done)
-			var refused *UpgradeRefusedError
-			switch {
-			case row.commits && !errors.As(ended.err, &refused):
-				t.Fatalf("the boot's migration over a write that landed after the pre-check applied %d, %v; want an *UpgradeRefusedError",
-					ended.applied, ended.err)
-			case row.commits && refused.Version == 0:
-				t.Fatalf("the refusal %q names no version, want the version whose own transaction read the write", refused.Error())
-			case row.commits:
-				if got := schemaVersionRows(t, st); slices.Contains(got, strconv.FormatInt(refused.Version, 10)) {
-					t.Fatalf("schema_version records %d after the version's transaction refused, want it unrecorded", refused.Version)
+			if row.foreign {
+				refused := refusalOf(t, testwait.ReceiveWithin(t, foreignWriterAnswer, "the boot's migration to answer",
+					"the recheck waited for the writer instead of reading the census first", done),
+					"beside another project's daemon")
+				if found := censusFindings(t, refused.Result); len(found) != 1 || !slices.Equal(found[0].Projects, []string{censusOther}) {
+					t.Fatalf("the refusal %q names %+v from the census; want %s's hold", refused.Error(), found, censusOther)
 				}
-			case ended.err != nil || ended.applied == 0:
-				t.Fatalf("the boot's migration over a write that rolled back applied %d, %v; want every pending migration",
-					ended.applied, ended.err)
+				if refused.Version == 0 {
+					t.Fatalf("the refusal %q came from the pre-check; want the version's own transaction", refused.Error())
+				}
+				return
+			}
+			testwait.Eventually(t, "the recheck to wait for the writer's lock on claims", func() bool {
+				return waitingOn(t, st, "claims") > 0
+			})
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatalf("commit the writer's claim: %v", err)
+			}
+			refused := refusalOf(t, testwait.Receive(t, "the boot's migration to answer", done), "after the writer committed")
+			if found := findingsOfClass(refused.Result, versionSuspensionRemoved, "claim.suspended.operator"); len(found) != 1 {
+				t.Fatalf("the refusal %q names %+v for the operator's suspension; want one finding", refused.Error(), found)
 			}
 		})
 	}

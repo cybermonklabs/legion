@@ -48,6 +48,7 @@ go_library(
         "update_asks.go",
         "upgrade_boot.go",
         "upgrade_precheck.go",
+        "upgrade_precheck_classes.go",
         "upgrade_precheck_result.go",
         "volume_notices.go",
         "wake.go",

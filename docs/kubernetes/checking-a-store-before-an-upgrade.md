@@ -16,7 +16,9 @@ legion store precheck --postgres-dsn-file <file> --project <PROJECT> --through-l
 ```
 
 Run it while the release before still serves, and again after that daemon has stopped and before the new one starts, where you stop and start them apart: a hold or a row that the old daemon writes after the first run shows in the second.
-A daemon of this release runs the same checks at its boot, before its first pending migration, and migrates no store they stop.
+A daemon of this release runs the same checks at its boot, before its first pending migration, and stops there, with no schema change, when they refuse or cannot read the store.
+Each guarded migration then runs them again inside its own transaction, so a row written after the boot's check still stops the upgrade; that refusal comes after the earlier migrations of the run were applied, and the daemon's log line names the migration that refused (`migration`), how many the run applied (`applied`) and the newest one the store records (`last_applied`).
+Do not start the older release on a store that such a refusal left partly upgraded: it runs that release's code against a schema it was not written for.
 
 ## The flags
 
