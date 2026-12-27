@@ -235,6 +235,48 @@ function format(value: Param, nested = false): string {
   return `[${value.map((item) => format(item, true)).join(",")}]`;
 }
 
+/** The largest form field the store takes; a request with a longer one is refused whole. */
+export const formFieldLimitBytes = 128 * 1024;
+
+/**
+ * How far back each incremental read starts before its previous cut. A row's stamp
+ * (`transcripts.loads.loaded_at`, `events.issue_sessions.version`, a Dispatch event's
+ * `written_at`) is set at or before its insert, on whichever replica took it, and the replica this
+ * login reads may show it later: a replica stays in service while up to 300 s behind and for up
+ * to 40 s more before it is dropped, and `events.issue_sessions` is written by a refresh every
+ * 2 minutes. A read that starts this far back reads such a row once it is visible; the rows it
+ * reads again replace the same keys.
+ */
+export const storeVisibilityMarginMs = 15 * 60_000;
+
+/**
+ * Splits `items` into consecutive parts whose array parameter, each item sent as `param(item)`,
+ * stays within the store's form-field limit as the reader encodes it. A read of a list of keys
+ * runs once per part; its caller keeps nothing until every part has succeeded.
+ */
+export function* partsWithinFieldLimit<T>(
+  items: readonly T[],
+  param: (item: T) => Param,
+  limitBytes = formFieldLimitBytes
+): Generator<T[]> {
+  let part: T[] = [];
+  let bytes = 2; // the brackets
+  for (const item of items) {
+    const size = Buffer.byteLength(format(param(item), true));
+    if (size + 2 > limitBytes)
+      throw new RangeError("One key alone passes the store's form-field limit.");
+    const added = (part.length > 0 ? 1 : 0) + size; // a comma before every item but the first
+    if (bytes + added > limitBytes) {
+      yield part;
+      part = [];
+      bytes = 2;
+    }
+    bytes += (part.length > 0 ? 1 : 0) + size;
+    part.push(item);
+  }
+  if (part.length > 0) yield part;
+}
+
 /** `result_rows` of an `X-ClickHouse-Summary` header, or undefined when it is absent or unreadable. */
 function resultRows(summary: string | null): number | undefined {
   if (summary === null) return undefined;

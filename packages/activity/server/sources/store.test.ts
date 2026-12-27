@@ -6,8 +6,10 @@ import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
 import {
   createReader,
+  formFieldLimitBytes,
   isRecoveryReadFailure,
   operatorCause,
+  partsWithinFieldLimit,
   recoveryFailureSummary,
   StoreIncompleteError,
   type StoreReader,
@@ -15,6 +17,32 @@ import {
   StoreUnavailableError,
   UnreadSessionsError,
 } from "./store";
+
+test("a key list splits into parts whose form field each stays within the store's limit", () => {
+  const keys = Array.from(
+    { length: 3_000 },
+    (_, i) => [`host-${i % 7}`, `session-${"x".repeat(60)}-${i}`] as const
+  );
+  const parts = [...partsWithinFieldLimit(keys, (key) => [...key])];
+  // The field as the request carries it: each part fits, one more key would not, and no key is
+  // lost or repeated.
+  const field = (part: readonly (readonly string[])[]) =>
+    `[${part.map(([host, session]) => `['${host}','${session}']`).join(",")}]`;
+  expect(Buffer.byteLength(field(keys))).toBeGreaterThan(formFieldLimitBytes);
+  expect(parts.length).toBeGreaterThan(1);
+  for (const [index, part] of parts.entries()) {
+    expect(Buffer.byteLength(field(part))).toBeLessThanOrEqual(formFieldLimitBytes);
+    const next = parts[index + 1]?.[0];
+    if (next)
+      expect(Buffer.byteLength(field([...part, next]))).toBeGreaterThan(formFieldLimitBytes);
+  }
+  expect(parts.flat()).toEqual(keys);
+});
+
+test("a key list that fits stays one part, and an empty list makes no part", () => {
+  expect([...partsWithinFieldLimit(["a", "b"], (key) => key)]).toEqual([["a", "b"]]);
+  expect([...partsWithinFieldLimit([], (key: string) => key)]).toEqual([]);
+});
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
