@@ -52,7 +52,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_session_positions":  "STORE",
 	"KV_envoy_context_records":    "STORE",
 	"KV_envoy_session_marks":      "STORE",
-	"KV_envoy_session_ends":       "STORE",
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
@@ -1439,41 +1438,36 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 	}
 }
 
-func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
+func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
 	contained := declared(t, StepContainment, Inputs{})
-	for _, bucket := range []string{"envoy_session_marks", "envoy_session_ends"} {
-		t.Run(bucket, func(t *testing.T) {
-			t.Parallel()
-			stream := "KV_" + bucket
-			require.Equal(t, "JETSTREAM", holderOf(first, stream))
-			require.Equal(t, "STORE", holderOf(contained, stream))
-			require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-			require.Contains(t, contained.Moves, Move{Store: stream, From: "JETSTREAM", To: "STORE"})
-			for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
-				require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
-			}
-			forms := []string{
-				"$JS.API.*." + stream, "$JS.API.*." + stream + ".>",
-				"$JS.API.*.*." + stream, "$JS.API.*.*." + stream + ".>",
-				"$JS.API.STREAM.MSG.GET." + stream, "$JS.API.STREAM.MSG.DELETE." + stream,
-				"$JS.API.CONSUMER.MSG.NEXT." + stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>",
-				"$JS.ACK." + stream + ".>", "$JS.ACK._.*." + stream + ".>",
-				"$JS.FC." + stream + ".>", "$JS.FC._.*." + stream + ".>",
-				"$KV." + bucket + ".>",
-			}
-			clients := mustAccount(t, contained, "CLIENTS")
-			for _, form := range forms {
-				for _, i := range clients.ServiceImports {
-					require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
-						"CLIENTS imports service %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
-				}
-				for _, i := range clients.StreamImports {
-					require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
-						"CLIENTS imports stream %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
-				}
-			}
-		})
+	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
+	require.Equal(t, "JETSTREAM", holderOf(first, stream))
+	require.Equal(t, "STORE", holderOf(contained, stream))
+	require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
+	require.Contains(t, contained.Moves, Move{Store: stream, From: "JETSTREAM", To: "STORE"})
+	for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
+		require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
+	}
+	forms := []string{
+		"$JS.API.*." + stream, "$JS.API.*." + stream + ".>",
+		"$JS.API.*.*." + stream, "$JS.API.*.*." + stream + ".>",
+		"$JS.API.STREAM.MSG.GET." + stream, "$JS.API.STREAM.MSG.DELETE." + stream,
+		"$JS.API.CONSUMER.MSG.NEXT." + stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>",
+		"$JS.ACK." + stream + ".>", "$JS.ACK._.*." + stream + ".>",
+		"$JS.FC." + stream + ".>", "$JS.FC._.*." + stream + ".>",
+		"$KV." + bucket + ".>",
+	}
+	clients := mustAccount(t, contained, "CLIENTS")
+	for _, form := range forms {
+		for _, i := range clients.ServiceImports {
+			require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
+				"CLIENTS imports service %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
+		}
+		for _, i := range clients.StreamImports {
+			require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
+				"CLIENTS imports stream %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)
+		}
 	}
 }
