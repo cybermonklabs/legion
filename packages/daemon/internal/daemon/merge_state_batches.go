@@ -2,17 +2,25 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -25,19 +33,181 @@ type baseRead struct {
 }
 
 type baseOwed struct {
-	head    string
-	climb   bool
-	climbed int
-	asked   uint64
-	alone   bool
-	attempt int
-	wait    time.Duration
-	due     time.Time
-	once    bool
+	head       string
+	climb      bool
+	climbed    int
+	asked      uint64
+	alone      bool
+	attempt    int
+	wait       time.Duration
+	due        time.Time
+	once       bool
+	background bool
+	first      []*baseFirstRead
 }
 
 func baseReadKey(repo ghrepo.Repository, base string) string {
 	return strings.ToLower(repo.String()) + ":" + base
+}
+
+type baseFirstRead struct {
+	once     sync.Once
+	done     chan struct{}
+	err      error
+	row      record.OutboxRow
+	target   record.BaseReadTarget
+	failures int
+}
+
+func (place baseOwed) finishFirstRead(err error) {
+	for _, first := range place.first {
+		first.finish(err)
+	}
+}
+
+func (first *baseFirstRead) finish(err error) {
+	first.once.Do(func() {
+		first.err = err
+		close(first.done)
+	})
+}
+
+func (w *workflowRuntime) readDurableBaseBatch(ctx context.Context, row record.OutboxRow, work record.BaseMergeRead) error {
+	first, err := w.queueDurableBaseBatch(ctx, row, work)
+	if err != nil {
+		return err
+	}
+	if err := waitBaseFirstReads(ctx, first); err != nil || len(first) == 0 {
+		return err
+	}
+	// An ordinary ladder can retire an in-memory request without committing its answer.
+	targets, err := w.pendingBaseTargets(ctx, row, work)
+	if err == nil && len(targets) != 0 {
+		first := targets[0]
+		return fmt.Errorf("%w: outbox row %d still owes a base read for %s#%d", errUnapplied, row.ID, first.Repo, first.Number)
+	}
+	return err
+}
+
+func (w *workflowRuntime) queueDurableBaseBatch(ctx context.Context, row record.OutboxRow, work record.BaseMergeRead) ([]baseRequest, error) {
+	repo, err := ghrepo.Parse("the pushed repository", work.Repo)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := w.pendingBaseTargets(ctx, row, work)
+	if err != nil {
+		return nil, err
+	}
+	var requests []baseRequest
+	for _, target := range targets {
+		pull := pullReadOf(target.Repo, target.Number)
+		requests = append(requests, baseRequest{pull: pull, once: target.Once,
+			first: &baseFirstRead{done: make(chan struct{}), row: row, target: target}})
+	}
+	if len(requests) == 0 {
+		return nil, nil
+	}
+	if w.baseWake == nil {
+		return nil, fmt.Errorf("base mergeability read has no batch queue")
+	}
+	w.queueBaseReads(w.repositories.serving(repo), work.Branch, requests, true)
+	return requests, nil
+}
+
+func baseTargetNeedsRead(pr *record.PullRequest, base string, fence time.Time) bool {
+	return pr != nil && pr.State == record.PullRequestOpen && pr.Base == base &&
+		pr.MergeReadFence.Equal(fence) && !pr.StateReadAt.After(fence)
+}
+
+func (w *workflowRuntime) pendingBaseTargets(ctx context.Context, row record.OutboxRow, work record.BaseMergeRead) ([]record.BaseReadTarget, error) {
+	return store.ReadOnly(ctx, w.pool, "read pending base mergeability targets", func(ctx context.Context, tx pgx.Tx) ([]record.BaseReadTarget, error) {
+		targets, err := w.records.PendingBaseReadTargets(ctx, tx, row.ID, work.Pulls)
+		if err != nil {
+			return nil, err
+		}
+		pending := targets[:0]
+		for _, target := range targets {
+			pr, err := w.records.PullRequestRowByNumber(ctx, tx, target.Repo, target.Number)
+			if err != nil {
+				return nil, err
+			}
+			if baseTargetNeedsRead(pr, work.Branch, target.Fence) {
+				pending = append(pending, target)
+			}
+		}
+		return pending, nil
+	})
+}
+
+func waitBaseFirstReads(ctx context.Context, requests []baseRequest) error {
+	var failures []error
+	var longestDelay time.Duration
+	for _, request := range requests {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-request.first.done:
+			if request.first.err != nil {
+				if delay, _ := githubrest.RetryAfter(request.first.err); delay > longestDelay {
+					failures = slices.Insert(failures, 0, request.first.err)
+					longestDelay = delay
+				} else {
+					failures = append(failures, request.first.err)
+				}
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (w *workflowRuntime) finishBaseReadTarget(ctx context.Context, reading baseReading, outcome record.BaseReadOutcome, readAt time.Time, apply func(context.Context, *record.PullRequest) error) (bool, error) {
+	applied := false
+	err := store.TransactScoped(ctx, w.pool, "apply a leased base mergeability read", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		applied = false
+		pr, err := w.records.PullRequestRowByNumber(ctx, tx, reading.pr.Repo, reading.pr.Number)
+		if err != nil {
+			return err
+		}
+		owned, current := false, false
+		for _, first := range reading.owed.first {
+			eligible := pr != nil && pr.State == record.PullRequestOpen && pr.Issue == reading.pr.Issue &&
+				pr.Base == reading.pr.Base && pr.MergeReadFence.Equal(first.target.Fence)
+			if eligible && outcome == record.BaseReadUnanswered {
+				eligible = !pr.StateReadAt.After(first.target.Fence)
+			}
+			if eligible && !readAt.IsZero() {
+				eligible = readAt.After(first.target.Fence) && !readAt.Before(pr.StateReadAt)
+			}
+			observed := outcome
+			if !eligible {
+				observed = record.BaseReadSuperseded
+			}
+			changed, err := w.records.CompleteBaseReadTarget(ctx, tx, first.row, first.target, observed)
+			if err != nil {
+				return err
+			}
+			owned = owned || changed
+			current = current || changed && eligible
+		}
+		if !owned {
+			return record.ErrOutboxLeaseLost
+		}
+		if !current {
+			return nil
+		}
+		applied = true
+		if err := apply(ctx, pr); err != nil || outcome != record.BaseReadAnswered {
+			return err
+		}
+		// A declining handler can return successfully. Commit the outcome only if
+		// the answer or a superseding observation satisfied the current fence.
+		result, err := w.records.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
+		if err == nil && baseTargetNeedsRead(result, pr.Base, pr.MergeReadFence) {
+			return fmt.Errorf("%w: %s#%d still owes a base read", errUnapplied, pr.Repo, pr.Number)
+		}
+		return err
+	})
+	return applied && err == nil, err
 }
 
 func (w *workflowRuntime) queueBaseMergeStates(repo, base string, reads []workflow.BaseRead) {
@@ -58,9 +228,10 @@ func (w *workflowRuntime) queueBaseMergeStates(repo, base string, reads []workfl
 }
 
 type baseRequest struct {
-	pull pullRead
-	head string
-	once bool
+	pull  pullRead
+	head  string
+	once  bool
+	first *baseFirstRead
 }
 
 func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, requests []baseRequest, climb bool) {
@@ -77,6 +248,11 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 		held := false
 		if read := w.baseReads[key]; read != nil && w.baseReadOf[pull] == key {
 			place, held = read.owed[pull], true
+		}
+		firstReads := place.first
+		background := request.first == nil || held && (place.background || len(firstReads) == 0)
+		if request.first != nil {
+			firstReads = append(slices.Clone(firstReads), request.first)
 		}
 		switch {
 		case request.once:
@@ -96,6 +272,8 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 				place.attempt, place.wait, place.due = 0, first, now.Add(first)
 			}
 		}
+		place.first = firstReads
+		place.background = background
 		_, start := w.putLocked(repo, base, pull, place)
 		starts = starts || start
 	}
@@ -147,6 +325,7 @@ func (w *workflowRuntime) leaveBaseLocked(pull pullRead) {
 	}
 	delete(w.baseReadOf, pull)
 	if read := w.baseReads[key]; read != nil {
+		read.owed[pull].finishFirstRead(nil)
 		delete(read.owed, pull)
 		if len(read.owed) == 0 {
 			nudge(read.wake)
@@ -243,6 +422,7 @@ func (w *workflowRuntime) baseLadderNext(ctx context.Context, key string) (climb
 	climb, read.climb = read.climb || anyClimbing(read), false
 	if ctx.Err() != nil || len(read.owed) == 0 {
 		for pull := range read.owed {
+			read.owed[pull].finishFirstRead(ctx.Err())
 			if w.baseReadOf[pull] == key {
 				delete(w.baseReadOf, pull)
 			}
@@ -357,7 +537,9 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 				w.log.Warn("github: read the record of a pull request owed a merge-state read",
 					append(pullAttributes(pull, nil), "error", err)...)
 			}
-			w.missed(key, pull, nil, place, 0, place.alone, true)
+			if pending, retry := w.failBaseFirstReads(key, pull, place, err); retry {
+				w.missed(key, pull, nil, pending, 0, place.alone, true)
+			}
 			continue
 		}
 		held := pr
@@ -394,7 +576,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 			if !outcome.failed {
 				queries = queries[1:]
 			}
-			w.readStopped(ctx, key, queries, outcome.after)
+			w.readStopped(ctx, key, queries, outcome.err, outcome.after)
 			return
 		}
 		queries = queries[1:]
@@ -408,25 +590,95 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 			queries = append(singles, queries...)
 		default:
 			for _, r := range part {
-				w.sendBack(ctx, key, r, 0, len(part) == 1, true)
+				w.sendBack(ctx, key, r, outcome.err, 0, len(part) == 1, true)
 			}
 		}
 	}
 }
 
-func (w *workflowRuntime) readStopped(ctx context.Context, key string, queries [][]baseReading, after time.Duration) {
+func (w *workflowRuntime) readStopped(ctx context.Context, key string, queries [][]baseReading, cause error, after time.Duration) {
 	for _, part := range queries {
 		for _, r := range part {
 			if w.owns(key, r.pull) {
-				w.sendBack(ctx, key, r, after, r.owed.alone, true)
+				w.sendBack(ctx, key, r, cause, after, r.owed.alone, true)
 			}
 		}
 	}
 }
 
-func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, after time.Duration, alone, unread bool) {
-	w.readFailed(ctx, r.pr)
-	w.missed(key, r.pull, &r.pr, r.owed, after, alone, unread)
+func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, cause error, after time.Duration, alone, unread bool) {
+	pending, retry := w.failBaseFirstReads(key, r.pull, r.owed, cause)
+	if len(r.owed.first) == 0 {
+		w.readFailed(ctx, r.pr)
+	} else if after > 0 && retry && len(pending.first) > 0 {
+		r.owed = pending
+		if err := w.reaskLeasedBaseRead(ctx, r); err != nil && ctx.Err() == nil {
+			w.log.Warn("github: ask the review round again after a failed leased base read",
+				"issue", r.pr.Issue, "repo", r.pr.Repo, "pullRequest", r.pr.Number, "error", err)
+		}
+	}
+	if retry {
+		w.missed(key, r.pull, &r.pr, pending, after, alone, unread)
+	}
+}
+
+func (w *workflowRuntime) reaskLeasedBaseRead(ctx context.Context, reading baseReading) error {
+	return store.TransactScoped(ctx, w.pool, "reask the review round after a failed leased base read", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := w.records.PullRequestRowByNumber(ctx, tx, reading.pr.Repo, reading.pr.Number)
+		if err != nil || pr == nil || pr.Issue != reading.pr.Issue || pr.HeadSHA != reading.pr.HeadSHA {
+			return err
+		}
+		for _, first := range reading.owed.first {
+			if !baseTargetNeedsRead(pr, reading.pr.Base, first.target.Fence) {
+				continue
+			}
+			held, err := w.records.LockPendingBaseReadTarget(ctx, tx, first.row, first.target)
+			if err != nil {
+				return err
+			}
+			if held {
+				return w.recordUnreadMergeState(ctx, *pr)
+			}
+		}
+		return nil
+	})
+}
+
+func (w *workflowRuntime) failBaseFirstReads(key string, pull pullRead, attempted baseOwed, cause error) (baseOwed, bool) {
+	if cause == nil || len(attempted.first) == 0 {
+		return attempted, true
+	}
+	w.mergeStateMu.Lock()
+	defer w.mergeStateMu.Unlock()
+	read := w.baseReads[key]
+	if read == nil || w.baseReadOf[pull] != key {
+		return baseOwed{}, false
+	}
+	live := read.owed[pull]
+	var exhausted []*baseFirstRead
+	for _, first := range live.first {
+		if slices.Contains(attempted.first, first) {
+			first.failures++
+			if first.failures == mergeStateLadderReads {
+				exhausted = append(exhausted, first)
+			}
+		}
+	}
+	if len(exhausted) == 0 {
+		return attempted, live.asked == attempted.asked
+	}
+	live.first = slices.DeleteFunc(slices.Clone(live.first), func(first *baseFirstRead) bool {
+		return slices.Contains(exhausted, first)
+	})
+	read.owed[pull] = live
+	keep := len(live.first) > 0 || live.background
+	if !keep {
+		w.leaveBaseLocked(pull)
+	}
+	for _, first := range exhausted {
+		first.finish(cause)
+	}
+	return live, keep && live.asked == attempted.asked
 }
 
 type chunkOutcome struct {
@@ -434,6 +686,7 @@ type chunkOutcome struct {
 	unminted bool
 	timedOut bool
 	after    time.Duration
+	err      error
 }
 
 func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo.Repository, base string, part []baseReading) chunkOutcome {
@@ -442,16 +695,16 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		numbers[i] = r.pr.Number
 	}
 	got, err := w.queryChunk(ctx, repo, numbers, "")
+	after, _ := githubrest.RetryAfter(err)
 	if got.unminted {
 		w.log.Warn("github: mint the implement App token to read the merge state of pull requests on a base; they are read again",
 			"repo", repo.String(), "base", base, "asked", numbers, "error", err)
-		return chunkOutcome{failed: true, unminted: true}
+		return chunkOutcome{failed: true, unminted: true, after: after, err: err}
 	}
 	if err != nil {
-		after, _ := githubrest.RetryAfter(err)
 		w.log.Warn("github: read the merge state of the open pull requests on a base whose reads were asked for; their records stand as they were, and they are read again",
 			"repo", repo.String(), "base", base, "asked", numbers, "timedOut", got.timedOut, "retryAfter", after, "error", err)
-		return chunkOutcome{failed: true, timedOut: got.timedOut, after: after}
+		return chunkOutcome{failed: true, timedOut: got.timedOut, after: after, err: err}
 	}
 	nextReadAt := got.readAt
 	if got.contextRetryAfter > 0 {
@@ -461,46 +714,73 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		"asked", len(numbers), "answered", len(got.answers))
 	for _, r := range part {
 		if !w.owns(key, r.pull) {
+			r.owed.finishFirstRead(nil)
 			continue
 		}
 		answer, ok := got.answers[r.pr.Number]
 		if !ok {
 			w.log.Warn("github: GitHub answered nothing for a pull request owed a merge-state read",
 				"issue", r.pr.Issue, "repo", repo.String(), "pullRequest", r.pr.Number, "error", got.unanswered[r.pr.Number])
-			w.sendBack(ctx, key, r, got.contextRetryAfter, r.owed.alone, false)
-			continue
-		}
-		if ended, err := w.recordReadEnd(ctx, r.pr, answer, got.readAt); ended {
-			if err != nil {
-				what := "close"
-				if answer.Merged {
-					what = "merge"
+			if len(r.owed.first) != 0 {
+				applied, err := w.finishBaseReadTarget(ctx, r, record.BaseReadUnanswered, time.Time{}, func(ctx context.Context, pr *record.PullRequest) error {
+					return w.recordUnreadMergeState(ctx, *pr)
+				})
+				r.owed.finishFirstRead(err)
+				if err != nil || !applied {
+					w.leaveBase(key, r.pull, r.owed.asked)
+				} else {
+					w.missed(key, r.pull, &r.pr, r.owed, got.contextRetryAfter, r.owed.alone, false)
 				}
-				w.log.Warn("github: record the "+what+" read from a base's batch; the pull request is read again",
-					"issue", r.pr.Issue, "repo", r.pr.Repo, "pullRequest", r.pr.Number, "error", err)
-				w.missed(key, r.pull, &r.pr, r.owed, 0, false, true)
-			} else {
+				continue
+			}
+			w.sendBack(ctx, key, r, nil, got.contextRetryAfter, r.owed.alone, false)
+			continue
+		}
+		var fact intake.PullRequestMergeability
+		if len(r.owed.first) != 0 {
+			applied, observed, err := w.takeLeasedBaseAnswer(ctx, r, got.github, answer, got.readAt)
+			r.owed.finishFirstRead(err)
+			if err != nil || !applied || answer.Merged || answer.State == "closed" {
 				w.leaveBase(key, r.pull, r.owed.asked)
+				continue
 			}
-			continue
-		}
-		current, err := w.followHead(ctx, got.github, r.pr, answer)
-		if err != nil {
-			w.log.Warn("follow the head GitHub shows for a base's batch; this read judges it at the recorded head",
-				"repo", r.pr.Repo, "pullRequest", r.pr.Number, "issue", r.pr.Issue, "error", err)
-		}
-		r.pr = current
-		fact, err := w.applyMergeabilityAnswer(ctx, r.pr, answer, got.readAt, w.mergeabilityEventID(r.pr, got.readAt))
-		state := fact.MergeState
-		if err != nil {
-			if ctx.Err() == nil {
-				w.log.Warn("github: the record did not take GitHub's merge state for a pull request owed a merge-state read",
-					"issue", r.pr.Issue, "head", r.pr.HeadSHA, "repo", repo.String(), "pullRequest", r.pr.Number, "answered", string(state), "error", err)
+			fact = observed
+			r.pr.HeadSHA = fact.HeadSHA
+		} else {
+			if ended, err := w.recordReadEnd(ctx, r.pr, answer, got.readAt); ended {
+				r.owed.finishFirstRead(err)
+				if err != nil {
+					what := "close"
+					if answer.Merged {
+						what = "merge"
+					}
+					w.log.Warn("github: record the "+what+" read from a base's batch; the pull request is read again",
+						"issue", r.pr.Issue, "repo", r.pr.Repo, "pullRequest", r.pr.Number, "error", err)
+					w.missed(key, r.pull, &r.pr, r.owed, 0, false, true)
+				} else {
+					w.leaveBase(key, r.pull, r.owed.asked)
+				}
+				continue
 			}
-			w.missed(key, r.pull, &r.pr, r.owed, got.contextRetryAfter, false, false)
-			continue
+			current, err := w.followHead(ctx, got.github, r.pr, answer)
+			if err != nil {
+				w.log.Warn("follow the head GitHub shows for a base's batch; this read judges it at the recorded head",
+					"repo", r.pr.Repo, "pullRequest", r.pr.Number, "issue", r.pr.Issue, "error", err)
+			}
+			r.pr = current
+			fact, err = w.applyMergeabilityAnswer(ctx, r.pr, answer, got.readAt, w.mergeabilityEventID(r.pr, got.readAt))
+			state := fact.MergeState
+			if err != nil {
+				if ctx.Err() == nil {
+					w.log.Warn("github: the record did not take GitHub's merge state for a pull request owed a merge-state read",
+						"issue", r.pr.Issue, "head", r.pr.HeadSHA, "repo", repo.String(), "pullRequest", r.pr.Number, "answered", string(state), "error", err)
+				}
+				w.missed(key, r.pull, &r.pr, r.owed, got.contextRetryAfter, false, false)
+				continue
+			}
 		}
 		next := w.nextPlace(r.owed, r.pr.HeadSHA, nextReadAt, got.contextRetryAfter)
+		state := fact.MergeState
 		next.alone = false
 		if !r.owed.climb {
 			w.log.Info(followReadLine, "issue", r.pr.Issue, "head", r.pr.HeadSHA, "attempt", next.attempt, "wait", r.owed.waitBefore(w.mergeStateWait()),
@@ -517,7 +797,39 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 			w.setOwed(key, r.pull, r.owed.asked, next)
 		}
 	}
-	return chunkOutcome{unminted: got.contextMintFailed, after: got.contextRetryAfter}
+	return chunkOutcome{unminted: got.contextMintFailed, after: got.contextRetryAfter, err: got.contextErr}
+}
+
+func (w *workflowRuntime) takeLeasedBaseAnswer(ctx context.Context, reading baseReading, github githubrest.Client, answer githubPullRequest, at time.Time) (bool, intake.PullRequestMergeability, error) {
+	prepared := reading.pr
+	var follow func(context.Context) (record.PullRequest, error)
+	var err error
+	if !answer.Merged && answer.State == "open" {
+		prepared, follow, err = w.prepareReadHead(ctx, github, reading.pr, answer)
+		if err != nil {
+			return false, intake.PullRequestMergeability{}, err
+		}
+	}
+	var fact intake.PullRequestMergeability
+	readAt := at
+	if answer.Merged || answer.State == "closed" {
+		readAt = time.Time{}
+	}
+	applied, err := w.finishBaseReadTarget(ctx, reading, record.BaseReadAnswered, readAt, func(ctx context.Context, pr *record.PullRequest) error {
+		if ended, err := w.recordReadEnd(ctx, *pr, answer, at); ended || err != nil {
+			return err
+		}
+		current := *pr
+		if follow != nil && pr.HeadSHA == prepared.HeadSHA && pr.HeadUpdatedAt.Equal(prepared.HeadUpdatedAt) {
+			current, err = follow(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		fact, err = w.applyMergeabilityAnswer(ctx, current, answer, at, w.mergeabilityEventID(current, at))
+		return err
+	})
+	return applied, fact, err
 }
 
 func (place baseOwed) waitBefore(unit time.Duration) time.Duration {
@@ -529,6 +841,7 @@ func (place baseOwed) waitBefore(unit time.Duration) time.Duration {
 
 func (w *workflowRuntime) nextPlace(place baseOwed, head string, at time.Time, after time.Duration) baseOwed {
 	unit := w.mergeStateWait()
+	place.first = nil
 	if head != "" {
 		place.head = head
 	}
@@ -552,6 +865,9 @@ func (w *workflowRuntime) missed(key string, pull pullRead, pr *record.PullReque
 		return
 	}
 	next := w.nextPlace(place, "", w.ladderClock().Now().UTC(), after)
+	if keep {
+		next.first = place.first
+	}
 	next.alone = alone
 	if !place.climb {
 		w.log.Warn(followReadLine, append(pullAttributes(pull, pr), "head", place.head, "attempt", next.attempt,

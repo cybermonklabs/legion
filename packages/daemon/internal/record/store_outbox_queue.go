@@ -60,6 +60,22 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 	return nil
 }
 
+func (s *Postgres) EnqueueBaseSettlements(ctx context.Context, tx pgx.Tx, project string, keys []string, nextAt time.Time) ([]string, error) {
+	rows, err := tx.Query(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select $1, i.key, '{}', 0, $4, '' from issues i where i.key = any($2::text[]) and i.project = $3
+			and exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
+				and (t.state = $5 or t.step_wait <> '')) order by i.key
+		returning issue`, string(OutboxKindBaseSettlement), keys, project, nextAt, string(TaskPassed))
+	if err != nil {
+		return nil, fmt.Errorf("enqueue base settlement for affected issues of %s: %w", project, err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("enqueue base settlement for affected issues of %s: %w", project, err)
+	}
+	return issues, nil
+}
+
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish`
 

@@ -46,6 +46,7 @@ type Config struct {
 	CommentReviews       bool
 	Repositories         Repositories
 	RepositoryRenames    ghrepo.Renames
+	SameServingRepo      func(a, b ghrepo.Repository) bool
 	NoteUnread           func(key, resolved string)
 	HearRepository       func(ctx context.Context, repo string)
 	LinksTaken           func(ctx context.Context, issue string, links []record.PullRequestLink)
@@ -182,7 +183,15 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if err != nil {
 			return result, err
 		}
-		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, Before: fact.Before, After: fact.After})
+		repo := fact.Repo
+		var aliases []string
+		if _, issueBranch := claim.BranchIssue(fact.Branch); !issueBranch {
+			repo = fact.BaseRepository()
+			if repo != fact.Repo {
+				aliases = []string{fact.Repo}
+			}
+		}
+		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: repo, Branch: fact.Branch, Before: fact.Before, After: fact.After}, aliases...)
 		return result, err
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)

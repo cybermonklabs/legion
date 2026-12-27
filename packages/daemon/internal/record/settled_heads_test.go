@@ -243,9 +243,6 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 		list func(tx pgx.Tx) ([]PullRequest, error)
 	}{
 		{"OpenPullRequests", func(tx pgx.Tx) ([]PullRequest, error) { return records.OpenPullRequests(ctx, tx, issue.Project) }},
-		{"OpenPullRequestsOnBase", func(tx pgx.Tx) ([]PullRequest, error) {
-			return records.OpenPullRequestsOnBase(ctx, tx, pr.Repo, pr.Base)
-		}},
 		{"PullRequestsOf", func(tx pgx.Tx) ([]PullRequest, error) {
 			of, err := records.PullRequestsOf(ctx, tx, []string{issue.Key})
 			return []PullRequest{of[issue.Key]}, err

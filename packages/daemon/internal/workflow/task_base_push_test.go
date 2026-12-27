@@ -89,6 +89,15 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 		t.Fatalf("the merge state reads asked = %v after the push on c's branch, want %v", asked, want)
 	}
 
+	mustTake(t, "the recovered push on b's branch", apply("recovered-push-b", intake.Push{
+		Repo: "sjawhar/legion", BaseRepo: "sjawhar/legion-renamed", Branch: "legion/LEGION-208.b",
+		Before: "b-moved", After: "b-moved-again", Pusher: "a-writer"}))
+	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 44: "", 45: "b-moved-again"})
+	assertPushRecorded(t, pool, root.Key, 44, "b-moved-again")
+	if want := []PullRequestKey{{Repo: "sjawhar/legion", Number: 45}, {Repo: "sjawhar/legion", Number: 45}}; !slices.Equal(asked, want) {
+		t.Fatalf("the merge state reads asked = %v after the recovered push on b's branch, want %v", asked, want)
+	}
+
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(2))

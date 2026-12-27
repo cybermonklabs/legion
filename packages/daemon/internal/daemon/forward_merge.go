@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -57,4 +58,35 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 		return fmt.Errorf("apply the forward-merge read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 	}
 	return nil
+}
+
+func (r *outbox) baseSettlement(ctx context.Context, row record.OutboxRow) error {
+	unlock := r.issueLocks.Lock(row.Issue)
+	defer unlock()
+	return store.TransactScoped(ctx, r.pool, "settle "+row.Issue+" after a base push", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.engine.SettleIssue(ctx, tx, row.Issue); err != nil {
+			return err
+		}
+		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+	})
+}
+
+func (r *outbox) baseRecheck(ctx context.Context, row record.OutboxRow, work record.BaseRecheck) error {
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pulls, err := r.engine.DiscoverBaseRechecks(ctx, tx, work)
+		if err != nil {
+			return err
+		}
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		if len(pulls) == 0 {
+			return nil
+		}
+		read, err := record.NewOutboxRow(row.Issue, record.BaseMergeRead{Repo: work.Repo, Branch: work.Branch, Pulls: pulls}, r.now())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, read)
+	})
 }

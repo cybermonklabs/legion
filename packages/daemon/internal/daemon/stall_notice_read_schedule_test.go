@@ -79,6 +79,7 @@ func TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits(t *testing.T) {
 		{"older-base-late", "base-C1", 2},
 	} {
 		applyFact(t, rig.pool, "github", event.id, intake.BasePush{Repo: "acme/widgets", Branch: "main", After: event.commit}, rig.w.handlers...)
+		drainBaseRecheckRows(t, rig.w)
 		assertDebt(event.asks, event.commit)
 	}
 	rig.reading(t)

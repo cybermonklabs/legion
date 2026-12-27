@@ -110,6 +110,17 @@ func (r *repositories) serving(recorded ghrepo.Repository) ghrepo.Repository {
 	return r.renames.Serving(recorded, r.servesLocked)
 }
 
+func (r *repositories) sameServing(a, b ghrepo.Repository) bool {
+	if r == nil {
+		return strings.EqualFold(a.String(), b.String())
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	left := r.renames.Serving(a, r.servesLocked)
+	right := r.renames.Serving(b, r.servesLocked)
+	return strings.EqualFold(left.String(), right.String())
+}
+
 func (r *repositories) same(a, b string) bool {
 	if r == nil {
 		return strings.EqualFold(a, b)

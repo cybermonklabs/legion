@@ -260,6 +260,7 @@ type chunkAnswer struct {
 	timedOut          bool
 	contextMintFailed bool
 	contextRetryAfter time.Duration
+	contextErr        error
 }
 
 func (w *workflowRuntime) runMergeStateQuery(ctx context.Context, repo ghrepo.Repository, read func(context.Context, githubrest.Client) error) (github githubrest.Client, mintFailed bool, err error) {
@@ -338,6 +339,7 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 				if err != nil {
 					got.contextMintFailed = mintFailed
 					got.contextRetryAfter, _ = githubrest.RetryAfter(err)
+					got.contextErr = err
 					if ctx.Err() == nil {
 						w.log.Warn("github: could not read the head's check contexts", "repo", repo, "pullRequest", number, "head", node.HeadRefOid, "error", err)
 					}
