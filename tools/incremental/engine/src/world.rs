@@ -186,10 +186,12 @@ impl Walk {
                 at.pop();
                 at = self.follow(at, &to, true)?;
             } else if there.is_dir() && !is_made_up && self.changed(&there) {
-                // A new entry gives a directory two equal times. A new name for the directory gives it only one.
+                // A new entry gives a directory two equal times. A new name for the directory gives it only one, until an
+                // entry after it gives it two equal ones again. So where its parent changed too, it may have been another
+                // directory for a while, whatever the answer is now.
                 if (there.ctime(), there.ctime_nsec()) != (there.mtime(), there.mtime_nsec()) {
                     self.see(Since::Changed);
-                } else if entries && !self.is_known {
+                } else if entries {
                     self.see(Since::CannotTell);
                 }
             }

@@ -1595,3 +1595,47 @@ fn a_unit_that_read_what_another_one_wrote_after_it() {
     assert_eq!(plugin.started.borrow()[0].len(), 2, "they are in one request");
     assert_eq!(scratch.read("copy"), "2", "the same run makes it right: {ends:?}");
 }
+
+/// While the unit runs, `d` trades names with `e` and back, so that the run reads `e/in`, and then `d` gets an entry. `d/in`
+/// is a known question, and the run does not give the answer that it got. The new entry gives `d` two equal times again, so
+/// the rename shows only in that its parent changed too.
+#[test]
+fn a_directory_that_was_another_one_while_the_unit_ran_and_then_got_an_entry() {
+    for (swaps, entry) in [(true, true), (true, false), (false, true)] {
+        let scratch = Scratch::new();
+        scratch.write("d/in", "right");
+        scratch.write("e/in", "wrong");
+        later();
+        let first = Cell::new(true);
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [file("d/in")]})),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            let swaps = first.take() && swaps;
+            let swap = || {
+                for (from, to) in [("d", "x"), ("e", "d"), ("x", "e")] {
+                    fs::rename(scratch.path(from), scratch.path(to)).unwrap();
+                }
+            };
+            later();
+            if swaps {
+                swap();
+            }
+            scratch.write("seen", &scratch.read("d/in"));
+            if swaps {
+                swap();
+            }
+            if entry {
+                scratch.write("d/entry", "");
+            }
+            with_path(done(name, Vec::new()), "text", "seen")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        scratch.drive(&mut plugin);
+        later();
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), "right", "swaps {swaps}, entry {entry}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "swaps {swaps}, entry {entry}");
+    }
+}
