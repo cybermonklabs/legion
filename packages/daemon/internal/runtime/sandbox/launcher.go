@@ -774,8 +774,17 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
-		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
+	lockWait := installLockWait(r.bootTimeout, r.registrationIntervals)
+	var agentArgv []string
+	key := "OMP"
+	if l.runsClaude() {
+		key = "CLAUDE"
+	}
+	if r.pod.Env["LEGION_HARNESS_"+key+"_VERSION"] != "" || r.pod.Env["LEGION_HARNESS_"+key+"_SHA256"] != "" {
+		agentArgv = selectedHarnessArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)
+	} else {
+		agentArgv = startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)
+	}
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,

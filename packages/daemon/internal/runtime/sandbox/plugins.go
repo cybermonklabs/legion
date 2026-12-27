@@ -210,3 +210,25 @@ func startArgv(stateHome string, generation uint64, plugins *runtime.PluginInsta
 	argv := []string{"/bin/sh", "-c", startScript(stateHome, generation, plugins, claudeDir, lockWait), startName, strconv.Itoa(len(setup))}
 	return append(append(argv, setup...), agent...)
 }
+
+func selectedHarnessArgv(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, setup, agent []string, lockWait int) []string {
+	const runtime = "/opt/legion/bin/harness-runtime"
+	script := "set -eu\n"
+	var selectOmp string
+	if claudeDir == "" {
+		script += runtime + " omp --path >/dev/null\n"
+		selectOmp = "if [ \"${LEGION_HARNESS_RECORDED_OMP:-}\" != 1 ]; then\n" +
+			"  shift\n  set -- /opt/legion/lib/omp-runtime \"$@\"\nfi\n"
+	} else {
+		executable := shellprefix.Literal(claudeCodeBinary(stateHome, generation))
+		script += "selected=$(" + runtime + " claude --path)\n" +
+			"mkdir -p -- " + shellprefix.Literal(claudeDir) + " " + shellprefix.Literal(claudeCodeGenDir(stateHome, generation)) + "\n" +
+			"ln -sfn -- \"$selected\" " + executable + "\n" +
+			"export DISABLE_AUTOUPDATER=1\n"
+	}
+	if plugins != nil {
+		script += installBlock(stateHome, generation, plugins, lockWait)
+	}
+	argv := []string{"/bin/sh", "-c", script + setupBlock + selectOmp + "exec \"$@\"\n", startName, strconv.Itoa(len(setup))}
+	return append(append(argv, setup...), agent...)
+}

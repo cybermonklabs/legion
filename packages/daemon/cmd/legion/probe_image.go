@@ -170,6 +170,11 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		return 1
 	}
 	invocation := shellprefix.Word(omp)
+	if f.omp == "" && (os.Getenv("LEGION_HARNESS_OMP_VERSION") != "" || os.Getenv("LEGION_HARNESS_OMP_SHA256") != "") {
+		if os.Getenv("LEGION_HARNESS_RECORDED_OMP") != "1" {
+			invocation = shellprefix.Word("/opt/legion/lib/omp-runtime")
+		}
+	}
 	expected, err := strconv.Atoi(f.contract)
 	if !digits.MatchString(f.contract) || err != nil || expected < 1 {
 		fmt.Fprintf(stderr, "legion probe-image: --daemon-api-version must be a positive integer (got %q)\n", f.contract)
