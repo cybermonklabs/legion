@@ -1515,7 +1515,7 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 			t.Fatalf("a read inside the window = %q, want the room's own %q", text, want)
 		}
 	}
-	if _, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph."); err != nil {
+	if _, err := quoteBlock(context.Background(), service, artifactID, "Bravo paragraph."); err != nil {
 		t.Fatalf("docTree inside the window: %v; want the block the room holds", err)
 	}
 

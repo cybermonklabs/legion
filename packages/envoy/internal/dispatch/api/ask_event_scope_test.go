@@ -398,7 +398,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"a version of the anchor's document moves its quote": {producer: "docs/anchor_refresh.go anchorRefreshEvent", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a version of the anchor's document moves its quote": {producer: "docs/anchor_refresh.go AskAnchorRefreshedEvent", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		anchored := f.shapeAnchored(t, "first lantern burns")
 		both, _, _ := f.shapeBoth(t)
 		edited := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.anchors+"/edits", map[string]any{

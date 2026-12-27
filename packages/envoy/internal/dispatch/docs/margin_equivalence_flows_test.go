@@ -230,7 +230,7 @@ func (r *flowRun) accept() error {
 		return err
 	}
 	if err := r.operation("AcceptSuggestion", func() (any, error) {
-		return nil, r.side.service.AcceptSuggestion(r.ctx, r.ids.artifact, target.id, suggestedWording, flowActor)
+		return nil, r.side.service.AcceptSuggestion(r.ctx, r.ids.artifact, "", target.id, suggestedWording, flowActor)
 	}); err != nil {
 		return err
 	}

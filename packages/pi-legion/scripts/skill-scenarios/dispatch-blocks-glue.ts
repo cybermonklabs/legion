@@ -212,6 +212,13 @@ export const VERSION_BLOCKS_GLUE = {
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
   declarations: { VersionBlocks: linesOf(/^func VersionBlocks\(.*$/gm) },
   forms: {
+    artifact: {
+      source: "dispatch-blocks-docs-with-artifact-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ string, \w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
     declared: {
       source: "dispatch-blocks-docs-with-version-blocks.go",
       declares: {

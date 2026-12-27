@@ -1044,14 +1044,15 @@ func removedBlockError(blockID string, removal batchRemoval) error {
 }
 
 type editBatch struct {
-	tree       *pmdoc.Node
-	beforeTree *pmdoc.Node
-	before     string
-	unchanged  []int
-	operations int
-	written    []operationWrite
-	moveBlocks map[string]bool
-	backs      blockReadBacks
+	tree         *pmdoc.Node
+	beforeTree   *pmdoc.Node
+	before       string
+	unchanged    []int
+	operations   int
+	written      []operationWrite
+	removedMarks map[pmdoc.MarkRef]markRecord
+	moveBlocks   map[string]bool
+	backs        blockReadBacks
 }
 
 type operationWrite struct {
@@ -1610,6 +1611,8 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
 	}
+	markedBefore := anchoredMarkSet(tree.node)
+	var removedMarks map[pmdoc.MarkRef]markRecord
 	for index, op := range ops {
 		op = withLineFeeds(op)
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
@@ -1656,6 +1659,13 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 				}
 			}
 		}
+		if len(markedBefore) > 0 {
+			markedAfter := anchoredMarkSet(next)
+			if removedMarks, err = recordRemovedMarkBlocks(removedMarks, tree.node, markedBefore, markedAfter); err != nil {
+				return editBatch{}, stampOperation(index, err)
+			}
+			markedBefore = markedAfter
+		}
 		if op.Op == "delete" && op.Block != "" {
 			for blockID := range deleted.held {
 				removed[blockID] = batchRemoval{
@@ -1674,14 +1684,15 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		}
 	}
 	return editBatch{
-		tree:       tree.node,
-		beforeTree: beforeTree,
-		before:     before,
-		unchanged:  unchanged,
-		operations: len(ops),
-		written:    written,
-		moveBlocks: moveBlocks,
-		backs:      backs,
+		tree:         tree.node,
+		beforeTree:   beforeTree,
+		before:       before,
+		unchanged:    unchanged,
+		operations:   len(ops),
+		written:      written,
+		removedMarks: removedMarks,
+		moveBlocks:   moveBlocks,
+		backs:        backs,
 	}, nil
 }
 
@@ -3096,6 +3107,11 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		return nil, err
 	}
 	if blocks {
+		if backs != nil {
+			if err := refuseRepeatedWrittenBlockID(tree.node, next, with); err != nil {
+				return nil, err
+			}
+		}
 		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With)
 	}
 	if backs == nil {
@@ -3116,7 +3132,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	if !blocks {
 		return next, nil
 	}
-	return next, refuseWrittenBlocks(tree.node, next, with)
+	return next, refuseMisreadWrittenBlocks(tree.node, next)
 }
 
 func markInlineReplacement(tree *batchTree, r pmdoc.Range, with *pmdoc.Node, spelled pmdoc.Spelling) {
@@ -3260,24 +3276,27 @@ func holdsTextRun(node *pmdoc.Node) bool {
 	return held
 }
 
-func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
-	if err := pmdoc.RepeatedBlockID(before, next, fragment); err != nil {
+func refuseRepeatedWrittenBlockID(before, spliced, fragment *pmdoc.Node) error {
+	if err := pmdoc.RepeatedBlockID(before, spliced, fragment); err != nil {
 		return &ErrInvalidOp{Field: "with", Reason: err.Error()}
 	}
+	return nil
+}
+
+func refuseMisreadWrittenBlocks(before, next *pmdoc.Node) error {
 	return invalidSchemaOp("with", pmdoc.RefuseMisreadWrite(before, next))
 }
 
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
-	held := at.Node.ID()
-	trimSplitEdges(splitHalves(valid.Node(), next, found, at, r), r, removed)
+	trimSplitEdges(splitHalves(valid.Node(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
 	next = settleAccepted(valid, next, found, with)
-	carryReplacedBlockIDs(next, found, held, fragment)
+	carryReplacedBlockIDs(next, at, r, fragment)
 	return next
 }
 
-func splitHalves(before, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r pmdoc.Range) []*pmdoc.Node {
+func splitHalves(before, next *pmdoc.Node, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
 	if held := at.Node.ID(); held != "" {
-		return changedBlocksCarrying(next, found, held)
+		return heldHalves(blocks, held, at, r, fragment)
 	}
 	half := func(position int) *pmdoc.Node {
 		block, ok := pmdoc.ContainingTextblock(next, position)
@@ -3306,18 +3325,57 @@ func splitHalves(before, next *pmdoc.Node, found matchBlocks, at pmdoc.Textblock
 	return halves
 }
 
-func changedBlocksCarrying(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node {
+func heldHalves(blocks []*pmdoc.Node, held string, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
+	if len(fragment.Children) == 0 {
+		return nil
+	}
+	first := blockIndexUnderID(blocks, fragment.Children[0].ID())
+	last := blockIndexUnderID(blocks, fragment.Children[len(fragment.Children)-1].ID())
+	if first < 0 || last < 0 {
+		return nil
+	}
 	var halves []*pmdoc.Node
-	last := min(found.lastAfter(next), len(next.Children)-1)
-	for index := found.first; index <= last; index++ {
-		pmdoc.Walk(next.Children[index], func(node *pmdoc.Node) bool {
-			if node.ID() == held {
-				halves = append(halves, node)
+	if r.From > at.Content.From {
+		for index := first - 1; index >= 0; index-- {
+			if blocks[index].ID() == held {
+				halves = append(halves, blocks[index])
+				break
 			}
-			return true
-		})
+		}
+	}
+	if r.To < at.Content.To {
+		for index := last + 1; index < len(blocks); index++ {
+			if blocks[index].ID() == held {
+				halves = append(halves, blocks[index])
+				break
+			}
+		}
 	}
 	return halves
+}
+
+func writtenBlockOrder(tree *pmdoc.Node) []*pmdoc.Node {
+	var blocks []*pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "doc" || node.Type == "text" || isInlineLeaf(node) {
+			return true
+		}
+		blocks = append(blocks, node)
+		return true
+	})
+	return blocks
+}
+
+func blockIndexUnderID(blocks []*pmdoc.Node, id string) int {
+	if id == "" {
+		return -1
+	}
+	for index, block := range blocks {
+		if block.ID() == id {
+			return index
+		}
+	}
+	return -1
 }
 
 func trimSplitEdges(halves []*pmdoc.Node, r, removed pmdoc.Range) {
@@ -3370,18 +3428,20 @@ func trimTextStart(textblock *pmdoc.Node, units int) {
 	textblock.Children = children
 }
 
-func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fragment *pmdoc.Node) {
+func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) {
+	held := at.Node.ID()
 	if held == "" {
 		return
 	}
-	halves := changedBlocksCarrying(next, found, held)
-	if len(halves) > 0 {
-		for _, half := range halves[1:] {
-			mintFreshBlockID(half)
-		}
+	blocks := writtenBlockOrder(next)
+	if halves := heldHalves(blocks, held, at, r, fragment); len(halves) > 0 {
+		pmdoc.StampFreshBlockIDs(next, halves[1:]...)
 		return
 	}
-	if len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
+	if at.Node.Type != "paragraph" || len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
+		return
+	}
+	if blockIndexUnderID(blocks, held) >= 0 {
 		return
 	}
 	if written := blockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
@@ -3389,9 +3449,17 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 	}
 }
 
-func mintFreshBlockID(block *pmdoc.Node) {
-	block.Attrs.BlockID = pmdoc.Attr[string]{}
-	pmdoc.EnsureBlockIDs(block)
+func stampWrittenBlockIDs(before, after *pmdoc.Node) {
+	first := 0
+	for first < len(before.Children) && first < len(after.Children) &&
+		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
+		first++
+	}
+	last, behind := len(after.Children)-1, len(before.Children)-1
+	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
+		last, behind = last-1, behind-1
+	}
+	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
 }
 
 func blockSpliceRefusal(with, written string, err error) error {

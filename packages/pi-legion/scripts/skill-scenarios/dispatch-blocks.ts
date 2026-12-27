@@ -632,8 +632,11 @@ export class DispatchParser {
     return RoundTripped.parse(this.#call("round-trip", { route, body })).response;
   }
 
-  versionBlocks(markdown: string): VersionBlocksRead | ParserRefusal | undefined {
-    const answer = this.#call("version-blocks", { markdown });
+  versionBlocks(
+    artifactId: string,
+    markdown: string
+  ): VersionBlocksRead | ParserRefusal | undefined {
+    const answer = this.#call("version-blocks", { id: artifactId, markdown });
     const refused = Refused.safeParse(answer);
     if (refused.success) return refused.data.refusal;
     const read = VersionRead.safeParse(answer);

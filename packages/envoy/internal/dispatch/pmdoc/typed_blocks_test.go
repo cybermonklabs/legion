@@ -460,7 +460,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 						_, err := ParseForWrite(markdown, live)
 						return err
 					},
-					"ParseWritten": func() error { _, _, err := ParseWritten(markdown, nil); return err },
+					"ParseWritten": func() error { _, _, _, err := ParseWritten(markdown, nil); return err },
 					"ParseWrittenAsReplacement": func() error {
 						_, _, err := ParseWrittenAsReplacement(markdown)
 						return err

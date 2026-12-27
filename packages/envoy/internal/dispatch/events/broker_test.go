@@ -2,8 +2,10 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -909,6 +911,398 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		key, err := eventOwnerKey(event)
 		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
 			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
+		}
+	}
+}
+
+func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := seedEventOwners(t, database)
+	if _, err := database.Pool.Exec(ctx, `update artifacts set issue_key = 'PP-1' where id = $1`, artifactID); err != nil {
+		t.Fatalf("link artifact: %v", err)
+	}
+	log := &statementLog{}
+	traced := storetest.TracedStore(t, database, log)
+	broker := NewBroker()
+	first, second := issueUpdated("PP-1"), issueUpdated("PP-1")
+	first.Type, second.Type = "test.first", "test.second"
+	badJSON := first
+	badJSON.Payload = make(chan int)
+	missingBadJSON := badJSON
+	missingBadJSON.IssueKey = new("PP-404")
+	badOwner := first
+	badOwner.ArtifactID = new(artifactID)
+	missing := first
+	missing.IssueKey = new("PP-404")
+	badRow := first
+	badRow.Payload = map[string]any{"body": "\x00"}
+	for _, test := range []struct {
+		name, wantError, state string
+		events                 []model.Event
+		callbacks              int
+		noRows, noLocks        bool
+	}{
+		{name: "valid prefix before encoding error", events: []model.Event{first, second, badJSON}, callbacks: 2, wantError: "encode event payload"},
+		{name: "valid prefix before invalid owner", events: []model.Event{first, second, badOwner}, callbacks: 2, wantError: "event requires at most one owner"},
+		{name: "missing owner before invalid owner", events: []model.Event{missing, badOwner}, wantError: "lock issue for event", noRows: true},
+		{name: "first encoding error queues no lock", events: []model.Event{badJSON}, wantError: "encode event payload", noLocks: true},
+		{name: "encoding error before missing owner", events: []model.Event{missingBadJSON}, wantError: "encode event payload", noLocks: true},
+		{name: "valid prefix before row database error", events: []model.Event{first, second, badRow}, callbacks: 2, wantError: "unsupported Unicode escape sequence", state: "22P05"},
+		{name: "missing project", events: []model.Event{{ProjectKey: new("MISSING"), Type: "test.project", Payload: map[string]any{}}}, wantError: "lock project for event", noRows: true},
+		{name: "missing artifact", events: []model.Event{{ArtifactID: new("00000000-0000-4000-8000-000000000099"), Type: "test.artifact", Payload: map[string]any{}}}, wantError: "lock unlinked artifact for event", noRows: true},
+		{name: "linked artifact", events: []model.Event{{ArtifactID: new(artifactID), Type: "test.artifact", Payload: map[string]any{}}}, wantError: "lock unlinked artifact for event", noRows: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var referenceError string
+			var reference []model.Event
+			for _, reuse := range []bool{false, true} {
+				tx, err := traced.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin: %v", err)
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				since := log.mark()
+				var written []model.Event
+				err = store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+					appends := broker.OwnerAppends(batch)
+					for _, event := range test.events {
+						collect := func(event model.Event) { written = append(written, event) }
+						var err error
+						if reuse {
+							err = appends.Queue(event, collect)
+						} else {
+							err = broker.QueueAppend(batch, event, collect)
+						}
+						if err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+				if err == nil || !strings.Contains(err.Error(), test.wantError) ||
+					(test.noRows && !errors.Is(err, pgx.ErrNoRows)) ||
+					(test.state != "" && !store.ReadSQLState(err).Is(test.state)) {
+					t.Fatalf("reuse=%t error=%v, want %q (noRows=%t state=%s)", reuse, err, test.wantError, test.noRows, test.state)
+				}
+				if len(written) != test.callbacks {
+					t.Fatalf("reuse=%t callbacks=%d, want %d", reuse, len(written), test.callbacks)
+				}
+				if test.noLocks && (log.count(since, "pg_advisory_xact_lock") != 0 || log.count(since, "for no key update") != 0) {
+					t.Fatalf("reuse=%t queued an owner lock before encoding succeeded", reuse)
+				}
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatalf("rollback: %v", err)
+				}
+				for index := range written {
+					if written[index].Type != test.events[index].Type || written[index].Seq != index+1 || written[index].Project != "PP" {
+						t.Fatalf("reuse=%t callback %d = %+v", reuse, index, written[index])
+					}
+					written[index].ID, written[index].CreatedAt = 0, time.Time{}
+				}
+				if !reuse {
+					referenceError, reference = err.Error(), written
+				} else if err.Error() != referenceError || !reflect.DeepEqual(written, reference) {
+					t.Fatalf("owner run differs from ordered QueueAppend: error=%v callbacks=%+v; want error=%s callbacks=%+v", err, written, referenceError, reference)
+				}
+			}
+			var count, lastSeq int
+			if err := database.Pool.QueryRow(ctx, `select (select count(*) from events), last_seq from issues where key = 'PP-1'`).Scan(&count, &lastSeq); err != nil {
+				t.Fatalf("read rollback state: %v", err)
+			}
+			if count != 0 || lastSeq != 0 {
+				t.Fatalf("failure left %d events and last_seq %d", count, lastSeq)
+			}
+		})
+	}
+}
+
+func TestOwnerAppendsRollBackWithSurroundingWritesAndDoNotPublish(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	broker := NewBroker()
+	subscription, unsubscribe := broker.Subscribe()
+	defer unsubscribe()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	written := []model.Event{}
+	err = store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		batch.Queue("change title", `update issues set title = 'rolled back' where key = 'PP-1'`)
+		event := issueUpdated("PP-1")
+		appends := broker.OwnerAppends(batch)
+		for range 2 {
+			if err := appends.Queue(event, func(event model.Event) { written = append(written, event) }); err != nil {
+				return err
+			}
+		}
+		batch.Queue("refuse the transaction", `select 1 / 0`)
+		return nil
+	})
+	if !store.ReadSQLState(err).Is("22012") || len(written) != 2 {
+		t.Fatalf("write error=%v callbacks=%d, want division by zero after two callbacks", err, len(written))
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	var title string
+	var lastSeq, count int
+	if err := database.Pool.QueryRow(ctx, `
+		select title, last_seq, (select count(*) from events) from issues where key = 'PP-1'
+	`).Scan(&title, &lastSeq, &count); err != nil {
+		t.Fatalf("read rolled back state: %v", err)
+	}
+	if title != "One" || lastSeq != 0 || count != 0 {
+		t.Fatalf("rollback left title=%q last_seq=%d events=%d", title, lastSeq, count)
+	}
+	select {
+	case event := <-subscription:
+		t.Fatalf("uncommitted append published %+v", event)
+	default:
+	}
+	after := appendEvent(t, database, broker, issueUpdated("PP-1"))
+	if after.Seq != 1 {
+		t.Fatalf("first committed sequence = %d, want 1", after.Seq)
+	}
+	if len(written) > 0 && after.ID <= written[len(written)-1].ID {
+		t.Fatalf("committed id %d did not follow rolled back id %d", after.ID, written[len(written)-1].ID)
+	}
+}
+
+func TestOwnerAppendsSerializeWithSingleAppendsOnTheirOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := seedEventOwners(t, database)
+	broker := NewBroker()
+	for _, owner := range []struct {
+		name  string
+		event model.Event
+	}{
+		{"issue", issueUpdated("PP-1")},
+		{"artifact", model.Event{ArtifactID: new(artifactID), Type: "comment.anchor_refreshed", Payload: map[string]any{}}},
+		{"project", model.Event{ProjectKey: new("PP"), Type: "test.project", Payload: map[string]any{}}},
+	} {
+		t.Run(owner.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			open, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin first writer: %v", err)
+			}
+			defer func() { _ = open.Rollback(context.Background()) }()
+			planned := []model.Event{owner.event, owner.event, owner.event}
+			var first []model.Event
+			if err := store.RunWrite(ctx, open, func(batch *store.WriteBatch) error {
+				appends := broker.OwnerAppends(batch)
+				for _, event := range planned {
+					if err := appends.Queue(event, func(event model.Event) { first = append(first, event) }); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("append owner run: %v", err)
+			}
+			done := make(chan error, 1)
+			var second model.Event
+			go func() {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					done <- err
+					return
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				if second, err = broker.Append(ctx, tx, owner.event); err != nil {
+					done <- err
+					return
+				}
+				done <- tx.Commit(ctx)
+			}()
+			storetest.WaitForLockWaiters(t, open, 1)
+			if err := open.Commit(ctx); err != nil {
+				t.Fatalf("commit owner run: %v", err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("single append: %v", err)
+			}
+			if len(first) != 3 {
+				t.Fatalf("returned %d events, want three", len(first))
+			}
+			for index, event := range first {
+				if event.Seq != index+1 || (index > 0 && event.ID <= first[index-1].ID) {
+					t.Fatalf("owner-run event %d = id %d seq %d", index, event.ID, event.Seq)
+				}
+			}
+			if second.Seq != 4 || second.ID <= first[2].ID {
+				t.Fatalf("single event = id %d seq %d, want seq 4 after id %d", second.ID, second.Seq, first[2].ID)
+			}
+		})
+	}
+}
+
+func TestOwnerAppendsKeepMixedOwnerLockSafety(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	ctx := testwait.Context(t)
+	broker := NewBroker()
+	forward := []model.Event{issueUpdated("PP-1"), issueUpdated("PP-2"), issueUpdated("PP-1")}
+	reverse := []model.Event{issueUpdated("PP-2"), issueUpdated("PP-1"), issueUpdated("PP-2")}
+	open, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin first writer: %v", err)
+	}
+	defer func() { _ = open.Rollback(context.Background()) }()
+	if err := broker.LockOwners(ctx, open, forward...); err != nil {
+		t.Fatalf("prelock first writer: %v", err)
+	}
+	if _, err := broker.Append(ctx, open, issueUpdated("PP-1")); err != nil {
+		t.Fatalf("append before mixed owners: %v", err)
+	}
+	done := make(chan error, 1)
+	var second []model.Event
+	go func() {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if err := broker.LockOwners(ctx, tx, reverse...); err != nil {
+			done <- err
+			return
+		}
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			appends := broker.OwnerAppends(batch)
+			for _, event := range reverse {
+				if err := appends.Queue(event, func(event model.Event) { second = append(second, event) }); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			done <- err
+			return
+		}
+		done <- tx.Commit(ctx)
+	}()
+	storetest.WaitForLockWaiters(t, open, 1)
+	var first []model.Event
+	if err := store.RunWrite(ctx, open, func(batch *store.WriteBatch) error {
+		appends := broker.OwnerAppends(batch)
+		for _, event := range forward {
+			if err := appends.Queue(event, func(event model.Event) { first = append(first, event) }); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("append mixed owners: %v", err)
+	}
+	if err := open.Commit(ctx); err != nil {
+		t.Fatalf("commit first writer: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("complete reversed writer: %v", err)
+	}
+	wantSeq := []int{2, 1, 3, 2, 4, 3}
+	combined := append(first, second...)
+	if len(combined) != len(wantSeq) {
+		t.Fatalf("returned %d events, want six", len(combined))
+	}
+	for index, event := range combined {
+		if event.Seq != wantSeq[index] || (index > 0 && event.ID <= combined[index-1].ID) {
+			t.Fatalf("event %d = id %d seq %d, want seq %d in increasing id order", index, event.ID, event.Seq, wantSeq[index])
+		}
+	}
+}
+
+func TestOwnerAppendsReuseOnlyTheirOwnBatchLocksAndProjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('OTHER', 'Other project', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('OTHER-1', 'OTHER', 1, 'Other issue', '{"kind":"user","id":"alice"}', 'U');
+	`); err != nil {
+		t.Fatalf("seed second project: %v", err)
+	}
+	log := &statementLog{}
+	traced := storetest.TracedStore(t, database, log)
+	broker := NewBroker()
+	tx, err := traced.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	planned := []model.Event{
+		issueUpdated("PP-1"), issueUpdated("PP-1"), issueUpdated("OTHER-1"),
+		issueUpdated("PP-1"), issueUpdated("OTHER-1"),
+	}
+	if err := broker.LockOwners(ctx, tx, planned...); err != nil {
+		t.Fatalf("prelock owners: %v", err)
+	}
+	var written []model.Event
+	collect := func(event model.Event) { written = append(written, event) }
+	since := log.mark()
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		appends := broker.OwnerAppends(batch)
+		for _, event := range planned {
+			if err := appends.Queue(event, collect); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("append owner run: %v", err)
+	}
+	if reads, locks := log.count(since, "for no key update"), log.count(since, "pg_advisory_xact_lock"); reads != 2 || locks != 2 {
+		t.Fatalf("owner run sent %d row reads and %d advisory locks, want one of each for each of two owners", reads, locks)
+	}
+	since = log.mark()
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		appends := broker.OwnerAppends(batch)
+		return appends.Queue(issueUpdated("PP-1"), collect)
+	}); err != nil {
+		t.Fatalf("append in another batch: %v", err)
+	}
+	if reads, locks := log.count(since, "for no key update"), log.count(since, "pg_advisory_xact_lock"); reads != 1 || locks != 1 {
+		t.Fatalf("new batch sent %d row reads and %d advisory locks, want a fresh owner lock and read", reads, locks)
+	}
+	since = log.mark()
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for range 2 {
+			if err := broker.QueueAppend(batch, issueUpdated("PP-1"), collect); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("append ordinary events: %v", err)
+	}
+	if reads, locks := log.count(since, "for no key update"), log.count(since, "pg_advisory_xact_lock"); reads != 2 || locks != 2 {
+		t.Fatalf("ordinary QueueAppend sent %d row reads and %d advisory locks, want two of each", reads, locks)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	wantSeq := []int{1, 2, 1, 3, 2, 4, 5, 6}
+	wantProject := []string{"PP", "PP", "OTHER", "PP", "OTHER", "PP", "PP", "PP"}
+	if len(written) != len(wantSeq) {
+		t.Fatalf("returned %d events, want %d", len(written), len(wantSeq))
+	}
+	for index, event := range written {
+		if event.Seq != wantSeq[index] || event.Project != wantProject[index] {
+			t.Fatalf("event %d seq=%d project=%s, want seq=%d project=%s", index, event.Seq, event.Project, wantSeq[index], wantProject[index])
+		}
+		if index > 0 && event.ID <= written[index-1].ID {
+			t.Fatalf("event %d id=%d does not follow id=%d", index, event.ID, written[index-1].ID)
 		}
 	}
 }

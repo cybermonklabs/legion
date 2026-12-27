@@ -22,7 +22,7 @@ import {
   waitForRegistration,
 } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
-import { navigateInApp } from "./sends";
+import { openInboxFromRail } from "./rail";
 import { failBuildScript } from "./shell";
 
 pushTest.use({ channel: "chromium" });
@@ -606,7 +606,8 @@ pushTest(
         await expectRetainedFocus(box, "Notify me on this device after its second Space");
 
         await page.evaluate(() => Reflect.set(window, "settingsLeft", true));
-        await navigateInApp(page, "/");
+        await openInboxFromRail(page);
+        await expect(page.getByRole("region", { exact: true, name: "Inbox" })).toBeVisible();
         await expect(toggle).toHaveCount(0);
         await page.goBack();
         await expect(toggle).toHaveAttribute("aria-disabled", "true");

@@ -102,8 +102,8 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					t.Errorf("SuggestionKind after the panic = %q, %v; want replace", kind, err)
 				}
 				requireForkReads(t, "SuggestionKind after the panic", readForkReads(service).minus(base), forkReads{read: 1})
-				if block, err := service.BlockForQuote(ctx, artifactID, marker); !errors.Is(err, pmdoc.ErrTargetNotFound) {
-					t.Errorf("BlockForQuote(%q) after the panic = %q, %v; want pmdoc.ErrTargetNotFound", marker, block, err)
+				if block, err := quoteBlock(ctx, service, artifactID, marker); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+					t.Errorf("the block of %q after the panic = %q, %v; want pmdoc.ErrTargetNotFound", marker, block, err)
 				}
 				base = readForkReads(service)
 				if err := snapshot(ctx); err != nil {

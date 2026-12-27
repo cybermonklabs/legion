@@ -161,7 +161,7 @@ type firstReplaceGate struct {
 	second        sync.Once
 }
 
-func (g *firstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, markID, replacement string, actor model.Actor) error {
+func (g *firstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) error {
 	first := false
 	g.first.Do(func() {
 		first = true
@@ -172,7 +172,7 @@ func (g *firstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, mar
 	} else {
 		g.second.Do(func() { close(g.secondEntered) })
 	}
-	return g.API.AcceptSuggestion(ctx, artifactID, markID, replacement, actor)
+	return g.API.AcceptSuggestion(ctx, artifactID, commentID, markID, replacement, actor)
 }
 
 func waitForSecondReplacementOrCommentLock(t *testing.T, database *store.Store, secondReplacement <-chan struct{}) {

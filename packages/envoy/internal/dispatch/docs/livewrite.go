@@ -37,6 +37,8 @@ type liveWrite struct {
 	forkMarkdown       *string
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
+	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
+	uploadVerdicts     map[anchorRowKey]markRecord
 	readTree           *pmdoc.Node
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
@@ -71,6 +73,45 @@ type publishedRendering struct {
 	forkReadMark
 	rendered   *layoutRendering
 	forkVector crdt.StateVector
+}
+
+func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]markRecord) {
+	if len(removed) == 0 {
+		return
+	}
+	if w.removedMarkBlocks == nil {
+		w.removedMarkBlocks = make(map[pmdoc.MarkRef]markRecord, len(removed))
+	}
+	for ref, record := range removed {
+		if _, recorded := w.removedMarkBlocks[ref]; !recorded {
+			w.removedMarkBlocks[ref] = record
+		}
+	}
+}
+
+func (w *liveWrite) recordUploadVerdicts(rows []anchoredMark, decided map[anchorRowKey]markRecord) {
+	for _, row := range rows {
+		key := row.rowKey()
+		verdict, judged := decided[key]
+		if !judged {
+			continue
+		}
+		if _, recorded := w.markRecordOf(row); recorded {
+			continue
+		}
+		if w.uploadVerdicts == nil {
+			w.uploadVerdicts = make(map[anchorRowKey]markRecord, len(decided))
+		}
+		w.uploadVerdicts[key] = verdict
+	}
+}
+
+func (w *liveWrite) markRecordOf(row anchoredMark) (markRecord, bool) {
+	if verdict, judged := w.uploadVerdicts[row.rowKey()]; judged {
+		return verdict, true
+	}
+	record, removed := w.removedMarkBlocks[row.markRef()]
+	return record, removed
 }
 
 func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {

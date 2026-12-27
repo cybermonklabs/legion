@@ -7,6 +7,22 @@ import type { NodeSchema } from "@milkdown/kit/transformer";
 import { withDomAttributes } from "./dom-attributes";
 import { uuidV4 } from "./uuid";
 
+/**
+ * The attribute that holds a block's id. One rule decides a duplicated id, here and in the
+ * document service (`EnsureBlockIDs`): after an edit each id names one block. The block that held
+ * the id before the edit keeps it, and each block the edit made - a copy, a paste, the later half
+ * of a split, a block an insert wrote - gets a new one. Where the edit does not show which block
+ * held the id, the first holder in document order keeps it, which is what a load of a whole tree
+ * does here and what the server's settlement does there.
+ *
+ * A cut and the next paste or drop in the same editor is a move: that paste keeps a block's id
+ * where its clipboard names that cut, the cut removed the id - its copy holds it, and fewer blocks
+ * hold it after the cut than before - and no block of the document holds it at the paste. The next
+ * paste or drop of any kind, a block's handle's included, spends the cut, and an undo or a redo
+ * between them does not; a later paste of the same cut, and a block copied from another document
+ * or another editor, get new ids. A paste of plain text keeps an id its Markdown writes unless a
+ * block of the document held that id before the paste.
+ */
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";
 
