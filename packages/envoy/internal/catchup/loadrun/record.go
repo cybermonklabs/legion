@@ -179,11 +179,6 @@ type guardRecorder struct {
 	next apiRequests
 }
 
-type guardIdentity struct {
-	ctx     context.Context
-	subject string
-}
-
 func (r guardRecorder) RequestWithContext(ctx context.Context, subject string, body []byte) (*natsgo.Msg, error) {
 	at := time.Now()
 	answer, err := r.next.RequestWithContext(ctx, subject, body)
@@ -215,19 +210,11 @@ func (r guardRecorder) RequestWithContext(ctx context.Context, subject string, b
 			call.Listed = len(response.State.Subjects) > 0
 		}
 	}
-	r.load.mu.Lock()
-	if r.load.recording {
-		keySubject := request.SubjectsFilter
-		if keySubject == "" {
-			keySubject = request.LastBySubject
-		}
-		if index, ok := r.load.guards[guardIdentity{ctx: ctx, subject: keySubject}]; ok {
-			call.Guard = index + 1
-			r.load.Report.Guards[index].Calls = append(r.load.Report.Guards[index].Calls, call)
-		}
-		r.load.Report.StreamCalls = append(r.load.Report.StreamCalls, call)
+	keySubject := request.SubjectsFilter
+	if keySubject == "" {
+		keySubject = request.LastBySubject
 	}
-	r.load.mu.Unlock()
+	r.load.leaderCalled(ctx, keySubject, call)
 	return answer, err
 }
 
@@ -250,52 +237,45 @@ func unavailableDelta(start, end Edge) map[string]uint64 {
 
 func (l *Load) finish(t *testing.T) {
 	t.Helper()
-	requestsBySecond := make([][]Request, len(l.Report.Seconds))
-	for _, request := range l.Report.Requests {
-		if request.Second < 0 || request.Second >= len(l.Report.Seconds) {
-			t.Errorf("request %s has out-of-window second %d", request.ID, request.Second)
-			continue
-		}
-		second := &l.Report.Seconds[request.Second]
-		requestsBySecond[request.Second] = append(requestsBySecond[request.Second], request)
-		counts := second.Kinds[request.Kind]
-		if counts.Reasons == nil {
-			counts.Reasons = map[string]uint64{}
-		}
-		counts.Offered++
-		if request.Outcome == "admitted" {
-			counts.Admitted++
-		} else {
-			counts.Refused++
-			if request.Outcome == "unavailable" {
-				counts.Unavailable++
-			}
-			counts.Reasons[request.Refusal]++
-		}
-		second.Kinds[request.Kind] = counts
+	if err := l.sealRows(); err != nil {
+		t.Error(err)
 	}
-	l.tokenMu.Lock()
-	tokens := append([]tokenEvent(nil), l.tokens...)
-	l.tokenMu.Unlock()
-	for _, token := range tokens {
-		offset := token.at.Sub(l.Report.Started)
-		if offset < 0 || offset >= l.Report.measuredDuration() {
-			continue
+	var latencies []float64
+	var unavailable uint64
+	outOfWindow := false
+	for index, answers := range l.answers {
+		latencies = append(latencies, answers.latencies...)
+		unavailable += answers.unavailable
+		outOfWindow = outOfWindow || index < 0 || index >= len(l.Report.Seconds)
+	}
+	if outOfWindow {
+		for request, err := range l.Report.Requests.All() {
+			if err != nil {
+				t.Error(err)
+				break
+			}
+			if request.Second < 0 || request.Second >= len(l.Report.Seconds) {
+				t.Errorf("request %s has out-of-window second %d", request.ID, request.Second)
+			}
 		}
-		second := &l.Report.Seconds[int(offset/time.Second)]
-		if second.ReplicaTokens == nil {
-			second.ReplicaTokens = map[int]map[string]uint64{}
-		}
-		if second.ReplicaTokens[token.replica] == nil {
-			second.ReplicaTokens[token.replica] = map[string]uint64{}
-		}
-		second.ReplicaTokens[token.replica][token.kind]++
-		counts := second.Kinds[token.kind]
-		counts.Tokens++
-		second.Kinds[token.kind] = counts
 	}
 	for i := range l.Report.Seconds {
 		second := &l.Report.Seconds[i]
+		answers := l.answers[i]
+		if answers == nil {
+			answers = &secondAnswers{}
+		}
+		for kind, counts := range answers.kinds {
+			second.Kinds[kind] = counts
+		}
+		second.ReplicaTokens = l.tokens[i]
+		for _, kinds := range second.ReplicaTokens {
+			for kind, tokens := range kinds {
+				counts := second.Kinds[kind]
+				counts.Tokens += tokens
+				second.Kinds[kind] = counts
+			}
+		}
 		second.UnavailableReasons = unavailableDelta(second.Start, second.End)
 		for _, replica := range second.End.Replicas {
 			var before ReplicaSample
@@ -314,15 +294,14 @@ func (l *Load) finish(t *testing.T) {
 				second.Kinds[kind] = counts
 			}
 		}
-		second.Latency = measure(requestsBySecond[i], second.UnavailableReasons)
+		second.Latency = measure(answers.latencies, answers.unavailable, second.UnavailableReasons)
 		second.Receipts = second.Latency
 		for reason, count := range second.UnavailableReasons {
 			l.Report.Unavailable[reason] += count
 		}
 	}
-	l.Report.Latency = measure(l.Report.Requests, l.Report.Unavailable)
+	l.Report.Latency = measure(latencies, unavailable, l.Report.Unavailable)
 	l.Report.Receipts = l.Report.Latency
-	clear(l.pages)
 	l.slotMu.Lock()
 	l.Report.SlotChanges = append([]SlotChange(nil), l.slotChanges...)
 	l.slotMu.Unlock()
