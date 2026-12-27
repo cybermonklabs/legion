@@ -510,8 +510,8 @@ with_tools_test(
     ],
     deadline = 60,
     tags = [
-        "cpu:4",
-        "resources:memory:5120",
+        "cpu:2",
+        "resources:memory:5632",
         "x86_64",
     ],
     test = ":contract_migrations_command",

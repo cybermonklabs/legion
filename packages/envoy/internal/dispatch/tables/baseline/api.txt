@@ -253,7 +253,7 @@ dynamic func widenAfterRollback sites=1 writes=
 dynamic func writeDesignGates sites=1 writes=
 dynamic func writeInboxThreadMarks sites=1 writes=
 dynamic func writeIssueClaim sites=1 writes=
-import package . sites=219 writes=
+import package . sites=220 writes=
 owner decl advanceSuggestionCursor sites=1 writes=suggestion_outcome_cursor,write_suggestions
 owner decl clearMarkHookStatement sites=1 writes=artifact_deletions
 owner decl deleteMarkHookStatement sites=1 writes=artifact_deletions
@@ -291,6 +291,7 @@ owner func inboxDismissPlanOf sites=4 writes=user_agent_thread_dismissed,user_th
 owner func insertCheckResult sites=1 writes=check_results
 owner func insertCheckResultRetraction sites=1 writes=check_result_retractions
 owner func insertDeliveryIntentTx sites=2 writes=delivery_intents
+owner func insertHandoff sites=1 writes=handoffs
 owner func judgeSuggestionPage sites=2 writes=suggestion_outcome_cursor,write_suggestions
 owner func markCISupersession sites=1 writes=check_results,check_states_owed
 owner func markRequestKeyCommitted sites=1 writes=request_keys
@@ -366,7 +367,6 @@ owner func server.queueFileVersion sites=1 writes=artifact_versions
 owner func server.recordAskRewriteCalls sites=1 writes=ask_rewrites
 owner func server.recordGoingRequest sites=1 writes=going_requests
 owner func server.recordGoingSources sites=1 writes=going_request_posts,going_request_sources
-owner func server.recordHandoff sites=1 writes=handoffs
 owner func server.recordIntentRetry sites=1 writes=delivery_intents
 owner func server.recordPendingMessageDelivery sites=2 writes=message_deliveries
 owner func server.recordWithdrawals sites=1 writes=message_deliveries
@@ -703,6 +703,7 @@ place func indexedCheckBlock sites=1 writes=
 place func insertCheckResult sites=1 writes=check_results
 place func insertCheckResultRetraction sites=1 writes=check_result_retractions
 place func insertDeliveryIntentTx sites=2 writes=delivery_intents
+place func insertHandoff sites=1 writes=handoffs
 place func issueProject sites=1 writes=
 place func issueRefKeysOn sites=2 writes=
 place func issueStatus sites=1 writes=
@@ -1101,6 +1102,7 @@ place func server.markInboxReadAgentReplies sites=2 writes=user_agent_reply_read
 place func server.markInboxReadThreads sites=2 writes=user_threads
 place func server.marksOf sites=5 writes=
 place func server.moveThreadReadIn sites=3 writes=user_threads
+place func server.mutateRunReport sites=1 writes=
 place func server.myAnswerTokens sites=1 writes=
 place func server.newAskRewriteDrafts sites=1 writes=ask_rewrites
 place func server.newerMessageAttemptInAnotherModeStands sites=1 writes=
@@ -1180,6 +1182,7 @@ place func server.readPriorities sites=2 writes=
 place func server.readProjectsV2 sites=1 writes=
 place func server.readReferences sites=1 writes=
 place func server.readReplyChainFor sites=1 writes=
+place func server.readRunReport sites=1 writes=
 place func server.readSearchRecordItems sites=1 writes=
 place func server.readSpecMarkDecisions sites=1 writes=
 place func server.readableThreadAs sites=1 writes=
@@ -1188,7 +1191,6 @@ place func server.recordCommentIntentResolution sites=1 writes=
 place func server.recordDecline sites=1 writes=
 place func server.recordGoingRequest sites=2 writes=going_requests
 place func server.recordGoingSources sites=1 writes=going_request_posts,going_request_sources
-place func server.recordHandoff sites=1 writes=handoffs
 place func server.recordIntentRetry sites=1 writes=delivery_intents
 place func server.recordPendingMessageDelivery sites=5 writes=message_deliveries
 place func server.recordResultUnderOwnerLocks sites=1 writes=
