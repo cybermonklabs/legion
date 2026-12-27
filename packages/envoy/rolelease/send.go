@@ -258,31 +258,35 @@ func (s CanonicalSend) newRecord(state SendState) SendRecord {
 // that the copy and every retry carry it.
 //
 // It needs the LookupNew that LookUpSend gave for this send after a read of its role's Active lease,
-// and for a keep-again send the JoinNoGroup of JoinKeepAgain on that lookup. Without them the send
-// can be a second delivery of a message that a move imported, so ErrLookupUnbound has the caller read
-// the lease and look up again. The lease's revision is no condition of the write: a claim or a
-// receipt beside the send makes nothing that the lookup found untrue.
+// and for a keep-again send the JoinNoGroup of JoinKeepAgain on that lookup; anything else is
+// ErrLookupUnbound. The batch also writes that lease again at the revision that the lookup followed.
+// So it fails where an import was committed since, or where the lookup read an old version of the
+// lease, and the send would store a second copy of a message that the import holds. A claim, a receipt
+// or another send of the role fails it too. After either refusal the caller reads the lease and looks
+// up again.
 func AdmitSend(send CanonicalSend, lookup SendLookup, answer SelectedAnswer) (SendRecord, Batch, error) {
-	if err := lookup.showsNew(send); err != nil {
+	lease, err := lookup.showsNew(send)
+	if err != nil {
 		return SendRecord{}, Batch{}, err
 	}
 	record := send.newRecord(SendAccepting)
 	record.Message, record.Answer = string(send.Envelope), &answer
-	return createSend(lookup.Key, record)
+	return createSend(lookup.Key, record, lease)
 }
 
 // AdmitRefusal records an admitted refusal as the record's first write: refused with answer, no
-// message and no copy. Under an Active lease it takes the lookup of AdmitSend, since a refusal would
-// hide an imported message's answer from every retry. A role with no lease takes route, by the rule
-// of AdmitLegacyAction, beside a LookupNew.
+// message and no copy. Under an Active lease it takes the lookup and the lease condition of AdmitSend,
+// since a refusal would hide an imported message's answer from every retry. A role with no lease takes
+// route, by the rule of AdmitLegacyAction, beside a LookupNew.
 func AdmitRefusal(send CanonicalSend, lookup SendLookup, route *LegacyRoute, answer SelectedAnswer) (SendRecord, Batch, error) {
 	record := send.newRecord(SendRefused)
 	record.Answer = &answer
 	if route == nil || lookup.Lease.State == RecordActive {
-		if err := lookup.showsNew(send); err != nil {
+		lease, err := lookup.showsNew(send)
+		if err != nil {
 			return SendRecord{}, Batch{}, err
 		}
-		return createSend(lookup.Key, record)
+		return createSend(lookup.Key, record, lease)
 	}
 	if lookup.Step != LookupNew {
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: it found %q", ErrLookupUnbound, lookup.Step)
@@ -294,41 +298,54 @@ func AdmitRefusal(send CanonicalSend, lookup SendLookup, route *LegacyRoute, ans
 	return createSend(lookup.Key, record, guard)
 }
 
-func (l SendLookup) showsNew(send CanonicalSend) error {
+func (l SendLookup) showsNew(send CanonicalSend) (KeyOp, error) {
+	lease, group, err := l.follows(send)
+	if err != nil {
+		return KeyOp{}, err
+	}
+	if group != "" && (l.Join == nil || l.Join.Group != group || l.Join.Case != JoinNoGroup) {
+		return KeyOp{}, fmt.Errorf("%w: the keep-again send joined no lookup of %s that found no group", ErrLookupUnbound, group)
+	}
+	return lease, nil
+}
+
+// follows checks that l is the LookupNew of send under its role's Active lease. It returns the write
+// of that lease again at the revision that the lookup followed, and the key of the import group that
+// a keep-again send looks for, empty for any other send.
+func (l SendLookup) follows(send CanonicalSend) (KeyOp, string, error) {
 	info, err := keyOf(KindAdmission, l.Key)
 	if err != nil {
-		return err
+		return KeyOp{}, "", err
 	}
 	lease := l.Lease.Lease
 	if l.Step != LookupNew || l.Lease.State != RecordActive || lease.Role != send.Role || lease.Generation != info.Generation {
-		return fmt.Errorf("%w: the lookup of %s found %q after the lease of %q in generation %d, read as %s", ErrLookupUnbound, l.Key, l.Step, lease.Role, lease.Generation, l.Lease.State)
+		return KeyOp{}, "", fmt.Errorf("%w: the lookup of %s found %q after the lease of %q in generation %d, read as %s", ErrLookupUnbound, l.Key, l.Step, lease.Role, lease.Generation, l.Lease.State)
 	}
+	value, err := EncodeLease(lease)
+	if err != nil {
+		return KeyOp{}, "", err
+	}
+	unchanged := UpdateOp(l.Lease.Key, value, l.Lease.Revision)
 	if send.Caller == nil || send.Caller.Kind != CallerDispatch {
-		return nil
+		return unchanged, "", nil
 	}
 	source, err := noticeSourceOf(send.Envelope)
 	if err != nil {
-		return err
+		return KeyOp{}, "", err
 	}
-	if !IsKeepAgainSend(KeepAgainSend{Caller: *send.Caller, Source: source.Source, EventID: source.EventID, SourceEventID: source.SourceEventID}) {
-		return nil
+	if !isKeepAgainPair(source.Source, source.EventID, source.SourceEventID) {
+		return unchanged, "", nil
 	}
 	group, err := keepAgainGroupKey(info.Generation, send.Role, source.EventID, source.SourceEventID)
-	if err != nil {
-		return err
-	}
-	if l.Join == nil || l.Join.Group != group || l.Join.Case != JoinNoGroup {
-		return fmt.Errorf("%w: the keep-again send joined no lookup of %s that found no group", ErrLookupUnbound, group)
-	}
-	return nil
+	return unchanged, group, err
 }
 
-func createSend(key string, record SendRecord, guards ...KeyOp) (SendRecord, Batch, error) {
+func createSend(key string, record SendRecord, guard KeyOp) (SendRecord, Batch, error) {
 	value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &record})
 	if err != nil {
 		return SendRecord{}, Batch{}, err
 	}
-	return record, NewBatch(LeaseBucket, []WriteKind{WriteNewAdmission}, append([]KeyOp{CreateOp(key, value)}, guards...)...), nil
+	return record, NewBatch(LeaseBucket, []WriteKind{WriteNewAdmission}, CreateOp(key, value), guard), nil
 }
 
 // SendCopy is step 2: the wrapped canonical copy of an accepting record's message, canonical or
@@ -337,11 +354,15 @@ func createSend(key string, record SendRecord, guards ...KeyOp) (SendRecord, Bat
 // carries the record's origin subject, which its publication digest covers, so every store of the
 // record, by any later request, names the first copy's id.
 func SendCopy(record SendRecord, mailboxStreamID string, predecessor uint64) (Publish, error) {
+	return roleCopy(record, "", mailboxStreamID, predecessor)
+}
+
+func roleCopy(record SendRecord, activationID, mailboxStreamID string, predecessor uint64) (Publish, error) {
 	envelope, err := copyMessage(record)
 	if err != nil {
 		return Publish{}, err
 	}
-	subject, headers, err := roleCopyHeaders(record, mailboxStreamID, predecessor)
+	subject, headers, err := roleCopyHeaders(record, activationID, mailboxStreamID, predecessor)
 	if err != nil {
 		return Publish{}, err
 	}
@@ -354,18 +375,28 @@ func SendCopy(record SendRecord, mailboxStreamID string, predecessor uint64) (Pu
 	return p, nil
 }
 
+func (c MailboxCopy) isRoleCopy(digest native.PublicationDigest, imported bool) bool {
+	named, activationID, ok := native.ParseRoleCopyMsgID(c.MsgID)
+	return ok && named == digest && c.Digest == digest && (activationID != "") == imported
+}
+
 // FindRoleCopy returns the first of found, leader-stored copies of the record's mailbox subject,
-// that is the record's copy: its subject, copy id and publication digest verify.
+// that is the record's copy: its subject, copy id and publication digest verify. The copy of an
+// imported record, one with an anchor, carries the id of any activation.
 func FindRoleCopy(record SendRecord, found []MailboxCopy) (StoredCopy, bool, error) {
 	if _, err := copyMessage(record); err != nil {
 		return StoredCopy{}, false, err
 	}
 	for _, c := range found {
-		subject, headers, err := roleCopyHeaders(record, c.StreamID, 0)
+		subject, headers, err := roleCopyHeaders(record, "", c.StreamID, 0)
 		if err != nil {
 			return StoredCopy{}, false, err
 		}
-		if c.Subject == subject && c.MsgID == headerValue(headers, native.HeaderNatsMsgID) && c.Digest.String() == headerValue(headers, native.HeaderPublicationDigest) {
+		digest, err := native.ParsePublicationDigest(headerValue(headers, native.HeaderPublicationDigest))
+		if err != nil {
+			return StoredCopy{}, false, err
+		}
+		if c.Subject == subject && c.isRoleCopy(digest, record.Anchor != nil) {
 			stored := StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt}
 			if !isStreamID(stored.StreamID) {
 				return StoredCopy{}, false, fmt.Errorf("%w: the copy at %d names no stream identity", ErrCopyUnverified, c.Sequence)
@@ -559,14 +590,23 @@ const AnswerWindow = 72 * time.Hour
 
 // PurgeSendRecord is the purge of a SEND admission record at key, read at read: the delete of the
 // record at its revision with the delete of its index key as index reads it (nil where the key
-// holds no value), in one atomic batch. It purges only a settled, refused or ended record at or
-// past AnswerWindow of its committed first-answer decision, with no wake pending, no owed decision
-// and no pending decision of its project in lease, the leader read of the record's role's lease in
-// the record's generation, naming its publication. A CONTROL record, an open, stored or uncertain
-// record and an index key that names another record refuse, so the purge removes no CONTROL
-// barrier, no CONTROL replay state and no recipient evidence. A legacy action that no move
+// holds no value), in one atomic batch. It purges only a settled, refused or ended record at or past
+// AnswerWindow of its committed first-answer decision, with no wake pending, no owed decision and no
+// pending decision of its project in lease, the leader read of the record's role's lease in the
+// record's generation, naming its publication. A CONTROL record, an open, stored, uncertain or bound
+// record (PurgeBoundRecord) and an index key that names another record refuse, so the purge removes
+// no CONTROL barrier, no CONTROL replay state and no recipient evidence. A legacy action that no move
 // converted has no index key: its copy lies outside the role mailbox, so index is another send's.
-func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now time.Time) (Batch, error) {
+//
+// group is what ReadTargetGroup gave for the record, nil only where that gave none. Where the group
+// targets the record, the batch writes the record's outcome there as the group's final state, which a
+// later keep-again send of the message is answered from.
+//
+// Beside a group the batch does not condition on the lease. The record that a pending decision names
+// stays stored or owes that decision until the batch that clears the slot, which writes the record
+// too, so the record's own condition covers it. A record that a receipt settled beside such a slot is
+// owed no notice.
+func PurgeSendRecord(key string, read Entry, index *Entry, group *KeyRead, lease LeaseRead, now time.Time) (Batch, error) {
 	record, err := readAdmission(key, read)
 	if err != nil {
 		return Batch{}, err
@@ -621,7 +661,11 @@ func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now 
 		}
 		ops = append(ops, DeleteOp(index.Key, index.Revision))
 	}
-	return NewBatch(LeaseBucket, []WriteKind{WriteAdmissionPurge}, ops...), nil
+	final, err := send.finalWrites(key, group, held)
+	if err != nil {
+		return Batch{}, err
+	}
+	return NewBatch(LeaseBucket, []WriteKind{WriteAdmissionPurge}, append(ops, final...)...), nil
 }
 
 func copyMessage(record SendRecord) ([]byte, error) {
@@ -636,7 +680,7 @@ func copyMessage(record SendRecord) ([]byte, error) {
 	return nil, fmt.Errorf("%w: an open legacy action stores no canonical copy", ErrRecordState)
 }
 
-func roleCopyHeaders(record SendRecord, streamID string, predecessor uint64) (string, native.Headers, error) {
+func roleCopyHeaders(record SendRecord, activationID, streamID string, predecessor uint64) (string, native.Headers, error) {
 	claim, err := contracts.RoleClaimOf(record.Role)
 	if err != nil {
 		return "", nil, err
@@ -651,7 +695,7 @@ func roleCopyHeaders(record SendRecord, streamID string, predecessor uint64) (st
 	}
 	headers, err := native.BuildRoleCopyHeader(native.RoleCopy{
 		OriginSubject: record.OriginSubject, Sender: record.StatedSender, PublicationID: native.MsgIDPublicationID(record.PublicationID),
-		OriginProject: project, MailboxSubject: subject, MailboxStreamID: streamID, Predecessor: predecessor,
+		OriginProject: project, MailboxSubject: subject, MailboxStreamID: streamID, Predecessor: predecessor, ActivationID: activationID,
 	})
 	return subject, headers, err
 }

@@ -1,6 +1,7 @@
 package rolelease
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -60,6 +61,22 @@ func (g scalarGap) marks(n PendingNotice, send *SendRecord) bool {
 	return !g.copy.StoredAt.Before(begun(*send, send.OriginalCopy()))
 }
 
+func (n PendingNotice) markedBy(c MailboxCopy, subject string, send *SendRecord) (scalarGap, bool) {
+	if c.Subject != subject || c.StreamID != n.EvidenceStreamID {
+		return scalarGap{}, false
+	}
+	gap, ok := gapOf(c, n.Digest)
+	return gap, ok && gap.marks(n, send)
+}
+
+func (n PendingNotice) toldBy(sent SentNotice, original *StoredCopy, nonces ...string) bool {
+	nonce, at := noticeNonce(sent), sent.Original
+	if !isNonce(nonce) || sent.Reason != n.Reason || sent.MsgID != NoticeMsgID(n.PublicationID, nonce) || headerValue(sent.Headers, native.HeaderPublicationDigest) != n.Digest {
+		return false
+	}
+	return slices.Contains(nonces, nonce) || original != nil && at != nil && at.StreamID == original.StreamID && at.Sequence == original.Sequence
+}
+
 func boundTo(s SendRecord, c MailboxCopy) bool {
 	digest, err := RecordDigest(s)
 	if err != nil || s.Copy == nil {
@@ -73,14 +90,21 @@ func slotNames(slot *PendingSlot, s SendRecord) bool {
 	if slot == nil {
 		return false
 	}
-	idHash, c := admissionIDHash(AdmissionRecord{Send: &s}), s.Copy
+	digest, idHash, err := sendIdentity(s)
+	if err != nil {
+		return false
+	}
+	c := s.Copy
 	if n := slot.Notice; n != nil {
-		if n.Sequence == 0 {
-			return idHash == n.IDHash && c == nil && s.State != SendRefused && (s.Decision == nil || s.Decision.Nonce == n.Nonce)
+		switch {
+		case idHash != n.IDHash || digest != n.Digest:
+			return false
+		case n.Sequence == 0:
+			return c == nil && s.State != SendRefused && (s.Decision == nil || s.Decision.Nonce == n.Nonce)
 		}
-		return idHash == n.IDHash && c != nil && c.Sequence == n.Sequence
+		return c != nil && c.Sequence == n.Sequence
 	}
 	f := slot.Refusal
-	return idHash == f.IDHash && c != nil && (c.Sequence == f.Sequence && c.StreamID == f.StreamID ||
+	return idHash == f.IDHash && digest == f.Digest && c != nil && (c.Sequence == f.Sequence && c.StreamID == f.StreamID ||
 		f.Evidence.Sequence > 0 && c.Sequence == f.Evidence.Sequence && c.StreamID == f.Evidence.StreamID)
 }

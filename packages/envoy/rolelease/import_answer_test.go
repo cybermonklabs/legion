@@ -13,7 +13,7 @@ import (
 func TestStagedImportIsInvisibleUntilMatchingPendingCommit(t *testing.T) {
 	recBubble(t, "lookup-before-and-after-commit", func(t *testing.T) {
 		b, mailbox, d, entry, _ := stageWorld(t)
-		send := rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch", Projects: []string{recProject}}}, PublicationID: importBase().PublicationID}
+		send := rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch", Projects: []string{recProject}}}, PublicationID: importBase().PublicationID, At: recAt(0)}
 		lookup, err := rolelease.LookUpSend(context.Background(), b, stageReadLease(t, b), send)
 		if err != nil || lookup.Step != rolelease.LookupNew {
 			t.Fatalf("uncommitted lookup: %+v, %v", lookup, err)
@@ -50,7 +50,7 @@ func TestNoProjectAnswerIsVisibleWithoutScopeButKeepsOwnership(t *testing.T) {
 		r.Project, r.AnsweredAt = "_", recAt(0)
 		key := recKey(3, r)
 		b.Put(key, encodeSend(t, key, r))
-		send := rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: r.Caller.Kind, Identity: r.Caller.Identity, Session: r.Caller.Session}}, PublicationID: r.PublicationID, StatedSender: r.StatedSender}
+		send := rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: r.Caller.Kind, Identity: r.Caller.Identity, Session: r.Caller.Session}}, PublicationID: r.PublicationID, StatedSender: r.StatedSender, At: recAt(0)}
 		unleased := rolelease.RoleRecord{Key: s3LeaseKey(3, recRole), State: rolelease.RecordAbsent}
 		found, err := rolelease.LookUpSend(context.Background(), b, unleased, send)
 		if err != nil || found.Step != rolelease.LookupOwn {

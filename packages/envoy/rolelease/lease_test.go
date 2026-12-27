@@ -160,8 +160,9 @@ func everyMemberLease() rolelease.Lease {
 		PendingBoundary:    &rolelease.PendingBoundary{ID: keyHash32, Phase: rolelease.BoundaryCaptured, Captured: &rolelease.StreamPosition{StreamID: leaseStream, Sequence: 880}},
 		PendingImport: &rolelease.ImportDescriptor{
 			ActivationID: leaseNonce, Boundary: rolelease.StreamPosition{StreamID: leaseStream2, Sequence: 77},
-			LegacyBase: rolelease.LegacyBase{Revision: 12}, ScanID: leaseScan,
+			LegacyBase: rolelease.LegacyBase{Revision: 12}, ScanID: leaseScan, Recovery: &rolelease.RecoveryRef{Generation: 7, RecoveryID: "advance-7"},
 		},
+		Recovered:      &rolelease.RecoveryRef{Generation: 6, RecoveryID: "advance-6"},
 		SweepWatermark: &rolelease.StreamPosition{StreamID: leaseStream, Sequence: 500},
 		Projects: map[string]rolelease.ProjectState{
 			"PROJ": {
@@ -213,6 +214,7 @@ func largestLease(projects int) rolelease.Lease {
 	maxPos := rolelease.StreamPosition{StreamID: leaseStream, Sequence: rolelease.MaxCounter}
 	late := rolelease.RecordTime(time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC))
 	pair := rolelease.Pair{Generation: rolelease.MaxCounter, Count: rolelease.MaxCounter}
+	recovery := rolelease.RecoveryRef{Generation: rolelease.MaxCounter, RecoveryID: strings.Repeat(`"`, rolelease.MaxRecoveryIDBytes)}
 	lease := rolelease.Lease{Generation: rolelease.MaxCounter, Role: role, Active: &rolelease.Active{
 		Holder: &rolelease.Holder{
 			Session: session, ClientInstanceID: instance, LivePushContext: keyHash64,
@@ -223,8 +225,9 @@ func largestLease(projects int) rolelease.Lease {
 		LegacyConservative: true,
 		PendingBoundary:    &rolelease.PendingBoundary{ID: keyHash32, Phase: rolelease.BoundaryCaptured, Captured: &maxPos},
 		PendingImport: &rolelease.ImportDescriptor{
-			ActivationID: leaseNonce, Boundary: maxPos, LegacyBase: rolelease.LegacyBase{Revision: rolelease.MaxCounter, Absent: true}, ScanID: leaseScan,
+			ActivationID: leaseNonce, Boundary: maxPos, LegacyBase: rolelease.LegacyBase{Revision: rolelease.MaxCounter, Absent: true}, ScanID: leaseScan, Recovery: &recovery,
 		},
+		Recovered:      &recovery,
 		SweepWatermark: &maxPos,
 		Projects:       map[string]rolelease.ProjectState{},
 	}}
@@ -305,15 +308,27 @@ func leaseFixtures() []leaseFixture {
 	unknown.Pending = &rolelease.PendingSlot{Refusal: &facts}
 	holderless.Active.Projects["OTHER"] = unknown
 
+	moved := everyMemberLease()
+	moved.Active.Holder.LivePushContext, moved.Active.Holder.HandBack = rolelease.UnknownContext, nil
+	moved.Active.PendingImport.Recovery, moved.Active.Recovered = nil, nil
+	guarding := func(phase rolelease.ActivationPhase) rolelease.Lease {
+		return rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: &rolelease.Activating{
+			ActivationID: leaseNonce, Phase: phase, GuardedAt: leaseTime(30), Recovery: &rolelease.RecoveryRef{Generation: 7, RecoveryID: "advance-7"},
+		}}
+	}
+
 	return []leaseFixture{
 		{"activating prepared by the operator", rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: &rolelease.Activating{
 			ActivationID: leaseNonce, Deadline: leaseTime(30), Mover: rolelease.MoverOperator, Phase: rolelease.PhasePrepared,
 		}}},
 		{"activating quiesced by a first use with the listener drain", rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: quiescedActivating("drain")}},
 		{"activating quiesced by the operator with no-writer evidence", rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: quiescedActivating("no-writer")}},
+		{leaseGuard, guarding(rolelease.PhaseGuard)},
+		{leaseDecided, guarding(rolelease.PhaseUnleased)},
 		{"active vacant at the first pair", vacantFirst},
 		{"active held with every member", everyMemberLease()},
 		{"active held by an empty-id process", emptyID},
+		{"active held since a first move whose old claim named no context", moved},
 		{"active vacant after a release keeps its evidence", released},
 		{"active with a pending boundary whose gate closed", gateClosed},
 		{"active with a pending boundary whose issuers drained", drained},
@@ -333,6 +348,8 @@ type leaseMalformation struct {
 const (
 	leaseEveryMember = "active held with every member"
 	leaseEvidenced   = "active with a recipient refusal that a recovery evidenced"
+	leaseGuard       = "a recovery's guard"
+	leaseDecided     = "a recovery's guard decided for no lease"
 	leaseOverMax     = 9007199254740992
 )
 
@@ -350,6 +367,8 @@ func leaseMalformations() []leaseMalformation {
 		everyMember = leaseEveryMember
 		prepared    = "activating prepared by the operator"
 		drainArm    = "activating quiesced by a first use with the listener drain"
+		guard       = leaseGuard
+		decided     = leaseDecided
 		overMax     = leaseOverMax
 	)
 	project := "/active/projects/PROJ"
@@ -477,6 +496,7 @@ func leaseMalformations() []leaseMalformation {
 		{"a time with a comma before its fraction", everyMember, set("/active/holder/claimed_at", "2026-12-24T09:00:01,123456789Z")},
 		{"a time with a one-digit hour", everyMember, set("/active/holder/claimed_at", "2026-12-24T9:00:01.123456789Z")},
 		{"a live-push context that is not a context id", everyMember, set("/active/holder/live_push_context", "ctx")},
+		{"an empty live-push context", everyMember, set("/active/holder/live_push_context", "")},
 		{"a holder session that is not a session id", everyMember, set("/active/holder/session", "ses holder")},
 		{"a client_instance_id with a control character", everyMember, set("/active/holder/client_instance_id", "proc\u0007")},
 		{"a project that is not a project key", everyMember, func(t testing.TB, v []byte) []byte {
@@ -504,6 +524,25 @@ func leaseMalformations() []leaseMalformation {
 		{"a quiesced lease without its boundary", drainArm, drop("/activating/quiesced/boundary")},
 		{"a quiesced lease without its legacy-base reference", drainArm, drop("/activating/quiesced/legacy_base")},
 		{"a quiesced lease whose drain answer is above 2^53-1", drainArm, set("/activating/quiesced/listener_drain/drain_answer", overMax)},
+		{"a guard that names no recovery", guard, drop("/activating/recovery")},
+		{"a guard of a recovery into another generation", guard, set("/activating/recovery/generation", 6)},
+		{"a guard whose recovery has no id", guard, set("/activating/recovery/recovery_id", "")},
+		{"a guard whose recovery id is over its bound", guard, set("/activating/recovery/recovery_id", strings.Repeat("r", rolelease.MaxRecoveryIDBytes+1))},
+		{"a guard whose recovery id holds a control character", guard, set("/activating/recovery/recovery_id", "advance\n8")},
+		{"a guard with no time", guard, drop("/activating/guarded_at")},
+		{"a guard with a mover", guard, set("/activating/mover", "operator")},
+		{"a decided guard with a deadline", decided, set("/activating/deadline", "2026-12-24T09:00:01.123456789Z")},
+		{"a decided guard that names no recovery", decided, drop("/activating/recovery")},
+		{"a guard whose recovery does not say what it kept", guard, drop("/activating/recovery/kept")},
+		{"a prepared lease that names a recovery", prepared, set("/activating/recovery", map[string]any{"generation": 7, "recovery_id": "advance-7", "kept": false})},
+		{"a prepared lease with a guard's time", prepared, set("/activating/guarded_at", "2026-12-24T09:00:01.123456789Z")},
+		{"an import of a recovery into a later generation", everyMember, set("/active/pending_import/recovery/generation", 8)},
+		{"an import whose recovery has no generation", everyMember, drop("/active/pending_import/recovery/generation")},
+		{"an import whose recovery id is empty", everyMember, set("/active/pending_import/recovery/recovery_id", "")},
+		{"a completed recovery into generation 0", everyMember, set("/active/recovered/generation", 0)},
+		{"a completed recovery into a later generation", everyMember, set("/active/recovered/generation", 8)},
+		{"a completed recovery with no id", everyMember, drop("/active/recovered/recovery_id")},
+		{"an active lease that names a recovery as a guard does", everyMember, set("/active/recovery", map[string]any{"generation": 7, "recovery_id": "advance-7", "kept": false})},
 	}
 }
 
@@ -561,6 +600,8 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 	state.Owner = nil
 	noOwner.Active.Projects[project] = state
 	noBoundary.Active.PendingBoundary = nil
+	noRecovery := largestLease(1)
+	noRecovery.Active.PendingImport.Recovery, noRecovery.Active.Recovered = nil, nil
 
 	claimable := largestLease(1)
 	state = claimable.Active.Projects[project]
@@ -612,6 +653,7 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 		{Name: "K of a project at its maximum", Bytes: len(largest) - len(dropLeaseMember(t, largest, at+"/uncertain_through"))},
 		{Name: "O of a project at its maximum", Bytes: len(largest) - len(encode(noOwner))},
 		{Name: "the pending boundary at its maximum", Bytes: len(largest) - len(encode(noBoundary))},
+		{Name: "the recovery references of the largest lease", Bytes: len(largest) - len(encode(noRecovery))},
 		{Name: "an input claim's write of the largest lease, key and value", Bytes: writeBytes(claim.Write)},
 		{Name: "an owner clear's write of the largest lease, key and value", Bytes: writeBytes(cleared.Write)},
 	}
@@ -847,7 +889,11 @@ func sweepWatermarkFailures(t testing.TB, c sweepCodec) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scan, err = rolelease.ScanPrefix(context.Background(), leasetest.NewMailbox("ENVOY_MAILBOXES", leaseStream, nil), scan, 8); err != nil {
+	held, err := read.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan, err = rolelease.ScanPrefix(context.Background(), leasetest.NewBucket(rolelease.LeaseBucket, nil), held, leasetest.NewMailbox("ENVOY_MAILBOXES", leaseStream, nil), scan, 8); err != nil {
 		t.Fatal(err)
 	}
 	receipt, err := c.receipt(read, rolelease.ReceiptRequest{

@@ -439,7 +439,7 @@ func commitReceipt(r *claimRig, req clReceipt) error {
 			if d.Help != rolelease.HelpScan {
 				return fmt.Errorf("the receipt of %d answers retry for %q", req.sequence, d.Help)
 			}
-			if scan, err = rolelease.ScanPrefix(context.Background(), r.mailbox, d.Scan, 8); err != nil {
+			if scan, err = r.scanPage(d.Scan); err != nil {
 				return err
 			}
 		default:
@@ -480,12 +480,18 @@ func storedMail(role, project, publication string, seq uint64) (rolelease.Mailbo
 	}, record, err
 }
 
+func (r *claimRig) scanPage(scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+	lease, err := r.read().Record()
+	if err != nil {
+		return scan, err
+	}
+	return rolelease.ScanPrefix(context.Background(), r.bucket, lease, r.mailbox, scan, 8)
+}
+
 func (r *claimRig) decideExpiry(read rolelease.LeaseRead, c rolelease.MailboxCopy, project string, now time.Time) (rolelease.ExpiryDecision, error) {
 	return scannedExpiry(func(scan rolelease.PrefixScan) (rolelease.ExpiryDecision, error) {
 		return rolelease.DecideExpiry(read, c, recordNaming(c, project), scan, now)
-	}, func(scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
-		return rolelease.ScanPrefix(context.Background(), r.mailbox, scan, 8)
-	})
+	}, r.scanPage)
 }
 
 func expireDueCopy(r *claimRig, project string, seq uint64) error {

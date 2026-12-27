@@ -106,7 +106,7 @@ func DecidePrepare(r PrepareRequest) (Prepared, error) {
 	switch r.Lease.State {
 	case RecordActive:
 		return Prepared{}, ErrRoleLeased
-	case RecordGuarded:
+	case RecordGuarded, RecordUnleased:
 		return Prepared{}, ErrConflictingPreparation
 	case RecordPrepared, RecordQuiesced:
 		held := *r.Lease.Lease.Activating
@@ -140,20 +140,23 @@ func DecidePrepare(r PrepareRequest) (Prepared, error) {
 }
 
 // QuiesceRequest is a move's quiesce: the activation-aware read of its lease key, its activation
-// id, the time and the quiesced evidence that the move's driver certifies. Drain is the drain read
-// again after its last delete, and the listener drain's DrainAnswer is the revision of its head; the
-// listener-free arm has no drain.
+// id, the time, the quiesced evidence that the move's driver certifies and the move's scan of the old
+// lanes. Drain is the drain read again after its last delete, and the listener drain's DrainAnswer is
+// the revision of its head; the listener-free arm has no drain.
 type QuiesceRequest struct {
 	Lease        RoleRecord
 	ActivationID string
 	At           time.Time
 	Evidence     Quiesced
+	Scan         MoveScan
 	Drain        DrainState
 }
 
 // DecideQuiesce decides the compare-and-set, at the revision read, that moves the move's prepared
-// Activating value to quiesced with complete evidence, before its deadline. On a listener drain it
-// refuses a drain that left an operation, and writes the head that the drain read again at its
+// Activating value to quiesced with complete evidence, before its deadline. It refuses a scan that ends
+// before the move's own fence, whether an action is open or not, since the old path can have written up
+// to the fence. On a listener drain it refuses a drain that left an operation and a legacy base other
+// than the claim reset of the drain's deletes, and writes the head that the drain read again at its
 // revision, so no other write of the head stands between the read and the quiesce. The batch is nil
 // for a matching retry over the same quiesced evidence.
 func DecideQuiesce(r QuiesceRequest) (*Batch, error) {
@@ -165,6 +168,9 @@ func DecideQuiesce(r QuiesceRequest) (*Batch, error) {
 		return nil, ErrDeadlinePassed
 	}
 	if err := checkQuiesced(&r.Evidence); err != nil {
+		return nil, err
+	}
+	if err := r.Scan.covers(&r.Evidence); err != nil {
 		return nil, err
 	}
 	if activating.Phase == PhaseQuiesced {
@@ -199,6 +205,9 @@ func drainedHeadOps(lease Lease, activationID string, evidence *Quiesced, drain 
 	if err := drain.empty(activationID); err != nil {
 		return nil, err
 	}
+	if drain.Reset != evidence.LegacyBase {
+		return nil, fmt.Errorf("%w: the drain names the claim reset %+v, and the move quiesces on %+v", ErrIncompleteEvidence, drain.Reset, evidence.LegacyBase)
+	}
 	op, err := headOp(lease.Generation, lease.Role, drain.Head.Head, drain.Head)
 	if err != nil {
 		return nil, err
@@ -210,11 +219,18 @@ func drainedHeadOps(lease Lease, activationID string, evidence *Quiesced, drain 
 // the holder that its value names there, nil for none and where the key is absent.
 type ClaimSnapshot struct {
 	Base   LegacyBase
-	Holder *Holder
+	Holder *ClaimHolder
+}
+
+// ClaimHolder is the holder that an old claim names: its session, and its process identity, empty
+// where the claim names none. The old claim names no context, so the lease states UnknownContext.
+type ClaimHolder struct {
+	Session          string
+	ClientInstanceID string
 }
 
 // CommitRequest is a mover's commit: the activation-aware read of the lease key, the activation
-// id, the mover, the time, the id of the role's complete import scan, the frozen claim snapshot, the
+// id, the mover, the time, the role's complete import scan with its id, the frozen claim snapshot, the
 // leader read of the role's stages and mailbox, made after the move's last import and disposal, and,
 // on a listener drain, the drain read again after the quiesce.
 type CommitRequest struct {
@@ -223,6 +239,7 @@ type CommitRequest struct {
 	Mover        Mover
 	At           time.Time
 	ScanID       string
+	Scan         MoveScan
 	Claim        ClaimSnapshot
 	Stages       ImportStageRead
 	Drain        DrainState
@@ -241,11 +258,12 @@ type Committed struct {
 // B, legacy-base reference and scan. It admits the operator's cut and the role service's
 // first-use move under the same conditions: the matching activation id, quiesced state with B, the
 // legacy-base reference, the fence's acknowledgement and one complete kind of quiesced evidence, the
-// complete scan, and a deadline that has not passed. It refuses every other mover, a claim snapshot of
-// another reference than the one that the move quiesced on, and a holder over an absent one. No result of an open legacy action blocks
-// it, but each one that the read shows must have this move's staged decision (StageMoveDecision). On
-// a listener drain it refuses a drain that left an operation and conditions on the head as
-// DecideQuiesce does.
+// complete scan through that fence at least, and a deadline that has not passed. It refuses every other
+// mover, a claim snapshot of another reference than the one that the move quiesced on, and a holder
+// over an absent one. No result of an open legacy action blocks it, but each one that the read shows
+// must have this move's staged decision, and each such decision must fit its own action
+// (StageMoveDecision). On a listener drain it refuses a drain that left an operation or names another
+// claim reset, and conditions on the head, as DecideQuiesce does.
 //
 // The batch clears the debt of each stage whose past is unknown at the revision read, so the commit
 // and the loss decision of one stage have one winner (ImportCommitOps); more of them than one batch
@@ -271,6 +289,9 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 	if err := checkQuiesced(q); err != nil {
 		return Committed{}, err
 	}
+	if err := r.Scan.covers(q); err != nil {
+		return Committed{}, err
+	}
 	if r.Claim.Base != q.LegacyBase {
 		return Committed{}, fmt.Errorf("%w: the claim snapshot is of %+v, and the move quiesced on %+v", ErrInvalidRequest, r.Claim.Base, q.LegacyBase)
 	}
@@ -288,9 +309,9 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 		Projects:           map[string]ProjectState{},
 	}}
 	if r.Claim.Holder != nil {
-		holder := *r.Claim.Holder
-		holder.ClaimedAt, holder.HandBack = RecordTime(r.At), nil
-		lease.Active.Holder = &holder
+		lease.Active.Holder = &Holder{
+			Session: r.Claim.Holder.Session, ClientInstanceID: r.Claim.Holder.ClientInstanceID, LivePushContext: UnknownContext, ClaimedAt: RecordTime(r.At),
+		}
 	}
 	snapshot, err := readImportStages(r.Lease, r.Stages)
 	if err != nil {

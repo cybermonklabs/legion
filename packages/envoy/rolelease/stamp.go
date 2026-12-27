@@ -10,25 +10,43 @@ const MaxStampTokenBytes = 64
 
 var stampTokenPattern = regexp.MustCompile(`^[0-9A-Za-z._-]{1,64}$`)
 
+// StreamIdentities are the identities of the two streams that a generation rests on: the lease
+// bucket's and the mailbox stream's. The command that recovers a stream gives it a new one whenever
+// the recovery can have lost an acknowledged write.
+type StreamIdentities struct {
+	Lease   string
+	Mailbox string
+}
+
+func (i StreamIdentities) known() bool { return isStreamID(i.Lease) && isStreamID(i.Mailbox) }
+
 // Stamp is the value of the key stamp, which the generation object's stamp field repeats:
-// moving:<generation>:<token> while a move runs, and serving:<generation>:<token>:<nonce> once it
-// ends. Token is the generation object's token that the move read; Nonce is the 128-bit random
-// value, 32 lowercase hex characters, that each attempt to end a move draws.
+// moving:<generation>:<token>:<lease identity>:<mailbox identity> while a move runs, and
+// serving:<generation>:<token>:<nonce>:<lease identity>:<mailbox identity> once it ends. Token is the
+// generation object's token that the move read; Nonce is the 128-bit random value, 32 lowercase hex
+// characters, that each attempt to end a move draws; and Streams are the identities that the move read
+// at its start. Positions of the generation count in those two streams alone, so a start that finds
+// another identity serves nothing of it and copies nothing more into it (DecideStart).
 type Stamp struct {
 	State      GenerationState
 	Generation uint64
 	Token      string
 	Nonce      string
+	Streams    StreamIdentities
 }
 
-// MovingStamp is the stamp moving:<generation>:<token>.
-func MovingStamp(generation uint64, token string) Stamp {
-	return Stamp{State: GenerationMoving, Generation: generation, Token: token}
+// MovingStamp is the stamp of a move into generation from the object's copy at token over streams.
+func MovingStamp(generation uint64, token string, streams StreamIdentities) Stamp {
+	return Stamp{State: GenerationMoving, Generation: generation, Token: token, Streams: streams}
 }
 
-// ServingStamp is the stamp serving:<generation>:<token>:<nonce>.
-func ServingStamp(generation uint64, token, nonce string) Stamp {
-	return Stamp{State: GenerationServing, Generation: generation, Token: token, Nonce: nonce}
+// ServingStamp is the stamp of a move's end, over the streams of its moving stamp.
+func ServingStamp(generation uint64, token, nonce string, streams StreamIdentities) Stamp {
+	return Stamp{State: GenerationServing, Generation: generation, Token: token, Nonce: nonce, Streams: streams}
+}
+
+func (s Stamp) replaced(generation uint64, present StreamIdentities) bool {
+	return s.Generation == generation && s.Streams != present
 }
 
 // String returns the stamp's text, the form that the generation object's stamp field holds.
@@ -37,27 +55,29 @@ func (s Stamp) String() string {
 	if s.State == GenerationServing {
 		text += ":" + s.Nonce
 	}
-	return text
+	return text + ":" + s.Streams.Lease + ":" + s.Streams.Mailbox
 }
 
 // ParseStamp reads a stamp's text strictly, refusing every other form with a *DecodeError of
 // KindStamp.
 func ParseStamp(text string) (Stamp, error) {
+	const forms = "neither moving:<generation>:<token>:<lease identity>:<mailbox identity> nor serving:<generation>:<token>:<nonce>:<lease identity>:<mailbox identity>"
 	parts := strings.Split(text, ":")
-	if len(parts) < 3 {
-		return Stamp{}, malformed(KindStamp, StampKey, "%q is not <state>:<generation>:<token>", text)
+	if len(parts) < 5 {
+		return Stamp{}, malformed(KindStamp, StampKey, "%q is %s", text, forms)
 	}
 	generation, err := parseGenerationToken(KindStamp, StampKey, parts[1])
 	if err != nil {
 		return Stamp{}, err
 	}
-	s := Stamp{State: GenerationState(parts[0]), Generation: generation, Token: parts[2]}
+	last := len(parts) - 2
+	s := Stamp{State: GenerationState(parts[0]), Generation: generation, Token: parts[2], Streams: StreamIdentities{Lease: parts[last], Mailbox: parts[last+1]}}
 	switch {
-	case s.State == GenerationMoving && len(parts) == 3:
-	case s.State == GenerationServing && len(parts) == 4:
+	case s.State == GenerationMoving && len(parts) == 5:
+	case s.State == GenerationServing && len(parts) == 6:
 		s.Nonce = parts[3]
 	default:
-		return Stamp{}, malformed(KindStamp, StampKey, "%q is neither moving:<generation>:<token> nor serving:<generation>:<token>:<nonce>", text)
+		return Stamp{}, malformed(KindStamp, StampKey, "%q is %s", text, forms)
 	}
 	if err := s.check(); err != nil {
 		return Stamp{}, err
@@ -71,6 +91,9 @@ func (s Stamp) check() error {
 	}
 	if !stampTokenPattern.MatchString(s.Token) {
 		return malformed(KindStamp, StampKey, "the token %q is not 1 to %d letters, digits, '.', '_' or '-'", s.Token, MaxStampTokenBytes)
+	}
+	if !s.Streams.known() {
+		return malformed(KindStamp, StampKey, "the stream identities %q and %q are not 32 lowercase hex characters each", s.Streams.Lease, s.Streams.Mailbox)
 	}
 	switch s.State {
 	case GenerationMoving:
@@ -128,11 +151,15 @@ func DecodeProbe(key string, value []byte) (Probe, error) {
 	return p, nil
 }
 
-// Complete is the value of complete.<generation>: a move's copy into Generation ended, and it
-// copied from From, the highest earlier complete generation, or 0.
+// Complete is the value of complete.<generation>: a move's copy into Generation ended, and it copied from
+// From, the highest earlier complete generation, or 0. StreamID and MailboxStreamID are the identities
+// of the lease bucket's and the mailbox stream that the move's stamp named. A later recovery compares each
+// stream's identity with the one kept here to tell what it can have lost (RecoveryEvidence).
 type Complete struct {
-	Generation uint64 `json:"generation"`
-	From       uint64 `json:"from"`
+	Generation      uint64 `json:"generation"`
+	From            uint64 `json:"from"`
+	StreamID        string `json:"stream_id"`
+	MailboxStreamID string `json:"mailbox_stream_id"`
 }
 
 func (c Complete) check(key string) error {
@@ -141,6 +168,12 @@ func (c Complete) check(key string) error {
 	}
 	if c.From >= c.Generation {
 		return malformed(KindComplete, key, "from %d is not below generation %d", c.From, c.Generation)
+	}
+	if !isStreamID(c.StreamID) {
+		return malformed(KindComplete, key, "the bucket's stream identity %q is not 32 lowercase hex characters", c.StreamID)
+	}
+	if !isStreamID(c.MailboxStreamID) {
+		return malformed(KindComplete, key, "the mailbox stream's identity %q is not 32 lowercase hex characters", c.MailboxStreamID)
 	}
 	return nil
 }

@@ -67,7 +67,7 @@ type s2Impl struct {
 	cancel       func(proof rolelease.CancellationProof) bool
 	refusalStep  func(state rolelease.ProjectState, p rolelease.RefusalProgress) rolelease.RefusalStep
 	deadLetter   func(w *s2World, in rolelease.DeadLetterInput, last uint64) (rolelease.Publish, error)
-	findDead     func(in rolelease.DeadLetterInput, found []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error)
+	findDead     func(in rolelease.DeadLetterInput, start rolelease.NoticeStart, found []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error)
 	move         func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error)
 	clearRefusal func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error)
 	retention    func(w *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, records rolelease.Listing, now time.Time) (rolelease.RetentionDecision, error)
@@ -80,7 +80,7 @@ type s2Impl struct {
 	readState    func(w *s2World, n rolelease.PendingNotice) rolelease.ReadState
 	verify       func(p rolelease.Publish, stored rolelease.MailboxCopy, start rolelease.NoticeStart) bool
 	matches      func(p rolelease.Publish, stored rolelease.MailboxCopy, start rolelease.NoticeStart) bool
-	start        func(slot rolelease.PendingSlot, record rolelease.SendRecord, err error) rolelease.NoticeStart
+	start        func(role, project string, slot rolelease.PendingSlot, record rolelease.SendRecord, err error) rolelease.NoticeStart
 	passStart    func(w *s2World, ctx context.Context, project string) error
 	endOld       func(key string, read rolelease.Entry, now time.Time) (*rolelease.Batch, error)
 	forward      func(w *s2World, ctx context.Context, m s2Msg) error
@@ -99,7 +99,7 @@ func s2Real() s2Impl {
 			return rolelease.DecideRefusal(read, req, e, scan)
 		},
 		scan: func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
-			return rolelease.ScanPrefix(ctx, w.mailbox, scan, s2Page)
+			return w.scanPage(ctx, scan)
 		},
 		expire: func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 			return rolelease.DecideExpiry(read, c, record, scan, now)
@@ -374,7 +374,7 @@ func (w *s2World) admit(ctx context.Context, key string, send rolelease.Canonica
 }
 
 func (w *s2World) admitSelected(ctx context.Context, key string, send rolelease.CanonicalSend, answer rolelease.SelectedAnswer, stop string) (s2Msg, error) {
-	return w.admitFound(ctx, s3NewAt(key, send), send, answer, stop)
+	return w.admitFound(ctx, s3NewIn(w.leases, key, send), send, answer, stop)
 }
 
 func (w *s2World) admitFound(ctx context.Context, found rolelease.SendLookup, send rolelease.CanonicalSend, answer rolelease.SelectedAnswer, stop string) (s2Msg, error) {
@@ -398,7 +398,7 @@ func (w *s2World) store(ctx context.Context, msg s2Msg, stop string) (s2Msg, err
 	if err != nil {
 		return msg, err
 	}
-	publish, err := rolelease.SendCopy(record, s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(msg.project)))
+	publish, err := copyOf(record, s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(msg.project)))
 	if err != nil {
 		return msg, err
 	}
@@ -709,19 +709,27 @@ func (w *s2World) step() error {
 	return nil
 }
 
-func (w *s2World) startRead(slot rolelease.PendingSlot) rolelease.NoticeStart {
-	return w.startOf(slot, w.decided(slot).Read)
+func (w *s2World) scanPage(ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+	lease, err := w.read().Record()
+	if err != nil {
+		return scan, err
+	}
+	return rolelease.ScanPrefix(ctx, w.leases, lease, w.mailbox, scan, s2Page)
 }
 
-func (w *s2World) startOf(slot rolelease.PendingSlot, read rolelease.Entry) rolelease.NoticeStart {
+func (w *s2World) startRead(project string, slot rolelease.PendingSlot) rolelease.NoticeStart {
+	return w.startOf(project, slot, w.decided(slot).Read)
+}
+
+func (w *s2World) startOf(project string, slot rolelease.PendingSlot, read rolelease.Entry) rolelease.NoticeStart {
 	if read.Deleted {
-		return w.impl.start(slot, rolelease.SendRecord{}, rolelease.ErrNotFound)
+		return w.impl.start(recRole, project, slot, rolelease.SendRecord{}, rolelease.ErrNotFound)
 	}
 	record, err := rolelease.DecodeAdmissionRecord(read.Key, read.Value)
 	if err != nil || record.Send == nil {
-		return w.impl.start(slot, rolelease.SendRecord{}, fmt.Errorf("%q holds no SEND record: %v", read.Key, err))
+		return w.impl.start(recRole, project, slot, rolelease.SendRecord{}, fmt.Errorf("%q holds no SEND record: %v", read.Key, err))
 	}
-	return w.impl.start(slot, *record.Send, nil)
+	return w.impl.start(recRole, project, slot, *record.Send, nil)
 }
 
 func (w *s2World) records(ctx context.Context) rolelease.Listing {
@@ -745,7 +753,7 @@ func (w *s2World) admissionKeyOf(pub string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	found, _, ok, err := rolelease.FindAdmission(context.Background(), w.leases, lease, info.IDHash)
+	found, _, ok, err := rolelease.FindAdmission(context.Background(), w.leases, lease, info.IDHash, time.Now())
 	if err == nil && !ok {
 		err = fmt.Errorf("no generation of the chain from %s holds a record: %w", key, rolelease.ErrNotFound)
 	}
@@ -778,9 +786,16 @@ func (w *s2World) markerOf(ctx context.Context, project string, n rolelease.Pend
 	return nil
 }
 
+func s2Destination(kind rolelease.CallerKind) string {
+	if kind == rolelease.CallerDaemon {
+		return s2DaemonTopic
+	}
+	return s2NoticeTopic
+}
+
 func (w *s2World) noticeForm(pub string) (string, string, string) {
 	if record, err := w.admissionOf(pub); err == nil && record.SenderKind == rolelease.CallerDaemon && record.Notice != nil {
-		return s2DaemonTopic, "daemon", record.Notice.DedupeKey
+		return s2Destination(record.SenderKind), "daemon", record.Notice.DedupeKey
 	}
 	return s2NoticeTopic, "session", pub
 }
@@ -865,7 +880,7 @@ func (w *s2World) drain(ctx context.Context, project string) (bool, error) {
 	if err := w.impl.passStart(w, ctx, project); err != nil {
 		return false, err
 	}
-	return w.drainFrom(ctx, project, w.startRead(*slot))
+	return w.drainFrom(ctx, project, w.startRead(project, *slot))
 }
 
 func (w *s2World) drainFrom(ctx context.Context, project string, start rolelease.NoticeStart) (bool, error) {
@@ -942,7 +957,7 @@ func (w *s2World) deadLetterInput(project string, refusal rolelease.PendingRefus
 	in := rolelease.DeadLetterInput{Role: recRole, Project: project, Refusal: refusal}
 	if entry := w.entry(rolelease.AdmissionKey(w.lease().Generation, refusal.IDHash)); len(entry.Value) > 0 && !entry.Deleted {
 		if record, err := rolelease.DecodeAdmissionRecord(entry.Key, entry.Value); err == nil && record.Send != nil {
-			in.Routing, _ = record.Send.SenderRouting(s2NoticeTopic)
+			in.Routing, _ = record.Send.SenderRouting(s2Destination(record.Send.SenderKind))
 		}
 	}
 	return in
@@ -961,7 +976,7 @@ func (w *s2World) helpRefusalFrom(ctx context.Context, project string, sendRead 
 	if slot == nil || slot.Refusal == nil {
 		return false, nil
 	}
-	start := w.startOf(*slot, sendRead(*slot).Read)
+	start := w.startOf(project, *slot, sendRead(*slot).Read)
 	progressed := false
 	for range 12 {
 		state := w.state(project)
@@ -970,7 +985,7 @@ func (w *s2World) helpRefusalFrom(ctx context.Context, project string, sendRead 
 		}
 		refusal := *state.Pending.Refusal
 		in := w.deadLetterInput(project, refusal)
-		dl, err := w.impl.findDead(in, w.deadLetters(ctx, project))
+		dl, err := w.impl.findDead(in, start, w.deadLetters(ctx, project))
 		if err != nil {
 			return progressed, err
 		}
@@ -1811,6 +1826,8 @@ func TestReceiptPrefixContinuationSurvivesOtherProjectWrites(t *testing.T) {
 						"after the stream identity changed the continuation is %+v, want one restarted on %s above %d", d.Scan, s2RestoredStream, first.seq))
 			})
 		}},
+		{"abandoned-import", s2AbandonedImportBlocksNoReceipt},
+		{"import-committed-after-the-scan", s2ScanFromBeforeAnImport},
 	}
 	indexProof := s2Real().with(func(i *s2Impl) {
 		i.scan = func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
@@ -1865,11 +1882,164 @@ func TestReceiptPrefixContinuationSurvivesOtherProjectWrites(t *testing.T) {
 			return rolelease.DecideReceipt(read, req, e, scan)
 		}
 	})
+	underLease := func(change func(scan *rolelease.PrefixScan, lease rolelease.Lease)) s2Impl {
+		return s2Real().with(func(i *s2Impl) {
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil && scan.Target != 0 {
+					change(&scan, lease)
+				}
+				return rolelease.DecideReceipt(read, req, e, scan)
+			}
+		})
+	}
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
 		{"use index absence as prefix proof", "index-is-no-proof", indexProof},
 		{"reset continuation on unrelated project writes", "multi-page-continuation", resetOnAnyWrite},
 		{"keep the continuation across an own-project change", "multi-page-continuation", keepContinuation},
 		{"keep the continuation across a changed stream identity", "stream-identity-change-resets", keepContinuation},
 		{"commit from continuation without a final whole-revision check", "final-whole-revision-check", continuationCommit},
+		{"hold the mail behind an import that nothing committed", "abandoned-import", s2HoldBehindImports()},
+		{"deliver a second copy of an imported message", "abandoned-import", s2Real().with(func(i *s2Impl) {
+			i.deliver = func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.CopyDelivery, error) {
+				if record != nil {
+					unanchored := *record
+					unanchored.Anchor, record = nil, &unanchored
+				}
+				return rolelease.DeliverCopy(lease, c, record)
+			}
+		})},
+		{"keep the scan across an import's commit", "import-committed-after-the-scan", underLease(func(scan *rolelease.PrefixScan, lease rolelease.Lease) {
+			if p := lease.Active.PendingImport; p != nil {
+				scan.Import = p.ActivationID
+			}
+		})},
+		{"keep the scan of another generation", "import-committed-after-the-scan", underLease(func(scan *rolelease.PrefixScan, lease rolelease.Lease) {
+			scan.Generation = lease.Generation
+		})},
+	})
+}
+
+func s2HoldBehindImports() s2Impl {
+	return s2Real().with(func(i *s2Impl) {
+		i.scan = func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+			for _, c := range w.subjectCopies(ctx, w.mailbox, s2Subject(scan.Project)) {
+				if !s2IsMarker(c) && c.Sequence >= scan.Next && c.Sequence < scan.Target {
+					scan.Blocker, scan.Next = &c, c.Sequence
+					return scan, nil
+				}
+			}
+			return w.scanPage(ctx, scan)
+		}
+	})
+}
+
+func s2StrandedImport(ctx context.Context, w *s2World) (rolelease.MailboxCopy, error) {
+	m, err := w.admitImported(ctx, recProject, time.Now())
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	return m.copy, s2Purge(ctx, w, m)
+}
+
+func s2SecondImportedCopy(ctx context.Context, w *s2World) (rolelease.MailboxCopy, error) {
+	m, err := w.admitImported(ctx, recProject, time.Now())
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	if err := w.receive(ctx, m); err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	synctest.Sleep(leasetest.DuplicateWindow)
+	c := m.copy
+	second, err := w.mailbox.Publish(ctx, rolelease.Publish{Subject: c.Subject, MsgID: c.MsgID, PublicationID: c.PublicationID, Headers: c.Headers, Body: c.Body})
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	if second.Duplicate {
+		return rolelease.MailboxCopy{}, fmt.Errorf("the second copy of %s is the first at %d", m.pub, second.Sequence)
+	}
+	return w.mailbox.Get(ctx, second.Sequence)
+}
+
+func s2AbandonedImportBlocksNoReceipt(impl s2Impl) error {
+	var errs []error
+	for _, run := range []struct {
+		what   string
+		strand func(context.Context, *s2World) (rolelease.MailboxCopy, error)
+	}{
+		{"an imported copy with no record", s2StrandedImport},
+		{"a second copy of an imported message", s2SecondImportedCopy},
+	} {
+		errs = append(errs, s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+			left, err := run.strand(ctx, w)
+			if err != nil {
+				return err
+			}
+			m, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			shown, err := w.impl.deliver(w.lease(), left, w.recordOf(left))
+			if err != nil {
+				return err
+			}
+			if err := w.receive(ctx, m); err != nil {
+				return fmt.Errorf("behind %s: %w", run.what, err)
+			}
+			return errors.Join(
+				s2Expect(!shown.Data, "%s is delivered", run.what),
+				s2Expect(w.markerCount(recProject) == 0 && w.noticeCount(left.PublicationID) == 0, "%s left %d markers and %d notices", run.what, w.markerCount(recProject), w.noticeCount(left.PublicationID)))
+		}))
+	}
+	return errors.Join(errs...)
+}
+
+func s2ScanFromBeforeAnImport(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		imported, err := w.admitImported(ctx, recProject, time.Now())
+		if err != nil {
+			return err
+		}
+		staged, _, err := w.record(imported.key)
+		if err := errors.Join(err, s2Purge(ctx, w, imported)); err != nil {
+			return err
+		}
+		m, err := w.send(ctx, recProject, "")
+		if err != nil {
+			return err
+		}
+		receive := func(scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return impl.receipt(w, w.read(), w.req(m), w.evidence(ctx, m.seq), scan)
+		}
+		first, err := receive(rolelease.PrefixScan{})
+		if err != nil {
+			return err
+		}
+		scan, err := impl.scan(w, ctx, first.Scan)
+		if err != nil {
+			return err
+		}
+		if !scan.Complete() {
+			return fmt.Errorf("before the import commits the scan is %+v, want one past its copy at %d", scan, imported.seq)
+		}
+		elder := scan
+		elder.Generation--
+		inherited, inheritedErr := receive(elder)
+		staged.StagedBy = recActivation
+		value, err := rolelease.EncodeAdmissionRecord(imported.key, rolelease.AdmissionRecord{Send: &staged})
+		if err != nil {
+			return err
+		}
+		w.leases.Put(imported.key, value)
+		w.change(func(a *rolelease.Active) { a.PendingImport = stageDescriptor() })
+		late, err := receive(scan)
+		if err != nil {
+			return err
+		}
+		again, err := impl.scan(w, ctx, late.Scan)
+		return errors.Join(err, inheritedErr,
+			s2Expect(inherited.Write == nil && inherited.Help == rolelease.HelpScan, "on the scan of an earlier generation the receipt answers %q for %q", inherited.Outcome, inherited.Help),
+			s2Expect(late.Write == nil && late.Help == rolelease.HelpScan, "on a scan from before the import's commit the receipt answers %q for %q", late.Outcome, late.Help),
+			s2Expect(again.Blocker != nil && again.Blocker.Sequence == imported.seq, "after the commit the scan is %+v, want one that the imported copy at %d blocks", again, imported.seq))
 	})
 }

@@ -358,7 +358,7 @@ func s2FullLeaseOrdinary(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		_, admission, err := rolelease.AdmitSend(s3Send("pub-90"), s3NewAt(s3Key(90), s3Send("pub-90")), s3Selected())
+		_, admission, err := rolelease.AdmitSend(s3Send("pub-90"), s3NewIn(w.leases, s3Key(90), s3Send("pub-90")), s3Selected())
 		if err != nil {
 			return err
 		}

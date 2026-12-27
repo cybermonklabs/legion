@@ -15,6 +15,7 @@ const (
 	RecordPrepared RecordState = "prepared"
 	RecordQuiesced RecordState = "quiesced"
 	RecordGuarded  RecordState = "guarded"
+	RecordUnleased RecordState = "unleased"
 	RecordActive   RecordState = "active"
 )
 
@@ -99,7 +100,9 @@ func (read LeaseRead) Record() (RoleRecord, error) {
 		}
 		record := RoleRecord{Key: read.Key, Revision: read.Entry.Revision, Lease: lease, State: RecordActive}
 		if lease.Activating != nil {
-			record.State = map[ActivationPhase]RecordState{PhasePrepared: RecordPrepared, PhaseQuiesced: RecordQuiesced, PhaseGuard: RecordGuarded}[lease.Activating.Phase]
+			record.State = map[ActivationPhase]RecordState{
+				PhasePrepared: RecordPrepared, PhaseQuiesced: RecordQuiesced, PhaseGuard: RecordGuarded, PhaseUnleased: RecordUnleased,
+			}[lease.Activating.Phase]
 		}
 		return record, nil
 	case read.Unreadable:
@@ -140,7 +143,7 @@ const (
 // Activating phase, and leased with the Active lease. A record that no read returned has no answer.
 func (r RoleRecord) Public() (PublicAnswer, *Active) {
 	switch r.State {
-	case RecordAbsent, RecordPrepared, RecordQuiesced, RecordGuarded:
+	case RecordAbsent, RecordPrepared, RecordQuiesced, RecordGuarded, RecordUnleased:
 		return PublicNoLease, nil
 	case RecordActive:
 		return PublicLeased, r.Lease.Active

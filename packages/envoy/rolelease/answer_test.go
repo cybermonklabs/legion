@@ -68,10 +68,10 @@ func (w *s3World) newSend(ctx context.Context, generation uint64, in rolelease.S
 	if ok {
 		lease := rolelease.RoleRecord{Key: s3LeaseKey(generation, send.Role), State: rolelease.RecordAbsent}
 		if in.Authority == rolelease.AuthorityLease {
-			lease = s3ActiveLease(generation, send.Role)
+			lease = s3LeasedIn(w.leases, generation, send.Role)
 		}
 		var err error
-		found, err = w.impl.lookUp(ctx, w.leases, lease, rolelease.SendIdentity{Sender: in.Sender, PublicationID: send.PublicationID, StatedSender: send.StatedSender})
+		found, err = w.impl.lookUp(ctx, w.leases, lease, rolelease.SendIdentity{Sender: in.Sender, PublicationID: send.PublicationID, StatedSender: send.StatedSender, At: time.Now()})
 		if err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
@@ -635,7 +635,9 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		})},
 		{"create-the-record-accepting-then-refuse-it", "recorded-refusal", s3With(real, func(i *s3Impl) {
 			i.admitRefusal = func(send rolelease.CanonicalSend, found rolelease.SendLookup, _ *rolelease.LegacyRoute, _ rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
-				return rolelease.AdmitSend(send, s3NewAt(found.Key, send), s3Selected())
+				_, batch, err := rolelease.AdmitSend(send, s3NewAt(found.Key, send), s3Selected())
+				batch.Ops = batch.Ops[:min(1, len(batch.Ops))]
+				return rolelease.SendRecord{}, batch, err
 			}
 		})},
 		{"net-out-a-replaced-or-deleted-key-version", "full-lease", s3With(real, func(i *s3Impl) {
@@ -859,7 +861,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 		{"missing-answer-evidence", func(impl s3Impl) error {
 			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				key := s3Key(1)
-				_, batch, err := impl.admitRefusal(s3Send("pub-1"), s3NewAt(key, s3Send("pub-1")), nil, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed})
+				_, batch, err := impl.admitRefusal(s3Send("pub-1"), s3NewIn(w.leases, key, s3Send("pub-1")), nil, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed})
 				if err != nil {
 					return err
 				}
@@ -1036,7 +1038,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if _, err := impl.purge(key, wakeRead, nil, rolelease.LeaseRead{Key: leaseKey, Absent: true}, time.Now()); !errors.Is(err, rolelease.ErrRecordState) {
+					if _, err := impl.purge(key, wakeRead, nil, nil, rolelease.LeaseRead{Key: leaseKey, Absent: true}, time.Now()); !errors.Is(err, rolelease.ErrRecordState) {
 						return fmt.Errorf("the settled record with a pending wake allowed purge: %v", err)
 					}
 					if err := w.apply(ctx, batch); err != nil {
@@ -1132,12 +1134,12 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 			}
 		})},
 		{"purge-before-replay-expiry", "purge-after-the-answer-window", s3With(real, func(i *s3Impl) {
-			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
-				return rolelease.PurgeSendRecord(key, read, index, lease, now.Add(rolelease.AnswerWindow))
+			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
+				return rolelease.PurgeSendRecord(key, read, index, group, lease, now.Add(rolelease.AnswerWindow))
 			}
 		})},
 		{"purge-from-creation-not-answer", "delayed-stored-answer", s3With(real, func(i *s3Impl) {
-			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
+			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
 				record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
 				if err != nil {
 					return rolelease.Batch{}, err
@@ -1149,11 +1151,11 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 						return rolelease.Batch{}, err
 					}
 				}
-				return rolelease.PurgeSendRecord(key, read, index, lease, now)
+				return rolelease.PurgeSendRecord(key, read, index, group, lease, now)
 			}
 		})},
 		{"purge-a-never-answered-terminal-record", "delayed-stored-answer", s3With(real, func(i *s3Impl) {
-			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
+			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
 				record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
 				if err != nil {
 					return rolelease.Batch{}, err
@@ -1165,7 +1167,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 						return rolelease.Batch{}, err
 					}
 				}
-				return rolelease.PurgeSendRecord(key, read, index, lease, now)
+				return rolelease.PurgeSendRecord(key, read, index, group, lease, now)
 			}
 		})},
 		{"commit-an-unfenced-first-answer", "concurrent-first-answer-and-post-commit-pause", s3With(real, func(i *s3Impl) {
@@ -1206,7 +1208,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 			}
 		})},
 		{"purge-a-settled-record-with-a-pending-wake", "concurrent-first-answer-and-post-commit-pause", s3With(real, func(i *s3Impl) {
-			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
+			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
 				record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
 				if err != nil {
 					return rolelease.Batch{}, err
@@ -1218,7 +1220,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 						return rolelease.Batch{}, err
 					}
 				}
-				return rolelease.PurgeSendRecord(key, read, index, lease, now)
+				return rolelease.PurgeSendRecord(key, read, index, group, lease, now)
 			}
 		})},
 		{"recompute-the-copy-digest-over-the-retrys-origin", "lost-ack", s3With(real, func(i *s3Impl) {
@@ -1257,7 +1259,7 @@ func (w *s3World) generationMoves(ctx context.Context, from, to uint64) error {
 	if err != nil {
 		return err
 	}
-	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: from, From: from - 1})
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: from, From: from - 1, StreamID: leaseStream, MailboxStreamID: s3MailboxStream})
 	if err != nil {
 		return err
 	}
@@ -1488,4 +1490,48 @@ func s3OtherCallerFaults(real s3Impl) []recFault[s3Impl] {
 			}
 		})},
 	}
+}
+
+func rcLossOfAnUnknownCopyNeedsItsNonce(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		m, _, err := rcEndedLost(ctx, w, true)
+		if err != nil {
+			return err
+		}
+		record, err := w.recordAt(m.pub)
+		if err != nil {
+			return err
+		}
+		record.Original, record.AnsweredAt = nil, time.Time{}
+		key := rolelease.AdmissionKey(w.gen, w.ids[m.pub])
+		value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
+		if err != nil {
+			return err
+		}
+		read := rolelease.Entry{Key: key, Value: value, Revision: w.entry(key).Revision}
+		own := rcExactNotice(key, read)
+		own.StoredAt = record.CreatedAt.Add(time.Second)
+		other := *own
+		other.MsgID, other.Original = rolelease.NoticeMsgID(m.pub, s3Hex(0x99)), &rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 99}
+		retry := func(notice *rolelease.SentNotice) (rolelease.RetryDecision, error) {
+			return impl.answer(key, read, rolelease.SendRetry{Projects: []string{recProject}, Owner: rolelease.OwnerRead{Notice: notice}}, time.Now())
+		}
+		untold, untoldErr := retry(&other)
+		told, toldErr := retry(own)
+		return errors.Join(untoldErr, toldErr, s3Answer(untold.Answer, s3Unavailable()),
+			s2Expect(untold.Step == rolelease.RetryAnswer, "on a notice of another nonce, for a loss whose copy no record names, the retry takes the step %s", untold.Step),
+			s2Expect(told.Step == rolelease.RetryPersistAnswer, "on the loss's own notice the retry takes the step %s, want %s", told.Step, rolelease.RetryPersistAnswer))
+	})
+}
+
+func rcTakeNoticeByItsTime() rcImpl {
+	return rcReal().with(func(i *rcImpl) {
+		i.answer = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+			record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+			if notice := retry.Owner.Notice; err == nil && notice != nil && record.Send.OriginalCopy() == nil && !notice.StoredAt.Before(record.Send.CreatedAt) {
+				retry.Owner.Notice = rcExactNotice(key, read)
+			}
+			return rolelease.AnswerSendRetry(key, read, retry, now)
+		}
+	})
 }

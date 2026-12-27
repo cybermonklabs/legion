@@ -304,7 +304,44 @@ func TestLegacyForwardBarrierDecisionsAreConservative(t *testing.T) {
 					return s3Expect(errors.Is(err, rolelease.ErrMoveRefused), "a move on %s of a scan with no capture time decided %+v, %v", name, decision, err)
 				}))
 			}
+			errs = append(errs, s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				key := s3Key(1)
+				if err := w.openAction(ctx, key, "pub-1", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+					return err
+				}
+				record, _, _ := w.record(key)
+				foreign := s3Evidence(21, s3OtherStamp).Copy
+				err := s3StageDecision(w, ctx, key, rolelease.MoveDecision{ActivationID: recActivation, Digest: s3OwnDigest(record), Stored: &foreign})
+				return s3Expect(errors.Is(err, rolelease.ErrInvalidRequest) && s3Stages(w.leases) == 0, "a stage on another writer's copy with no time of the duplicate answered %v and left %d stages", err, s3Stages(w.leases))
+			}))
 			return s3Check(errs...)
+		}},
+		{"own-duplicate-raises-the-barrier", func(f s3Forward) error {
+			return s3Bubble(f.s3Impl, func(ctx context.Context, w *s3World) error {
+				key := s3Key(1)
+				if err := w.openAction(ctx, key, "pub-1", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+					return err
+				}
+				w.exec.script = []laneAnswer{{lose: true}}
+				if _, err := w.execute(ctx, key, rolelease.CauseCreation, true); err != nil {
+					return err
+				}
+				synctest.Sleep(time.Minute)
+				duplicateAt := time.Now().UTC()
+				result, err := w.execute(ctx, key, rolelease.CausePass, true)
+				if err != nil {
+					return err
+				}
+				if err := w.deliver(ctx, key, result, s3Listener); err != nil {
+					return err
+				}
+				_, err = s3Stored(w, key)
+				forward := w.forwardRead(s3Gen).Record
+				return s3Check(err,
+					s3Expect(len(w.lane.Stored()) == 1, "the lane holds %d copies of the forward", len(w.lane.Stored())),
+					s3Expect(forward.Outstanding == 0 && forward.Barrier.Equal(duplicateAt), "the forward's own duplicate at %s left count %d and barrier %s", duplicateAt, forward.Outstanding, forward.Barrier),
+					s3Expect(errors.Is(w.switchForward(ctx, f, s3Gen, duplicateAt.Add(72*time.Hour-time.Millisecond), s3Evidence1), rolelease.ErrSwitchRefused), "the switch landed 1ms before 72 hours after the duplicate"))
+			})
 		}},
 		{"F6", func(f s3Forward) error {
 			var errs []error
@@ -653,6 +690,20 @@ func s3ForwardFaults(real s3Forward) []recFault[s3Forward] {
 					in.Scan.CapturedAt = r.CreatedAt
 				}
 				return rolelease.DecideMoveSend(in, r, ev)
+			}
+		})},
+		{"stage-a-duplicate-with-no-time", "duplicate-with-no-time", fwdWith(real, func(f *s3Forward) {
+			f.stageMove = func(in rolelease.MoveStage, d rolelease.MoveDecision) (*rolelease.Batch, error) {
+				if d.Stored != nil && d.DuplicateAt.IsZero() {
+					d.DuplicateAt = d.Stored.StoredAt
+				}
+				return rolelease.StageMoveDecision(in, d)
+			}
+		})},
+		{"drop-the-time-of-the-forwards-own-duplicate", "own-duplicate-raises-the-barrier", fwdWith(real, func(f *s3Forward) {
+			f.applyResult = func(key string, read rolelease.Entry, result rolelease.ExecutionResult, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				result.DuplicateAt = nil
+				return rolelease.ApplyExecutionResult(key, read, result, s)
 			}
 		})},
 		{"apply-any-decision-to-the-action", "move-meets-a-foreign-copy", fwdWith(real, func(f *s3Forward) {
