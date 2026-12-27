@@ -2,16 +2,24 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Commits made in a live write's window are stored with the class measured against the write's
@@ -727,4 +735,296 @@ func (e errRow) Error() string { return string(e) }
 
 func isRolledBackFlush(err error) bool {
 	return err != nil && err.Error() == string(errRolledBackFlush)
+}
+
+// shadowReadWithin is how long a row below gives a flush or a rebuild to return while the shared
+// pool has no connection free. A read on the caller's own connection or on the rooms pool answers
+// in milliseconds; one that waits for a connection of the shared pool answers only once the row
+// lets its connections go.
+const shadowReadWithin = 10 * time.Second
+
+// A window class that another transaction's flush stores is measured on that transaction's own
+// connection (Ledger.flushThrough, roomShadow.readPrefix). The flush runs under the pool's
+// nested-acquire guard and with every other connection of the shared pool held, between the
+// agent's commit and its publish, while the room's own append of Bob's update is held. The flush
+// returns, its transaction keeps the statement_timeout it had, no measure departs, and Bob's
+// update into the paragraph the agent removed is stored as no change and credits nobody.
+func TestAFlushMeasuresTheWindowOnTheConnectionItHolds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+	})
+	service, artifactID, entered, release := heldAppendServiceOn(t, database)
+	service.addConnection(artifactID, 1, storedOrderBob)
+	defer service.removeConnection(artifactID, 1)
+	above := storedHead(t, service.store, artifactID)
+	service.afterLiveCommit = onFirst(artifactID, func() {
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+		awaitHeldAppend(t, entered)
+		flush := openWindowFlush(t, service, artifactID)
+		defer flush.discard()
+		if _, err := service.store.Pool.Exec(flush.ctx, `select 1`); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			t.Errorf("a second shared connection inside the flush's transaction = %v, want ErrNestedAcquire: the guard this row leans on is not armed", err)
+			return
+		}
+		before := statementTimeoutIn(t, flush)
+		letGo := holdSharedConnections(t, service.store, 1)
+		done := flush.start(artifactID)
+		flushed, returned := testwait.Within(done, shadowReadWithin)
+		letGo()
+		if !returned {
+			flushed = testwait.Receive(t, "the flush to return once the shared pool's connections were let go", done)
+			t.Errorf("the flush did not return within %s while its transaction held one shared connection and the row the other: its measure waited for a second", shadowReadWithin)
+		}
+		if flushed != nil {
+			t.Errorf("the flush of the write's window: %v", flushed)
+			return
+		}
+		if after := statementTimeoutIn(t, flush); after != before {
+			t.Errorf("the flush's transaction runs at statement_timeout %s after its measure, want the %s it had before", after, before)
+		}
+		if err := flush.ledger.Commit(flush.ctx); err != nil {
+			t.Errorf("commit the flush's transaction: %v", err)
+		}
+	})
+	defer func() { service.afterLiveCommit = nil }()
+
+	if _, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent); err != nil {
+		t.Fatalf("the agent's replacement: %v", err)
+	}
+	release()
+	requireStoredClasses(t, service, artifactID, above, []bool{true, false})
+	requireCredited(t, service, artifactID, storedOrderBob, false)
+	if causes := service.shadowMeasures.byCause(); len(causes) > 0 {
+		t.Errorf("the shadow's measures departed %v, want none: the flush's measure reads on the transaction it holds", causes)
+	}
+}
+
+// A measure whose caller holds no connection, the publish's (measureWindow), reads the write's
+// prefix on the rooms pool (roomShadow.readPrefix). With every connection of the shared pool held,
+// the rebuild returns the document as it stood at the prefix, without the agent's edit stored
+// above it.
+func TestARebuildWithNoConnectionHeldReadsOnTheRoomsPool(t *testing.T) {
+	t.Parallel()
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+	})
+	artifactID := createDocument(t, database, "# First")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	prefix := storedHead(t, database, artifactID)
+	if _, err := joinedReplaceText(service, artifactID, "First.\n\nSecond, later.\n", storedOrderAgent); err != nil {
+		t.Fatalf("the agent's replacement: %v", err)
+	}
+	if head := storedHead(t, database, artifactID); head <= prefix {
+		t.Fatalf("the agent's replacement left the head at %d, want rows above the prefix %d for the rebuild to leave out", head, prefix)
+	}
+	shadow := &roomShadow{service: service, room: artifactID, prefix: persistence.Version(prefix), readBound: shadowReadBound}
+
+	type rebuild struct {
+		doc *crdt.Doc
+		err error
+	}
+	letGo := holdSharedConnections(t, database, 2)
+	done := make(chan rebuild, 1)
+	go func() {
+		shadow.mu.Lock()
+		defer shadow.mu.Unlock()
+		doc, err := shadow.rebuilt(prefixRead{ctx: context.Background()}, artifactID)
+		done <- rebuild{doc: doc, err: err}
+	}()
+	got, returned := testwait.Within(done, shadowReadWithin)
+	letGo()
+	if !returned {
+		got = testwait.Receive(t, "the rebuild to return once the shared pool's connections were let go", done)
+		t.Errorf("the rebuild did not return within %s while the row held every shared connection: it read on the shared pool", shadowReadWithin)
+	}
+	if got.err != nil {
+		t.Fatalf("rebuild the write's state at version %d with every shared connection held: %v", prefix, got.err)
+	}
+	if markdown := shadowMarkdown(got.doc, true); markdown == nil || *markdown != "First.\n\nSecond.\n" {
+		t.Errorf("the rebuild at version %d renders %v, want the document as it stood there: %q", prefix, markdown, "First.\n\nSecond.\n")
+	}
+}
+
+// A measure on its caller's connection that runs past its bound fails the measure alone
+// (roomShadow.readPrefix): the read runs in a savepoint under a statement_timeout of the bound, and
+// the transaction rolls back to that savepoint. A transaction of the row locks doc_updates, so the
+// read waits past the bound. Bob's update is stored as the room's observer recorded it, counted as
+// a rebuild that failed, and the flush's transaction goes on under the statement_timeout it had and
+// commits it.
+func TestAFlushWhoseMeasurePassesItsBoundStillCommits(t *testing.T) {
+	t.Parallel()
+	service, artifactID, entered, release := heldAppendService(t)
+	service.addConnection(artifactID, 1, storedOrderBob)
+	defer service.removeConnection(artifactID, 1)
+	above := storedHead(t, service.store, artifactID)
+	service.afterLiveCommit = onFirst(artifactID, func() {
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+		awaitHeldAppend(t, entered)
+		flush := openWindowFlush(t, service, artifactID)
+		defer flush.discard()
+		shadow := residentShadow(service, artifactID)
+		if shadow == nil {
+			t.Error("no shadow is resident in the write's window, so no measure here reads its prefix")
+			return
+		}
+		shadow.mu.Lock()
+		shadow.readBound = 100 * time.Millisecond
+		shadow.mu.Unlock()
+		before := statementTimeoutIn(t, flush)
+		letGo := lockDocUpdates(t, service.store)
+		done := flush.start(artifactID)
+		departed := testwait.Holds(shadowReadWithin, testwait.Poll, func() bool { return service.shadowMeasures.rebuildFailed.Load() > 0 })
+		letGo()
+		flushed := testwait.Receive(t, "the flush to return once doc_updates was let go", done)
+		if !departed {
+			t.Errorf("no measure failed within %s while doc_updates was locked past its %s bound", shadowReadWithin, 100*time.Millisecond)
+		}
+		if flushed != nil {
+			t.Errorf("the flush failed once its measure ran past its bound: %v; the measure's failure must leave the flush's transaction as it was", flushed)
+			return
+		}
+		if after := statementTimeoutIn(t, flush); after != before {
+			t.Errorf("the flush's transaction runs at statement_timeout %s after its measure, want the %s it had before", after, before)
+		}
+		if err := flush.ledger.Commit(flush.ctx); err != nil {
+			t.Errorf("the flush's transaction did not commit after its measure ran past its bound: %v", err)
+		}
+	})
+	defer func() { service.afterLiveCommit = nil }()
+
+	if _, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent); err != nil {
+		t.Fatalf("the agent's replacement: %v", err)
+	}
+	release()
+	requireStoredClasses(t, service, artifactID, above, []bool{true, true})
+	requireCredited(t, service, artifactID, storedOrderBob, true)
+	if causes := service.shadowMeasures.byCause(); len(causes) != 1 || causes[shadowCauseRebuildFailed] != 1 {
+		t.Errorf("the shadow's measures departed %v, want one %q", causes, shadowCauseRebuildFailed)
+	}
+}
+
+// statementTimeoutIn is the statement_timeout in force in the flush's transaction.
+func statementTimeoutIn(t *testing.T, flush *windowFlush) string {
+	t.Helper()
+	var timeout string
+	if err := flush.tx.QueryRow(flush.ctx, `select current_setting('statement_timeout')`).Scan(&timeout); err != nil {
+		t.Fatalf("read the flush transaction's statement_timeout: %v", err)
+	}
+	return timeout
+}
+
+// lockDocUpdates holds doc_updates in access exclusive mode in a transaction of its own, so every
+// read of a document's stored rows waits, and answers what lets it go.
+func lockDocUpdates(t *testing.T, database *store.Store) (letGo func()) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that locks doc_updates: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `lock table doc_updates in access exclusive mode`); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("lock doc_updates: %v", err)
+	}
+	return func() { _ = tx.Rollback(ctx) }
+}
+
+// windowFlush is a transaction of its own that stores a room's updates through a read of the room,
+// as a version or an operation of another write does (Ledger.flushThrough), under a context that
+// carries the pool's nested-acquire guard. It holds the document's lock, as those callers do.
+type windowFlush struct {
+	ctx    context.Context
+	tx     pgx.Tx
+	ledger *Ledger
+	point  roomPoint
+}
+
+func openWindowFlush(t *testing.T, service *Service, artifactID string) *windowFlush {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the flush's transaction: %v", err)
+	}
+	joined, ledger := service.Join(ctx, tx)
+	flush := &windowFlush{ctx: joined, tx: tx, ledger: ledger}
+	if err := lockDocumentRoom(joined, tx, artifactID); err != nil {
+		flush.discard()
+		t.Fatalf("lock the document in the flush's transaction: %v", err)
+	}
+	if _, flush.point, _, err = service.readPoint(artifactID, service.srv.GetDoc(artifactID)); err != nil {
+		flush.discard()
+		t.Fatalf("read the room: %v", err)
+	}
+	return flush
+}
+
+// start flushes the room through the read in a goroutine and answers the channel its error comes on.
+func (f *windowFlush) start(artifactID string) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- f.ledger.flushThrough(f.ctx, f.tx, artifactID, f.point) }()
+	return done
+}
+
+// discard rolls back what the flush has not committed.
+func (f *windowFlush) discard() {
+	f.ledger.Discard()
+	_ = f.tx.Rollback(f.ctx)
+}
+
+// holdSharedConnections takes count connections of database's shared pool and answers what gives
+// them back.
+func holdSharedConnections(t *testing.T, database *store.Store, count int) (letGo func()) {
+	t.Helper()
+	var held []*pgxpool.Conn
+	letGo = func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+		held = nil
+	}
+	for range count {
+		conn, err := database.Pool.Acquire(context.Background())
+		if err != nil {
+			letGo()
+			t.Fatalf("hold a shared connection: %v", err)
+		}
+		held = append(held, conn)
+	}
+	return letGo
+}
+
+// heldAppendServiceOn is heldAppendService on database.
+func heldAppendServiceOn(t *testing.T, database *store.Store) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
+	t.Helper()
+	artifactID = createDocument(t, database, "# First")
+	enteredCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	held := &blockingFirstAppendStore{VersionedStore: NewPgVersioned(database), entered: enteredCh, release: releaseCh}
+	service = New(Deps{
+		Store:       database,
+		Persistence: held,
+		Events:      events.NewBroker(),
+		Identity:    headerIdentity(database),
+		Origins:     testOrigins,
+		Settle:      time.Hour,
+	})
+	release = func() {
+		if held.released.CompareAndSwap(false, true) {
+			close(releaseCh)
+		}
+	}
+	testcleanup.Add(t, release)
+	testcleanup.Add(t, func() {
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	return service, artifactID, enteredCh, release
 }

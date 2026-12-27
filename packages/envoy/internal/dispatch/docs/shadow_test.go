@@ -217,7 +217,7 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 	elsewhere := class(2, other, true, otherInflight, nil)
 
 	window := shadowWindow{shadow: shadow, cursor: instance, from: shadow.from}
-	stored := storedClasses("room", window, []*queuedClass{atRead, nowChanged, nowUnchanged, elsewhere})
+	stored := storedClasses(prefixRead{}, "room", window, []*queuedClass{atRead, nowChanged, nowUnchanged, elsewhere})
 	want := []storedClass{
 		{changed: false, credit: nil},
 		{changed: true, credit: recorded},
@@ -229,11 +229,11 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 			t.Errorf("class %d is stored as %+v, want %+v", index, stored[index], want[index])
 		}
 	}
-	if again := storedClasses("room", window, []*queuedClass{nowChanged}); again[0] != want[1] {
+	if again := storedClasses(prefixRead{}, "room", window, []*queuedClass{nowChanged}); again[0] != want[1] {
 		t.Errorf("the measured class is stored again as %+v, want %+v", again[0], want[1])
 	}
 	window.until = 3
-	if closed := storedClasses("room", window, []*queuedClass{class(3, instance, true, inflight, nil)}); closed[0] != (storedClass{changed: true, credit: inflight}) {
+	if closed := storedClasses(prefixRead{}, "room", window, []*queuedClass{class(3, instance, true, inflight, nil)}); closed[0] != (storedClass{changed: true, credit: inflight}) {
 		t.Errorf("a class past the window is stored as %+v, want the class its observer recorded", closed[0])
 	}
 }

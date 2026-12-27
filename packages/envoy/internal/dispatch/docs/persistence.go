@@ -419,7 +419,21 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 		return nil, fmt.Errorf("begin materialize document: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	head, err := p.head(ctx, tx, room)
+	update, err := p.materializeAt(ctx, tx, room, version)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit materialize document: %w", err)
+	}
+	return update, nil
+}
+
+// materializeAt is the document's state through version, as q reads its stored rows: the read of
+// MaterializeAt, on a transaction that MaterializeAt's caller opens, or that a live write's shadow
+// is given (roomShadow.readPrefix). A version past the head reads through the head.
+func (p *PgVersioned) materializeAt(ctx context.Context, q store.Queryer, room string, version persistence.Version) ([]byte, error) {
+	head, err := p.head(ctx, q, room)
 	if err != nil {
 		return nil, err
 	}
@@ -429,11 +443,11 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if version > head {
 		version = head
 	}
-	cuts, err := readGuardedCuts(ctx, tx, room, int64(version))
+	cuts, err := readGuardedCuts(ctx, q, room, int64(version))
 	if err != nil {
 		return nil, err
 	}
-	update, err := stateThrough(p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
+	update, err := stateThrough(p.logger, room, version, storedUpdates(ctx, q, room, version, cuts), p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -441,14 +455,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit materialize document: %w", err)
-	}
-	return update, nil
+	return stateWithGuarded(update, guarded, p.maxPendingItems)
 }
 
 func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, state []byte) (persistence.Version, error) {

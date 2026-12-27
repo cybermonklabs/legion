@@ -184,8 +184,10 @@ const roomsApplicationName = "dispatch-rooms"
 // waits until one is given back.
 //
 // It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
-// other connection (poolguard.HoldsConnection stays on its context, so a read of the shared pool under
-// it is refused), and no holder of a document lock ever waits for a connection of this pool:
+// other connection: the measure it makes of a live write's window reads the document's stored rows
+// on that same connection (the docs package's roomShadow.readPrefix), and
+// poolguard.HoldsConnection stays on its context, so a read of the shared pool under it is
+// refused. No holder of a document lock ever waits for a connection of this pool:
 // settlements, live writes and the other withRoomLock callers take theirs where they always have,
 // so every holder of a lock a batch can wait on finishes without one of these connections.
 const roomAppendsPoolSize = 8

@@ -83,7 +83,7 @@ func TestAShadowBatchRebuildsItsPrefixOnce(t *testing.T) {
 		return buildFork(crdt.NewClientID(), prefix)
 	}}
 	for range 2 {
-		got := shadow.measureBatch("room", classes, []shadowRepair{{seq: 2, update: repair}})
+		got := shadow.measureBatch(prefixRead{}, "room", classes, []shadowRepair{{seq: 2, update: repair}})
 		if !slices.Equal(got, []bool{true, true}) {
 			t.Fatalf("the batch measured %v, want both paragraph insertions to change the rendering", got)
 		}

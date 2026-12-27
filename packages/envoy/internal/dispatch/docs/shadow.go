@@ -8,9 +8,14 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type roomShadow struct {
@@ -22,11 +27,13 @@ type roomShadow struct {
 	logger  *slog.Logger
 
 	// service and room name the document whose stored rows a measure reads the write's prefix
-	// from, and count what that read cost (rebuilt). rebuild stands in for the read where a
-	// test gives the shadow a state of its own; nil reads the rows.
-	service *Service
-	room    string
-	rebuild func() (*crdt.Doc, error)
+	// from, and count what that read cost (rebuilt). readBound bounds that read (readPrefix):
+	// shadowReadBound, which newShadow gives it. rebuild stands in for the read where a test gives
+	// the shadow a state of its own; nil reads the rows.
+	service   *Service
+	room      string
+	readBound time.Duration
+	rebuild   func() (*crdt.Doc, error)
 
 	mu       sync.Mutex
 	released bool
@@ -76,7 +83,7 @@ func (w *liveWrite) newShadow(service *Service) *roomShadow {
 		prefix, updates, replayed = 0, w.updates[w.rebuiltAt:], max(0, w.replayed-w.rebuiltAt)
 	}
 	w.shadow = &roomShadow{
-		cursor: w.point.cursor, from: w.point.seq, service: service, room: w.artifactID,
+		cursor: w.point.cursor, from: w.point.seq, service: service, room: w.artifactID, readBound: shadowReadBound,
 		prefix: prefix, parked: w.parked, updates: updates, replayed: replayed,
 	}
 	return w.shadow
@@ -215,7 +222,8 @@ func (s *Service) closeShadow(write *liveWrite) {
 //
 // It reads the room's queue under the state's mu and measures with that lock let go, as a flush
 // does (flushRun), and runs the hook a test drops the shadow in between the two
-// (Service.beforeFlushMeasure).
+// (Service.beforeFlushMeasure). It holds no connection, so its measure reads the write's prefix
+// on the rooms pool (readPrefix).
 func (s *Service) measureWindow(write *liveWrite) {
 	shadow := write.shadow
 	if shadow == nil {
@@ -244,7 +252,7 @@ func (s *Service) measureWindow(write *liveWrite) {
 	if len(taking) > 0 && s.beforeFlushMeasure != nil {
 		s.beforeFlushMeasure(write.artifactID)
 	}
-	shadow.measureBatch(write.artifactID, taking, window.repairs)
+	shadow.measureBatch(prefixRead{ctx: context.Background()}, write.artifactID, taking, window.repairs)
 	shadow.release()
 }
 
@@ -253,7 +261,7 @@ type storedClass struct {
 	credit  *UpdateCredit
 }
 
-func storedClasses(room string, window shadowWindow, classes []*queuedClass) []storedClass {
+func storedClasses(read prefixRead, room string, window shadowWindow, classes []*queuedClass) []storedClass {
 	var provisional []*queuedClass
 	for _, class := range classes {
 		if window.shadow != nil && window.provisional(class.cursor, class.seq) {
@@ -262,7 +270,7 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 	}
 	var measured []bool
 	if len(provisional) > 0 {
-		measured = window.shadow.measureBatch(room, provisional, window.repairs)
+		measured = window.shadow.measureBatch(read, room, provisional, window.repairs)
 	}
 	stored := make([]storedClass, len(classes))
 	next := 0
@@ -283,16 +291,17 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 	return stored
 }
 
-func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowRepair) bool {
-	return sh.measureBatch(room, []*queuedClass{class}, repairs)[0]
+func (sh *roomShadow) measure(read prefixRead, room string, class *queuedClass, repairs []shadowRepair) bool {
+	return sh.measureBatch(read, room, []*queuedClass{class}, repairs)[0]
 }
 
-// measureBatch measures classes in sequence order, rebuilding the prefix at most once.
+// measureBatch measures classes in sequence order, rebuilding the prefix at most once, where read
+// says (readPrefix).
 // The rebuilt document advances through repairs and measured classes and is dropped on return;
 // only each class's verdict and update survive for a later flush that rolled back. A class that
 // follows another with nothing applied between them reads that class's rendering as its own
 // before, so the document is not rendered twice in the same state.
-func (sh *roomShadow) measureBatch(room string, classes []*queuedClass, repairs []shadowRepair) []bool {
+func (sh *roomShadow) measureBatch(read prefixRead, room string, classes []*queuedClass, repairs []shadowRepair) []bool {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	changed := make([]bool, len(classes))
@@ -317,7 +326,7 @@ func (sh *roomShadow) measureBatch(room string, classes []*queuedClass, repairs 
 		}
 		if doc == nil && cause == "" {
 			var err error
-			doc, err = sh.rebuilt(room)
+			doc, err = sh.rebuilt(read, room)
 			switch {
 			case errors.Is(err, errPrefixFolded):
 				cause = shadowCausePrefixFolded
@@ -411,30 +420,33 @@ func (sh *roomShadow) departed(class *queuedClass, cause string) bool {
 var errPrefixFolded = errors.New("a compaction folded the rows below a live write's prefix")
 
 // rebuilt is the state the write that left this shadow was made on, built for one measure and
-// dropped with it: the document's stored rows through the write's prefix (MaterializeAt), which
-// hold everything the write was made on and none of its own rows, decoded as a room's load
-// decodes them (buildFork); then what the room held parked at the write's read point
+// dropped with it: the document's stored rows through the write's prefix, read where read says
+// (readPrefix), which hold everything the write was made on and none of its own rows, decoded as
+// a room's load decodes them (buildFork); then what the room held parked at the write's read point
 // (liveWrite.parked); then the write's own updates, applied as the state the write stands on
 // holds them, the boundary of its last abandon rebuild included (applyWriteUpdates), which is
 // how the write's stored state applies them: pending deletes stay parked across local
 // operations and are retried only by replay before an abandon boundary.
 // It is counted as one decode of a stored history, tagged shadow (the recorder's `loaded`). The
 // caller holds sh.mu.
-func (sh *roomShadow) rebuilt(room string) (*crdt.Doc, error) {
+func (sh *roomShadow) rebuilt(read prefixRead, room string) (*crdt.Doc, error) {
 	if sh.rebuild != nil {
 		return sh.rebuild()
 	}
 	if sh.service == nil {
 		return nil, fmt.Errorf("the shadow of %s knows no service to read the document's rows with", room)
 	}
-	stored, err := sh.service.persistence.MaterializeAt(context.Background(), sh.room, sh.prefix)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's rows through version %d for a live write's shadow: %w", int64(sh.prefix), err)
-	}
-	// A prefix the document had rows at that answers no state at all is one a compaction folded
-	// away: every standing row lies above it.
-	if sh.prefix > 0 && len(stored) == 0 {
-		return nil, errPrefixFolded
+	var stored []byte
+	if sh.prefix > 0 {
+		var err error
+		if stored, err = sh.readPrefix(read); err != nil {
+			return nil, fmt.Errorf("read the document's rows through version %d for a live write's shadow: %w", int64(sh.prefix), err)
+		}
+		// A prefix the document had rows at that answers no state at all is one a compaction
+		// folded away: every standing row lies above it.
+		if len(stored) == 0 {
+			return nil, errPrefixFolded
+		}
 	}
 	sh.service.blockWork().loadedState(blockWorkShadowState)
 	doc, err := buildFork(crdt.NewClientID(), stored)
@@ -452,6 +464,88 @@ func (sh *roomShadow) rebuilt(room string) (*crdt.Doc, error) {
 	return doc, nil
 }
 
+// shadowReadBound bounds a measure's read of the write's prefix (readPrefix). A flush reads it
+// while its caller holds the document's lock - a transaction's flush, or a room's batch of browser
+// updates - so every writer of the document waits for the read, and a measure that cannot read
+// within the bound stores the class the room's observer recorded (shadowCauseRebuildFailed).
+const shadowReadBound = 5 * time.Second
+
+// shadowConn is a connection a measure's caller holds in an open transaction: a transaction of
+// the shared pool (Ledger.flushThrough, Ledger.storeRepair, readCreditBound), or the connection a
+// room's batch of browser updates holds with the document's lock (appendRoomTx).
+type shadowConn interface {
+	store.Queryer
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// prefixRead is where a measure reads the write's prefix (readPrefix): under ctx, the context of
+// the caller that asked for the measure, on conn, the connection that caller holds, or on the rooms
+// pool where conn is nil.
+type prefixRead struct {
+	ctx  context.Context
+	conn shadowConn
+}
+
+// ledgerRead is the read of a caller whose transaction ctx's ledger holds: the one it joined
+// (Service.Join, joinAtOnce), or the one its writes go to (a settlement's). Under a context with
+// no ledger, or a ledger with no transaction, the read is the rooms pool's.
+func ledgerRead(ctx context.Context) prefixRead {
+	read := prefixRead{ctx: ctx}
+	ledger := ledgerFrom(ctx)
+	switch {
+	case ledger == nil:
+	case ledger.tx != nil:
+		read.conn = ledger.tx
+	case ledger.writer != nil:
+		read.conn = ledger.writer
+	}
+	return read
+}
+
+// shadowSavepoint is the savepoint a measure reads the write's prefix inside on its caller's
+// connection (readPrefix).
+const shadowSavepoint = "shadow_prefix_read"
+
+// readPrefix is the document's state through the write's prefix (PgVersioned.materializeAt), read
+// where read says under sh.readBound, never on a second connection of the shared pool: a caller
+// that holds one of its connections and the document's lock and asks for another can wait behind
+// every holder of the pool, writers that wait on that lock among them.
+//
+// On the caller's connection it reads inside a savepoint, each statement under a statement_timeout
+// of the bound set in that savepoint, and rolls back to the savepoint whatever the read answered: a
+// read that fails or runs past the bound fails the measure alone, and the caller's transaction goes
+// on as it was, under the statement_timeout it had. A context deadline would not bound it so: pgx
+// closes a connection whose context ends mid-statement, and the caller's transaction with it.
+//
+// With no connection held it reads on the rooms pool (store.Pool.Rooms), in a read-only snapshot of
+// its own under a context deadline of the bound, as a document load reads: a load takes no lock and
+// always finishes, so the wait for one of its connections ends.
+func (sh *roomShadow) readPrefix(read prefixRead) ([]byte, error) {
+	versioned := sh.service.persistence.pgVersioned()
+	if read.conn == nil {
+		ctx, cancel := context.WithTimeout(read.ctx, sh.readBound)
+		defer cancel()
+		rooms, err := sh.service.store.Pool.Rooms()
+		if err != nil {
+			return nil, err
+		}
+		tx, err := rooms.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("begin the read on the rooms pool: %w", err)
+		}
+		defer tx.Rollback(ctx)
+		return versioned.materializeAt(ctx, tx, sh.room, sh.prefix)
+	}
+	if _, err := read.conn.Exec(read.ctx, "savepoint "+shadowSavepoint+"; "+store.StatementTimeoutSetting(sh.readBound)); err != nil {
+		return nil, fmt.Errorf("open the read's savepoint: %w", err)
+	}
+	stored, err := versioned.materializeAt(read.ctx, read.conn, sh.room, sh.prefix)
+	if _, undo := read.conn.Exec(read.ctx, "rollback to savepoint "+shadowSavepoint+"; release savepoint "+shadowSavepoint); undo != nil {
+		return nil, errors.Join(err, fmt.Errorf("roll back the read's savepoint: %w", undo))
+	}
+	return stored, err
+}
+
 // blockWorkShadowState tags the decode a shadow's measure makes of the document's rows
 // (roomShadow.rebuilt), which the recorder holds in `loaded`.
 const blockWorkShadowState = "shadow"
@@ -462,7 +556,8 @@ const (
 	// shadowCausePrefixFolded: a compaction folded the rows the write's prefix is read from
 	// (errPrefixFolded).
 	shadowCausePrefixFolded = "prefix folded"
-	// shadowCauseRebuildFailed: the rebuild of the write's state failed for another reason.
+	// shadowCauseRebuildFailed: the rebuild of the write's state failed for another reason, a read
+	// of its prefix past its bound among them (readPrefix).
 	shadowCauseRebuildFailed = "rebuild failed"
 	// shadowCauseReleased: the shadow was released before the measure ran (release).
 	shadowCauseReleased = "shadow released"
