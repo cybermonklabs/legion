@@ -58,6 +58,9 @@ Perennial.CipherBridge.wp_scopedEntity
 Perennial.CipherBridge.wp_slices_Index
 Perennial.CipherBridge.wp_slices_Contains
 Perennial.CipherBridge.wp_scopeCovers
+# The two loops of addBounds, given what its closure add does. addBounds itself is not proved.
+Perennial.CipherBridge.wp_cred_bounds_loop
+Perennial.CipherBridge.wp_prof_bounds_loop
 
 # The loop over the credentials. The last theorem is for every list of rows and assumes nothing about
 # fmt.Errorf. The two before it are given what Errorf returns.

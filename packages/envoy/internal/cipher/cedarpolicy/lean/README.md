@@ -198,7 +198,7 @@ python3 translation-check.py patch --perennial PERENNIAL_CHECKOUT --work WORK_A 
 python3 translation-check.py generate --module PATH/TO/THE/GO/MODULE --perennial PERENNIAL_CHECKOUT \
   --work WORK_B --install .
 # then the two `lake build` lines of verify.sh
-python3 translation-check.py consumed --project .
+python3 translation-check.py consumed --project . --module PATH/TO/THE/GO/MODULE
 bash axioms-gate.sh AxiomCheck.lean && bash axioms-gate.sh AxiomCheckBridge.lean
 ```
 
@@ -226,9 +226,9 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   return. It has one theorem about the whole of `compile`: for a revision with an empty or repeated name among
   its credentials or its profiles, or a profile whose credential is missing, it returns nil, nil and an
   error. Of the loop over the policies it checks two pieces of one row: the error for an id that an
-  earlier row has, and the step through the views given what `ParsePolicy` returned. That loop as a whole,
-  what `compile` returns for every other revision, and the other functions that it calls are outside every
-  claim. A
+  earlier row has, and the step through the views given what `ParsePolicy` returned. Of `addBounds` it checks
+  the two loops, given what the closure `add` does. The loop over the policies and `addBounds` as wholes, what
+  `compile` returns for every other revision, and the other functions that it calls are outside every claim. A
   theorem's premises are part of what it says: those
   about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
   gives and nothing here proves.
@@ -244,9 +244,9 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   its pools. Perennial's proofs of `errors`, `reflect` and `time` assume its models of reflection and of
   the clock, which these theorems name as instances.
 - That a package's initialiser runs every initialiser Go runs before it. The translated one runs those of the
-  packages in its `imports` list, and nothing reports what that list leaves out. Go 1.27.3's `fmt` also
-  imports `internal/fmtsort`, `math` and `os`; the list for cedar-go's `types` leaves out 19 packages, the
-  one for `x/exp/ast` 5, and the one for `policyrev` 2. The theorems named `_initialised` say nothing of them.
+  packages in its `imports` list and no others. `initialisers_left_out` in the lock names the others, for each
+  package that a theorem's premises reach, and the checker compares it with what Go says each package imports.
+  No theorem says what those initialisers do, the ones named `_initialised` included.
 - **That the theorems about `fmt` and `compile` hold of the released binary.** Their premises say that each
   function of every package they reach has the body this translation gives it, used or not. The checker
   requires each of those packages to be tied to the Go that builds the program, as above. Two things
