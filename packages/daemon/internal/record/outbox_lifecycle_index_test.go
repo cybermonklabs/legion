@@ -53,7 +53,8 @@ func TestTheOverdueGaugeCountsEveryKindOfTheLifecycleLane(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	due := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	for _, kind := range LaneKinds(LaneLifecycle) {
+	counted := func(kind OutboxKind) {
+		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
 			var id int64
 			must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, next_at, attempts, last_error)
@@ -68,5 +69,13 @@ func TestTheOverdueGaugeCountsEveryKindOfTheLifecycleLane(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+	for _, kind := range LaneKinds(LaneLifecycle) {
+		counted(kind)
+	}
+	// The loop above takes its kinds from the list the overdue query is built from, so a kind
+	// dropped from that list is hidden from both. These kinds are named independently of it.
+	for _, kind := range []OutboxKind{OutboxKindWaitDue, OutboxKindSupervise, OutboxKindCheckWake} {
+		counted(kind)
 	}
 }

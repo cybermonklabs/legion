@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -103,8 +104,29 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 		t.Fatalf("the leased row of %s after a gate change = %d rows (id %d) carrying %+v, want the one row %d carrying %+v",
 			issue, rows, marked.ID, carried.Gates, id, spec)
 	}
-	if marked.LeaseToken != leased.LeaseToken+"+queued-again" {
-		t.Fatalf("the lease of %s's publication = %q, want the running attempt's %q marked queued again", issue, marked.LeaseToken, leased.LeaseToken)
+	inTx(t, st, func(tx pgx.Tx) {
+		running, err := records.OutboxLeased(ctx, tx, id, leased.LeaseToken)
+		must(t, err)
+		if !running {
+			t.Fatalf("queueing %s again under a running attempt took that attempt's lease off the row", issue)
+		}
+		ended, err := records.OutboxLeased(ctx, tx, id, attempt.LeaseToken)
+		must(t, err)
+		if ended {
+			t.Fatalf("the publication of %s answers to the lease of an attempt that already retried", issue)
+		}
+	})
+	var stale error
+	inTx(t, st, func(tx pgx.Tx) {
+		stale = records.FinishLeasedOutbox(ctx, tx, id, attempt.LeaseToken)
+	})
+	if !errors.Is(stale, ErrOutboxLeaseLost) {
+		t.Fatalf("finishing %s's publication under the retried attempt's lease = %v, want %v: only the running attempt may release the row queued again under it",
+			issue, stale, ErrOutboxLeaseLost)
+	}
+	if held, _, rows := gatePublication(t, st, issue); rows != 1 || held.ID != id || held.LeaseToken == "" {
+		t.Fatalf("the stale finish left %s = %d rows (id %d) leased %q, want the one row %d still held by the running attempt",
+			issue, rows, held.ID, held.LeaseToken, id)
 	}
 	var freed error
 	inTx(t, st, func(tx pgx.Tx) {
