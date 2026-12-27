@@ -703,8 +703,15 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	}
 	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
 	if err != nil {
+		// Two shapes, told apart by proof rather than by where the failure happened. A failure
+		// carrying ErrNoFork cloned nothing, so there is nothing to release and the call ends as
+		// a durable not_started. Anything else may have run — a helper started whose ready line
+		// never came, a release that could not be confirmed — and the driver must reconcile.
+		if errors.Is(err, ErrNoFork) {
+			return e.refuseStart(ctx, r, spec.Output, err)
+		}
 		e.removeCall(r.Session, r.Call, spec.Output)
-		return fmt.Errorf("%w: start in workspace directory %q: %w", ErrNotStarted, r.Dir, err)
+		return fmt.Errorf("executor: %s may have run in workspace directory %q: %w", r.Call, r.Dir, err)
 	}
 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
@@ -788,13 +795,13 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
 	}
 	defer inR.Close()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		_ = inW.Close()
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
 	}
 	defer func() {
 		if outR != nil {
@@ -805,7 +812,7 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	if err != nil {
 		_ = inW.Close()
 		_ = outW.Close()
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
 	}
 	defer stderr.Close()
 	argv := []string{e.cfg.Toolwrap}
@@ -820,9 +827,12 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	child, err := e.launchToolwrap(gen, attempt, argv, "", [3]*os.File{inR, outW, stderr}, e.namespaced)
 	_ = outW.Close()
 	if err != nil {
+		// The reaper refused or could not clone. Nothing exists to release, and that is a fact
+		// about this launch rather than a guess from the error's text, so it carries ErrNoFork.
 		_ = inW.Close()
-		return nil, fmt.Errorf("executor: launch toolwrap through the reaper: %w", err)
+		return nil, fmt.Errorf("%w: launch toolwrap through the reaper: %w", ErrNoFork, err)
 	}
+	// Past this line a process exists. No failure below may claim nothing was cloned.
 	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
 		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
 	key := callKey{session: spec.Session, call: spec.Call}

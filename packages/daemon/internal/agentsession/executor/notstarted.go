@@ -33,6 +33,16 @@ func (e *Executor) writeNotStarted(ctx context.Context, session uuid.UUID, call 
 	return nil
 }
 
+// ErrNoFork marks a failure that happened before anything was cloned, so no process of this call
+// can exist and none can need releasing. It is the proof the not_started rule asks for, and it
+// is set where the fact is known — at each failure that precedes the fork — rather than inferred
+// from where in Run the error surfaced.
+//
+// A failure after the fork never carries it, however it reads: a helper that was started and
+// whose ready line never came, or a release that could not be confirmed, may have run, and the
+// driver must reconcile rather than settle.
+var ErrNoFork = errors.New("executor: nothing was cloned, so this call did not run")
+
 // refuseStart ends a call the log answered with a refusal before anything could fork.
 //
 // Only a refusal the log ANSWERED is definitive. These are not, and none may be ended as
@@ -75,7 +85,7 @@ func definitiveRefusal(err error) bool {
 		return false
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return false
-	case errors.Is(err, ErrNoReaperLaunch):
+	case errors.Is(err, ErrNoReaperLaunch), errors.Is(err, ErrNoFork):
 		// This executor decided not to fork, before asking anything. Nothing can have forked.
 		return true
 	case errors.Is(err, ErrStaleGeneration), errors.Is(err, sessionlog.ErrStaleGeneration),
