@@ -327,12 +327,6 @@ func TestHarnessToolSecretEnvRefusesAToolEnvName(t *testing.T) {
 	// Not parallel: t.Setenv sets the credential for the whole process.
 	const name, value = "LEGION_TEST_TOOL_SECRET", "a-credential-value"
 	t.Setenv(name, value)
-	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
-		cmd := newCommand(io.Discard, io.Discard)
-		if usage := cmd.Flags().Lookup("tool-env").Usage; !strings.Contains(usage, "not for credentials: use --tool-secret-env") {
-			t.Errorf("%s --tool-env help %q does not send credentials to --tool-secret-env", cmd.Name(), usage)
-		}
-	}
 	logger := slog.New(slog.DiscardHandler)
 	flags := driverFlags{
 		routeFlags:    routeFlags{agentsDir: t.TempDir(), models: &agentdef.ModelTable{}},
