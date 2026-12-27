@@ -18,34 +18,36 @@ import (
 const inClusterConfigView = `*" config view --minify --output json") echo "error: current-context must exist in order to minify" >&2; exit 1 ;;`
 
 func TestRecordAndCheckRunWithoutAKubeconfig(t *testing.T) {
-	run := func(t *testing.T, script string) (int, int, string) {
+	run := func(t *testing.T, script string, inPod bool) (int, int, string) {
 		h := cleanHub()
 		src, dir := fakeKubeHub(t, h)
 		require.NoError(t, src.Close())
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700))
+		opener := fakeKubectlOpener(dir)
+		if inPod {
+			opener = inPodKubectlOpener(dir, "10.96.0.1")
+		}
 		out := filepath.Join(t.TempDir(), "routes.json")
 		var stdout, stderr bytes.Buffer
 		base := []string{"--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl", filepath.Join(dir, "kubectl")}
 		back := h.atEnv()
-		record := routes.Command(context.Background(), append(append([]string{"record"}, base...), "--out", out), &stdout, &stderr, routes.OpenKubectl)
+		record := routes.Command(context.Background(), append(append([]string{"record"}, base...), "--out", out), &stdout, &stderr, opener)
 		back()
 		if record != 0 {
 			return record, -1, stderr.String()
 		}
-		check := routes.Command(context.Background(), append(append([]string{"check"}, base...), "--record", out), &stdout, &stderr, routes.OpenKubectl)
+		check := routes.Command(context.Background(), append(append([]string{"check"}, base...), "--record", out), &stdout, &stderr, opener)
 		return record, check, stdout.String() + stderr.String()
 	}
 	t.Run("control: through a kubeconfig context", func(t *testing.T) {
-		record, check, out := run(t, fakeKubectl)
+		record, check, out := run(t, fakeKubectl, false)
 		require.Equal(t, []int{0, 0}, []int{record, check}, out)
 	})
 	t.Run("in a pod, with no kubeconfig", func(t *testing.T) {
-		t.Setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
-		t.Setenv("KUBERNETES_SERVICE_PORT", "443")
 		script := strings.Replace(fakeKubectl, `*" config view --minify --output json") [ -f "$dir/config.json" ] || { echo "error: current-context must exist in order to minify" >&2; exit 1; }
   exec cat "$dir/config.json" ;;`, inClusterConfigView, 1)
 		require.NotEqual(t, fakeKubectl, script, "the fake's config view answers as in a pod")
-		record, check, out := run(t, script)
+		record, check, out := run(t, script, true)
 		require.Equal(t, []int{0, 0}, []int{record, check}, out)
 	})
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -110,6 +112,15 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 			statement: messageReplyChainsQuery,
 			keyed:     "in_reply_to = r.id",
 			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
+		},
+		{
+			name:      "scoped message reply chains",
+			statement: scopedMessageReplyChainsQuery,
+			keyed:     "in_reply_to = r.id",
+			args: []any{
+				[]string{"10000000-0000-0000-0000-000000000001"},
+				refs.VisibilityArg(model.Actor{ID: "alice", Kind: "user"}),
+			},
 		},
 		{
 			name:      "inbox ask reply chains",

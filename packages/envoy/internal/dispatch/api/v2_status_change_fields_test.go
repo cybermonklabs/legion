@@ -51,20 +51,26 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 		for _, mode := range []struct {
 			name   string
 			option string
+			status string
 		}{
-			{name: "dry_run", option: "dry_run"},
-			{name: "include_children", option: "include_children"},
+			{name: "preview move", option: "dry_run", status: "todo"},
+			{name: "preview close", option: "dry_run", status: "done"},
+			{name: "move children", option: "include_children", status: "todo"},
 		} {
 			body := map[string]any{
-				"status":    "todo",
+				"status":    mode.status,
 				mode.option: true,
 				name:        value,
 			}
 			resp := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+target.Key, body, "alice")
-			code, _ := refusalOf(t, resp)
-			if resp.Code != http.StatusBadRequest || code != "STATUS_CHANGE_INPUT" {
-				t.Errorf("PATCH /api/v2/issues/%s with %s (%s): status=%d code=%q body=%s, want 400 STATUS_CHANGE_INPUT",
-					target.Key, name, mode.name, resp.Code, code, resp.Body.String())
+			if mode.status == "done" && (name == "external_links" || name == "repo" || name == "parent") {
+				requireTaken(t, "preview with "+name, resp, http.StatusOK)
+			} else {
+				code, _ := refusalOf(t, resp)
+				if resp.Code != http.StatusBadRequest || code != "STATUS_CHANGE_INPUT" {
+					t.Errorf("PATCH /api/v2/issues/%s with %s (%s): status=%d code=%q body=%s, want 400 STATUS_CHANGE_INPUT",
+						target.Key, name, mode.name, resp.Code, code, resp.Body.String())
+				}
 			}
 
 			readResp := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+target.Key, nil, "alice")
