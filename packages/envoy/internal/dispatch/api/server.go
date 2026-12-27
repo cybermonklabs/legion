@@ -2788,7 +2788,12 @@ func missingScopeError(scope, message string) *apiError {
 // gateRouteScopes is the one place a route's OAuth scopes are enforced: register wraps every row
 // that declares any (routeDecl.OAuthScopes) in it, ahead of the keyed, project and session
 // layers, so the declaration is what decides and a handler restates nothing. What each
-// credential holds is said once, on routeDecl.OAuthScopes.
+// credential holds is said once, on routeDecl.OAuthScopes. The first scope the credential lacks,
+// in the order the row declares them, is 403 OAUTH_SCOPE_REQUIRED (missingScopeError); a caller
+// that does not resolve at all answers through writeAuthenticationError, as every gate on this
+// server does. On a row that names the controller rule (routeRow.OAuthAlternative), a credential
+// that proves a session is let through without the scopes, since the rule needs the project the
+// row writes, which is known only further in: gateControllerRule decides it there.
 //
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.
@@ -2972,6 +2977,10 @@ func limitedTokenFactsNamed(name string, route *apiRoute) limitedTokenFacts {
 		createsCredential: route.CreatesCredential, introspection: route.CallerIntrospection,
 		delegationAdmitted: delegationAdmits(*route),
 	}
+	// A cut holds no answer on either socket, which the gate knows by its name since each passes
+	// the empty route, nor on a read that holds no history (asOfNoHistory). whoami and GET
+	// /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it. The reads of
+	// several records (asOfMemberReads) leave each single read to answer that token.
 	facts.refusesACut = name == liveSocketRoute || name == documentSocketRoute || (facts.read && route.Read.AsOf == asOfNoHistory)
 	return facts
 }
@@ -3016,7 +3025,7 @@ func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, 
 }
 
 // credentialNeedsBrowserRefusal is the message of the refusal shared by the whole-route gate
-// (refuseLimitedToken) and the state gate (writeCredentialNeedsBrowser).
+// (refuseLimitedToken) and the state gate (credentialNeedsBrowserError).
 const credentialNeedsBrowserRefusal = "this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route"
 
 func credentialNeedsBrowserError() *apiError {

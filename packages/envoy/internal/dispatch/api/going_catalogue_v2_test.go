@@ -20,6 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
+// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
+// row that names no Successor has
+// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
+// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
+// row whose successor is its own /api/v2 mount;
+// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
+// fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	t.Parallel()
 	v2 := goingtools.WritesV2()
@@ -84,6 +92,11 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	return answer, nil
 }
 
+// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim action,
+// both its rows, its follow and unfollow of an ask, and the ask resolve with its fixed state, performed by
+// GoingCaller against /api/v2 of a running server, each send the row's method to the path its
+// arguments fill, are answered the status the route answers, and send no body member their route
+// does not declare: the argument that picks the row stays out, and the state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -135,6 +148,9 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}
 }
 
+// TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay: remove_external_link is CLI-only.
+// Through either catalogue, GoingCaller answers 400 GOING_INPUT naming the command before any
+// request, so no PATCH is sent and the issue keeps every link it had.
 func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

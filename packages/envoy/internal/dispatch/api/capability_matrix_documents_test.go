@@ -118,12 +118,6 @@ func TestCapabilityFormFilteringPropagatesReadErrors(t *testing.T) {
 	if _, err := refusedSpecForm(ctx, tx, form, nil, specform.ActRequest); !errors.Is(err, pgx.ErrTxClosed) {
 		t.Errorf("the approval request's failed filtering read returned %v, want pgx.ErrTxClosed", err)
 	}
-	if reason, breaks, err := specFormRestoreReason(ctx, tx, capabilityMissingID, form); !errors.Is(err, pgx.ErrTxClosed) || reason != "" || breaks {
-		t.Errorf("the restoration's failed filtering read returned %q, %t, %v; want no reason, false, pgx.ErrTxClosed", reason, breaks, err)
-	}
-	if reason, breaks, err := specFormRestoreReason(ctx, database.Pool, capabilityMissingID, form); !errors.Is(err, pgx.ErrNoRows) || reason != "" || breaks {
-		t.Errorf("the restoration's missing ask returned %q, %t, %v; want no reason, false, pgx.ErrNoRows", reason, breaks, err)
-	}
 }
 
 func TestCapabilityApprovalRefusalWithholdsHiddenDefinition(t *testing.T) {

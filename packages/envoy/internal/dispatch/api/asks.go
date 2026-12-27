@@ -613,7 +613,7 @@ func rewordRefusal(ask model.Ask, actor model.Actor, holdsPerson bool, asThePers
 	return actor, nil
 }
 
-// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
+// session's, as personPodDecisionRefusal refuses it the person's own decisions. A reword of another
 func actsAsPerson(holdsPerson, pod bool) bool {
 	return holdsPerson && !pod
 }

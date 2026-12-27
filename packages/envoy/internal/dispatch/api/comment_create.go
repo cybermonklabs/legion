@@ -193,6 +193,7 @@ func commentBodyRefusal(input commentInput) error {
 }
 
 func commentClosedWrite(input commentInput) closedWrite {
+	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	if input.Suggestion != nil {
 		return refusedWhenClosed
 	}
