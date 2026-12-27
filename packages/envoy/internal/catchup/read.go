@@ -305,7 +305,8 @@ func (s *Service) scopeOn(ctx context.Context, conn *bus.Client, sid, cid string
 // project's visibility into v (permitted) on conn. A subject that reaches another session's
 // private subject (bus.ReachesPrivateStreamSubject, read with no roles) is not visible, nor is one
 // that is no notification topic, nor one under Dispatch's per-session prefix that is not the form of
-// sid's own copy, a malformed one among them, whose project alone would open it. A GitHub subject is visible when its key's set in force, which the
+// sid's own copy, a malformed one among them, whose project alone would open it.
+// A GitHub subject is visible when its key's set in force, which the
 // replica's applied copy names through the authority index, lists a repository the scope
 // sees (visibleRepositories), and its read keeps the copies of those repositories alone
 // (repositoryVisible). Every other subject is visible when the scope permits its project
