@@ -308,6 +308,7 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 					leader = r.cluster.MetaLeader()
 					from, other = (leader+1)%3, (leader+2)%3
 					next = r.through(t, other)
+					next.leadBy(t, ctx, leader)
 				}
 				next.loseAndRestore(t, ctx, snap)
 				next = r.through(t, other)

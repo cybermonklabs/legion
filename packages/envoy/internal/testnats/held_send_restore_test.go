@@ -2,6 +2,7 @@ package testnats_test
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -33,10 +34,21 @@ func (r heldRig) late(t *testing.T, ctx context.Context, key, subject string, se
 
 func (r heldRig) loseAndRestore(t *testing.T, ctx context.Context, snap testnats.StreamSnapshot) {
 	t.Helper()
-	if err := r.js.DeleteStream(ctx, heldStream); err != nil {
-		t.Fatal(err)
+	// One lost answer must not use up ctx: a second delete of a stream that is gone says so.
+	for {
+		one, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := r.js.DeleteStream(one, heldStream)
+		cancel()
+		if err == nil || errors.Is(err, jetstream.ErrStreamNotFound) {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("delete the stream: %v", err)
+		}
 	}
-	if err := testnats.RestoreStream(ctx, r.conn, heldStream, snap); err != nil {
+	restoring, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := testnats.RestoreStream(restoring, r.conn, heldStream, snap); err != nil {
 		t.Fatal(err)
 	}
 }
