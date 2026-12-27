@@ -8,9 +8,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const requestTimeout = 6 * time.Minute
@@ -62,6 +67,7 @@ func (c *Client) Exec(ctx context.Context, statement string) error {
 }
 
 func (c *Client) Query(ctx context.Context, statement string) (string, error) {
+	defer ScratchPhase(scratchText(statement))()
 	params := url.Values{"wait_end_of_query": {"1"}, "output_format_json_quote_64bit_integers": {"0"}}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"?"+params.Encode(), strings.NewReader(statement))
 	if err != nil {
@@ -89,6 +95,40 @@ func (c *Client) Query(ctx context.Context, statement string) (string, error) {
 		return "", &Error{Status: response.StatusCode, Code: code, Detail: detail}
 	}
 	return string(answer), nil
+}
+
+// ScratchPhase prints how long the work between its call and its answer's call took, with the lines that asked for it.
+func ScratchPhase(name string) func() {
+	if os.Getenv("TEST_TMPDIR") == "" {
+		return func() {}
+	}
+	began, caller := clock.Real().Now(), scratchCaller()
+	return func() {
+		_, _ = fmt.Fprintf(os.Stderr, "TIMING %s %d ms [%s] %s\n", began.UTC().Format("15:04:05.000"), clock.Real().Now().Sub(began).Milliseconds(), caller, name)
+	}
+}
+
+func scratchText(statement string) string {
+	text := strings.Join(strings.Fields(statement), " ")
+	if strings.HasPrefix(text, "CREATE USER") {
+		return "CREATE USER"
+	}
+	return text[:min(len(text), 150)]
+}
+
+func scratchCaller() string {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	var lines []string
+	for {
+		frame, more := frames.Next()
+		if strings.Contains(frame.File, "dispatch/telemetry/") && path.Base(frame.File) != "client.go" && len(lines) < 5 {
+			lines = append(lines, path.Base(frame.File)+":"+strconv.Itoa(frame.Line))
+		}
+		if !more {
+			return strings.Join(lines, " < ")
+		}
+	}
 }
 
 func IsCode(err error, code int) bool {

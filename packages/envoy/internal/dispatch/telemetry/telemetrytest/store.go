@@ -357,6 +357,7 @@ func (s *Store) SettleBy(t testing.TB, deadline time.Time) {
 
 func (s *Store) settle(t testing.TB, deadline time.Time) {
 	t.Helper()
+	defer telemetry.ScratchPhase("PHASE settle")()
 	for stream, name := range s.durables {
 		info := testwait.Until(t, "the reader to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
 			info, err := s.JS.ConsumerInfo(stream, name)
