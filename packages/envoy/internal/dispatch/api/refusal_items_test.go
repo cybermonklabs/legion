@@ -301,10 +301,13 @@ func TestTheRefusalOfAGoneApprovedVersionTellsNothingOfAHiddenDocument(t *testin
 		if root.Key != document.root {
 			t.Fatalf("issue %d of %s is %s, and the server's spec root is %s", index+1, privateTestProject, root.Key, document.root)
 		}
-		approved := root.PrimaryArtifactID
+		var approved string
 		if document.name == "terms.md" {
 			uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A strong wind.")))
 			approved = uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A very strong wind."))).ID
+		} else {
+			// The form reads the design of each issue under the root, and never the root's own.
+			approved = file(privateTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID
 		}
 		approveFormDocument(t, rig.handler, approved)
 		document.judged = file(brokerTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID

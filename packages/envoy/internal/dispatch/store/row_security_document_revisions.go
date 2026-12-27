@@ -89,6 +89,11 @@ create constraint trigger artifacts_question_document_removal_proof after delete
   deferrable initially immediate for each row execute function public.question_document_removal_proof();
 create trigger artifacts_question_document_removal_finish after delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
+-- A document that was removed before this table existed has left its event alone.
+insert into public.question_document_removals (artifact_id)
+  select distinct (removed.payload -> 'artifact' ->> 'id')::uuid from public.events removed
+   where removed.type = 'artifact.removed'
+  on conflict (artifact_id) do nothing;
 
 `
 

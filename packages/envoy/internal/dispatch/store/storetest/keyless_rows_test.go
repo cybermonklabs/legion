@@ -193,10 +193,19 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 	if len(demanding) == 0 {
 		t.Fatal("no policy demands a row's keys, so the checks below would ask nobody")
 	}
+	// An event of a run copies words only where it names an item, so its policy demands the keys of no other event.
+	if _, err := tx.Exec(ctx, `update public.going_events set name = 'item'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range demanding {
+		if got, want := reached(table, full), table.everyRow(catalog.protected[table.Name].held); got != want {
+			t.Errorf("%s: a full member reaches %+v of the rows without keys that copy words, want %+v", table.Name, got, want)
+		}
+	}
 	for _, control := range []struct{ policy, relation, clause, demand string }{
 		{"dispatch_going_evidence_read", "going_request_sources", "using", `target_project_keys is not null`},
 		{"dispatch_search_opened_hits_insert", "search_opened_hits", "with check", `maker_key = 'person:' || (select public.dispatch_viewer_person())`},
-		{store.RowSecurityPolicyName, "search_term_queue", "using", `project_key is not null or owner is not null`},
+		{store.RowSecurityPolicyName, "going_events", "using", `project_key is not null or owner is not null`},
 	} {
 		at := slices.IndexFunc(demanding, func(table requestTable) bool { return table.Name == control.relation })
 		if at < 0 {
