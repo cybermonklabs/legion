@@ -47,6 +47,9 @@ func (w *worker) planChange(ctx context.Context, level Level, step int) (state, 
 		ActingLogin:    w.run.ActingLogin,
 		Decide:         w.planDecision,
 		ReadCandidates: readIssue,
+		ReadSpec: func(ctx context.Context, key string) (agentwire.CallAnswer, error) {
+			return readIssue(ctx, "dispatch_doc_read", encode(map[string]string{"issue": key}))
+		},
 		ReadType: func(ctx context.Context, kind string) (agentwire.CallAnswer, error) {
 			return w.call(ctx, agentwire.CallRequest{Kind: agentwire.KindReadType, Arguments: encode(map[string]string{"type": kind})})
 		},

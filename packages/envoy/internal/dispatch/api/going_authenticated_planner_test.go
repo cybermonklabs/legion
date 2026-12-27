@@ -468,6 +468,77 @@ func TestCommandWorkerSignedInAnswer(t *testing.T) {
 	w.unchanged(t, before)
 }
 
+func TestSignedInWorkerRevisesSpec(t *testing.T) {
+	t.Parallel()
+	for _, direct := range []bool{false, true} {
+		name, words := "suggest", commandDocumentWords
+		if direct {
+			name, words = "direct", "Edit the spec directly. "+words
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newCommandWitness(t)
+			f := seedCommandDocument(t, w)
+			before := f.document(t)
+			j1Decider(t, w.server, func(question string, q agentloop.Question) (agentloop.Decision, bool) {
+				if q.Type == "choice" && question == "target:"+f.issue {
+					return agentloop.Decision{Type: "choice", Choice: f.issue, Confidence: .99,
+						Probabilities: map[string]float64{f.issue: .99, "no-match": .01}}, true
+				}
+				p := .99
+				switch question {
+				case "kind:issue":
+					p = .01
+				case "operation:dispatch_doc_edit":
+					if !direct {
+						p = .01
+					}
+				case "kind:document", "scope:named", "complete":
+				default:
+					return agentloop.Decision{}, false
+				}
+				return agentloop.Decision{Type: "noul", Noul: &p}, true
+			})
+			prose := goingtest.NewModel(t, goingtest.Reply{Text: commandDocumentAfter}, goingtest.Reply{Text: commandDocumentRationale})
+			listener, roots, file, _, _ := newWorkerTLSFixture(t, w.server, func(context.Context) (string, error) {
+				return workerChatCanary, nil
+			})
+			client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, file, roots)
+			defer s7StartWorker(t, client, agent.Config{PlanConfidence: .9,
+				Model: agentloop.Model{ID: "spec-draft", Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: prose.URL}}})()
+			id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+				goingRunInput{Line: agentwire.LineDo, Words: words, Context: &goingContextInput{Issue: f.issue}}, ""))
+			run := j1AwaitPlanOrEnd(t, w, id, commandWitnessAlice)
+			if run.State != agentwire.StateWaiting {
+				t.Fatalf("signed-in spec change did not reach review: %+v", workerTLSReadRun(t, w.db, id))
+			}
+			path := commandBarRuns + "/" + id
+			plan := w.readPlan(t, path)
+			if len(plan.Rows) != 1 || plan.Rows[0].Item != f.artifact || !strings.Contains(string(plan.Rows[0].After), "See the current ferry map.") {
+				t.Fatalf("the signed-in review did not include the live spec and its diff: %+v", plan)
+			}
+			if req := prose.Requests(); len(req) != 2 || !strings.Contains(string(req[0].Body), "Keep the tide notice here.") || len(req[0].Tools) != 0 {
+				t.Fatalf("expected the guarded document in the prose request and no tools, got %d requests", len(req))
+			}
+			f.requireDocument(t, "before approval", before)
+			f.requireSuggestions(t, 0, 0)
+			requireCommandStatus(t, "approve the displayed revision", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			if state := s7Wait(t, w.db, id); state != agentwire.StateDone {
+				t.Fatalf("signed-in worker did not complete the approved change: %+v", workerTLSReadRun(t, w.db, id))
+			}
+			if direct {
+				f.requireDocument(t, "after explicit direct edit", commandDocumentState{commandDocumentAfter, 2, 2})
+				f.requireSuggestions(t, 0, 0)
+				return
+			}
+			f.requireDocument(t, "suggestion has not been accepted", before)
+			f.requireSuggestions(t, 1, 1)
+			requireCommandStatus(t, "undo the suggestion", reverseCommand(w.alice, path), http.StatusOK)
+			f.requireSuggestions(t, 1, 0)
+			f.requireDocument(t, "after undo", before)
+		})
+	}
+}
+
 func j1UnassignedIssue(t *testing.T, w commandWitness) string {
 	t.Helper()
 	project := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -528,7 +599,7 @@ func j1AssignmentDecider(t *testing.T, served *server, issue string) *atomic.Int
 			switch name {
 			case "kind:issue", "operation:dispatch_issue_update:assignee", "scope:named", "complete":
 				probability = .99
-			case "operation:dispatch_issue", "operation:dispatch_issue_update", "operation:dispatch_issue_update:status", "operation:dispatch_issue_update:priority":
+			case "kind:document", "operation:dispatch_issue", "operation:dispatch_issue_update", "operation:dispatch_issue_update:status", "operation:dispatch_issue_update:priority":
 			default:
 				return agentloop.Decision{}, false
 			}
@@ -550,7 +621,7 @@ func j1SplitDecider(t *testing.T, served *server, parent, publicChild, privateCh
 			case "kind:issue", "operation:dispatch_issue", "operation:dispatch_issue_update",
 				"target:" + publicChild, "target:" + privateChild, "complete":
 				probability = .99
-			case "operation:dispatch_issue_update:assignee", "operation:dispatch_issue_update:priority", "operation:dispatch_issue_update:status":
+			case "kind:document", "operation:dispatch_issue_update:assignee", "operation:dispatch_issue_update:priority", "operation:dispatch_issue_update:status":
 			default:
 				return agentloop.Decision{}, false
 			}

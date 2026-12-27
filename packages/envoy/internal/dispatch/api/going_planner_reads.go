@@ -55,8 +55,31 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 	sourceTool := request.Tool
 	switch request.Kind {
 	case agentwire.KindIssueCandidates:
+		if request.Tool == "dispatch_doc_read" {
+			var args map[string]string
+			if json.Unmarshal(request.Arguments, &args) != nil || len(args) != 1 || !text.IsIssueKey(args["issue"]) {
+				return none, goingAgentRefusal(agentwire.CodeBadRequest, "a spec read needs one issue key")
+			}
+			answer, err = a.s.goingCandidateRead(ctx, doer, caller.actor, request.Tool, request.Arguments)
+			if err == nil && answer.Status == http.StatusOK && !answer.Cut {
+				var doc struct {
+					ID       string `json:"id"`
+					Issue    string `json:"issue_key"`
+					Primary  bool   `json:"primary"`
+					Markdown string `json:"markdown"`
+					Token    string `json:"token"`
+				}
+				if json.Unmarshal(answer.Body, &doc) != nil || doc.ID == "" || doc.Issue != args["issue"] || !doc.Primary {
+					return none, goingAgentRefusal(agentwire.CodeCallRefused, "the current spec is not available")
+				}
+				paths = []string{"/api/v2/issues/" + doc.Issue}
+				answer.Body, err = json.Marshal(doc)
+				answer.ETag = ""
+			}
+			break
+		}
 		if request.Tool != "dispatch_read" {
-			return none, goingAgentRefusal(agentwire.CodeUnknownTool, "this candidate read only takes dispatch_read")
+			return none, goingAgentRefusal(agentwire.CodeUnknownTool, "a candidate must be an issue or its primary document")
 		}
 		answer, err = a.s.goingCandidateRead(ctx, doer, caller.actor, request.Tool, request.Arguments)
 		if err == nil && answer.Status == http.StatusOK && !answer.Cut {

@@ -229,7 +229,7 @@ func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller,
 		case "dispatch_priorities":
 			needsFullMember = true
 			continue
-		case "dispatch_read":
+		case "dispatch_read", "dispatch_doc_read":
 			path, _, _ := strings.Cut(source.path, "?")
 			if issue, ok := strings.CutPrefix(path, "/api/v2/issues/"); ok && text.IsIssueKey(issue) {
 				issues = append(issues, issue)
