@@ -31,7 +31,6 @@ restoreEnvironment([
   "LEGION_CONTROLLER",
   "LEGION_DAEMON_URL",
   "LEGION_PROJECT",
-  "LEGION_SLACK_CHANNELS",
   "LEGION_STATE_DIR",
   "LEGION_TREE",
 ]);
@@ -67,7 +66,6 @@ test("a claimed controller does not read or replay Dispatch records in any model
   process.env.LEGION_STATE_DIR = directory;
   process.env.LEGION_BOOT_TOKEN = fixtureSecret("boot");
   delete process.env.LEGION_BOOT_TOKEN_FILE;
-  process.env.LEGION_SLACK_CHANNELS = "";
   delete process.env.LEGION_TREE;
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   const now = Date.now();

@@ -38,9 +38,6 @@ const CONTROLLER_ARGS = [
 ] as const;
 
 const PROJECT = "legion";
-const SLACK_CHANNEL = "C0CONTROLLER";
-const SLACK_TEAM = "T0LEGION";
-
 const CONTROLLER_EXTENSIONS = [
   path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
   path.resolve(import.meta.dir, "../extensions/legion.ts"),
@@ -170,8 +167,6 @@ interface StandinHooks {
   readonly startupHold?: Hold;
   readonly ready?: Hold;
   readonly onRegistration?: (sid: string, topics: readonly string[]) => Response | undefined;
-  readonly onUnsubscribe?: (topics: readonly string[]) => void;
-  readonly roleHeldBy?: () => string | undefined;
   readonly listener?: (
     url: URL,
     body: Record<string, unknown>
@@ -268,7 +263,6 @@ async function serveController(
     hooks.onListener?.(sid);
     const answered = await hooks.listener?.(url, body);
     if (answered !== undefined) return answered;
-    const otherHolder = hooks.roleHeldBy?.();
     if (
       url.pathname === "/v1/roles/set" &&
       body.role === registered.claimToken &&
@@ -283,16 +277,6 @@ async function serveController(
       );
     }
     if (url.pathname === "/v1/roles/set") {
-      if (otherHolder !== undefined && body.role === registered.claimToken) {
-        return Response.json(
-          {
-            error: `role ${registered.claimToken} is held by ${otherHolder}`,
-            role: body.role,
-            holder: otherHolder,
-          },
-          { status: 409 }
-        );
-      }
       if (body.role === registered.claimToken && roleHolder === "") {
         setImmediate(() => hooks.onRoleClaim?.(sid));
       }
@@ -301,7 +285,6 @@ async function serveController(
     const topics = Array.isArray(body.topics)
       ? body.topics.filter((topic): topic is string => typeof topic === "string")
       : [];
-    if (url.pathname === "/v1/interests/unsubscribe") hooks.onUnsubscribe?.(topics);
     if (url.pathname === "/v1/interests/subscribe") {
       const answer = hooks.onRegistration?.(sid, topics);
       if (answer !== undefined) return answer;
@@ -309,7 +292,7 @@ async function serveController(
     if (url.pathname === `/v1/roles/${registered.claimToken}`) {
       return Response.json({
         role: registered.claimToken,
-        holder: otherHolder ?? roleHolder,
+        holder: roleHolder,
         last_seen: 1,
       });
     }
@@ -466,7 +449,6 @@ async function startDaemonController(
   fixture: ControllerFixture,
   hooks: StandinHooks,
   launch: {
-    readonly slackChannels?: readonly string[];
     readonly heartbeatMs?: number;
     readonly stuckToolDeadlineMs?: number;
     readonly extensions?: readonly string[];
@@ -512,7 +494,6 @@ async function startDaemonController(
           LEGION_ROLE_PROFILE: "rebuilt",
           LEGION_ROLE: "controller",
           LEGION_BOOT_TOKEN_FILE: bootFile,
-          LEGION_SLACK_CHANNELS: (launch.slackChannels ?? []).join(","),
           ...(launch.heartbeatMs === undefined
             ? {}
             : { ENVOY_HEARTBEAT_MS: String(launch.heartbeatMs) }),
@@ -638,7 +619,6 @@ interface StoredMessage {
 
 interface ControllerInbound {
   storeCard(sid: string, label: string): StoredMessage;
-  storeMention(channel: string): StoredMessage;
 }
 
 async function controllerInbound(
@@ -676,34 +656,6 @@ async function controllerInbound(
         }),
     };
   };
-  const storeMention = (channel: string): StoredMessage => {
-    const id = randomUUID();
-    const words = `@controller MENTION-${id.slice(0, 8)}`;
-    const timestamp = (Date.now() / 1_000).toFixed(6);
-    return store(`notifications.slack.${SLACK_TEAM}.${channel}.mention`, words, {
-      event_id: id,
-      source: "slack",
-      source_event_id: id,
-      dedupe_key: `slack:${id}`,
-      issued_at: Date.now(),
-      payload: JSON.stringify({
-        kind: "mention",
-        event_type: "app_mention",
-        subtype: "",
-        team_id: SLACK_TEAM,
-        channel_id: channel,
-        channel_type: "channel",
-        user_id: "U0CONTROLLERTEST",
-        bot_id: "",
-        bot_name: "",
-        ts: timestamp,
-        event_ts: timestamp,
-        thread_ts: "",
-        text: words,
-      }),
-      trace_id: randomUUID(),
-    });
-  };
   return {
     storeCard(sid, label) {
       const key = `${label}-${randomUUID()}`;
@@ -717,7 +669,6 @@ async function controllerInbound(
         trace_id: `trace-${key}`,
       });
     },
-    storeMention,
   };
 }
 
@@ -733,7 +684,6 @@ export {
   MessageEntrySchema,
   newHold,
   PROJECT,
-  SLACK_CHANNEL,
   START_COMMAND,
   settledOn,
   startDaemonController,

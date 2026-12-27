@@ -1,4 +1,4 @@
-import { controllerToken, legionProjectToken, slackMentionTopic } from "@legion/contracts";
+import { controllerToken, legionProjectToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionControllerRegistration, LegionGrant } from "@legion/contracts/legion-api";
@@ -15,7 +15,7 @@ import {
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, SessionContext } from "@legion/pi-shared/pi-types";
-import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
@@ -27,8 +27,8 @@ import {
   requiredEnvironment,
   requiredSecret,
 } from "./classify";
+import { daemonLaunchedController } from "./controller-process";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
-import { daemonControllerSlackChannels, daemonLaunchedController } from "./slack-channels";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
@@ -155,7 +155,6 @@ export function createControllerSession(
     if (launched) recordBootstrappedSession(sessionFile);
 
     const project = requiredEnvironment(process.env, "LEGION_PROJECT");
-    const slackChannels = supervised ? daemonControllerSlackChannels(process.env) : [];
     const client = daemon();
     const served = await client.health();
     const servedRole = controllerToken(legionProjectToken(served.project, "the daemon's project"));
@@ -264,14 +263,6 @@ export function createControllerSession(
     if (waitShown && claimWidget?.session === sessionID) {
       claimWidget.clear();
       claimWidget = undefined;
-    }
-    for (const channel of slackChannels) {
-      await subscribeLegionNotice(
-        sessionID,
-        slackMentionTopic(channel),
-        envoyContext,
-        registration.claimToken
-      ).catch(heardStop);
     }
     if (supervised) {
       await client.ready({

@@ -49,14 +49,11 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 404 at claims/register exits the process with one line naming the route, status, and sentence"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 409 at claims/register exits the process with one line naming the route, status, and sentence"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 4xx at claims/ready is not retried: the boot ends and the process exits once"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 500 at claims/register propagates and the process stays for the registration deadline"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 503 at claims/register propagates and the process stays for the registration deadline"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a claim registers, reports ready, measures nothing, and takes its Envoy role at the session's first turn"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a claim that regains its Envoy role reports ready again"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a claim whose registration replaces a session names it as the role claim's previous_session_id"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a WAITING reply buys no quiet wait: the run's first reminder goes as its continuation"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a daemon that answers the claim owes nothing silences the reminder"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a dropped phase reminder continuation reports one wake and one turn outcome"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a handoff_complete the daemon refuses is an error result naming its code, and the daemon still answers the work is owed"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a person's /skill: starts the count of reminders again, as their Send does"]	300
@@ -81,7 +78,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resumed worker whose standing wait only the daemon names is steered nothing by its resume timer"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a resumed worker's record carries what it last said before the relaunch"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a retired claim's owed answer writes no warning, unlike a live claim's 403"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a root architect is never reminded"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a run a waiting message starts after a prompt's settled end is reported unprompted"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a session with no Legion environment is never reminded"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a session with no claim sends no activity report"]	300
@@ -89,7 +85,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a session_stop pass the runner stopped waiting for reports nothing, and the next turn closed with no pass is reported once"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a settle the host aborted sends nothing and leaves the stall unanswered"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a sub-architect is never reminded"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a successful handoff_complete posts the completion with a fresh grant and the commit found in the pane; once the daemon answers nothing is owed, no inbound message reminds, the daemon's update message included"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a task subagent of a phase worker is never reminded"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a tool call in the continuation's own turn earns no second continuation: one per run"]	300
@@ -100,8 +95,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a turn the provider refused earns no continuation and no record, and is woken by one timer"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","a turn whose session_stop pass was aborted is reported at its agent_end"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an agent-named worker reports activity under its registered claim"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an architect whose own issue stands in accepting reports no time of a next reminder"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an architect whose own issue stands in retro reports no time of a next reminder"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an end at which the host holds a message to go on with sends no activity report"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an end the host goes on from, and a subagent's run, send no activity report"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","an end whose held message the host takes once the entry's first agent_end handler yields sends no activity report"]	300
@@ -115,14 +108,11 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the count starts again at zero after an Envoy delivery"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the count starts again at zero after the daemon's assignment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the first settle after the assignment is answered by the run's own continuation: name the work the daemon gave, run the legion tool's handoff_complete, or declare the wait"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the legion tool has no handoff_message: a call reaches no daemon route, and a message for another role goes through envoy_publish"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the mark of a pass whose run gets no agent_end is that run's, so a turn closed with no pass after it is reported"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminder a phase worker's turn closed with no session_stop pass did not send is not counted, and the next run's first settle is answered by its continuation"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminder that would continue a phase worker's turn closed with no session_stop pass is not sent, and its report names no wake"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminder's owed check asks the owed route and never for the project"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the reminding never stops: with nothing arriving from outside, every settle earns the next reminder"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a phase worker left idle with its phase open","the settle after the continuation arms a timer, and firing it steers one reminder that starts a turn"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a registration that never reached the daemon propagates and the process stays"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a session the host's roster calls main boots as the top-level session even where its transcript sits like a subagent's"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a subagent the host's roster names is recognised without publishing its transcript"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a subagent whose first transcript publish loses the session lock is still recognised at the next hook"]	300
@@ -130,7 +120,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","claims/ready failing transiently three times ends the boot and exits once"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","claims/ready is retried on a 5xx and on a transport failure, three attempts a second apart"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","classifies controllers, root architects, sub-architects, phase workers, and ordinary sessions"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","classifies the controller by LEGION_CONTROLLER alone, ignoring a redundant LEGION_ROLE=controller"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","does nothing for a session with no Legion environment markers"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","every daemon request of a pane states this build's own daemon API contract"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","exits the phase worker naming LEGION_BOOT_TOKEN_FILE, never its path, when the file is unreadable, never falling back to LEGION_BOOT_TOKEN"]	300
@@ -139,13 +128,10 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","materializes the session transcript before the boot handshake"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","never bootstraps, claims a role, or exits for a subagent session, even with phase-worker environment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","never bootstraps, claims a role, or exits for a subagent session, even with root-architect environment"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","read_release_records posts the pane's claim credential to the daemon and answers the window's numbers"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","recognises a subagent by the session this process already bootstrapped when no transcript is on disk"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate names the lookup and the reference when Dispatch cannot be reached"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate's document lookup names pi-legion and its release to Dispatch"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers no legion tool until a session's claim boots"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers the legion tool, and only it, once a sub-architect's claim boots"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","rejects a LEGION_ROLE outside the issue-role grammar"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","rejects a session launched with both controller and tree markers"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","requires the controller capability in the interactive session environment"]	300
@@ -161,7 +147,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a measurement that fails outright costs the report alone: one log line, no report, and the next due tick measures again"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a measurement that keeps failing a row is spent three times in all, and no later tick measures again"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a report the daemon refuses and one lost in transport each cost one log line, and the session measures again at its next due tick"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a role of the deployment comes due after the six, at the twelfth tick"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a row that failed on its budget is measured again, and the second report is a measurement of its own"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a send the daemon takes and never answers is bounded: the request is aborted, the tick ends, the failure costs one log line, and the session measures again at its next due tick"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","the capability report a session measures on its interval","a session whose context answers nothing about its idleness measures at its due tick, and at no tick before it"]	300
@@ -206,7 +191,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-controller-start run again while the start command's claim is in flight registers once and says nothing to do"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","/legion-controller-start whose registration replaces a session names it as the role claim's previous_session_id"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller session switch registers the new session without making the launch command claim again"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller that loses its role does not recover Slack mentions when its relay reconnects"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller the daemon launched registers with its boot token, then reports ready once it holds the role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a controller without LEGION_PROJECT refuses before it registers"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a daemon-launched controller whose registration is refused exits"]	300
@@ -225,6 +209,7 @@
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a replaced controller can resume its direct inbox but cannot reclaim the role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a session switch behind a start claim held at its registration says at once that it waits for that claim"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a tree navigation that changes nothing and a task subagent's switch claim nothing; a tree navigation after the transcript moved under the same id claims again with the moved file"]	300
+["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","a typed daemon controller claim clears its waiting widget and exits when ready is refused"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","after /new in a pane that ran a task subagent, the heartbeat re-asserts the controller for the pane's new session when envoy.ts handles the switch first"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","after /new in a pane that ran a task subagent, the heartbeat re-asserts the controller for the pane's new session when legion.ts handles the switch first"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","an operator controller's re-claim that lands after a 503 shows none of its waits once it landed"]	300
@@ -233,15 +218,7 @@
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before it registers when LEGION_PROJECT is not the daemon's project"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","set_status fails naming the daemon's refusal when it refuses the controller grant"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","a resume unregisters a stored Slack topic its ledger does not remember, for a channel its list does not name, and never hears it"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","a resumed controller takes the list it is launched with: a removed channel, and every channel of an emptied list, are no longer heard"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","an operator's controller hears no Slack channel, whatever LEGION_SLACK_CHANNELS it inherited"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","the daemon's controller registers channel mentions as role-owned and drops them when it loses the role"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","the daemon's controller with an entry that is not a channel id refuses its claim and exits"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","the daemon's controller without the variable refuses its claim and exits"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","watched workflows","watched workflows: a resumed controller drops legacy watched topics before it claims, even while the edge cannot read their repositories"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","watched workflows","watched workflows: the controller registers no workflow topics when the daemon names none"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the recreated-workspace notice","a notice an earlier recreation saved does not stand in for this process's"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the recreated-workspace notice","a prompt whose recovery dropped the saved notice carries it again, once"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the recreated-workspace notice","a resume told LEGION_WORKSPACE_RECREATED=true saves one notice ahead of its next turn"]	300
@@ -251,7 +228,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","a person's own session discovers Legion's own skills and no community skill"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","a root architect discovers the architect's row, brainstorming among it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","a tester discovers the tester's row: ce-dogfood, and no brainstorming"]	300
-["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","the load marker hands the daemon's probe every row's skills"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a `task` subagent's session arms no sweep and records nothing: its last step would end the worker with it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a call that ends while its turn goes on leaves the book at its execution's end, so the sweep that follows judges it not at all"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a call whose result is delivered without an execution end leaves the book at that result"]	300
@@ -268,7 +244,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a worker's session carries a stuck call up the whole ladder: the evidence, its own processes, the turn, then this process"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","an assistant message that ended aborted closes the calls of the turn it ended"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","no step runs while the host reports the session idle, and a call that ended before the sweep is left alone"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the controller's session arms a sweep of its own, which it has none of to report activity on"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the session's shutdown closes the calls it had open, so nothing of it is judged after it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the turn's end closes every call it held open, so a later sweep judges none of them"]	300
@@ -948,39 +923,6 @@
 ["packages/pi-legion/src/claim-session.test.ts","attributionInputs","takes no repository from an empty LEGION_WORKSPACE"]	300
 ["packages/pi-legion/src/claim-session.test.ts","attributionInputs","takes no repository from no LEGION_WORKSPACE"]	300
 ["packages/pi-legion/src/claim-session.test.ts","attributionInputs","yields no session id for a subagent transcript"]	300
-["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with legacy"]	300
-["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with no profile"]	300
-["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with rebuilt"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: a comment posted before the label went on"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted and edited before the last read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted before the last read and edited after the removal"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted before the last read, unchanged"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a read that fails is a failed read with its reason, never a read of no records"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a read that outlasts its deadline is a failed read that names the deadline"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an answer that is no list fails the read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an issue closed with the label whose events cannot be read says, on its closed record, that a record may be missing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an issue still labelled whose events cannot be read is an open record that says a closed one may be missing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","finds each open issue with the label, and its open asks, whichever session filed it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names an existing issue whose label came off since the last read as a closed record, with the comment written before it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names each time the label came off an issue that holds it again, with each one's own outcome"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names one issue's asks that could not be read on that issue, and reads the rest"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names the records closed since the last read with their outcomes, and none closed before it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","reads an unlabelled issue's events page by page, and names one whose events could not be read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","takes an outcome as it stood when the label came off: an edit before applies, a deleted one is passed over, and an edit after changes nothing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read beside the envoy plugin's answers list","a side turn and the handoff repeat both handlers' messages in the main order: envoy then legion"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read beside the envoy plugin's answers list","a side turn and the handoff repeat both handlers' messages in the main order: legion then envoy"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a cut conversion and a request while compacting carry nothing, and so does a side turn after that request"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a message another handler added for the request alone anchors nothing, and the re-read is rebuilt after it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a new session of the controller finds the records its earlier session filed"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a read that failed is shown as failed, and the next request reads the records again"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a resumed process reads the records again, from the last read its transcript records"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a resumed session replays two re-reads before its due main request without consuming the due read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a side turn and the handoff carry the re-read sent where it went, and read and record nothing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","after a compaction summarized the message its record names, the next request reads the records again, with the ones closed since"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","the first request carries the job and the open records after its last message, and the request after it rebuilds them in place"]	300
-["packages/pi-legion/src/controller-session.test.ts","a controller follows no watched workflow, including an older registration: false"]	300
-["packages/pi-legion/src/controller-session.test.ts","a controller follows no watched workflow, including an older registration: true"]	300
-["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose Slack subscription is refused naming the stop reports no ready"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose claim, answered 503, is refused naming the stop exits nothing and writes no line"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose ready the daemon refuses while the host's stop runs exits at the bound where the stop does not end"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose ready the daemon refuses while the host's stop runs exits only after the stop's DELETE, with status 1"]	300
@@ -1054,42 +996,6 @@
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"5001\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"60000\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"soon\" keeps the default and warns"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md reads on @review with file tools alone"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md checks on @review and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md checks on @review and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md checks on @oracle and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares the name of its file"]	300
 ["packages/pi-legion/src/stall-abort.test.ts","a call that ends after the first step never reaches the abort"]	300
 ["packages/pi-legion/src/stall-abort.test.ts","a message the host refuses throws, so the step records it"]	300
 ["packages/pi-legion/src/stall-abort.test.ts","an abort the host cannot make is recorded, and the ladder goes on to the last step"]	300

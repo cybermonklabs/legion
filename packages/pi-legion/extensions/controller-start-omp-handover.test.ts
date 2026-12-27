@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { slackMentionTopic } from "@legion/contracts";
 import { newestMessage, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
@@ -9,7 +8,6 @@ import {
   conversation,
   createControllerFixture,
   newHold,
-  SLACK_CHANNEL,
   settledOn,
   waitIdle,
 } from "../test/controller-start-omp-support";
@@ -113,17 +111,14 @@ for (const variant of ["the start claim never answers", "the start command never
 }
 
 test.skipIf(skip)(
-  "a Slack mention is read once after registration returns, and the mention lane closes when the role ends",
+  "an addressed card is read once after the controller's registration recovers",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const mentions = slackMentionTopic(SLACK_CHANNEL);
     const inbound = await controllerInbound(setup().nats);
     const ready = newHold();
     const registered: (readonly string[])[] = [];
-    const unregistered: string[] = [];
     let refusals = 0;
     let lapsed = false;
-    let otherHolder: string | undefined;
     let sid: string | undefined;
     const session = await startDaemonController(
       {
@@ -142,74 +137,41 @@ test.skipIf(skip)(
             { status: 503 }
           );
         },
-        onUnsubscribe: (topics) => unregistered.push(...topics),
-        roleHeldBy: () => otherHolder,
       },
-      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 250 }
+      { heartbeatMs: 250 }
     );
     const claimed = await session.until("the controller role's claim", () => sid);
+    const direct = `notifications.agent.${claimed}`;
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const subscribed = await session.until("the exact mention topic registered", () =>
-      registered.find((topics) => topics.includes(mentions))
-    );
-    expect(subscribed.some((topic) => /^notifications\.legion\..*\.controller$/.test(topic))).toBe(
-      false
-    );
+    expect(registered.flat()).toContain(direct);
+    expect(registered.flat()).not.toContain("notifications.legion.legion.controller");
     ready.release();
 
     lapsed = true;
     await session.until("a registration refused while the session has no consumer", () =>
       refusals > 0 ? true : undefined
     );
-    const mention = inbound.storeMention(SLACK_CHANNEL);
-    await session.until("a second refusal, with the mention stored behind it", () =>
+    const card = inbound.storeCard(claimed, "registration-lapse");
+    await session.until("a second refusal, with the card stored behind it", () =>
       refusals > 1 ? true : undefined
     );
+    const beforeRecovery = registered.length;
     lapsed = false;
-    const lapsedUntil = registered.length;
-    await session.until("the registration the listener accepts again", () =>
-      registered.slice(lapsedUntil).find((topics) => topics.includes(mentions))
+    await session.until("the listener to accept the direct inbox again", () =>
+      registered.slice(beforeRecovery).find((topics) => topics.includes(direct))
     );
 
     expect(session.turns).toHaveLength(0);
-    await mention.deliver(claimed);
-    await mention.deliver(claimed, 2);
-    const first = await session.nextTurn("the mention stored while registration had lapsed");
-    expect(conversation(first.request)).toContain(mention.summary);
-    first.reply("Read the mention.");
+    await card.deliver(claimed);
+    await card.deliver(claimed, 2);
+    const first = await session.nextTurn("the card stored while registration had lapsed");
+    expect(conversation(first.request)).toContain(card.summary);
+    first.reply("Read the card.");
     await waitIdle(session);
     expect(session.turns).toHaveLength(1);
-
-    const written = async (text: string): Promise<string[]> =>
-      (await session.transcriptLines()).filter((line) => line.includes(text));
-    const mentionWritten = await written(mention.summary);
-    expect(mentionWritten).toHaveLength(1);
-    expect(mentionWritten[0]).toContain('"custom_message"');
-
-    otherHolder = "ses-controller-start-other";
-    await session.until("the mention topic taken out of the registry", () =>
-      unregistered.includes(mentions) ? true : undefined
-    );
-    const ended = registered.length;
-    const after = await session.until("a registration without the mention topic", () =>
-      registered.slice(ended).find((topics) => !topics.includes(mentions))
-    );
-    const direct = `notifications.agent.${claimed}`;
-    expect(after).toContain(direct);
-    expect(unregistered).not.toContain(direct);
-
-    const afterMention = inbound.storeMention(SLACK_CHANNEL);
-    await afterMention.deliver(claimed);
-    const probe = `PROBE-${randomUUID().slice(0, 8)}`;
-    session.deliver(probe);
-    const next = await session.nextTurn("the deliberate prompt after the role ended");
-    expect(newestMessage(next.request.body)).toContain(probe);
-    next.reply("Probe answered.");
-    await waitIdle(session);
-    expect(session.turns).toHaveLength(2);
-    expect(await written(afterMention.summary)).toEqual([]);
-    for (const { request } of session.turns) {
-      expect(conversation(request)).not.toContain(afterMention.summary);
-    }
-  }
+    const written = (await session.transcriptLines()).filter((line) => line.includes(card.summary));
+    expect(written).toHaveLength(1);
+    expect(written[0]).toContain('"custom_message"');
+  },
+  COLD_PANE_GUARD_MS
 );

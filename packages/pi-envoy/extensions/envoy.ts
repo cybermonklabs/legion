@@ -802,6 +802,13 @@ const busUnansweredRemoval = (what: string): string =>
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
 
+const controllerSlackMention = (topic: string): boolean => {
+  const segments = topic.split(".");
+  return (
+    segments.length === 5 && segments[4] === "mention" && slackTopicChannel(topic) !== undefined
+  );
+};
+
 function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise<unknown>): void {
   const settled = pending.then(
     () => undefined,
@@ -5203,8 +5210,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(sessionID);
-    const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
-    const controllerProcess = publishedInterface?.roleClaim.controllerProcess === true;
+    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -5219,14 +5225,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
         ? "lane"
-        : controllerProcess && /^notifications\.legion\.[^.]+\.controller(?:\.>)?$/.test(topic)
+        : controllerRetires && /^notifications\.legion\.[^.]+\.controller(?:\.>)?$/.test(topic)
           ? "retired"
           : own.has(topic)
             ? "follow"
             : roleTopics.names(topic)
               ? "role"
-              : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-                  (controllerProcess && topic.startsWith(GITHUB_TOPIC_PREFIX))
+              : controllerRetires &&
+                  (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
                 ? "retired"
                 : "follow";
     const fates = new Map(
