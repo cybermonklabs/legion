@@ -186,9 +186,6 @@ What the two processes share, and what each keeps to itself:
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
-  A client also keeps holds it learns from the ledger or GitHub in memory, so calls already waiting for a REST permit stop when their turn comes inside a newly known hold, without a second database read.
-  The call's own ledger read decides the holds the ledger has taken, so a cleared hold does not outlive its row in memory.
-  A hold the ledger has not taken, or any known hold when that read failed, still stops the call at its turn.
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   For the same reason a REST call's primary limit under `installation:<id>` holds that installation's REST calls and not its GraphQL queries: each row keeps beside its end (`until`) the end that holds every transport (`shared_until`, migration `20261222194400`), and a query waits for that one alone.
@@ -205,6 +202,11 @@ What the two processes share, and what each keeps to itself:
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
+
+- Each process also keeps in memory the GitHub rate-limit holds that its client learns from the ledger or from GitHub.
+  Calls already waiting for a REST permit stop when their turn comes inside a newly known hold, without a second database read.
+  The call's own ledger read decides the holds the ledger has taken, so a cleared hold does not outlive its row in memory.
+  A hold the ledger has not taken, or any known hold when that read failed, still stops the call at its turn.
 
 - <a id="github-proxy-memory"></a>Each process keeps the GitHub proxy's memory to itself (`internal/dispatch/githubapi/cache.go`), so two processes can answer one read differently for a while.
   A process remembers up to `proxyAbsentRepositories` repositories with no installation, or a suspended one, each for `proxyAbsentWindow`, and answers each with the same `404` again without asking GitHub.
