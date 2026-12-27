@@ -308,7 +308,7 @@ func TestAReadUsesVerifiedOriginTipsWhenNotesFetchFails(t *testing.T) {
 	loc := g.spawn(workerSpec(t))
 	first := f.read(nil)
 	first.PodUID = loc.Sandbox.PodUID
-	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, first, func(heads []string) (runtime.WorkspaceWork, error) {
 		again := f.read(heads)
 		again.PodUID = first.PodUID
 		return again, nil
@@ -360,12 +360,12 @@ func TestOriginRechecksAPublishedWorkingCopyMissingFromTheCommitList(t *testing.
 		again.PodUID = first.PodUID
 		return again, nil
 	}
-	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, first, read)
 	if reads != 1 || work.Changed || work.Count != 0 || !slices.Equal(work.OriginHeld, []string{published}) {
 		t.Errorf("the published working copy read = %+v, after %d new reads; want no work", work, reads)
 	}
 	f.write(f.ws, "a-new-edit.txt")
-	work = g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	work = g.r.leaveOutOriginHeld(g.ctx, testTree, first, read)
 	if reads != 2 || !work.Changed || work.Count == 0 || work.Head == published {
 		t.Errorf("the working copy edited between reads = %+v, after %d new reads; want the new unpublished work", work, reads)
 	}
@@ -387,7 +387,7 @@ func TestAReadAgainOfAnotherPodLeavesTheWorkAsThePodFirstRead(t *testing.T) {
 	first := f.read(nil)
 	first.PodUID = loc.Sandbox.PodUID
 	var asked [][]string
-	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, first, func(heads []string) (runtime.WorkspaceWork, error) {
 		asked = append(asked, heads)
 		again := f.read(heads)
 		again.PodUID = "uid-pod-that-took-its-place"
@@ -417,7 +417,7 @@ func TestAReadOfOriginLeavesTheReadAgainHalfTheCallersBound(t *testing.T) {
 	callerEnd, _ := ctx.Deadline()
 	first := runtime.WorkspaceWork{Head: strings.Repeat("a", 40), Commits: []string{strings.Repeat("b", 40)}, Count: 1, PodUID: loc.Sandbox.PodUID}
 	asked := time.Now()
-	work := g.r.leaveOutOriginHeld(ctx, testTree, nil, first, func([]string) (runtime.WorkspaceWork, error) {
+	work := g.r.leaveOutOriginHeld(ctx, testTree, first, func([]string) (runtime.WorkspaceWork, error) {
 		t.Fatal("the workspace was read again after the read of origin failed")
 		return runtime.WorkspaceWork{}, nil
 	})
@@ -630,8 +630,10 @@ func TestAReadOfASHA256WorkspaceLeavesOutTheCommitOriginHolds(t *testing.T) {
 func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing.T) {
 	t.Parallel()
 	published, other, unpushed, head := strings.Repeat("ab", 32), strings.Repeat("12", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	recorded := strings.Repeat("a", 40)
 	for _, tc := range []struct {
 		name    string
+		merged  []string
 		work    []string
 		count   int
 		changed bool
@@ -647,6 +649,10 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		{name: "control: an answer that does not affirm it read the side heads", work: []string{published, other}, count: 2, partial: true},
 		{name: "control: a refusal missing the merged-head substring", work: []string{published, other}, count: 2, refusal: "workspace-work head is not a commit id"},
 		{name: "control: a refusal missing the invalid-id substring", work: []string{published, other}, count: 2, refusal: "workspace-work mergedHeads 0 could not be read"},
+		{name: "every commit an origin tip, one of them a recorded merged head", merged: []string{recorded, published}, work: []string{published, other}, count: 2, clean: true},
+		{name: "control: a recorded merged head at an origin tip beside a commit origin lacks", merged: []string{recorded, published}, work: []string{published, unpushed}, count: 2},
+		{name: "control: a recorded merged head at an origin tip under a changed working copy", merged: []string{recorded, published}, work: []string{published}, count: 1, changed: true},
+		{name: "control: a recorded merged head at an origin tip in a list cut short of its count", merged: []string{recorded, published}, work: []string{published}, count: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -657,9 +663,9 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 					}
 				}),
 				withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-					for _, merged := range request.MergedHeads {
+					for i, merged := range request.MergedHeads {
 						if len(merged) != 40 {
-							refusal := cmp.Or(tc.refusal, "shimwire: malformed frame: workspace-work mergedHeads 0, "+strconv.Quote(merged)+", is not a commit id")
+							refusal := cmp.Or(tc.refusal, "shimwire: malformed frame: workspace-work mergedHeads "+strconv.Itoa(i)+", "+strconv.Quote(merged)+", is not a commit id")
 							return shimwire.WorkspaceWorkResult{ID: request.ID, Error: refusal}
 						}
 					}
@@ -667,12 +673,19 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 				}))
 			loc := g.spawn(workerSpec(t))
 
-			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, nil)
+			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, tc.merged)
 			if err != nil {
 				t.Fatalf("the read through the older launcher: %v", err)
 			}
 			if work.PodUID != loc.Sandbox.PodUID {
 				t.Fatalf("the read read pod %s, want %s", work.PodUID, loc.Sandbox.PodUID)
+			}
+			asks, sent := 2, []string(nil)
+			if tc.merged != nil {
+				asks, sent = 3, []string{recorded}
+			}
+			if reads := g.workspaceReadsSent(); len(reads) != asks || !slices.Equal(reads[asks-2].MergedHeads, sent) || !slices.Equal(work.MergedHeads, sent) {
+				t.Fatalf("the launcher was sent %+v and the read names the merged heads %q, want %d reads, the one before the last answered with %q", reads, work.MergedHeads, asks, sent)
 			}
 			if tc.clean {
 				if len(work.Commits) != 0 || work.Count != 0 || !slices.Equal(work.OriginHeld, tc.work) {
@@ -684,6 +697,35 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 				t.Fatalf("the read = %+v, want the first answer %v (count %d) as work and nothing held by origin", work, tc.work, tc.count)
 			}
 		})
+	}
+}
+
+func TestAnOlderLaunchersSecondReadKeepsOutTheSHA256HeadItRefused(t *testing.T) {
+	t.Parallel()
+	published, unpushed, head := strings.Repeat("c", 40), strings.Repeat("d", 40), strings.Repeat("e", 40)
+	g := newRig(t, nil,
+		withOptions(func(o *Options) {
+			o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) {
+				return map[string]bool{published: true}, nil
+			}
+		}),
+		withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+			work := []string{published, unpushed}
+			if slices.Contains(request.MergedHeads, published) {
+				work = []string{unpushed}
+			}
+			return olderReaderCase{}.launcher(shimwire.WorkspaceWorkResult{OK: true, Head: head, Count: len(work), Commits: work, SideHeads: true})(request)
+		}))
+	g.spawn(workerSpec(t))
+
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, mixedFormatHeads)
+	answered := slices.Concat(sha1FormatHeads, []string{published})
+	if err != nil || !slices.Equal(work.Commits, []string{unpushed}) || work.Count != 1 || !slices.Equal(work.OriginHeld, []string{published}) || !slices.Equal(work.MergedHeads, answered) {
+		t.Fatalf("the read = %+v, %v; want the work %s alone, %s held by origin and the heads %q of the request the launcher answered last", work, err, unpushed, published, answered)
+	}
+	asks := [][]string{mixedFormatHeads, sha1FormatHeads, answered}
+	if sent, _ := launcherAsks(g); !slices.EqualFunc(sent, asks, slices.Equal) {
+		t.Fatalf("the launcher was sent reads with the merged heads %q, want %q", sent, asks)
 	}
 }
 
