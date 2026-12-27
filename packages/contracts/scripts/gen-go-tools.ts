@@ -1,4 +1,5 @@
-import { type DispatchToolSpec, dispatchToolSpecs } from "../src/dispatch-tools";
+import { dispatchToolSpecs } from "../src/dispatch-tools/catalogue";
+import type { DispatchToolSpec } from "../src/dispatch-tools/shared";
 import type { SchemaApi, SchemaNode } from "../src/tool-schema";
 
 type RecordedField = {

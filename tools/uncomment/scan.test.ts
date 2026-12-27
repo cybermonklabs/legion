@@ -106,6 +106,21 @@ let x = 4;
     want: `${license}\n\n${releaseMarker}\nconst x = 1;\n`,
   },
   {
+    path: "split-skeleton.ts",
+    source: `export const value = 1;
+//carry:part src/first.ts
+  //carry:part src/second.ts
+// carry:part src/spaced.ts
+/*carry:part src/block.ts */
+//carry:parts src/typo.ts
+// Remove this prose.
+`,
+    want: `export const value = 1;
+//carry:part src/first.ts
+  //carry:part src/second.ts
+`,
+  },
+  {
     path: "packages/dispatch/web/src/drag.test.tsx",
     source: `// Unused header.
 
