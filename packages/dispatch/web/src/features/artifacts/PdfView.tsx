@@ -16,6 +16,8 @@ import { loading, unreadablePdf } from "./file-words";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 import "./pdf-text-layer.css";
 
+const PDF_WORKER_TEARDOWN_GRACE_MS = 1_000;
+
 export function PdfView({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
   const bytes = useFileBytes(artifact, version, { enabled: true });
   const blob = bytes.data?.blob;
@@ -58,14 +60,22 @@ function PdfDocument({ blob, name }: { blob: Blob; name: string }): ReactNode {
           port.terminate();
         };
         const workerFailed = () => {
-          close();
+          release();
           if (active) setFailed(true);
         };
         release = () => {
-          if (closed || releasing) return;
+          if (releasing) return;
           releasing = true;
-          if (task === undefined) close();
-          else void task.destroy().then(close, close);
+          if (task === undefined) {
+            close();
+            return;
+          }
+          const deadline = window.setTimeout(close, PDF_WORKER_TEARDOWN_GRACE_MS);
+          const finish = () => {
+            window.clearTimeout(deadline);
+            close();
+          };
+          void task.destroy().then(finish, finish);
         };
         port.addEventListener("error", workerFailed);
         port.addEventListener("messageerror", workerFailed);
@@ -77,7 +87,7 @@ function PdfDocument({ blob, name }: { blob: Blob; name: string }): ReactNode {
           worker,
         });
         return task.promise.then((value) => {
-          if (active && !closed) setDocument(value);
+          if (active && !releasing) setDocument(value);
         });
       })
       .catch(() => {
