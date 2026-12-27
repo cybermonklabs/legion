@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -42,9 +42,6 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		log.Info(ended, "outcome", "unused", "phase", issue.Phase, "status", issue.Status, "change", issue.NextChange, "open_checks", 0)
 		return nil
 	}
-	if err == nil && issue != nil && issue.Merge.Merged() && !issue.Merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue) {
-		issue, err = r.recordedIssue(ctx, row.Issue)
-	}
 	if err != nil {
 		err = fmt.Errorf("read the record of %s for the read of its checks: %w", row.Issue, err)
 		log.Info(ended, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
@@ -63,7 +60,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		log.Info(ended, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
 		return err
 	}
-	answer, readErr := r.readCloseChecks(ctx, *issue, heads)
+	answer, readErr := r.readCloseChecks(ctx, row, *issue, heads)
 	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
@@ -227,23 +224,62 @@ func (r *outbox) makeFailedReadsDue(ctx context.Context, row record.OutboxRow) {
 	}
 }
 
-func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.OutboxRow, issue record.Issue) bool {
-	number := issue.Merge.Number
+func (r *outbox) prepareCloseMergeEvidence(ctx context.Context, row record.OutboxRow, issue record.Issue, heads closeHeads, checks []dispatch.CheckBlock) (record.Issue, closeHeads, error) {
+	merge := issue.Merge
+	if !merge.Merged() || merge.Complete() && merge.HeadConfirmed {
+		return issue, heads, nil
+	}
+	facts := r.closeReadFacts(issue, heads)
+	required := len(heads.candidates) != 0 && r.sameRepository(merge.Repo, issue.Repo) ||
+		slices.ContainsFunc(checks, func(check dispatch.CheckBlock) bool {
+			if check.When != dispatch.CheckBeforeMerge {
+				return false
+			}
+			selected, known := facts.CheckMerge(check)
+			return known && selected == merge
+		})
+	if merge.Complete() && !required {
+		return issue, heads, nil
+	}
 	pull, repo, err := r.snapshotPullRequestOnGitHub(ctx, issue)
+	if err == nil {
+		var confirmed record.Merge
+		confirmed, err = confirmedCloseMerge(merge, pull)
+		if err == nil {
+			confirmed.Repo = repo.String()
+			confirmed.SHA = pull.MergeCommitSHA
+			fact := intake.MergeSnapshotRead{Issue: row.Issue, Generation: issue.Generation, Merged: true, Branch: pull.Head.Ref, Merge: confirmed}
+			_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-snapshot-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...)
+		}
+	}
 	if err != nil {
-		r.log.Warn("outbox close read could not read the pull request of an incomplete merge snapshot from GitHub; the checks are read without it",
-			"row", row.ID, "issue", row.Issue, "pullRequest", number, "error", err)
-		return false
+		err = fmt.Errorf("read the merge snapshot of %s from GitHub: %w", issue.Key, err)
+		if required {
+			return issue, heads, err
+		}
+		r.log.Warn("outbox close read could not complete the issue merge snapshot", "row", row.ID, "issue", issue.Key, "error", err)
+		return issue, heads, nil
 	}
-	fact := intake.MergeSnapshotRead{Issue: row.Issue, Generation: issue.Generation, Merged: pull.Merged, Branch: pull.Head.Ref,
-		Merge: record.Merge{Number: number, Head: pull.Head.SHA, SHA: pull.MergeCommitSHA, Base: pull.Base.Ref, Repo: repo.String(),
-			MergedAt: pull.MergedAt.UTC()}}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-snapshot-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...); err != nil {
-		r.log.Warn("outbox close read could not apply GitHub's answer for the pull request of an incomplete merge snapshot; the checks are read without it",
-			"row", row.ID, "issue", row.Issue, "pullRequest", number, "error", err)
-		return false
+	current, err := r.recordedIssue(ctx, issue.Key)
+	if err != nil {
+		return issue, heads, err
 	}
-	return true
+	if current == nil || current.Generation != issue.Generation || current.Merge.Number != merge.Number ||
+		!r.sameRepository(current.Merge.Repo, repo.String()) ||
+		merge.SHA != "" && !strings.EqualFold(current.Merge.SHA, merge.SHA) {
+		return issue, heads, fmt.Errorf("the merge snapshot of %s changed while GitHub was read", issue.Key)
+	}
+	if required && (!current.Merge.HeadConfirmed || !validCloseCommit(current.Merge.Head) || !validCloseCommit(current.Merge.SHA)) {
+		return issue, heads, fmt.Errorf("check merge coverage for %s#%d: the confirmed merge evidence is unavailable", repo, merge.Number)
+	}
+	heads, err = r.closeHeadsOf(ctx, *current)
+	heads.snapshotRead = &closeMergeRead{repo: repo.String(), pull: pull}
+	return *current, heads, err
+}
+
+type closeMergeRead struct {
+	repo string
+	pull githubPullRequest
 }
 
 func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.Issue) (githubPullRequest, ghrepo.Repository, error) {
@@ -258,9 +294,15 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 }
 
 type closeHeads struct {
-	candidates  []record.UnmergedHead
-	carried     []record.UnmergedHead
-	mergedHeads []string
+	candidates   []record.UnmergedHead
+	carried      []record.UnmergedHead
+	merges       []closeMerge
+	snapshotRead *closeMergeRead
+}
+
+type closeMerge struct {
+	record.Merge
+	fromPullRequest bool
 }
 
 func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHeads, error) {
@@ -297,9 +339,6 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 					continue
 				}
 				held := completions[task.Task]
-				if held == pr.HeadSHA {
-					continue
-				}
 				if held != "" && held != task.PassedHead {
 					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: held})
 				}
@@ -315,17 +354,16 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		if err != nil {
 			return err
 		}
-		keepHead := func(merge record.Merge) {
-			head := cmp.Or(merge.Head, merge.SHA)
-			if head != "" && merge.Merged() && r.sameRepository(merge.Repo, issue.Repo) && !slices.Contains(heads.mergedHeads, head) {
-				heads.mergedHeads = append(heads.mergedHeads, head)
+		keepMerge := func(merge record.Merge, fromPullRequest bool) {
+			if merge.Merged() {
+				heads.merges = append(heads.merges, closeMerge{Merge: merge, fromPullRequest: fromPullRequest})
 			}
 		}
-		keepHead(issue.Merge)
+		keepMerge(issue.Merge, false)
 		pulls := sets[issue.Key]
 		for i := range pulls {
 			if record.IssueMerged(&pulls[i]) {
-				keepHead(pulls[i].MergeSnapshot())
+				keepMerge(pulls[i].MergeSnapshot(), true)
 			}
 		}
 		return nil
@@ -363,15 +401,19 @@ func (r *outbox) sameRepository(recorded, repository string) bool {
 	return strings.EqualFold(r.repositories.serving(one).String(), r.repositories.serving(other).String())
 }
 
-func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads closeHeads) (record.CheckReadAnswer, error) {
+func (r *outbox) readCloseChecks(ctx context.Context, row record.OutboxRow, issue record.Issue, heads closeHeads) (record.CheckReadAnswer, error) {
 	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
 		return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s: %w", issue.Key, err)
 	}
 	answer := record.CheckReadAnswer{Results: results}
-	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
-	if r.repositories != nil {
-		facts.Renames = r.repositories.renames
+	issue, heads, err = r.prepareCloseMergeEvidence(ctx, row, issue, heads, results.Checks)
+	if err != nil {
+		return answer, err
+	}
+	facts := r.closeReadFacts(issue, heads)
+	if err := r.confirmScopedCloseHeads(ctx, issue, heads, facts, results.Checks); err != nil {
+		return answer, err
 	}
 	if needsReadAtHead(results, facts) {
 		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
@@ -404,45 +446,51 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 }
 
 func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, heldCarried []string, err error) {
-	judged := make(map[string]bool, len(heads.candidates))
+	var mergedHeads []string
 	var github githubrest.Client
 	var repository ghrepo.Repository
-	var reading context.Context
+	reading := ctx
+	if len(heads.candidates) != 0 {
+		heads.merges = slices.DeleteFunc(slices.Clone(heads.merges), func(merge closeMerge) bool {
+			return !r.sameRepository(merge.Repo, issue.Repo)
+		})
+	}
+	if len(heads.candidates) != 0 && len(heads.merges) != 0 {
+		for _, candidate := range heads.candidates {
+			if !commitid.Valid(candidate.Head) {
+				return nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
+			}
+		}
+		if r.tokens == nil {
+			return nil, nil, errors.New("the outbox has no GitHub App token manager")
+		}
+		recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
+		if err != nil {
+			return nil, nil, err
+		}
+		repository = r.repositories.serving(recorded)
+		var cancel context.CancelFunc
+		reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
+		defer cancel()
+		if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
+			return nil, nil, err
+		}
+		if mergedHeads, err = r.readCloseMergedHeads(reading, github, repository, issue, heads); err != nil {
+			return nil, nil, err
+		}
+	}
+	judged := make(map[string]bool, len(heads.candidates))
 	for _, candidate := range heads.candidates {
 		if _, seen := judged[candidate.Head]; seen {
 			continue
 		}
-		if len(heads.mergedHeads) > 0 && !commitid.Valid(candidate.Head) {
-			return nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
-		}
-		held := slices.Contains(heads.mergedHeads, candidate.Head)
-		if !held && len(heads.mergedHeads) > 0 {
-			if reading == nil {
-				if r.tokens == nil {
-					return nil, nil, errors.New("the outbox has no GitHub App token manager")
-				}
-				recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
-				if err != nil {
-					return nil, nil, err
-				}
-				repository = r.repositories.serving(recorded)
-				var cancel context.CancelFunc
-				reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
-				defer cancel()
-				if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
-					return nil, nil, err
-				}
+		held := slices.Contains(mergedHeads, candidate.Head)
+		for _, merged := range mergedHeads {
+			if held {
+				break
 			}
-			for _, merged := range heads.mergedHeads {
-				if !commitid.Valid(merged) {
-					return nil, nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
-				}
-				if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
-					return nil, nil, err
-				}
-				if held {
-					break
-				}
+			if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
+				return nil, nil, err
 			}
 		}
 		judged[candidate.Head] = held
@@ -456,6 +504,176 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		}
 	}
 	return unmerged, heldCarried, nil
+}
+
+func (r *outbox) readCloseMergedHeads(ctx context.Context, github githubrest.Client, repository ghrepo.Repository, issue record.Issue, evidence closeHeads) ([]string, error) {
+	if issue.DefaultBranch == "" {
+		return nil, fmt.Errorf("check merge coverage for %s: the default branch is unknown", repository)
+	}
+	tip, err := ghbranch.Head(ctx, github, repository, issue.DefaultBranch)
+	if err != nil {
+		return nil, err
+	}
+	if !commitid.Valid(tip) {
+		return nil, fmt.Errorf("check merge coverage for %s: its default branch does not name a GitHub commit ID", repository)
+	}
+	landed := make(map[string]bool, len(evidence.merges))
+	reads := make(map[int]githubPullRequest)
+	if read := evidence.snapshotRead; read != nil && r.sameRepository(read.repo, repository.String()) {
+		reads[read.pull.Number] = read.pull
+	}
+	var heads []string
+	for _, merge := range evidence.merges {
+		if merge.fromPullRequest && (!merge.HeadConfirmed || merge.SHA == "") {
+			pull, read := reads[merge.Number]
+			if !read {
+				if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", merge.Number), &pull); err != nil {
+					return nil, fmt.Errorf("read the merged pull request %s#%d: %w", merge.Repo, merge.Number, err)
+				}
+				reads[merge.Number] = pull
+			}
+			merge.Merge, err = r.completeClosePullRequest(ctx, issue, merge.Merge, pull)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !merge.HeadConfirmed || !validCloseCommit(merge.Head) {
+			return nil, fmt.Errorf("check merge coverage for %s#%d: GitHub has not confirmed the final head", repository, merge.Number)
+		}
+		if !validCloseCommit(merge.SHA) {
+			return nil, fmt.Errorf("check merge coverage for %s#%d: the recorded merge is not a GitHub commit ID", repository, merge.Number)
+		}
+		reachable, seen := landed[merge.SHA]
+		if !seen {
+			reachable = merge.SHA == tip
+			if !reachable {
+				reachable, err = ghbranch.Holds(ctx, github, repository, tip, merge.SHA)
+				if err != nil {
+					return nil, err
+				}
+			}
+			landed[merge.SHA] = reachable
+		}
+		if !reachable {
+			continue
+		}
+		for _, head := range [2]string{merge.Head, merge.SHA} {
+			if head != "" && !slices.Contains(heads, head) {
+				if !commitid.Valid(head) {
+					return nil, fmt.Errorf("compare the merged head of %s#%d: the recorded head is not a GitHub commit ID", repository, merge.Number)
+				}
+				heads = append(heads, head)
+			}
+		}
+	}
+	return heads, nil
+}
+
+func (r *outbox) confirmScopedCloseHeads(ctx context.Context, issue record.Issue, heads closeHeads, facts record.CloseFacts, checks []dispatch.CheckBlock) error {
+	for _, check := range checks {
+		if check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) == "" {
+			continue
+		}
+		merge, known := facts.CheckMerge(check)
+		if !known || merge.HeadConfirmed {
+			continue
+		}
+		repo, err := ghrepo.Parse("the check's merge repository", merge.Repo)
+		if err != nil {
+			return err
+		}
+		pull, _, err := r.pullRequestOnGitHubIn(ctx, repo, merge.Number)
+		if err != nil {
+			return fmt.Errorf("read the merged pull request %s#%d: %w", merge.Repo, merge.Number, err)
+		}
+		confirmed, err := r.completeClosePullRequest(ctx, issue, merge, pull)
+		if err != nil {
+			return err
+		}
+		for at := range facts.Merges {
+			if facts.Merges[at] == merge {
+				facts.Merges[at] = confirmed
+			}
+		}
+		for at := range heads.merges {
+			if heads.merges[at].fromPullRequest && heads.merges[at].Merge == merge {
+				heads.merges[at].Merge = confirmed
+			}
+		}
+	}
+	return nil
+}
+
+func (r *outbox) closeReadFacts(issue record.Issue, heads closeHeads) record.CloseFacts {
+	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
+	if r.repositories != nil {
+		facts.Renames = r.repositories.renames
+	}
+	for _, merge := range heads.merges {
+		if merge.fromPullRequest {
+			facts.Merges = append(facts.Merges, merge.Merge)
+		}
+	}
+	return facts
+}
+
+func (r *outbox) completeClosePullRequest(ctx context.Context, issue record.Issue, merge record.Merge, pull githubPullRequest) (record.Merge, error) {
+	confirmed, err := confirmedCloseMerge(merge, pull)
+	if err != nil {
+		return record.Merge{}, err
+	}
+	var stored record.Merge
+	err = store.TransactScoped(ctx, r.pool, "confirm a merged pull request for close", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.CompletePullRequestMerge(ctx, tx, issue.Key, issue.Generation, confirmed); err != nil {
+			return err
+		}
+		pr, err := r.records.PullRequestByNumber(ctx, tx, merge.Repo, merge.Number)
+		if err != nil {
+			return err
+		}
+		if !record.IssueMerged(pr) || pr.Issue != issue.Key {
+			return fmt.Errorf("the merged pull request %s#%d no longer belongs to %s", merge.Repo, merge.Number, issue.Key)
+		}
+		stored = pr.MergeSnapshot()
+		return nil
+	})
+	return stored, err
+}
+
+func confirmedCloseMerge(merge record.Merge, pull githubPullRequest) (record.Merge, error) {
+	describe := fmt.Sprintf("read the merged pull request %s#%d", merge.Repo, merge.Number)
+	if pull.Number != merge.Number || !pull.Merged {
+		return record.Merge{}, fmt.Errorf("%s: GitHub did not confirm the pull request merged", describe)
+	}
+	if sha := pull.MergeCommitSHA; sha != "" {
+		if !validCloseCommit(sha) || merge.SHA != "" && !strings.EqualFold(merge.SHA, sha) {
+			return record.Merge{}, fmt.Errorf("%s: GitHub returned a different or invalid merge commit", describe)
+		}
+		merge.SHA = sha
+	}
+	if !validCloseCommit(merge.SHA) {
+		return record.Merge{}, fmt.Errorf("%s: GitHub did not confirm the merge commit", describe)
+	}
+	if head := pull.Head.SHA; head != "" {
+		if !validCloseCommit(head) || merge.HeadConfirmed && !strings.EqualFold(merge.Head, head) {
+			return record.Merge{}, fmt.Errorf("%s: GitHub returned a different or invalid final head", describe)
+		}
+		merge.Head, merge.HeadConfirmed = head, true
+	}
+	if !merge.HeadConfirmed || !validCloseCommit(merge.Head) {
+		return record.Merge{}, fmt.Errorf("%s: GitHub did not confirm the final head", describe)
+	}
+	if pull.Base.Ref != "" {
+		merge.Base = pull.Base.Ref
+	}
+	if !pull.MergedAt.IsZero() {
+		merge.MergedAt = pull.MergedAt.UTC()
+	}
+	return merge, nil
+}
+
+func validCloseCommit(sha string) bool {
+	return commitid.Valid(sha) && !commitid.Zero(sha)
 }
 
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {

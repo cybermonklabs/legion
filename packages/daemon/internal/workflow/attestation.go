@@ -31,7 +31,7 @@ func attesterCovered(stored *record.StoredPlan, attester, task string, evidence 
 			input, _ := stored.TaskOf(id)
 			a, ok := evidenceOf(evidence, id, attester, step.Position)
 			covers := a.Verdict == "pass" || a.Verdict == "fail" && id != task && onMain[id]
-			if !ok || input.PassedHead == "" || id != attester && !input.State.StepsPassed() ||
+			if !ok || input.PassedHead == "" || id != attester && !stored.ReadyToAttest(input) ||
 				a.SourceHead != input.PassedHead || !covers || a.ReadHead == "" {
 				return false
 			}
@@ -42,6 +42,7 @@ func attesterCovered(stored *record.StoredPlan, attester, task string, evidence 
 
 func taskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation, onMain map[string]bool) bool {
 	required := map[string]bool{task: true}
+	beforeDelivery := stored.TaskMerges(task) && !onMain[task]
 	for grew := true; grew; {
 		grew = false
 		for _, attester := range stored.Tasks {
@@ -53,6 +54,9 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 				inputs = stored.ImplementationInputs(attester.Task)
 			}
 			if !slices.ContainsFunc(inputs, func(id string) bool { return required[id] }) {
+				continue
+			}
+			if beforeDelivery && stored.WaitsForDelivery(attester.Task, task) {
 				continue
 			}
 			if !attesterCovered(stored, attester.Task, task, evidence, onMain) {
@@ -195,7 +199,7 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 		}
 		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
 		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
-		if input.PassedHead == "" || id != task.Task && !input.State.StepsPassed() || !constructed && !read {
+		if input.PassedHead == "" || id != task.Task && !s.plan.ReadyToAttest(input) || !constructed && !read {
 			return false, nil
 		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
@@ -297,12 +301,20 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 		input, _ := stored.TaskOf(id)
-		if input.State != record.TaskPassed {
+		if input.State != record.TaskPassed && !stored.WaitsAtMergeGate(input) {
 			if report.row.HandoffRecord != "" {
 				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, reportText(report.row)); err != nil {
 					return err
 				}
 			}
+			continue
+		}
+		back, _ := scopeOn(*current, stored, id)
+		pr, err := e.scopePullRequestRow(ctx, tx, back)
+		if err != nil {
+			return err
+		}
+		if record.IssueMerged(pr) {
 			continue
 		}
 		if current.OwnState == record.IssueVerifying {
@@ -318,11 +330,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
 		if !ok {
 			return fmt.Errorf("return attested task %s: its recorded steps have no implementation", id)
-		}
-		back, _ := scopeOn(*current, stored, id)
-		pr, err := e.scopePullRequestRow(ctx, tx, back)
-		if err != nil {
-			return err
 		}
 		to := plan.RunsAs(step.Role)
 		open, err := e.childrenHoldingStart(ctx, tx, back.issue, back.plan, to, pr)
@@ -410,13 +417,8 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 			return false, err
 		}
 	}
-	for _, other := range stored.Tasks {
-		if other.Task == s.walk.Task {
-			continue
-		}
-		if done, err := e.inputDone(ctx, tx, s.issue, stored, other); err != nil || !done {
-			return false, err
-		}
+	if done, err := e.inputsDone(ctx, tx, s.issue, stored, task); err != nil || !done {
+		return false, err
 	}
 	if merged {
 		return true, nil

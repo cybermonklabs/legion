@@ -21,12 +21,18 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 		judge("not-delivered", "run-already-delivered")
 		return nil
 	}
-	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	selected, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	pr := own
-	linked := own == nil && takenLinked != nil
+	var pr *record.PullRequest
+	for i := range selected {
+		if selected[i].Number == snapshot.Number && e.sameRepository(selected[i].Repo, snapshot.Repo) {
+			pr = &selected[i]
+			break
+		}
+	}
+	linked := len(selected) == 0 && takenLinked != nil
 	if linked {
 		pr = takenLinked
 	}

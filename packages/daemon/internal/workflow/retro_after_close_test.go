@@ -497,8 +497,10 @@ func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == 
 
 func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by
-		from run_retros where issue = $1 order by generation desc`, issue)
+	rows, err := pool.Query(t.Context(), `select r.generation, r.tree, r.started_at, coalesce(l.retro_started_at, r.retro_started_at),
+		l.opened_at, l.bound_at, coalesce(l.agent, ''), coalesce(l.entry, 0), l.ended_at, coalesce(l.outcome, ''), coalesce(l.ended_by, '')
+		from run_retros r left join retro_lifecycles l using (issue, generation)
+		where r.issue = $1 order by r.generation desc, l.task`, issue)
 	if err != nil {
 		t.Fatalf("read the run_retros rows of %s: %v", issue, err)
 	}

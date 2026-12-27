@@ -36,7 +36,7 @@ func TestStepHeld(t *testing.T) {
 func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	merged := heldPullRequest("h1")
-	merged.State = PullRequestMerged
+	merged.State, merged.MergedIntoDefault = PullRequestMerged, true
 	for _, start := range []State{held(), with(held(), func(s *State) { s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, "h1" })} {
 		got, effects := Step(start, pullRequestAt(300, merged, true))
 		for _, f := range effects {
@@ -53,7 +53,7 @@ func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 		}
 	}
 	mergedHere := heldPullRequest("h2")
-	mergedHere.State = PullRequestMerged
+	mergedHere.State, mergedHere.MergedIntoDefault = PullRequestMerged, true
 	if got, _ := Step(held(), pullRequestAt(300, mergedHere, true)); got.Tasks[0].At != 3 {
 		t.Errorf("the merge at the completion's own head h2 left task a at %d, want 3: the completion applies", got.Tasks[0].At)
 	}
@@ -145,7 +145,7 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 	t.Parallel()
 	start := with(held(), func(s *State) { s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h0", true })
 	toMain := heldPullRequest("h1")
-	toMain.State = PullRequestMerged
+	toMain.State, toMain.MergedIntoDefault = PullRequestMerged, true
 	closed := heldPullRequest("h1")
 	closed.State = PullRequestClosed
 	for _, c := range []struct {

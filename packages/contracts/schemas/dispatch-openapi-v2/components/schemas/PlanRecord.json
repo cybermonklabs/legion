@@ -17,6 +17,12 @@
     "issue": {
       "type": "string"
     },
+    "merging_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "source": {
       "enum": [
         "default",

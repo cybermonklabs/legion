@@ -147,22 +147,29 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 }
 
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
-	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+	key, architect, err := retroWakeOf(ctx, records, tx, issue, token, now)
+	return key.Generation, architect, err
+}
+
+func retroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (record.TaskRetroKey, bool, error) {
+	open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil {
-		return 0, false, err
+		return record.TaskRetroKey{}, false, err
 	}
-	if open != nil && open.Agent == token {
-		return open.Generation, false, nil
+	for _, retro := range open {
+		if retro.Agent == token {
+			return record.TaskRetroKey{Issue: issue.Key, Generation: retro.Generation, Task: retro.Task}, false, nil
+		}
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return 0, false, nil
+		return record.TaskRetroKey{}, false, nil
 	}
 	own, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
 	if err != nil || own != token {
-		return 0, false, err
+		return record.TaskRetroKey{}, false, err
 	}
-	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
-	return 0, architect, err
+	architect, err := records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
+	return record.TaskRetroKey{}, architect, err
 }
 
 const wakeChecksBytes = 8 << 10

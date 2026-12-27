@@ -129,7 +129,8 @@ type PlanWrite struct {
 	Generation uint64 `json:"generation"`
 	Source     string `json:"source"`
 	*PlanDocument
-	Tasks []PlanTask `json:"tasks"`
+	Tasks        []PlanTask `json:"tasks"`
+	MergingTasks *[]string  `json:"merging_tasks,omitempty"`
 }
 
 type PlanDocument struct {

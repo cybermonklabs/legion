@@ -157,6 +157,38 @@ func auditorOn(task, verdict string) Report {
 	return r
 }
 
+func TestAComponentReviewHandoffDoesNotWaitForMergeRequests(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		merge bool
+		head  string
+		want  TaskState
+	}{
+		{"approved component", false, "h2", TaskDone},
+		{"approved delivery", true, "h2", TaskRunning},
+		{"component approved at another head", false, "h1", TaskRunning},
+		{"component with no verdict", false, "", TaskRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) {
+				pr.MergeState, pr.Mergeability, pr.HeadChecks = MergeStateBlocked, MergeabilityMergeable, HeadChecksConcluded
+				pr.ReviewRequests, pr.ReviewRequestsRead, pr.StateReadAt, pr.EvidenceReadAt = 4, true, 100, 100
+			}))
+			if tc.head != "" {
+				state.Rows[3].Decision = ReviewDecision{State: DecisionApproved, Head: tc.head, Person: true}
+			}
+			if !tc.merge {
+				state.Tasks[0].Line = state.Tasks[0].Line[:4]
+			}
+			got, _ := Step(state, NewReport(200, reviewerReport()))
+			if task := got.Tasks[0]; task.State != tc.want || task.At != 4 {
+				t.Fatalf("review handoff left task at %s/%d, want %s/4", task.State, task.At, tc.want)
+			}
+		})
+	}
+}
+
 func TestApprovalOfTheRecordedChangesEndsTheReviewRound(t *testing.T) {
 	t.Parallel()
 	row := Row{Commit: "h1"}
@@ -179,7 +211,7 @@ func TestApprovalOfTheRecordedChangesEndsTheReviewRound(t *testing.T) {
 			HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100, EvidenceReadAt: 50}, roundOpen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := pullRound(200, row, d, &tc.pr, true); got.outcome != tc.want {
+			if got := pullRound(200, row, d, &tc.pr, true, true); got.outcome != tc.want {
 				t.Fatalf("review round outcome = %v; want %v", got.outcome, tc.want)
 			}
 		})

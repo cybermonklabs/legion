@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -129,7 +130,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the pull request the review is of")
 		return
 	}
-	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
+	serving, entry := c.ServingAt(position.issue.Generation, position.phase, role)
 	if role == claim.RoleReviewer && req.PullRequest != nil &&
 		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
 		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA)
@@ -156,6 +157,32 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
 	submitted.Request = reviewRequestKey(submitted, req)
+	if role == claim.RoleReviewer && req.Event != record.ReviewComment &&
+		position.task != "" && !position.merges && position.phase == phase.Reviewing &&
+		position.pullRequest != nil && position.pullRequest.Number == target.Number && strings.EqualFold(position.pullRequest.Repo, target.Repo) {
+		current := position.roleEntry(role)
+		if serving != position.issue.Generation || entry <= 0 || current.Ref.Task() != position.taskID ||
+			current.Claim != grant.Claim || current.Entry.Entry != entry {
+			if c.Session == "" || !s.grants.StillMatches(grant, c) {
+				s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+				return
+			}
+			answer, err := s.completedReviewReceipt(ctx, submitted)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: read the completed review submission", "issue", grant.Issue)
+				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the completed review submission")
+				return
+			}
+			if answer.ReviewID != 0 {
+				s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, answer)
+				return
+			}
+			s.writeFailure(w, r, http.StatusConflict, "REVIEW_STALE_ENTRY", fmt.Sprintf(
+				"this reviewer serves entry %d and task %q stands at reviewer entry %d; submit from the task's current reviewer entry. Nothing was posted.",
+				entry, position.task, current.Entry.Entry))
+			return
+		}
+	}
 	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -213,6 +240,28 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+}
+
+func (s *server) completedReviewReceipt(ctx context.Context, requested record.SubmittedReview) (ReviewSubmitResponse, error) {
+	var answer ReviewSubmitResponse
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := s.records.CompletedSubmittedReviewID(ctx, tx, requested.Issue, requested.Request)
+		if err != nil || id == 0 {
+			return err
+		}
+		review, err := s.records.SubmittedReviewOf(ctx, tx, requested.Repo, id)
+		if err != nil {
+			return err
+		}
+		if review != nil && review.ReviewID == id && review.Request == requested.Request && review.Issue == requested.Issue &&
+			review.Claim == requested.Claim && review.Session == requested.Session && review.Entry == requested.Entry &&
+			review.Head == requested.Head && review.Event == requested.Event &&
+			strings.EqualFold(review.Repo, requested.Repo) && review.Number == requested.Number {
+			answer = ReviewSubmitResponse{ReviewID: id, Head: review.Head}
+		}
+		return nil
+	})
+	return answer, err
 }
 
 func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
@@ -318,9 +367,9 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		var assigned *record.ReviewAssignment
 		var err error
 		switch {
-		case target == nil:
+		case target == nil && len(position.plan.MergingTasks()) <= 1:
 			assigned, err = s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
-		case role == claim.RoleReviewer:
+		case target != nil && role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
 		if named == nil {
@@ -354,8 +403,7 @@ func worksLinks(position completionPosition) bool {
 	if position.plan == nil {
 		return true
 	}
-	merging, _ := position.plan.MergingTask()
-	return position.task == merging
+	return position.task != "" && position.task == onePlannedMerge(position.plan)
 }
 
 func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedReview) (githubrest.Client, string, error) {

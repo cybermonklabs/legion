@@ -187,7 +187,7 @@ func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row)
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestMerged, id, pullHead)
 	s.Tasks = []Task{{ID: id, Line: line, At: at, State: TaskRunning, Wait: WaitAttestation, PassedHead: "x1", JoinedHead: "x1",
-		PullState: PullRequestMerged, PullHead: pullHead}}
+		PullState: PullRequestMerged, PullHead: pullHead, PullRepo: s.PullRequest.Repo, PullNumber: s.PullRequest.Number}}
 	s.Runs = []Run{{Task: id, Place: at, Role: row.Role, Claim: row.Claim, Entry: 1, Given: true}}
 	s.Rows = []Row{row}
 	return s

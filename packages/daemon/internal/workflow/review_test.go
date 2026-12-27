@@ -1621,7 +1621,7 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				decision := tc.decision
 				row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, HandoffCommit: headOne, Decision: &decision}
 				pr := record.PullRequest{State: record.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}
-				r := engine.pullRound(phase.Reviewing, row, &pr, true)
+				r := engine.pullRound(phase.Reviewing, row, &pr, true, true)
 				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
 				}

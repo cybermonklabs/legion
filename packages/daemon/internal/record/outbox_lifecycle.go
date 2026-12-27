@@ -96,29 +96,46 @@ type LingerClose struct {
 func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 
 type IssueSuspend struct {
-	Tree           string     `json:"tree"`
-	Generation     uint64     `json:"generation"`
-	TreeGeneration uint64     `json:"treeGeneration"`
-	TurnStart      *time.Time `json:"turnStart,omitempty"`
-	PodUID         string     `json:"podUid,omitempty"`
+	Tree             string               `json:"tree"`
+	Generation       uint64               `json:"generation"`
+	TreeGeneration   uint64               `json:"treeGeneration"`
+	TurnStart        *time.Time           `json:"turnStart,omitempty"`
+	PodUID           string               `json:"podUid,omitempty"`
+	CheckReplacement *CheckPodReplacement `json:"checkReplacement,omitempty"`
 }
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
 type IssueWorkspaceCheck struct {
-	Tree           string       `json:"tree"`
-	Generation     uint64       `json:"generation"`
-	TreeGeneration uint64       `json:"treeGeneration"`
-	Role           claim.Role   `json:"role"`
-	Claim          claim.Token  `json:"claim,omitempty"`
-	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
-	TurnStart      time.Time    `json:"turnStart,omitzero"`
-	Launcher       bool         `json:"launcher,omitempty"`
-	Close          bool         `json:"close,omitempty"`
-	PodUID         string       `json:"podUid,omitempty"`
+	Tree             string               `json:"tree"`
+	Generation       uint64               `json:"generation"`
+	TreeGeneration   uint64               `json:"treeGeneration"`
+	Role             claim.Role           `json:"role"`
+	Claim            claim.Token          `json:"claim,omitempty"`
+	CloseRoles       []claim.Role         `json:"closeRoles,omitempty"`
+	TurnStart        time.Time            `json:"turnStart,omitzero"`
+	Launcher         bool                 `json:"launcher,omitempty"`
+	Close            bool                 `json:"close,omitempty"`
+	PodUID           string               `json:"podUid,omitempty"`
+	CheckReplacement *CheckPodReplacement `json:"checkReplacement,omitempty"`
 }
 
 func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
+
+type CheckPodReplacement struct {
+	StartRow         int64       `json:"startRow"`
+	OpenedAt         time.Time   `json:"openedAt"`
+	OpenedGeneration uint64      `json:"openedGeneration"`
+	Look             int         `json:"look"`
+	LookID           string      `json:"lookId"`
+	Task             string      `json:"task"`
+	MergeSHA         string      `json:"mergeSha"`
+	Role             claim.Role  `json:"role"`
+	Claim            claim.Token `json:"claim"`
+	ClaimLaunch      *uint64     `json:"claimLaunch,omitempty"`
+	ClaimSession     string      `json:"claimSession,omitempty"`
+	ClaimStartRow    int64       `json:"claimStartRow,omitempty"`
+}
 
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`
@@ -152,6 +169,7 @@ func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
 
 type RetroBound struct {
 	Generation uint64 `json:"generation"`
+	Task       string `json:"task,omitempty"`
 }
 
 func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }

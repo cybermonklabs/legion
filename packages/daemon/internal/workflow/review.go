@@ -536,8 +536,13 @@ func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullReq
 	if !e.byReviewApp(review.Author) {
 		return RoundRefusal{}
 	}
-	if head := submission(review).Head; head != pr.HeadSHA {
-		return RoundRefusal{Reason: fmt.Sprintf("it was submitted at %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
+	submitted := submission(review)
+	if submitted.Issue != "" && submitted.Issue != pr.Issue || submitted.Number != 0 &&
+		(submitted.Number != pr.Number || !strings.EqualFold(submitted.Repo, review.Repo)) {
+		return RoundRefusal{Reason: "the recorded submission belongs to another pull request or issue", Lasts: RefusedAtEveryHead}
+	}
+	if submitted.Head != pr.HeadSHA {
+		return RoundRefusal{Reason: fmt.Sprintf("it was submitted at %s, not the head %s", submitted.Head, pr.HeadSHA), Lasts: RefusedAtThisHead}
 	}
 	return RoundRefusal{}
 }
@@ -592,7 +597,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	var reviewerClaim claim.Token
 	byApp := e.byReviewApp(fact.Author)
 	if byApp {
-		reviewerClaim, err = e.reviewersClaim(ctx, tx, s)
+		place, placed := s.walk.runPlace(claim.RoleReviewer)
+		if s.walk.Stored && placed && entry.Ref.Task() == s.taskID && entry.Ref.Place() == place {
+			if entry.Mark == record.RunOpen || submission(fact).Entry == entry.Entry.Entry {
+				reviewerClaim, err = entryWorker(s, claim.RoleReviewer, entry)
+			}
+		} else {
+			reviewerClaim, err = e.reviewersClaim(ctx, tx, s)
+		}
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1092,7 +1104,7 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 	if at != phase.Reviewing {
 		return round{}
 	}
-	r := e.pullRound(at, row, pulls.own, true)
+	r := e.pullRound(at, row, pulls.own, true, pulls.merges)
 	if r.outcome == roundRejected {
 		return r
 	}
@@ -1102,7 +1114,7 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 		if !mergesInRound(*other, false) {
 			continue
 		}
-		o := e.pullRound(at, decisionRow(row, other.ReviewDecision), other, false)
+		o := e.pullRound(at, decisionRow(row, other.ReviewDecision), other, false, pulls.merges)
 		o.other = other
 		invalidated = o.invalidatesReport() || invalidated
 		onItsWay = o.codeOnItsWay || onItsWay
@@ -1127,7 +1139,7 @@ func decisionRow(row record.PhaseRow, decision *record.ReviewDecision) record.Ph
 	return row
 }
 
-func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullRequest, own bool) round {
+func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullRequest, own, merges bool) round {
 	if at != phase.Reviewing {
 		return round{}
 	}
@@ -1147,7 +1159,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
 		if row.Decision.Person {
 			if !completed {
-				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, false, row, pr)}
+				return round{waitsOnMergeState: merges && classify.RoundWaitsOnMergeState(at, false, row, pr)}
 			}
 			if own && row.HandoffCommit != row.Decision.Head {
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: e.personApprovalUnreadReason(row, *pr)}
@@ -1159,7 +1171,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		case record.PullRequestMerged:
 			return round{outcome: roundApproved}
 		}
-		if !classify.RoundWaitsOnMergeState(at, false, row, pr) {
+		if !merges || !classify.RoundWaitsOnMergeState(at, false, row, pr) {
 			return round{outcome: roundApproved}
 		}
 		outcome := classify.MergeOutcomeOf(*pr, e.now())
@@ -1185,6 +1197,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 type roundPulls struct {
 	own    *record.PullRequest
 	others []record.PullRequest
+	merges bool
 }
 
 func worksLinks(s TaskScope) bool {
@@ -1196,7 +1209,7 @@ func worksLinks(s TaskScope) bool {
 }
 
 func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (roundPulls, error) {
-	pulls := roundPulls{own: own}
+	pulls := roundPulls{own: own, merges: s.walk.Merges}
 	if !worksLinks(s) || !s.reviewRoundStands() {
 		return pulls, nil
 	}
@@ -1541,7 +1554,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 			reviewer = decisionRow(reviewer, pr.ReviewDecision)
 		}
 	}
-	r := e.pullRound(s.roundAt(), reviewer, pr, own)
+	r := e.pullRound(s.roundAt(), reviewer, pr, own, s.walk.Merges)
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 

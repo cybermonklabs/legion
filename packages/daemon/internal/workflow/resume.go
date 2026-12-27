@@ -419,11 +419,11 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !awaitsMerge(listed) {
+		if !mergeMayWaitAtBoot(listed) {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
+		if err != nil || issue == nil || !mergeMayWaitAtBoot(*issue) {
 			if err != nil {
 				return err
 			}
@@ -442,7 +442,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 			continue
 		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		pr, err := e.newestMergeOfRun(ctx, tx, *issue, nil)
 		if err != nil {
 			return err
 		}
@@ -451,4 +451,8 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return e.judgeEachOnChecks(ctx, tx, issues)
+}
+
+func mergeMayWaitAtBoot(issue record.Issue) bool {
+	return InWorkflow(issue) && issue.Phase != phase.Verifying && (awaitsMerge(issue) || issue.Merge.Merged())
 }

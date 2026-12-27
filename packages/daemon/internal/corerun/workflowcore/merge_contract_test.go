@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -156,17 +157,6 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
 			}}}},
-		{name: "two merging tasks at the merge",
-			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", roles: pair}},
-			stages: []stage{{name: "one done and one at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
-				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
-					return err
-				}
-				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
-			}, want: []loadedTask{
-				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
-				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
-			}}}},
 		{name: "a task at its merge's gate", attests: true,
 			tasks: []contractTask{{id: "a", roles: pair}, {id: "m", needs: []string{"a"}, roles: pair}},
 			stages: []stage{
@@ -227,6 +217,112 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheLoaderLetsEachTaskTakeItsOwnMerge(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Admitted)
+	records := record.NewStore()
+	pair := []string{"implementer", "reviewer"}
+	a := record.PullRequest{Issue: issueKey, Generation: 7, Repo: "sjawhar/legion", Task: "a", Number: 41,
+		Base: "main", HeadSHA: "head-a", State: record.PullRequestMerged, MergeSHA: "merge-a", MergedAt: epoch, MergedAsOwn: true, Failing: []string{}}
+	b := record.PullRequest{Issue: issueKey, Generation: 7, Repo: "sjawhar/legion", Task: "b", Number: 42,
+		Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen, Failing: []string{}}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", roles: pair}); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		issue.OwnState = ""
+		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
+			return err
+		}
+		for _, pr := range []*record.PullRequest{&a, &b} {
+			id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, pr.Task)
+			if err != nil {
+				return err
+			}
+			if pr.Branch, err = records.AssignTaskBranch(ctx, tx, id); err != nil {
+				return err
+			}
+			if err := records.MoveTask(ctx, tx, id, contractMerge, record.TaskRunning); err != nil {
+				return err
+			}
+			if err := records.PutPullRequest(ctx, tx, *pr); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	settle := func(at time.Time, wantTask string, wantNumber int64, early bool) workflow.State {
+		t.Helper()
+		event := workflow.NewSettle(workflowcore.TimeOf(at))
+		state := r.load(event)
+		next, effects := workflow.Step(state, event)
+		var tasks []string
+		var pulls []workflow.PullRequestKey
+		var flags []bool
+		for _, effect := range effects {
+			if effect.Kind == workflow.EffectTakeMerge {
+				tasks = append(tasks, effect.Step.Task)
+				pulls = append(pulls, effect.Merge)
+				flags = append(flags, effect.MergeEarly)
+			}
+		}
+		if !slices.Equal(tasks, []string{wantTask}) ||
+			!slices.Equal(pulls, []workflow.PullRequestKey{{Repo: "sjawhar/legion", Number: wantNumber}}) ||
+			!slices.Equal(flags, []bool{early}) {
+			t.Fatalf("merge takes tasks/pulls/early = %v/%v/%v, want %s/#%d/%t; close held %t, issue state %q, task states/pulls %s/%s %s/%s",
+				tasks, pulls, flags, wantTask, wantNumber, early, state.CloseHeld, state.OwnState,
+				state.Tasks[0].State, state.Tasks[0].PullState, state.Tasks[1].State, state.Tasks[1].PullState)
+		}
+		if len(next.Tasks) != 2 || next.Tasks[0].ID != "a" || next.Tasks[1].ID != "b" {
+			t.Fatalf("settled tasks = %+v, want a and b", next.Tasks)
+		}
+		return next
+	}
+	settleWithoutMerge := func(state workflow.State) {
+		t.Helper()
+		_, effects := workflow.Step(state, workflow.NewSettle(workflowcore.TimeOf(epoch)))
+		for _, effect := range effects {
+			if effect.Kind == workflow.EffectTakeMerge {
+				t.Fatalf("settle took an unqualified or already applied merge: %+v", effect)
+			}
+		}
+	}
+	for _, unqualified := range []record.PullRequest{
+		{Base: "release", MergeSHA: a.MergeSHA},
+		{Base: a.Base},
+	} {
+		row := a
+		row.Base, row.MergeSHA = unqualified.Base, unqualified.MergeSHA
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutPullRequest(ctx, tx, row)
+		})
+		settleWithoutMerge(r.load(workflow.NewSettle(workflowcore.TimeOf(epoch))))
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, a)
+	})
+	first := settle(epoch, "a", 41, true)
+	if first.Tasks[0].State != workflow.TaskDone || first.Tasks[1].State != workflow.TaskRunning {
+		t.Fatalf("after a's merge, a = %s and b = %s; want done and running", first.Tasks[0].State, first.Tasks[1].State)
+	}
+	settleWithoutMerge(first)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := standTask(ctx, tx, "a", contractMerge, record.TaskDone); err != nil {
+			return err
+		}
+		b.State, b.MergeSHA, b.MergedAt, b.MergedAsOwn = record.PullRequestMerged, "merge-b", epoch.Add(time.Minute), true
+		return records.PutPullRequest(ctx, tx, b)
+	})
+	last := settle(epoch.Add(time.Minute), "b", 42, false)
+	if last.Tasks[0].State != workflow.TaskDone || last.Tasks[1].State != workflow.TaskVerifying {
+		t.Fatalf("after b's merge, a = %s and b = %s; want done and verifying", last.Tasks[0].State, last.Tasks[1].State)
 	}
 }
 

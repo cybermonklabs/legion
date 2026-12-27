@@ -59,13 +59,13 @@ func PreparationAt[S any](steps []S, stepOf func(S) Step) int {
 }
 
 // PreparationRefusals checks all tasks when changed is nil. A later version checks the tasks
-// named by changed (sorted by id) and a task that takes the issue's merge from previousMerge.
-func PreparationRefusals(p Plan, changed []string, previousMerge string) []Refusal {
+// named by changed (sorted by id) and the tasks newly selected to merge.
+func PreparationRefusals(p Plan, changed, previousMerges []string) []Refusal {
 	var found reasons
-	merging := Merging(p.Tasks)
+	merging := p.Merging()
 	for _, task := range p.Tasks {
-		merges := len(merging) == 1 && merging[0] == task.ID
-		if changed != nil && (!merges || task.ID == previousMerge) {
+		merges := slices.Contains(merging, task.ID)
+		if changed != nil && (!merges || slices.Contains(previousMerges, task.ID)) {
 			if _, ok := slices.BinarySearch(changed, task.ID); !ok {
 				continue
 			}

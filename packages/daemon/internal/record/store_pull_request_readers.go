@@ -16,7 +16,7 @@ import (
 )
 
 const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
-	head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
+	head_confirmed, head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at, merge_read_fence,
@@ -24,9 +24,13 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
 
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
-	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state,
+	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs,
+	'merges', t.merges, 'doesNotMerge', t.does_not_merge, 'state', t.state,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
-	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
+	from plan_tasks t where t.issue = i.key and t.generation = i.generation),
+	'steps', (select json_object_agg(steps.task, steps.types)
+		from (select s.task, json_agg(json_build_object('type', s.type) order by s.position) as types
+			from plan_steps s where s.issue = i.key and s.generation = i.generation group by s.task) steps))
 	from issues i where i.key = pull_requests.issue)`
 
 const pullRequestLinked = `exists (select 1 from pull_request_links l where lower(l.repo) = lower(pull_requests.repo)
@@ -34,21 +38,18 @@ const pullRequestLinked = `exists (select 1 from pull_request_links l where lowe
 
 type pullRequestRow struct {
 	PullRequest
-	held, ownRepo, noPlan bool
-	taskBase              string
-	mergeTask             string
-	hasMerge              bool
+	held, ownRepo bool
+	taskBase      string
+	plan          *StoredPlan
 }
 
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
-	row.Task, row.mergeTask, row.hasMerge = "", "", true
+	row.Task, row.plan = "", plan
 	if plan != nil {
 		row.Task, _ = plan.TaskOfBranch(issue, row.Repo, row.Branch)
-		row.mergeTask, row.hasMerge = plan.MergingTask()
 	}
 	row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
 	row.ownRepo = inIssueRepository(issue, row.Repo)
-	row.noPlan = plan == nil
 	row.taskBase = issue.DefaultBranch
 }
 
@@ -64,7 +65,9 @@ func ownPullRequest(rows []pullRequestRow, task string) int {
 	if at := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held }); at >= 0 {
 		return at
 	}
-	return pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.noPlan && row.ownRepo && !row.Linked })
+	return pickOwnRow(rows, func(row pullRequestRow) bool {
+		return row.Task == task && row.plan == nil && row.ownRepo && !row.Linked
+	})
 }
 
 func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
@@ -264,10 +267,11 @@ func mergePullRequest(ctx context.Context, tx pgx.Tx, issue, readBy string) (*Pu
 		return nil, err
 	}
 	rows := byIssue[issue]
-	if len(rows) == 0 || !rows[0].hasMerge {
+	task, single := singleMergeTask(rows)
+	if !single {
 		return nil, nil
 	}
-	at := ownPullRequest(rows, rows[0].mergeTask)
+	at := ownPullRequest(rows, task)
 	if at < 0 {
 		return nil, nil
 	}
@@ -610,14 +614,29 @@ func issuesRead(one, many string, issues []string) string {
 func mergesOf(byIssue map[string][]pullRequestRow) map[string]PullRequest {
 	requests := make(map[string]PullRequest, len(byIssue))
 	for issue, rows := range byIssue {
-		if len(rows) == 0 || !rows[0].hasMerge {
+		task, single := singleMergeTask(rows)
+		if !single {
 			continue
 		}
-		if at := ownPullRequest(rows, rows[0].mergeTask); at >= 0 {
+		if at := ownPullRequest(rows, task); at >= 0 {
 			requests[issue] = rows[at].PullRequest
 		}
 	}
 	return requests
+}
+
+func singleMergeTask(rows []pullRequestRow) (string, bool) {
+	switch {
+	case len(rows) == 0:
+		return "", false
+	case rows[0].plan == nil:
+		return "", true
+	}
+	merging := rows[0].plan.MergingTasks()
+	if len(merging) != 1 {
+		return "", false
+	}
+	return merging[0], true
 }
 
 func setsOf(byIssue map[string][]pullRequestRow) map[string][]PullRequest {
@@ -672,12 +691,7 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 				continue
 			}
 			read[row.Task] = true
-			var at int
-			if run, ran := runs[issue][row.Task]; ran {
-				at = rowNamed(rows, run)
-			} else {
-				at = ownPullRequest(rows, row.Task)
-			}
+			at := taskPullRequestIndex(rows, runs[issue], row.Task)
 			if at < 0 {
 				continue
 			}
@@ -742,35 +756,88 @@ func rowNamed(rows []pullRequestRow, named *RunPullRequest) int {
 }
 
 func (s *Postgres) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	describe := fmt.Sprintf("read the merge pull request row of %s by its merging task's run", issue)
-	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "MergeRunPullRequestRow")
+	return mergeRunPullRequestRow(ctx, tx, issue, "", "MergeRunPullRequestRow")
+}
+
+func (s *Postgres) MergeRunPullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error) {
+	return mergeRunPullRequestRow(ctx, tx, issue, task, "MergeRunPullRequestRowOfTask")
+}
+
+func mergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue, task, readBy string) (*PullRequest, error) {
+	describe := fmt.Sprintf("read the run-selected merge pull request row of %s task %q", issue, task)
+	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, readBy)
 	if err != nil {
 		return nil, err
 	}
 	rows := byIssue[issue]
-	if len(rows) == 0 || !rows[0].hasMerge {
+	if len(rows) == 0 {
 		return nil, nil
 	}
-	task := rows[0].mergeTask
-	at, ran := -1, false
-	if !rows[0].noPlan {
-		runs, err := taskRunPullRequests(ctx, tx, []string{issue}, task, describe)
+	if task == "" {
+		var single bool
+		if task, single = singleMergeTask(rows); !single {
+			return nil, nil
+		}
+	} else if !rows[0].plan.TaskMerges(task) {
+		return nil, nil
+	}
+	var runs map[string]*RunPullRequest
+	if task != "" {
+		byTask, err := taskRunPullRequests(ctx, tx, []string{issue}, task, describe)
 		if err != nil {
 			return nil, err
 		}
-		var named *RunPullRequest
-		if named, ran = runs[issue][task]; ran {
-			at = rowNamed(rows, named)
-		}
+		runs = byTask[issue]
 	}
-	if !ran {
-		at = ownPullRequest(rows, task)
-	}
+	at := taskPullRequestIndex(rows, runs, task)
 	if at < 0 {
 		return nil, nil
 	}
 	pr := rows[at].PullRequest
+	pr.Task = task
 	return &pr, nil
+}
+
+func (s *Postgres) MergeRunPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error) {
+	describe := fmt.Sprintf("read the run-selected merge pull request rows of %s", issue)
+	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "MergeRunPullRequestRows")
+	if err != nil {
+		return nil, err
+	}
+	rows := byIssue[issue]
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if rows[0].plan == nil {
+		if at := ownPullRequest(rows, ""); at >= 0 {
+			return []PullRequest{rows[at].PullRequest}, nil
+		}
+		return nil, nil
+	}
+	merging := rows[0].plan.MergingTasks()
+	if len(merging) == 0 {
+		return nil, nil
+	}
+	runs, err := taskRunPullRequests(ctx, tx, []string{issue}, "", describe)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]PullRequest, 0, len(merging))
+	for _, task := range merging {
+		if at := taskPullRequestIndex(rows, runs[issue], task); at >= 0 {
+			pr := rows[at].PullRequest
+			pr.Task = task
+			result = append(result, pr)
+		}
+	}
+	return result, nil
+}
+
+func taskPullRequestIndex(rows []pullRequestRow, runs map[string]*RunPullRequest, task string) int {
+	if named, ran := runs[task]; ran {
+		return rowNamed(rows, named)
+	}
+	return ownPullRequest(rows, task)
 }
 
 func (s *Postgres) PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error) {
@@ -839,7 +906,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
-		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
+		&pr.HeadConfirmed, &pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
@@ -856,31 +923,18 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	}
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
-		GitHubRepo    string `json:"githubRepo"`
-		Repo          string `json:"repo"`
-		DefaultBranch string `json:"defaultBranch"`
-		Tasks         *[]struct {
-			Task   string    `json:"task"`
-			Branch string    `json:"branch"`
-			Needs  []string  `json:"needs"`
-			State  TaskState `json:"state"`
-			Place  struct {
-				Kind     string `json:"kind"`
-				Position int    `json:"position"`
-			} `json:"place"`
-		} `json:"tasks"`
+		GitHubRepo    string                `json:"githubRepo"`
+		Repo          string                `json:"repo"`
+		DefaultBranch string                `json:"defaultBranch"`
+		Tasks         []PlanTask            `json:"tasks"`
+		Steps         map[string][]PlanStep `json:"steps"`
 	}
 	if err := json.Unmarshal(plan, &of); err != nil {
 		return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
 	}
 	var stored *StoredPlan
 	if of.Tasks != nil {
-		tasks := make([]PlanTask, len(*of.Tasks))
-		for i, task := range *of.Tasks {
-			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
-				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
-		}
-		stored = &StoredPlan{Tasks: tasks}
+		stored = &StoredPlan{Tasks: of.Tasks, Steps: of.Steps}
 	}
 	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored)
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {

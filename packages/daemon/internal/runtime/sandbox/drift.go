@@ -19,9 +19,10 @@ import (
 )
 
 var (
-	_ runtime.IssuePodReplacer = (*Runtime)(nil)
-	_ runtime.ActReader        = (*Runtime)(nil)
-	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
+	_ runtime.IssuePodReplacer        = (*Runtime)(nil)
+	_ runtime.CheckedIssuePodReplacer = (*Runtime)(nil)
+	_ runtime.ActReader               = (*Runtime)(nil)
+	_ runtime.PlanSlotsDrift          = (*Runtime)(nil)
 )
 
 func roundCovers(kind podKind) bool {
@@ -358,6 +359,14 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
 }
 
+func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, apply func(context.Context, func() error) error) error {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
+	}
+	return r.replacePodUnderTurn(ctx, name, podUID, apply, true, "issue", issue)
+}
+
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
@@ -430,6 +439,16 @@ func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) 
 }
 
 func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due func(context.Context) error, key, of string) error {
+	return r.replacePodUnderTurn(ctx, name, podUID, func(ctx context.Context, act func() error) error {
+		if err := due(ctx); err != nil {
+			return err
+		}
+		return act()
+	}, false, key, of)
+}
+
+func (r *Runtime) replacePodUnderTurn(ctx context.Context, name, podUID string, apply func(context.Context, func() error) error,
+	checked bool, key, of string) error {
 	release, err := r.lockPod(ctx, name)
 	if err != nil {
 		return fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
@@ -446,11 +465,33 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
 		return err
 	}
-	if err := due(ctx); err != nil {
+	acted := false
+	if err := apply(ctx, func() error {
+		pod := v.pod
+		if checked {
+			current, err := r.readSandbox(ctx, name)
+			if err != nil {
+				return err
+			}
+			pod, err = r.apiPod(ctx, name)
+			if err != nil {
+				return err
+			}
+			if current == nil || current.UID != s.UID || podTaken(current, pod, podUID) || pod.DeletionTimestamp != nil {
+				return nil
+			}
+			s = current
+			if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+				return err
+			}
+		}
+		if _, err := r.suspendDisplacing(ctx, s, pod, roundReplacement); err != nil {
+			return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
+		}
+		acted = true
+		return nil
+	}); err != nil || !acted {
 		return err
-	}
-	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
-		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
 		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)

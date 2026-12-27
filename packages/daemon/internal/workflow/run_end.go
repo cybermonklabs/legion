@@ -485,7 +485,7 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
-	retro, err := e.store.RunRetro(ctx, tx, run.issue, run.generation)
+	retro, err := e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: run.issue, Generation: run.generation, Task: run.place.Task})
 	if err != nil {
 		return false, err
 	}

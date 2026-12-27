@@ -82,6 +82,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
+		if value.CheckReplacement != nil && value.TurnStart == nil {
+			return fmt.Errorf("a check's pod replacement names the turn fence of the workspace read")
+		}
+		if err := validCheckPodReplacement(issue, value.PodUID, value.CheckReplacement); err != nil {
+			return err
+		}
 	case IssueWorkspaceCheck:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
 			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
@@ -96,6 +102,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a workspace check the pod's launcher reads is read by no claim's shim, so it names no claim")
 		}
 		if err := namedClaim(value.Claim, issue); err != nil {
+			return err
+		}
+		if value.CheckReplacement != nil && (!value.Launcher || value.Close) {
+			return fmt.Errorf("a check's pod replacement uses a launcher workspace read without closing the issue")
+		}
+		if err := validCheckPodReplacement(issue, value.PodUID, value.CheckReplacement); err != nil {
 			return err
 		}
 	case WorkspaceRemove:
@@ -721,4 +733,17 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
+}
+
+func validCheckPodReplacement(issue, pod string, check *CheckPodReplacement) error {
+	if check == nil {
+		return nil
+	}
+	if pod == "" || check.StartRow <= 0 || check.OpenedAt.IsZero() || check.OpenedGeneration == 0 ||
+		check.Look <= 0 || check.LookID == "" || check.Task == "" || check.MergeSHA == "" ||
+		check.Role == "" || check.Claim == "" || check.ClaimStartRow < 0 ||
+		(check.ClaimLaunch == nil && (check.ClaimSession != "" || check.ClaimStartRow != 0)) {
+		return fmt.Errorf("a check's pod replacement requires its pod, check, and exact waiting start and claim")
+	}
+	return namedClaim(check.Claim, issue)
 }

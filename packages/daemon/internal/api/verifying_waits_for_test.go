@@ -35,10 +35,11 @@ const (
 var verifyingNow = time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 
 type verifyingTask struct {
-	id, role string
-	needs    []string
-	state    record.TaskState
-	place    record.TaskPlace
+	id, role     string
+	needs        []string
+	state        record.TaskState
+	place        record.TaskPlace
+	doesNotMerge bool
 }
 
 // A task held for the verifying names the task that verifying stands over, also once a version
@@ -65,7 +66,7 @@ func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSi
 	}
 	step := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	v1 := []verifyingTask{
-		{id: "a", role: "implementer", state: record.TaskDone, place: step},
+		{id: "a", role: "implementer", state: record.TaskDone, place: step, doesNotMerge: true},
 		{id: "m", role: "implementer", needs: []string{"t"}, state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}},
 		{id: "t", role: "tester", needs: []string{"a"}, state: record.TaskPassed, place: step},
 	}
@@ -88,7 +89,7 @@ func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSi
 		var planSteps []record.PlanStep
 		for _, task := range v1 {
 			tasks = append(tasks, record.PlanTask{Issue: verifyingChild, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-				Needs: task.needs, State: task.state, Place: task.place})
+				Needs: task.needs, State: task.state, Place: task.place, DoesNotMerge: task.doesNotMerge})
 			planSteps = append(planSteps, record.PlanStep{Issue: verifyingChild, Generation: 1, Task: task.id, Position: 1, Role: task.role,
 				Type: plan.BuiltinRoles()[task.role].Type, Agent: claim.Agent(task.role + "-" + task.id)})
 		}
@@ -108,7 +109,8 @@ func TestATaskHeldForTheVerifyingNamesTheTaskItStandsOverAfterAVersionMovesTheSi
 		Clock: func() time.Time { return verifyingNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	given := plan.Plan{ArtifactID: verifyingDoc, Version: 2}
 	for _, task := range append(v1, verifyingTask{id: "x", role: "implementer", needs: []string{"m"}}) {
-		given.Tasks = append(given.Tasks, plan.Task{ID: task.id, Needs: task.needs, Text: "Do " + task.id + ".", Steps: []plan.Step{{Role: task.role}}})
+		given.Tasks = append(given.Tasks, plan.Task{ID: task.id, Needs: task.needs, Text: "Do " + task.id + ".",
+			Steps: []plan.Step{{Role: task.role}}, DoesNotMerge: task.doesNotMerge})
 	}
 	fact := intake.PlanGiven{Issue: verifyingChild, Generation: 1, GivenBy: architect, Plan: given,
 		Held: intake.HeldPlan{ArtifactID: verifyingDoc, Version: 1}}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -51,5 +52,35 @@ func TestCompletionMigrationsApplyAfterALaterMainMigration(t *testing.T) {
 		exists (select 1 from information_schema.columns where table_schema=current_schema() and table_name='claims' and column_name='completed_phase_session'),
 		exists (select 1 from information_schema.columns where table_schema=current_schema() and table_name='claims' and column_name='work_revision')`).Scan(&completionColumn, &revisionColumn); err != nil || !completionColumn || !revisionColumn {
 		t.Fatalf("the completion columns exist=%v/%v, error %v; want both", completionColumn, revisionColumn, err)
+	}
+}
+
+func TestProductionCheckPodReleaseMigrationFollowsTheRetiredTable(t *testing.T) {
+	t.Parallel()
+	const replacement, retirement = 20261225062309, 20261225235356
+	ctx := t.Context()
+	st := emptyStore(t)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return migration.Version == replacement
+	})
+	if len(before)+1 != len(all) {
+		t.Fatal("the migration list must contain the production-check replacement migration once")
+	}
+	if _, err := st.migrate(ctx, before); err != nil {
+		t.Fatalf("migrate the schema that already retires the release table: %v", err)
+	}
+	if timesRecorded(t, st, retirement) != 1 || timesRecorded(t, st, replacement) != 0 {
+		t.Fatal("the retirement must already stand and the replacement migration must still be owed")
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("apply the replacement migration after retirement: applied=%d error=%v", applied, err)
+	}
+	var restored bool
+	if err := st.Pool().QueryRow(ctx, `select to_regclass('issue_releases') is not null`).Scan(&restored); err != nil || restored {
+		t.Fatalf("retired issue_releases exists=%t error=%v", restored, err)
 	}
 }

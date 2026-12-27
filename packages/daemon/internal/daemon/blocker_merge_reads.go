@@ -106,6 +106,12 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 	}
 	read.Plans = make([]record.BlockerPlan, len(evidence.Plans))
 	for i, version := range evidence.Plans {
+		if version.MergingTasks != nil {
+			read.Plans[i] = record.BlockerPlan{
+				Generation: version.Generation, MadeAt: version.MadeAt, Merging: *version.MergingTasks, NeedsKnown: true,
+			}
+			continue
+		}
 		tasks := make([]stepplan.Task, len(version.Tasks))
 		needsKnown := true
 		for j, task := range version.Tasks {

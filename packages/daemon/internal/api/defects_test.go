@@ -87,7 +87,7 @@ func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
-		Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
+		Repo: "acme/widgets", Number: 42, Base: "main", MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
 		MergedAt: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)}, handlers...); err != nil {
 		t.Fatalf("merge the pull request of %s: %v", statusRoot, err)
 	}

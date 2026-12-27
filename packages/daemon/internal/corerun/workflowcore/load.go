@@ -80,6 +80,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		s.Tasks = append(s.Tasks, task)
 	}
 	verifyUnnamedSinks(*issue, lines, s.Tasks)
+	projectVerifying(s.Tasks, *issue)
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
@@ -294,6 +295,9 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	}
 	var found *workflow.Run
 	for i, run := range s.Runs {
+		if r.Role == workflow.Merger && r.Claim != "" && run.Claim == r.Claim && run.Role == r.Role && r.Entry > 0 && run.Entry == r.Entry {
+			return run.Task
+		}
 		if r.Claim != "" && run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
 			found = &s.Runs[i]
 		}
@@ -321,24 +325,55 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	var pr *record.PullRequest
 	if l.planned {
-		if pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID); err != nil {
+		var selected bool
+		if l.task.Place.Kind == record.PlaceMerge {
+			pr, selected, err = c.store.PullRequestRowOfLatestRun(ctx, tx, l.task.ID, l.task.Place)
+		}
+		if err == nil && !selected {
+			pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
+		}
+		if err != nil {
 			return workflow.Task{}, err
 		}
+		if pr != nil && c.flow.LeftBehind(&issue, pr) {
+			pr = nil
+		}
 	}
-	merged := pr != nil && pr.State == record.PullRequestMerged
+	merged := pr != nil && pr.MergedIntoDefaultBranch(issue, c.flow.RepositoryRenames().Same)
 	t := l.inputTask(issue, merged)
 	t.Line = steps
 	if !l.planned {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
-	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	t.JoinAttempt = int64(l.task.JoinAttempt)
 	if pr != nil {
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
+		if workflow.Merges(t) {
+			t.PullState = c.taskPullState(issue, t.ID, *pr)
+		}
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	return t, nil
+}
+
+func projectVerifying(tasks []workflow.Task, issue record.Issue) {
+	if issue.OwnState != record.IssueVerifying || issue.Merge.Number == 0 {
+		return
+	}
+	chosen := slices.IndexFunc(tasks, func(t workflow.Task) bool {
+		return t.State == workflow.TaskVerifying &&
+			t.PullRepo == issue.Merge.Repo && t.PullNumber == int64(issue.Merge.Number)
+	})
+	if chosen < 0 {
+		return
+	}
+	for i := range tasks {
+		if i != chosen && tasks[i].State == workflow.TaskVerifying {
+			tasks[i].State = workflow.TaskDone
+		}
+	}
 }
 
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
@@ -488,6 +523,9 @@ func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow
 }
 
 func receipts(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Report) ([]workflow.MergerReceipt, error) {
+	if r.Role != workflow.Merger {
+		return nil, nil
+	}
 	generation, entry, err := record.ReadMergerCompletion(ctx, tx, issue.Key, claim.Token(r.Claim), r.Commit)
 	if err != nil || generation == 0 {
 		return nil, err
@@ -674,9 +712,18 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 	return pr, err
 }
 
+func (c Core) taskPullState(issue record.Issue, task string, pr record.PullRequest) string {
+	if record.IssueMerged(&pr) && (pr.Task != "" && pr.Task != task ||
+		!pr.MergedIntoDefaultBranch(issue, c.flow.RepositoryRenames().Same)) {
+		return workflow.PullRequestClosed
+	}
+	return string(pr.State)
+}
+
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
-		Task: pr.Task, Branch: pr.Branch, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
+		MergedIntoDefault: pr.MergedIntoDefaultBranch(issue, c.flow.RepositoryRenames().Same),
+		Task:              pr.Task, Branch: pr.Branch, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),

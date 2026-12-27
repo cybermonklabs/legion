@@ -141,6 +141,7 @@ export const PlanRecordSchema = z.object({
         .nullable(),
     })
   ),
+  merging_tasks: z.array(z.string()).optional(),
 });
 
 export const PlanRecordedPayloadSchema = PlanRecordSchema.extend({

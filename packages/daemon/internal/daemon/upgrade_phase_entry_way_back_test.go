@@ -27,7 +27,7 @@ const reviewedHeadMigration = 20261116234034
 var rolledBackMigrations = []string{
 	"_phase_entry.up.sql", "_phase_reviewed_head.up.sql", "_claim_session_agent.up.sql", "_task_held.up.sql",
 	"_step_runs.up.sql", "_plan_run_generation_bounds.up.sql", "_phase_handoff_report.up.sql",
-	"_core_runner.up.sql", "_no_round_count.up.sql", "_claim_suspension_removed.up.sql",
+	"_core_runner.up.sql", "_no_round_count.up.sql", "_task_retros.up.sql", "_claim_suspension_removed.up.sql",
 }
 
 func unrecordedMigrations(t *testing.T, pool *store.Pool) []string {
@@ -66,19 +66,21 @@ func headerWayBack(t *testing.T, version int) string {
 	return block
 }
 
-func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
+func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) int {
 	t.Helper()
 	ctx := context.Background()
 	allMigrations, err := migrations.All()
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
+	var removed []int64
 	for i := len(rolledBackMigrations) - 1; i >= 2; i-- {
 		suffix := rolledBackMigrations[i]
 		var found string
 		for _, migration := range allMigrations {
 			if strings.HasSuffix(migration.Name, suffix) {
 				found = headerWayBack(t, migration.Version)
+				removed = append(removed, int64(migration.Version))
 				break
 			}
 		}
@@ -97,6 +99,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v\nthe block is:\n%s",
 			phaseEntryMigration, err, recovery)
 	}
+	removed = append(removed, reviewedHeadMigration, phaseEntryMigration)
 
 	const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.state, c.failure, c.failure_cause, c.failed_at, c.pending_cause,
@@ -216,9 +219,10 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		t.Fatalf("schema_version holds no row of %v after the recovery, want exactly the migrations whose ways back ran, %v: each way back deletes its own version row",
 			unrecorded, rolledBackMigrations)
 	}
+	return len(removed)
 }
 
-func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue) {
+func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue, removed int) {
 	t.Helper()
 	ctx := context.Background()
 	pool := st.Pool()
@@ -265,9 +269,9 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if unrecorded := unrecordedMigrations(t, pool); applied != len(rolledBackMigrations) || len(unrecorded) != 0 {
+	if unrecorded := unrecordedMigrations(t, pool); applied != removed || len(unrecorded) != 0 {
 		t.Fatalf("the roll-forward applied %d migrations and left %v unrecorded, want the %d rolled back, %v, run a second time and none left: each way back deletes its version row",
-			applied, unrecorded, len(rolledBackMigrations), rolledBackMigrations)
+			applied, unrecorded, removed, rolledBackMigrations)
 	}
 	var entry int64
 	var entryTask string

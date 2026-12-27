@@ -135,7 +135,8 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		pr := s.PullRequest
 		own = &pr
 	}
-	r := pullRound(at, row, row.Decision, own, true)
+	merges := Merges(t)
+	r := pullRound(at, row, row.Decision, own, true, merges)
 	if r.outcome == roundRejected || !worksLinks(t) {
 		return r
 	}
@@ -144,7 +145,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		if other.State != PullRequestOpen || !mergesInRound(other, false) {
 			continue
 		}
-		o := pullRound(at, row, other.Decision, &other, false)
+		o := pullRound(at, row, other.Decision, &other, false, merges)
 		o.other = i + 1
 		switch {
 		case o.outcome == roundRejected:
@@ -162,10 +163,10 @@ func mergesInRound(pr PullRequest, own bool) bool {
 }
 
 func worksLinks(t Task) bool {
-	return t.ID == "" || slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })
+	return t.ID == "" || Merges(t)
 }
 
-func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own bool) round {
+func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own, merges bool) round {
 	completed := row.Commit != "" || row.Record != ""
 	if d.State == DecisionChangesRequested {
 		return round{outcome: roundRejected, body: d.Body}
@@ -189,7 +190,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		case PullRequestMerged:
 			return round{outcome: roundApproved}
 		}
-		if !roundWaitsOnMergeState(d, *pr) {
+		if !merges || !roundWaitsOnMergeState(d, *pr) {
 			return round{outcome: roundApproved}
 		}
 		outcome := mergeOutcomeOf(*pr, at)
@@ -330,18 +331,22 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	var approvals []Attestation
 	for _, id := range inputs {
 		input, _ := taskOf(st.s.Tasks, id)
+		source, ready := attestedRevision(t, input, false)
+		if !ready {
+			return false
+		}
 		a, read := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		of := a.Entry == entry.Entry && a.Attempt == t.JoinAttempt
 		if read && of && a.Verdict == VerdictFail {
 			return false
 		}
-		read = read && of && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == VerdictRead
-		constructed := head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, id) == input.PassedHead
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
+		read = read && of && a.SourceHead == source && a.ReadHead == head && a.Verdict == VerdictRead
+		constructed := head == source || t.JoinedHead == head && headOf(t.JoinedInputs, id) == source
+		if !constructed && !read {
 			return false
 		}
 		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry,
-			Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
+			Attempt: t.JoinAttempt, SourceHead: source, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
 	}
 	for _, a := range approvals {
 		st.s.Evidence = putAttestation(st.s.Evidence, a)

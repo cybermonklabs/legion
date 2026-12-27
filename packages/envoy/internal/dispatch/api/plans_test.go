@@ -789,6 +789,7 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 		{"a task id that is no task id", withFields(plan, map[string]any{"tasks": []map[string]any{{"id": "Default", "steps": []string{"planner"}}}}), "task"},
 		{"a step that is no step", withFields(plan, map[string]any{"tasks": []map[string]any{{"id": "default", "steps": []string{"Planner"}}}}), "steps"},
 		{"a generation of 0", withFields(plan, map[string]any{"generation": 0}), "generation"},
+		{"a merge task that names no task", withFields(plan, map[string]any{"merging_tasks": []string{"missing"}}), "merging_tasks"},
 		{"an owner's plan with no document", withFields(plan, map[string]any{"source": "owner", "version": 2}), "artifact_id"},
 		{"an owner's plan with a document and no version", withFields(plan, map[string]any{"source": "owner", "artifact_id": uuid.NewString()}), "version is required"},
 		{"a default plan naming a version alone", withFields(plan, map[string]any{"version": 2}), "version names"},
@@ -820,6 +821,27 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	putPlanRecordOK(t, handler, issues[0], id, plan)
 	other := putPlanRecord(t, handler, issues[1], id, plan)
 	expectRefusal(t, "the plan id of "+issues[0]+" on "+issues[1], other, http.StatusConflict, contracts.PlanOtherIssueCode, issues[0], issues[1])
+}
+
+func TestV2PlanWriteFillsAnOmittedMergeTaskList(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Plan with no merging tasks")
+	id := uuid.NewString()
+	body := defaultPlanBody(daemonSessionOf("LEG"), 1)
+	if response := putPlanRecord(t, handler, issue, id, body); response.Code != http.StatusOK ||
+		strings.Contains(response.Body.String(), `"merging_tasks"`) {
+		t.Fatalf("the older write answered status=%d body=%s, want 200 with merge tasks omitted", response.Code, response.Body.String())
+	}
+
+	body["merging_tasks"] = []string{}
+	response := sessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+id, body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the v2 fill answered status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	if plan := decodeBody[model.PlanRecord](t, response); plan.MergingTasks == nil || len(*plan.MergingTasks) != 0 {
+		t.Fatalf("the v2 fill answered %s, want merging_tasks: []", response.Body.String())
+	}
 }
 
 func holdsPlan(t *testing.T, handler http.Handler, issue string) bool {

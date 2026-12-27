@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,6 +131,115 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	}
 	if view := idleViewOf(t, st, rootIssue); view.Declined != (pods.IdleDecline{}) || view.Holding {
 		t.Fatalf("view = %+v, want the forgotten decline and the ended streak gone from it", view)
+	}
+}
+
+func TestTheMergeRunReadsOnlyItsTasksPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), record.NewStore()
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", rootIssue, "workflow"); err != nil {
+		t.Fatal(err)
+	}
+	const delivery = claim.Token("legion-legion-legion-208-implementer")
+	const sibling = claim.Token("legion-legion-legion-208-implementer-2")
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	test := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Merging,
+			Generation: 1, Status: "in_progress", Rank: "A", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+		now := time.Now().UTC()
+		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenAt: now,
+			ArtifactID: "plan-artifact", GivenBy: "legion-legion-legion-208-architect"}
+		tasks := []record.PlanTask{
+			{Issue: rootIssue, Generation: 1, PlanVersion: 1, Task: "delivery", Merges: true, State: record.TaskRunning, Place: merge},
+			{Issue: rootIssue, Generation: 1, PlanVersion: 1, Task: "sibling", Merges: true, State: record.TaskRunning, Place: merge},
+		}
+		steps := []record.PlanStep{
+			{Issue: rootIssue, Generation: 1, Task: "delivery", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: rootIssue, Generation: 1, Task: "sibling", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Merging); err != nil {
+			return err
+		}
+		for _, tc := range []struct {
+			task  string
+			token claim.Token
+			pull  record.PullRequest
+		}{
+			{"delivery", delivery, record.PullRequest{Number: 42, State: record.PullRequestMerged, HeadSHA: "delivery-head", MergeSHA: "landed"}},
+			{"sibling", sibling, record.PullRequest{Number: 45, State: record.PullRequestOpen, HeadSHA: "sibling-head"}},
+		} {
+			task := storedTaskID(t, tx, records, rootIssue, 1, tc.task)
+			branch, err := records.AssignTaskBranch(ctx, tx, task)
+			if err != nil {
+				return err
+			}
+			pr := tc.pull
+			pr.Issue, pr.Repo, pr.Branch, pr.Base, pr.Failing = rootIssue, issue.Repo, branch, issue.DefaultBranch, []string{}
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+			run, err := records.StartRun(ctx, tx, task, test, record.RunStart{
+				Claim: tc.token, StartedAt: now, Entry: record.RunEntry{Entry: 2}, Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: ref.Task().String(), Kind: ref.Kind(), Step: ref.Position(), Role: "implementer", Type: "implementation"}
+				},
+			})
+			if err != nil {
+				return err
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the two tasks and their distinct merge outcomes: %v", err)
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, want := range []struct {
+			task   string
+			number int
+			merged bool
+		}{{"delivery", 42, true}, {"sibling", 45, false}} {
+			pr, err := records.MergeRunPullRequestRowOfTask(ctx, tx, rootIssue, want.task)
+			if err != nil {
+				return err
+			}
+			if pr == nil || pr.Number != want.number || record.IssueMerged(pr) != want.merged {
+				t.Errorf("task %s merge = %+v, want pull request %d, merged %t", want.task, pr, want.number, want.merged)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProductionCheckPodReleaseWayBackWaitsForPendingReplacement(t *testing.T) {
+	t.Parallel()
+	const version = 20261225062309
+	st := emptyStore(t)
+	migrateThrough(t, st, version)
+	execAll(t, st, `insert into issue_releases
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, check_start_row)
+		values ('legion', 'LEGION-9', 1, 3, 4, 4, 0, '', 'unowned', 2)`)
+	back := wayBackOf(t, version, "the release that binds a pod replacement to its production check")
+	conn := openWayBackConn(t, st)
+	if _, err := conn.run(t, back, ""); err == nil || !strings.Contains(err.Error(), "finish pending production-check pod replacements") {
+		t.Fatalf("the way back with a pending replacement returned %v, want the pending replacement refusal", err)
+	}
+	execAll(t, st, `delete from issue_releases where issue = 'LEGION-9'`)
+	for range 2 {
+		if _, err := conn.run(t, back, ""); err != nil {
+			t.Fatalf("the way back after the replacement finished: %v", err)
+		}
+	}
+	if n := migrateThrough(t, st, version); n != 1 {
+		t.Fatalf("migrate after the way back = %d, want just the pod replacement migration", n)
 	}
 }
 

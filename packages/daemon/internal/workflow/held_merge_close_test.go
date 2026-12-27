@@ -388,6 +388,87 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
+func TestAnArchitectsDoneOnAHeldChildWithSeveralMergingTasks(t *testing.T) {
+	t.Parallel()
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	for _, tc := range []struct {
+		name, stays string
+		settled     bool
+		selected    int
+	}{
+		{name: "both tasks merged"},
+		{name: "one task already settled", settled: true},
+		{name: "the current run selects an open pull request", selected: 46, stays: "its plan holds tasks that are not done: b"},
+		{name: "the current run names the other task's pull request", selected: waitChildNumber, stays: "its plan holds tasks that are not done: b"},
+		{name: "one merge predates this generation", stays: "its plan holds tasks that are not done: b"},
+		{name: "boot has not taken the links", stays: "this daemon's boot has still to take the links"},
+		{name: "an unread link holds the close", stays: "pull requests of its set hold its close"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskStopped, place: stepPlace(1)}
+			b := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskStopped, place: stepPlace(1)}
+			if tc.settled {
+				a.state, a.place = record.TaskDone, merge
+			}
+			rig := heldChild(t, a, b)
+			first := record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+				Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, MergeSHA: waitChildMerge,
+				MergedAt: waitMergedAt.Add(-time.Minute), Failing: []string{}}
+			last := record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo, Number: 45,
+				Branch: claim.IssueBranch(waitChild) + ".b", Base: "main", HeadSHA: "head-b", MergeSHA: "merge-45",
+				MergedAt: waitMergedAt, MergedAsOwn: true, Failing: []string{}}
+			if tc.settled {
+				first.MergedAt, last.MergedAt = last.MergedAt, first.MergedAt
+			}
+			if tc.selected != 0 {
+				seedRunAt(t, rig.pool, waitChild, waitGeneration, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+					agentClaim(t, waitChild, "implementer-2"), record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Hour), false)
+				if tc.selected == 46 {
+					seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: 46,
+						Branch: last.Branch, Base: "main", HeadSHA: "head-b-open", Failing: []string{}})
+				}
+				execSQL(t, rig.pool, `update step_starts set pr_repo = $2, pr_number = $4 where issue = $1 and generation = $3 and task = 'b'`,
+					waitChild, waitRepo, waitGeneration, tc.selected)
+			}
+			switch tc.name {
+			case "one merge predates this generation":
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return record.NewStore().MarkRunStarted(t.Context(), tx, waitChild, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), false)
+				})
+				last.MergedAt = waitMergedAt.Add(-2 * time.Hour)
+			case "boot has not taken the links":
+				rig.engine.AwaitBoot("api", "held-child-boot")
+			case "an unread link holds the close":
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, waitChild, []record.PullRequestLink{{Repo: deployLink.Repo, Number: deployLink.Number}})
+				})
+			}
+			seedPR(t, rig.pool, first)
+			seedPR(t, rig.pool, last)
+
+			architectsDone(rig)
+			tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
+			if tc.stays != "" {
+				staysHeld(rig, phase.Implementing, "todo", "the done")
+				assertTask(t, tasks, "a", a.state, a.place)
+				assertTask(t, tasks, "b", b.state, b.place)
+				if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, tc.stays) {
+					t.Fatalf("the set-back = %q, want it to say %q", notice.Reason, tc.stays)
+				}
+				return
+			}
+			if tc.settled {
+				rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+			} else {
+				rig.entryStands(waitChild, 45, "merge-45", "head-b")
+			}
+			assertTask(t, tasks, "a", record.TaskDone, merge)
+			assertTask(t, tasks, "b", record.TaskDone, merge)
+		})
+	}
+}
+
 func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {

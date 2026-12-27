@@ -89,6 +89,7 @@ type Task struct {
 	IssueRef      string
 	MissingParent string
 	Merges        bool
+	DoesNotMerge  bool
 	Steps         []Step
 	Text          string
 }

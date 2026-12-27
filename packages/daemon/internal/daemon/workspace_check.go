@@ -25,6 +25,9 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	if r.supervisor == nil {
 		return errors.New("issue workspace check executor has no claim supervisor")
 	}
+	if payload.CheckReplacement != nil {
+		return r.readCheckPodWorkspace(ctx, row, payload)
+	}
 	if _, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender); !ok {
 		return nil
 	}

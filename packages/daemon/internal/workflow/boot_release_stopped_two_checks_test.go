@@ -18,7 +18,7 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks(t
 	r.root(t, phase.Implementing)
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTo(t, "LEGION-209", phase.Testing)
-	r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, Base: "main", HeadSHA: retroHead(43), MergeSHA: "merge-43"})
 	r.person(t, "LEGION-209", "done")
 	var open []record.ProductionCheck
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
@@ -31,6 +31,7 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks(t
 	}
 	older := open[0]
 	older.Role, older.Looks, older.LookOpen = claim.RoleTester, 1, true
+	older.Task = ""
 	older.LookID, older.LookIDLook, older.LookIDOpenedAt = "LOOKIDOFLEGION209OLDERCHECK", 1, older.OpenedAt
 	putProductionCheck(t, r.pool, older)
 	newer := older
@@ -61,6 +62,26 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks(t
 	if again := ruleResumedLooks(supervisesSince(t, r.pool, "LEGION-209", mark)); len(again) != 1 {
 		t.Fatalf("the look starts after a second boot = %+v, want the first boot's one start and no other", again)
 	}
+
+	t.Run("separate tasks", func(t *testing.T) {
+		older.Task, newer.Task = "first", "second"
+		for _, want := range []record.ProductionCheck{older, newer} {
+			putProductionCheck(t, r.pool, want)
+		}
+		for _, want := range []record.ProductionCheck{older, newer} {
+			worker, err := claim.AgentToken("legion", issue.Key, want.FreshWorkerSlot())
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				start, err := OutOfWorkflowStartOf(t.Context(), record.NewStore(), tx, *issue, worker, claim.RoleTester, retroOpened)
+				if err == nil && (start.Look == nil || !start.Look.OpenedAt.Equal(want.OpenedAt) || start.Look.LookID != want.LookID) {
+					t.Errorf("tester %s resumes %+v, want its own look %s", worker, start.Look, want.LookID)
+				}
+				return err
+			})
+		}
+	})
 }
 
 func ruleResumedLooks(requests []record.SuperviseRequest) []record.SuperviseRequest {

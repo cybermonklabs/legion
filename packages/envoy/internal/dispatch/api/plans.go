@@ -17,12 +17,13 @@ import (
 )
 
 type planRecordInput struct {
-	Actor      *model.Actor    `json:"actor"`
-	Generation *int64          `json:"generation" required:"true"`
-	Source     *string         `json:"source" enum:"default,owner" required:"true"`
-	ArtifactID *string         `json:"artifact_id"`
-	Version    *int            `json:"version"`
-	Tasks      []planTaskInput `json:"tasks" required:"true"`
+	Actor        *model.Actor    `json:"actor"`
+	Generation   *int64          `json:"generation" required:"true"`
+	Source       *string         `json:"source" enum:"default,owner" required:"true"`
+	ArtifactID   *string         `json:"artifact_id"`
+	Version      *int            `json:"version"`
+	Tasks        []planTaskInput `json:"tasks" required:"true"`
+	MergingTasks *[]string       `json:"merging_tasks,omitempty" nullable:"false"`
 }
 
 type planTaskInput struct {
@@ -80,7 +81,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: r.PathValue("id"), Issue: key, Project: &project, Source: input.Source,
-		Generation: input.Generation, Document: input.document(), Tasks: tasks,
+		Generation: input.Generation, Document: input.document(), Tasks: tasks, MergingTasks: input.MergingTasks,
 	}, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
@@ -211,7 +212,7 @@ func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
 func planRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source,
-		Tasks: make([]model.PlanTask, len(plan.Tasks)),
+		Tasks: make([]model.PlanTask, len(plan.Tasks)), MergingTasks: plan.MergingTasks,
 	}
 	if plan.Document != nil {
 		document := *plan.Document

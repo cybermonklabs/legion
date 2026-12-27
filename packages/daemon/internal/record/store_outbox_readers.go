@@ -173,6 +173,20 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
+func (s *Postgres) PullRequestBranchReadPending(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox o
+		where o.issue = $1 and o.kind = $2 and o.payload->>'generation' = $3::bigint::text
+		  and not exists (
+			select 1 from processed_events e where e.source = 'outbox' and e.event_id = $4 || o.id::text))`,
+		issue, string(OutboxKindPullRequestBranchRead), int64(generation), pullRequestBranchReadEventPrefix(issue)).Scan(&pending)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s's pull request branch read has answered: %w", issue, err)
+	}
+	return pending, nil
+}
+
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox

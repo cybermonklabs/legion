@@ -101,7 +101,8 @@ A fact passes through one pipeline:
   a retry after a lost answer advances nothing twice, and a retry with another report of a completion the workflow took is refused.
 
 - The plan is the document of the issue that `register_plan` names, or else the project's default steps, as `selectFirstPlan` in `internal/workflow/plan_task_work.go` chooses.
-  It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
+  More than one task may deliver a separate pull request, and its delivery advances that task without waiting for independent work.
+  An unmarked task that produces work merges when no other work-producing task needs it.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A built-in tester, reviewer or acceptance step follows the implementer that opens its pull request.
   A custom check can omit implementation when it reads one input and does not merge the issue's work.
@@ -114,7 +115,8 @@ A fact passes through one pipeline:
   For a task with implementation, the implementation brief can name the input revisions, the heads the daemon records for the task's inputs.
   The implementer prepares the branch on origin where the brief asks it to, and merges what the brief asks it to merge.
   A custom check without implementation reads its pinned input in the issue's working copy without preparing a task branch.
-  In a run that records attestations, an input's own last pass lets a dependent task start but does not make the input done.
+  In a run that records attestations, an input's own last pass can start a step that attests it while the input remains unfinished.
+  Another task that needs an input delivered separately waits until its selected pull request merges into the issue's recorded default branch.
   In a task without implementation, in a run that records attestations, each testing or review step records the input commits it reads.
   In a task with implementation, those steps attest only that task's own work.
   A failed attestation sends back only the work it names that has not reached its protected base.
@@ -145,10 +147,12 @@ A fact passes through one pipeline:
 - A CI settlement relays conclusions to the workers and moves no issue's phase.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
-- The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
-  The merging agent can close the issue's other open pull requests that its merge made obsolete, and reports the closes it makes.
-  The daemon neither closes those pull requests nor posts an automatic close comment.
-  A merger report can lead the daemon to read GitHub, and is not merge evidence on its own.
+- The daemon submits no pull request merge and changes no merge setting.
+  The merger merges the pull request assigned to its task at the head it read under the repository's own rules.
+  Under separate delivery, each selected task keeps its own pull request and the architect decides whether to close an obsolete one.
+  In the legacy issue-wide merge, the merging agent can close obsolete pull requests and reports the closes it makes.
+  The daemon leaves pull request closure and any close comment to the agents.
+  A merger report can lead the daemon to read GitHub for merge evidence.
   The read and GitHub's delivery apply the same merge fact.
   The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 

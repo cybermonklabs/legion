@@ -66,7 +66,8 @@ func attestationHandoffFixtureForRun(t *testing.T, role claim.Role, late bool, a
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
 		for _, id := range []string{"a", "b"} {
-			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, DoesNotMerge: true,
+				State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + id)})
 		}
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})

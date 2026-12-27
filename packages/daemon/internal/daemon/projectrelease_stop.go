@@ -295,9 +295,17 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 				continue
 			}
 			issue, ok := issues[c.Issue]
-			switch {
-			case !ok:
+			if !ok {
 				leaves[c.Token] = true
+				continue
+			}
+			start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
+			if err != nil {
+				return err
+			}
+			switch {
+			case start.Starts():
+				leaves[c.Token] = false
 			case record.InWorkflow(issue):
 				if _, runs := running[issue.Tree]; !runs {
 					leaves[c.Token] = true
@@ -309,11 +317,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 				}
 				leaves[c.Token] = left
 			default:
-				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
-				if err != nil {
-					return err
-				}
-				leaves[c.Token] = !start.Starts()
+				leaves[c.Token] = true
 			}
 		}
 		return nil

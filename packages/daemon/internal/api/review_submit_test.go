@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -251,6 +253,217 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 		got[0].Session != reviewer.session || got[0].Head != headSHA || got[0].Entry != roleEntry(t, h, "LEGION-208", claim.RoleReviewer) {
 		t.Fatalf("the daemon recorded %+v, want review %d of the reviewer's claim %s and session %s at %s and its entry", got, answer.ReviewID,
 			reviewer.token, reviewer.session, headSHA)
+	}
+}
+
+func TestACompletedNamedReviewerCanSubmitTheCurrentEntryDecision(t *testing.T) {
+	t.Parallel()
+	const issue, task, repo = "LEGION-208", "runner", "acme/widgets"
+	const pull, siblingPull = 51, 52
+	const oldBody = "I approve the head reviewed at entry 6."
+	raised := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	oldSubmittedAt := raised.Add(-4 * time.Minute)
+	h, engine, github := newReviewHarness(t)
+	github.at = oldSubmittedAt
+	seedIssueAt(t, h, issue, phase.Admitted)
+	token, err := claim.AgentToken(testProject, issue, "reviewer-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, boot := h.launchAs(issue, issue, claim.RoleReviewer, token)
+	session := "ses_" + string(token)
+	registration := h.registered(boot, session)
+	reviewer := liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
+	working(t, h, token, issue)
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	var prior record.Run
+	var taskID record.TaskID
+	var own record.PullRequest
+	var branch string
+	start := func(ctx context.Context, tx pgx.Tx, records record.Store, entry int64, at time.Time) (record.Run, error) {
+		text := fmt.Sprintf("Review runner at entry %d.", entry)
+		return records.StartRun(ctx, tx, taskID, place, record.RunStart{Claim: token, StartedAt: at, PullRequest: &own, PullRequestRead: true,
+			Entry: record.RunEntry{Entry: entry, Task: text, Given: text}, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue, 1, ref.Place(), ref.Starts()),
+					Task: task, Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleReviewer), Type: string(plan.TypeReview),
+					Agent: string(token), Generation: 1, StartedAt: &at}
+			}})
+	}
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-review-recovery",
+			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: raised}
+		tasks := []record.PlanTask{
+			{Issue: issue, Generation: 1, Task: task, PlanVersion: 1, DoesNotMerge: true, State: record.TaskRunning, Place: place},
+			{Issue: issue, Generation: 1, Task: "difftests", PlanVersion: 1, DoesNotMerge: true, State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}
+		steps := []record.PlanStep{
+			{Issue: issue, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "impl-runner"},
+			{Issue: issue, Generation: 1, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer-5"},
+			{Issue: issue, Generation: 1, Task: "difftests", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "impl-diff"},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, issue, 1, issue, raised.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, issue, 1, task, headSHA); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, issue, 1, task, headSHA, nil); err != nil {
+			return err
+		}
+		taskID = storedTaskID(t, tx, records, issue, 1, task)
+		var err error
+		branch, err = records.AssignTaskBranch(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		sibling, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue, 1, "difftests"))
+		if err != nil {
+			return err
+		}
+		requests := 4
+		own = record.PullRequest{Issue: issue, Task: task, Repo: repo, Number: pull, Branch: branch, Base: "main",
+			State: record.PullRequestOpen, HeadSHA: headSHA, MergeState: record.MergeStateBlocked, Mergeability: record.MergeabilityMergeable,
+			ReviewsRequested: &requests, HeadChecks: record.HeadChecksConcluded, StateReadAt: raised, EvidenceReadAt: raised}
+		if err := records.PutPullRequest(ctx, tx, own); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Task: "difftests", Repo: repo, Number: siblingPull,
+			Branch: sibling, Base: "main", State: record.PullRequestOpen, HeadSHA: headSHA}); err != nil {
+			return err
+		}
+		prior, err = start(ctx, tx, records, 6, oldSubmittedAt.Add(-time.Minute))
+		return err
+	})
+	seedIssueAt(t, h, issue, phase.Reviewing)
+	deliver := func(entry int64) {
+		t.Helper()
+		reviewer.worksTask(t, supervise.RequestDeliver{ID: fmt.Sprintf("outbox:runner-review-%d", entry),
+			Task: fmt.Sprintf("Review runner at entry %d.", entry), Phase: phase.Reviewing,
+			Generation: 1, Entry: entry, Role: claim.RoleReviewer, PlanTask: task})
+	}
+	read := func() (taskRow record.PlanTask, reviewRow record.PhaseRow) {
+		t.Helper()
+		recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			stored, err := records.Plan(ctx, tx, issue, 1)
+			if err != nil {
+				return err
+			}
+			taskRow, _ = stored.TaskOf(task)
+			rows, err := records.Phases(ctx, tx, issue)
+			if err == nil {
+				reviewRow, _ = record.StepRowOf(rows, claim.RoleReviewer, task, place.Position)
+			}
+			return err
+		})
+		return taskRow, reviewRow
+	}
+	request := func(head string, number int, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": head, "body": body,
+			"pullRequest": map[string]any{"repo": repo, "number": number}})
+	}
+	deliver(6)
+	type newEntry struct {
+		run record.Run
+		err error
+	}
+	raisedDuringPost := make(chan newEntry, 1)
+	github.posted = func() {
+		var next newEntry
+		next.err = store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			if _, _, err := records.EndRun(ctx, tx, prior.Ref, headSHA); err != nil {
+				return err
+			}
+			var err error
+			next.run, err = start(ctx, tx, records, 7, raised)
+			return err
+		})
+		raisedDuringPost <- next
+	}
+	old := submitted(t, request(headSHA, pull, oldBody))
+	if creates := github.creates(); len(creates) != 1 || old.Head != headSHA || old.ReviewID == 0 {
+		t.Fatalf("entry 6 returned %+v and posted %+v, want one saved approval of %s", old, creates, headSHA)
+	}
+	next := <-raisedDuringPost
+	if next.err != nil {
+		t.Fatalf("raise entry 7 while GitHub returns entry 6's review: %v", next.err)
+	}
+	github.posted = nil
+	for _, retry := range []*httptest.ResponseRecorder{
+		request(headSHA, pull, oldBody),
+		submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": headSHA, "body": oldBody}),
+	} {
+		if got := submitted(t, retry); got != old {
+			t.Fatalf("the exact stale-entry retry = %+v, want the saved receipt %+v", got, old)
+		}
+	}
+	refused(t, request(headSHA, pull, oldBody+" I changed the report."), http.StatusConflict, "REVIEW_STALE_ENTRY")
+	refused(t, request(headSHA, pull, "A stale entry must post nothing."), http.StatusConflict, "REVIEW_STALE_ENTRY")
+	var requests int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from submitted_reviews where issue = $1`, issue).Scan(&requests); err != nil {
+		t.Fatal(err)
+	}
+	if creates := github.creates(); len(creates) != 1 || requests != 1 {
+		t.Fatalf("the stale entry left %d requests and posted %+v, want only the original submission", requests, creates)
+	}
+	deliver(7)
+	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
+	reviewer.betweenTurns(t)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		_, _, err := records.EndRun(ctx, tx, next.run.Ref, headSHA)
+		return err
+	})
+	applyEntryFact(t, h, engine, "historical-runner-review", intake.PullRequestReview{Repo: repo, Number: pull, ID: old.ReviewID,
+		SubmittedAt: oldSubmittedAt, State: "approved", Author: owedReviewApp, HeadSHA: headSHA, CommitID: headSHA})
+	standing, technical := read()
+	if standing.State != record.TaskRunning || !technical.Completed() || technical.Decision != nil {
+		t.Fatalf("after entry 7's report and entry 6's webhook, runner is %+v with review %+v; want its finished report held for an entry 7 decision", standing, technical)
+	}
+	refused(t, request(headSHA, siblingPull, "A sibling pull request must be refused."), http.StatusConflict, "REVIEW_PULL_REQUEST_NOT_ASSIGNED")
+	refused(t, request(pushedSHA, pull, "Another head must be refused."), http.StatusConflict, "REVIEW_HEAD_MOVED")
+	if creates := github.creates(); len(creates) != 1 {
+		t.Fatalf("a replay or refused review posted to GitHub: %+v", creates)
+	}
+	const body = "I reread runner at the unchanged head for entry 7. The current technical evidence passes."
+	github.at = technical.CompletedAt.Add(time.Minute).Truncate(time.Second)
+	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": headSHA, "body": body}))
+	if creates := github.creates(); len(creates) != 2 || creates[1]["pull"] != "51" || creates[1]["commit_id"] != headSHA ||
+		creates[1]["event"] != "APPROVE" || creates[1]["body"] != body || answer.ReviewID == old.ReviewID || answer.Head != headSHA {
+		t.Fatalf("the new approval returned %+v and posted %+v; want one additional review of #51 at %s", answer, creates, headSHA)
+	}
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		historical, err := records.SubmittedReviewOf(ctx, tx, repo, old.ReviewID)
+		if err != nil {
+			return err
+		}
+		fresh, err := records.SubmittedReviewOf(ctx, tx, repo, answer.ReviewID)
+		if err != nil {
+			return err
+		}
+		if historical == nil || historical.Entry != 6 || fresh == nil || fresh.Entry != 7 || fresh.Issue != issue ||
+			fresh.Number != pull || fresh.Claim != token || fresh.Session != reviewer.session || fresh.Head != headSHA {
+			t.Fatalf("the historical and current receipts are %+v and %+v; want entry 6 retained and the new entry 7 decision bound to runner's reviewer and pull request", historical, fresh)
+		}
+		return nil
+	})
+	passed, row := read()
+	if passed.State != record.TaskPassed || row.Decision == nil || row.Decision.ReviewID != answer.ReviewID || row.Decision.Head != headSHA ||
+		row.HandoffRecord != technical.HandoffRecord {
+		t.Fatalf("runner after its new decision is %+v with review %+v; want the pass and review %d", passed, row, answer.ReviewID)
+	}
+	applyEntryFact(t, h, engine, "runner-attestation-read", intake.TaskJoined{Issue: issue, Generation: 1, Task: task,
+		Branch: branch, Attempt: passed.JoinAttempt, Head: headSHA, Inputs: map[string]string{record.HeadReadKey(task): headSHA},
+		ReadAttestations: true, AttestationPosition: place.Position, AttestationEntry: next.run.Entry.Entry})
+	if standing, _ := read(); standing.State != record.TaskDone || standing.Place != place {
+		t.Fatalf("runner after its head was read is %+v, want done at its review step", standing)
+	}
+	if keys := completionKeys(t, h, issue); len(keys) != 1 {
+		t.Fatalf("review recovery wrote %d technical handoffs, want the original one", len(keys))
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -87,7 +89,14 @@ func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subj
 
 func streamPublisherWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, linked []intake.LinkedPullRequest, spec intake.ConsumerSpec) func(subject, source string, payload map[string]any) string {
 	t.Helper()
-	js := testJetStream(t)
+	_, url := testnats.StartInProcess(t)
+	js, err := jetstream.New(testnats.Connect(t, url))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testnats.CreateStream(t, js, jetstream.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, Storage: jetstream.MemoryStorage,
+	})
 	spec.AckWait, spec.Logger = testwait.Remaining(t), slog.Default()
 	spec.ReadDispatchEvent = dispatchtest.NoStoredEventsReader(t, "streamPublisher")
 	spec.ReadDispatchProjectEvent = dispatchtest.NoStoredProjectEventsReader(t, "streamPublisher")

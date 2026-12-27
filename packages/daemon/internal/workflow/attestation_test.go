@@ -2,17 +2,20 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -196,6 +199,335 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
 	if len(startsOfTask(t, pool, root.Key, claim.RoleMerger, "c")) != 1 {
 		t.Fatal("the fully attested sink did not start its merger")
+	}
+}
+
+func TestCompletedNamedReviewerDecidesOnlyItsOwnTaskAndEntry(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "runner", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-runner", "reviewer-5"},
+			doesNotMerge: true, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "difftests", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-diff", "reviewer-2"},
+			doesNotMerge: true, state: record.TaskRunning, place: stepPlace(2)})
+	const task, report = "runner", "runner-reviewed"
+	pr := f.pulls[task]
+	pr.HeadSHA = headOne
+	seedPR(t, f.pool, pr)
+	prior := seedRunAt(t, f.pool, f.issue.Key, f.issue.Generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 2},
+		agentClaim(t, f.issue.Key, "reviewer-5"), record.RunEntry{Entry: 6, Task: "the earlier review"}, stepClock.Add(-4*time.Minute), false)
+	f.completionHead = headOne
+	deliverStart(t, f.pool, f.issue.Key, task, claim.RoleImplementer)
+	mustTake(t, "the implementation at the reviewed head", f.complete(task, claim.RoleImplementer, "impl-runner", "", "runner-implemented"))
+	deliverStart(t, f.pool, f.issue.Key, task, claim.RoleReviewer)
+	mustTake(t, "the reviewer's report", f.complete(task, claim.RoleReviewer, "reviewer-5", "", report))
+	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, task, claim.RoleReviewer)
+	if run.Entry.Entry <= prior.Entry.Entry {
+		t.Fatalf("runner's accepted handoff is on entry %d, want one after the earlier entry %d", run.Entry.Entry, prior.Entry.Entry)
+	}
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		_, _, err := f.engine.store.EndRun(t.Context(), tx, run.Ref, headOne)
+		return err
+	})
+	if ended := taskRoleRun(t, f.pool, f.engine, f.issue.Key, task, claim.RoleReviewer); ended.Mark == record.RunOpen {
+		t.Fatalf("runner still has an open reviewer run after its handoff and run end: %+v", ended)
+	}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	for _, tc := range []struct {
+		name   string
+		id     int64
+		claim  claim.Token
+		entry  int64
+		number int
+		head   string
+		delay  time.Duration
+	}{
+		{"earlier entry at the same head", 1, run.Claim, prior.Entry.Entry, pr.Number, headOne, -3 * time.Minute},
+		{"sibling reviewer", 2, agentClaim(t, f.issue.Key, "reviewer-2"), run.Entry.Entry, pr.Number, headOne, time.Second},
+		{"wrong entry within clock skew", 3, run.Claim, run.Entry.Entry + 1, pr.Number, headOne, 2 * time.Second},
+		{"sibling pull request receipt", 4, run.Claim, run.Entry.Entry, f.pulls["difftests"].Number, headOne, 3 * time.Second},
+		{"old head", 5, run.Claim, run.Entry.Entry, pr.Number, headTwo, 4 * time.Second},
+		{"the exact completed entry", 6, run.Claim, run.Entry.Entry, pr.Number, headOne, 5 * time.Second},
+	} {
+		at := run.StartedAt.Add(tc.delay)
+		seedRecord(t, f.pool, func(tx pgx.Tx) error {
+			return f.engine.store.PutSubmittedReview(t.Context(), tx, record.SubmittedReview{
+				Request: fmt.Sprintf("%064x", tc.id), Issue: f.issue.Key,
+				Repo: pr.Repo, Number: tc.number, Head: tc.head, Event: record.ReviewApprove,
+				Claim: tc.claim, Session: "review-session", Entry: tc.entry, ReviewID: tc.id, SubmittedAt: at, RecordedAt: at,
+			})
+		})
+		fact := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: tc.id, State: "approved",
+			Author: testReviewApp, CommitID: headOne, HeadSHA: headOne, SubmittedAt: at}
+		mustTake(t, tc.name, apply(tc.name, fact))
+		row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, task, claim.RoleReviewer)
+		if tc.id != 6 {
+			if row.Decision != nil && row.Decision.State == "approved" {
+				t.Fatalf("%s installed an approval: %+v", tc.name, row.Decision)
+			}
+			assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), task, record.TaskRunning, stepPlace(2))
+			continue
+		}
+		if row.Decision == nil || row.Decision.ReviewID != tc.id || row.Decision.Head != headOne || row.HandoffRecord != report {
+			t.Fatalf("the exact receipt did not decide the completed review: %+v", row)
+		}
+		if result := apply(tc.name, fact); !result.Duplicate {
+			t.Fatalf("replaying the receipt returned %+v, want a duplicate", result)
+		}
+	}
+	if row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "difftests", claim.RoleReviewer); row.Decision != nil {
+		t.Fatalf("runner's approval reached the sibling's reviewer: %+v", row.Decision)
+	}
+}
+
+func TestTwoReviewedComponentsReleaseTheirSoleJoinedDelivery(t *testing.T) {
+	t.Parallel()
+	t.Run("missing_runner", func(t *testing.T) {
+		reviewedComponentsReleaseDaily(t, false)
+	})
+	t.Run("sole_protected_delivery", func(t *testing.T) {
+		reviewedComponentsReleaseDaily(t, true)
+	})
+}
+
+func reviewedComponentsReleaseDaily(t *testing.T, deliver bool) {
+	t.Helper()
+	f := newAttestationFixture(t,
+		planTask{id: "difftests", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-diff", "reviewer-2"},
+			doesNotMerge: true, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "runner", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-runner", "reviewer-5"},
+			doesNotMerge: true, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "daily", steps: []string{"implementer", "reviewer", "acceptance:owner"}, agents: []claim.Agent{"impl-daily", "reviewer-daily", "owner"},
+			merges: true, needs: []string{"difftests", "runner"}, state: record.TaskWaiting})
+	dailyPull := f.pulls["daily"]
+	if deliver {
+		dailyPull.HeadSHA, dailyPull.Base = headThree, f.issue.DefaultBranch
+		f.pulls["daily"] = dailyPull
+		seedPR(t, f.pool, dailyPull)
+	}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	readState := func(task, key string, requests int, checks record.HeadChecks, at time.Time) {
+		t.Helper()
+		pr := f.pulls[task]
+		mustTake(t, key, apply(key, intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
+			MergeState: record.MergeStateBlocked, Mergeable: record.MergeabilityMergeable, ReviewsRequested: &requests, HeadChecks: checks, ReadAt: at}))
+	}
+	approve := func(task string) {
+		t.Helper()
+		pr := f.pulls[task]
+		mustTake(t, "approval of "+task, apply("approve-"+task, intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+			State: "approved", Author: "maintainer", AuthorCanWrite: true, CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA}))
+	}
+	for _, component := range []struct {
+		task           string
+		implementer    claim.Agent
+		reviewer       claim.Agent
+		approvalBefore bool
+	}{{"difftests", "impl-diff", "reviewer-2", true}, {"runner", "impl-runner", "reviewer-5", false}} {
+		task := component.task
+		deliverStart(t, f.pool, f.issue.Key, task, claim.RoleImplementer)
+		mustTake(t, "implementation of "+task, f.complete(task, claim.RoleImplementer, component.implementer, "", "implemented-"+task))
+		deliverStart(t, f.pool, f.issue.Key, task, claim.RoleReviewer)
+		readState(task, "blocked-"+task, 4, record.HeadChecksConcluded, stepClock)
+		if component.approvalBefore {
+			approve(task)
+		}
+		assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), task, record.TaskRunning, stepPlace(2))
+		mustTake(t, "handoff of "+task, f.complete(task, claim.RoleReviewer, component.reviewer, "", "reviewed-"+task))
+		if !component.approvalBefore {
+			assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), task, record.TaskRunning, stepPlace(2))
+			approve(task)
+		}
+		read, queued := f.queuedRead(task)
+		if !queued {
+			t.Errorf("%s's exact review with pending merge requests queued no task head read", task)
+			continue
+		}
+		head := f.pulls[task].HeadSHA
+		f.answerRead(read, head, nil, map[string]string{"head:" + task: head})
+		if task == "difftests" && len(taskStarts(t, f.pool, f.issue.Key, "daily")) != 0 {
+			t.Fatal("daily started with only one component reviewed")
+		}
+	}
+	daily := tasksOf(t, f.pool, f.engine, f.issue.Key)["daily"]
+	wantInputs := map[string]string{"difftests": "head-difftests", "runner": "head-runner"}
+	if daily.State != record.TaskRunning || daily.Place != stepPlace(1) || !maps.Equal(daily.JoinedInputs, wantInputs) {
+		t.Fatalf("daily did not start with both reviewed component heads: %+v", daily)
+	}
+	readState("runner", "read-runner-again", 4, record.HeadChecksConcluded, stepClock.Add(time.Minute))
+	if starts := taskStarts(t, f.pool, f.issue.Key, "daily"); len(starts) != 1 || starts[0].Role != claim.RoleImplementer {
+		t.Fatalf("the component reviews and an additional read queued %+v for daily, want one implementation start", starts)
+	}
+	deliverStart(t, f.pool, f.issue.Key, "daily", claim.RoleImplementer)
+	implemented := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-daily", "daily", "")
+	implemented.Commit, implemented.HandoffRecord = dailyPull.HeadSHA, "daily-implemented"
+	implemented.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "daily", claim.RoleImplementer).Entry.Entry
+	implemented.AttestationRead = &intake.AttestationRead{Task: "daily", Position: 1, Entry: implemented.Entry,
+		Attempt: daily.JoinAttempt, Head: implemented.Commit, Inputs: wantInputs}
+	mustTake(t, "daily's implementation", completeRaw(t, f.pool, f.engine, "daily-implemented", implemented))
+	deliverStart(t, f.pool, f.issue.Key, "daily", claim.RoleReviewer)
+	readState("daily", "daily-checks-running", 4, record.HeadChecksRunning, stepClock)
+	approve("daily")
+	f.completionHead = dailyPull.HeadSHA
+	mustTake(t, "daily's review", f.complete("daily", claim.RoleReviewer, "reviewer-daily", "", "daily-reviewed"))
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "daily", record.TaskRunning, stepPlace(2))
+	readState("daily", "daily-checks-concluded", 4, record.HeadChecksConcluded, stepClock.Add(time.Minute))
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "daily", record.TaskRunning, stepPlace(2))
+	readState("daily", "daily-requests-fulfilled", 0, record.HeadChecksConcluded, stepClock.Add(2*time.Minute))
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "daily", record.TaskRunning, stepPlace(3))
+	if starts := superviseRowsOf(t, f.pool, f.issue.Key, "start"); slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
+		return start.Role == claim.RoleMerger
+	}) {
+		t.Fatalf("a merger started before the sole merging task received owner approval: %+v", starts)
+	}
+	signOff := rootsSignOff(t, f.pool, f.engine, f.issue.Key)
+	signOff.Task = "daily"
+	mustTake(t, "owner approval of the joined task", apply("sign-off-daily", signOff))
+	read, queued := f.queuedRead("daily")
+	if !queued || len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "daily")) != 0 {
+		t.Fatal("daily did not wait for the head read at its merge gate")
+	}
+	sources := map[string]string{
+		"difftests": "head-difftests", "runner": "head-runner",
+		"attestation:difftests:difftests:2": "head-difftests",
+		"attestation:runner:runner:2":       "head-runner",
+	}
+	if deliver {
+		found := maps.Clone(sources)
+		found[record.HeadReadKey("daily")] = dailyPull.HeadSHA
+		f.answerRead(read, dailyPull.HeadSHA, sources, found)
+		assertDailyProtectedDelivery(t, f, dailyPull, apply)
+		return
+	}
+	f.answerRead(read, "head-daily", sources, map[string]string{
+		"head:daily": "head-daily", "difftests": "head-difftests",
+		"attestation:difftests:difftests:2": "head-difftests",
+	})
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "daily", record.TaskRunning, stepPlace(1))
+	if starts := superviseRowsOf(t, f.pool, f.issue.Key, "start"); slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
+		return start.Role == claim.RoleMerger
+	}) {
+		t.Fatalf("a merger started although daily's head lacks runner's approved revision: %+v", starts)
+	}
+}
+
+func assertDailyProtectedDelivery(t *testing.T, f *attestationFixture, dailyPull record.PullRequest, apply func(string, intake.Fact) intake.Result) {
+	t.Helper()
+	key := f.issue.Key
+	mergePlace := record.TaskPlace{Kind: record.PlaceMerge}
+	assertTask(t, tasksOf(t, f.pool, f.engine, key), "daily", record.TaskRunning, mergePlace)
+	starts := slices.DeleteFunc(superviseRowsOf(t, f.pool, key, "start"), func(start record.SuperviseRequest) bool {
+		return start.Role != claim.RoleMerger
+	})
+	if len(starts) != 1 || starts[0].PlanTask != "daily" {
+		t.Fatalf("merger starts = %+v, want one for daily alone", starts)
+	}
+	run := taskRoleRun(t, f.pool, f.engine, key, "daily", claim.RoleMerger)
+	if run.PullRequest == nil || !run.PullRequest.Names(dailyPull.Repo, dailyPull.Number) || run.StartCommit != dailyPull.HeadSHA {
+		t.Fatalf("daily's merge run holds pull request %+v at %s, want %s#%d at %s",
+			run.PullRequest, run.StartCommit, dailyPull.Repo, dailyPull.Number, dailyPull.HeadSHA)
+	}
+	merge := intake.PullRequestMerged{Repo: dailyPull.Repo, Number: dailyPull.Number, HeadSHA: dailyPull.HeadSHA,
+		Base: f.issue.DefaultBranch, MergeSHA: headTwo, MergedAt: stepClock.Add(3 * time.Minute)}
+	mustTake(t, "daily's protected merge", apply("daily-merged", merge))
+
+	issue := issueOf(t, f.pool, f.engine, key)
+	if want := (recordMerge{merge.Number, merge.HeadSHA, merge.MergeSHA, merge.Base, merge.Repo}); recordMergeOf(issue) != want || !issue.Merge.HeadConfirmed {
+		t.Fatalf("the issue recorded merge %+v, want daily's confirmed merge %+v", issue.Merge, want)
+	}
+	pulls := pullRequestsOf(t, f.pool, key)
+	if pr := pulls[merge.Number]; pr.Task != "daily" || !pr.MergedAsOwn || !pr.MergedIntoDefaultBranch(issue, f.engine.sameRepository) {
+		t.Fatalf("daily's pull request after the merge = %+v, want its own protected-branch delivery", pr)
+	}
+	var stored *record.StoredPlan
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		var err error
+		stored, err = f.engine.store.Plan(t.Context(), tx, key, f.issue.Generation)
+		return err
+	})
+	if stored == nil {
+		t.Fatal("the issue lost its task plan during the merge")
+	}
+	var delivered []string
+	for _, task := range stored.Tasks {
+		if stored.TaskDelivered(task) {
+			delivered = append(delivered, task.Task)
+		}
+	}
+	if !slices.Equal(stored.MergingTasks(), []string{"daily"}) || !slices.Equal(delivered, []string{"daily"}) {
+		t.Fatalf("merging tasks = %v, delivered tasks = %v; want daily alone in both", stored.MergingTasks(), delivered)
+	}
+	for _, id := range []string{"difftests", "runner"} {
+		pr := pulls[f.pulls[id].Number]
+		if task, found := stored.TaskOf(id); !found || task.State != record.TaskDone || task.Place != stepPlace(2) ||
+			pr.State != record.PullRequestOpen || pr.HeadSHA != f.pulls[id].HeadSHA || pr.MergeSHA != "" {
+			t.Fatalf("%s after daily merged = %+v with pull request %+v, want its review finished and its pull request still open", id, task, pr)
+		}
+	}
+	if task, ok := stored.VerifyingTask(); issue.Phase != phase.Verifying || !ok || task != "daily" {
+		t.Fatalf("the issue stands in %s with verifying task %q, want verifying over daily", issue.Phase, task)
+	}
+	const verification = "joined-delivery-verification"
+	answer := answerOf(key, nil, noResult(verification, merge.MergeSHA))
+	mustTake(t, "the read of daily's outstanding verification", apply("daily-verification", intake.CloseChecksRead{
+		Issue: key, Generation: f.issue.Generation, ReadAt: merge.MergedAt.Add(time.Second), Answer: &answer,
+	}))
+	issue = issueOf(t, f.pool, f.engine, key)
+	wait, err := storedWaitOf(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issue.Phase != phase.Verifying || wait.Closed != nil || len(wait.Checks) != 1 ||
+		wait.Checks[0].ID != verification || wait.Checks[0].Reason != dispatch.PassStandsReasonNoResult {
+		t.Fatalf("after checking daily's protected merge the issue stands in %s with wait %+v, want it held by %s", issue.Phase, wait, verification)
+	}
+}
+
+func TestStoredComponentApprovalResumesOnASameHeadMergeStateRead(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "difftests", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-diff", "reviewer-2"},
+			doesNotMerge: true, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "daily", steps: []string{"implementer"}, agents: []claim.Agent{"impl-daily"},
+			merges: true, needs: []string{"difftests"}, state: record.TaskWaiting})
+	const task = "difftests"
+	pr := f.pulls[task]
+	requests := 4
+	read := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
+		MergeState: record.MergeStateBlocked, Mergeable: record.MergeabilityMergeable,
+		ReviewsRequested: &requests, HeadChecks: record.HeadChecksConcluded, ReadAt: stepClock}
+	deliverStart(t, f.pool, f.issue.Key, task, claim.RoleImplementer)
+	mustTake(t, "the implementation", f.complete(task, claim.RoleImplementer, "impl-diff", "", "difftests-implemented"))
+	deliverStart(t, f.pool, f.issue.Key, task, claim.RoleReviewer)
+	mustTake(t, "the original merge-state read", applyFactsRaw(t, f.pool, f.engine)("original-read", read))
+	mustTake(t, "the original review handoff", f.complete(task, claim.RoleReviewer, "reviewer-2", "", "difftests-reviewed"))
+	row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, task, claim.RoleReviewer)
+	row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA, ReviewID: 37,
+		PullRequest: &record.StepPullRequest{Repo: pr.Repo, Number: pr.Number}}
+	seedPhase(t, f.pool, row)
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), task, record.TaskRunning, stepPlace(2))
+
+	f.engine = returnEngine()
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	saved := pullRequestsOf(t, f.pool, f.issue.Key)[pr.Number]
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		owed, err := f.engine.MergeStateReadOwed(ctx, tx, saved)
+		if err == nil && !owed {
+			t.Error("the restarted workflow owes no read for the stored exact-head approval")
+		}
+		return err
+	})
+	read.ReadAt = stepClock.Add(time.Minute)
+	mustTake(t, "the new same-head read", apply("new-read", read))
+	attestation, queued := f.queuedRead(task)
+	if !queued {
+		t.Fatal("the stored approval and same-head refresh did not advance the component to its head read")
+	}
+	f.answerRead(attestation, pr.HeadSHA, nil, map[string]string{"head:" + task: pr.HeadSHA})
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	mustTake(t, "another same-head read", apply("another-read", read))
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), task, record.TaskDone, stepPlace(2))
+	if starts := taskStarts(t, f.pool, f.issue.Key, "daily"); len(starts) != 1 || starts[0].Role != claim.RoleImplementer {
+		t.Fatalf("the refreshed approval and the repeated read queued %+v for daily, want one implementation start", starts)
 	}
 }
 
@@ -1597,7 +1929,7 @@ func TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain(t *testing.
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, merges: true, state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "c", record.StepWaitAttestation, &since)

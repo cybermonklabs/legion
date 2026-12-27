@@ -28,10 +28,12 @@ func TestATaskThatHasNotRunGetsAnImplementerBeforeItsFirstReader(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	key := root.Key
 	seedTasks(t, pool, key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskDone, place: stepPlace(2)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskDone, place: stepPlace(2)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+			doesNotMerge: true, state: record.TaskDone, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"},
+			doesNotMerge: true, state: record.TaskDone, place: stepPlace(2)},
 		planTask{id: "cutover", steps: []string{"tester", "reviewer", "acceptance:owner"}, agents: []claim.Agent{"tester", "reviewer-3", ""},
-			needs: []string{"a", "b"}, state: record.TaskWaiting})
+			needs: []string{"a", "b"}, merges: true, state: record.TaskWaiting})
 	inputs := stepRowsOf(t, pool, key, root.Generation, "a", "b")
 
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -65,8 +67,10 @@ func TestTheFirstStepAddsTheImplementerToTheOwnersPlanItCarries(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	unprepared := []planTask{
-		{id: "in", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"in"}, state: record.TaskWaiting},
+		{id: "in", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+			doesNotMerge: true, state: record.TaskWaiting},
+		{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"},
+			needs: []string{"in"}, merges: true, state: record.TaskWaiting},
 	}
 	recordedAt(t, pool, child, "LEGION-208")
 	seedOwnerPlan(t, pool, child, 1, 1, claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), unprepared...)
@@ -97,8 +101,10 @@ func TestAPlanGivenBeforeItsIssueIsRecordedTellsTheArchitectOnceTheIssueRuns(t *
 	pool := migratedPool(t)
 	engine := returnEngine()
 	seedOwnerPlan(t, pool, key, 0, 1, claim.Token(treeRoleToken(t, key, claim.RoleArchitect)),
-		planTask{id: "in", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"in"}, state: record.TaskWaiting})
+		planTask{id: "in", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+			doesNotMerge: true, state: record.TaskWaiting},
+		planTask{id: "check", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"},
+			needs: []string{"in"}, merges: true, state: record.TaskWaiting})
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
@@ -178,8 +184,6 @@ func TestABegunTaskWaitingForAJoinNoStepPreparesKeepsItsStartAcrossTheUpgrade(t 
 					t.Fatalf("after boot %d the plan-not-taken notices = %+v, want none", boot+1, added)
 				}
 			}
-			// Every run that stood before the boots stands unchanged, and the resumed start adds the one
-			// run it opens: a preserved task keeps its own history and takes the next run of its step.
 			got := runRowsOf(t, f.pool, key, gen, "d")
 			if len(got) != len(runs)+1 || !slices.Equal(got[:len(runs)], runs) {
 				t.Fatalf("d's runs after the boots = %q, want the earlier ones unchanged (%q) and one more, the resumed start's", got, runs)
@@ -230,7 +234,7 @@ func seedOwnerPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: version, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, State: task.state, Place: task.place, Merges: task.merges, DoesNotMerge: task.doesNotMerge})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -296,9 +300,15 @@ func assertAddedImplementer(t *testing.T, pool *pgxpool.Pool, key, task string, 
 
 func TestALaterVersionThatRestatesAnUnpreparedTaskIsTakenAndTheArchitectIsToldOnce(t *testing.T) {
 	t.Parallel()
+	version := func(t *testing.T, key string, generation uint64, text string, role string) intake.PlanGiven {
+		input := keyed(t, "a", "", []string{"implementer", "reviewer"})
+		input.DoesNotMerge = true
+		delivery := keyed(t, "c", text, []string{role}, "a")
+		delivery.Merges = true
+		return laterVersion(t, key, generation, 2, input, delivery)
+	}
 	restated := func(t *testing.T, key string, generation uint64) intake.PlanGiven {
-		return laterVersion(t, key, generation, 2, keyed(t, "a", "", []string{"implementer", "reviewer"}),
-			keyed(t, "c", " Restated.", []string{"reviewer"}, "a"))
+		return version(t, key, generation, " Restated.", "reviewer")
 	}
 	roles := func(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) string {
 		t.Helper()
@@ -323,8 +333,10 @@ func TestALaterVersionThatRestatesAnUnpreparedTaskIsTakenAndTheArchitectIsToldOn
 		pool, engine := migratedPool(t), returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"a"}, state: record.TaskWaiting})
+			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+				doesNotMerge: true, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"},
+				needs: []string{"a"}, merges: true, state: record.TaskWaiting})
 		return pool, engine, root
 	}
 	t.Run("a restatement after the workflow added the implementer keeps it and tells nobody again", func(t *testing.T) {
@@ -382,8 +394,7 @@ func TestALaterVersionThatRestatesAnUnpreparedTaskIsTakenAndTheArchitectIsToldOn
 			_, err = engine.addImplementer(ctx, tx, issue, stored, "c")
 			return err
 		})
-		changed := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", "", []string{"implementer", "reviewer"}),
-			keyed(t, "c", "", []string{"tester"}, "a"))
+		changed := version(t, root.Key, root.Generation, "", "tester")
 		result := applyFactsRaw(t, pool, engine)("version-2", changed)
 		if result.Refusal == nil || !strings.Contains(fmt.Sprintf("%+v", *result.Refusal), "needs an implementer") {
 			t.Fatalf("version 2, which gives c a tester and no implementer = %+v (refusal %+v), want the refusal that names the missing implementer", result, result.Refusal)

@@ -547,6 +547,76 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 	}
 }
 
+func TestALeftIssueKeepsBothRetrosEligibleAfterAStaleStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
+	putOutboxIssue(t, pool, records, issue)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	retroToken := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	otherToken := mustClaimToken(t, issue.Key, claim.RoleTester)
+	retro, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: retroToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatalf("create the retro claim: %v", err)
+	}
+	const siblingToken claim.Token = "legion-legion-legion-208-implementer-2"
+	sibling, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: siblingToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatalf("create the sibling retro claim: %v", err)
+	}
+	other, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: otherToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleTester, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatalf("create the other claim: %v", err)
+	}
+	if !retro.Claim().Unstarted() || !sibling.Claim().Unstarted() || !other.Claim().Unstarted() {
+		t.Fatalf("the claims are not all unstarted: first retro=%s second retro=%s other=%s", retro.Claim().State, sibling.Claim().State, other.Claim().State)
+	}
+	started := time.Now().UTC().Truncate(time.Microsecond)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
+			return err
+		}
+		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, started); err != nil {
+			return err
+		}
+		if err := records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0); err != nil {
+			return err
+		}
+		return records.OpenTaskRetro(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: 1, Task: "b"}, issue.Tree,
+			started, started.Add(time.Minute), started.Add(time.Hour), siblingToken, 1)
+	}); err != nil {
+		t.Fatalf("open the retro after the close: %v", err)
+	}
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Phase: phase.Reviewing,
+		Entry: 1, Task: "Review.", Generation: 1, Agent: earlierAgent}, time.Now())
+	row.ID = 90
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("the reviewer start of the left issue = %v, want it finished without acting", err)
+	}
+	for _, want := range []struct {
+		task  string
+		token claim.Token
+		holds bool
+	}{{"", retroToken, true}, {"b", siblingToken, true}, {"b", otherToken, false}} {
+		payload := record.SuperviseRequest{Tree: issue.Tree, Role: claim.RoleImplementer,
+			Generation: 1, RetroRun: 1, PlanTask: want.task}
+		if holds, err := runner.retroHolds(ctx, row, payload, issue, want.token); err != nil || holds != want.holds {
+			t.Errorf("retro %q for %s holds %t, error %v, want holds %t", want.task, want.token, holds, err, want.holds)
+		}
+	}
+}
+
 func TestAStaleStepEndIsUndoneByTheNextStepsStart(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, true)

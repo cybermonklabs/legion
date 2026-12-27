@@ -291,11 +291,11 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 			t.Run(window.name+", "+answer.name, func(t *testing.T) {
 				h := newBareHarness(t)
 				var asked []RetroRun
-				h.deps.RetroAfterCloseHolds = func(_ context.Context, issue string, run RetroRun) (bool, error) {
-					if issue != "LEGION-209" {
-						t.Errorf("asked whether a retro of %s is open, want the claim's issue LEGION-209", issue)
+				h.deps.RetroAfterCloseHolds = func(_ context.Context, c Claim, d Delivery) (bool, error) {
+					if c.Issue != "LEGION-209" || d.PlanTask != "b" {
+						t.Errorf("asked whether the retro of %s task %q is open, want LEGION-209 task b", c.Issue, d.PlanTask)
 					}
-					asked = append(asked, run)
+					asked = append(asked, d.RetroRun)
 					return answer.open, nil
 				}
 				c := queuedClaim()
@@ -304,7 +304,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 				}
 				h.start(c)
 				sent := window.before(h)
-				h.must(RequestDeliver{Claim: testToken, ID: retroID, Task: retroTask, Generation: 7, RetroRun: 7})
+				h.must(RequestDeliver{Claim: testToken, ID: retroID, Task: retroTask, Generation: 7, RetroRun: 7, PlanTask: "b"})
 				h.wantPrompts(sent)
 				if p := h.pending(); p.ID != retroID || p.RetroRun != 7 || !p.DeliveredAt.IsZero() {
 					t.Fatalf("the claim holds %+v before the wait ends, want the retro's task %s of run 7, unsent", p, retroID)

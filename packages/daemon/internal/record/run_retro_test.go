@@ -108,6 +108,49 @@ func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
 	})
 }
 
+func TestBatchedWaitsKeepEachClosedIssuesRetroWithItsOwnTask(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := t.Context()
+	issue := closedIssueFixture("ACME-1", 1)
+	at := time.Now().UTC()
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, true))
+		schedule := func(task string, agent claim.Token) Run {
+			t.Helper()
+			key := TaskRetroKey{Issue: issue.Key, Generation: issue.Generation, Task: task}
+			place := StepPlace{Task: task, Kind: PlaceRetro}
+			run, err := records.StartRun(ctx, tx, runTask(t, tx, issue.Key, issue.Generation, task),
+				TaskPlace{Kind: PlaceRetro}, runStart(place, agent, at))
+			must(t, err)
+			must(t, records.OpenTaskRetro(ctx, tx, key, issue.Tree, at, at, at.Add(time.Hour), agent, int64(run.Ref.Starts())))
+			return run
+		}
+		left := schedule("left", "legion-acme-acme-1-implementer-1")
+		right := schedule("right", "legion-acme-acme-1-implementer-2")
+		runs := []Run{left, right}
+		causes, err := records.WaitEndCauses(ctx, tx, issue.Project, runs)
+		must(t, err)
+		if len(causes) != 0 {
+			t.Fatalf("both retros are open after the close, got end causes %v", causes)
+		}
+		_, ended, err := records.EndTaskRetro(ctx, tx,
+			TaskRetroKey{Issue: issue.Key, Generation: issue.Generation, Task: "right"},
+			at.Add(time.Minute), RetroOutcomePassed, RetroEndReport)
+		must(t, err)
+		if !ended {
+			t.Fatal("the right retro did not end")
+		}
+		causes, err = records.WaitEndCauses(ctx, tx, issue.Project, runs)
+		must(t, err)
+		if len(causes) != 1 || causes[right.Ref] != "left the workflow" {
+			t.Fatalf("the right retro ended while the left one remained open, got end causes %v", causes)
+		}
+	})
+}
+
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	t.Parallel()
 	issue := func(at phase.Phase, status string, generation uint64) Issue {

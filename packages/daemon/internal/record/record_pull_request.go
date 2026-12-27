@@ -1,6 +1,7 @@
 package record
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -17,6 +18,7 @@ type PullRequest struct {
 	Base               string
 	BaseMoved          string
 	HeadSHA            string
+	HeadConfirmed      bool
 	HeadUpdatedAt      time.Time
 	Draft              bool
 	DraftAt            time.Time
@@ -75,7 +77,7 @@ func CompareMergeTimes(a, b *PullRequest) int {
 }
 
 func (p PullRequest) MergeSnapshot() Merge {
-	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
+	return Merge{Number: p.Number, Head: p.HeadSHA, HeadConfirmed: p.HeadConfirmed, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
 }
 
 type PullRequestState string
@@ -92,6 +94,11 @@ func LetsImplementationMove(pr *PullRequest) bool {
 
 func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged
+}
+
+func (pr PullRequest) MergedIntoDefaultBranch(issue Issue, sameRepository func(string, string) bool) bool {
+	return pr.State == PullRequestMerged && pr.Repo != "" && pr.MergeSHA != "" && pr.Base != "" && pr.Base == issue.DefaultBranch &&
+		sameRepository(pr.Repo, cmp.Or(issue.GitHubRepo, issue.Repo))
 }
 
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {

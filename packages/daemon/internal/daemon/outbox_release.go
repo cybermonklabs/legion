@@ -130,9 +130,9 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	if !record.InWorkflow(issue) {
-		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
-		return time.Time{}, waits, err
+	special, err := r.bootStartsCheckOrRetro(ctx, issue, held.Token, held.Role)
+	if err != nil || special || !record.InWorkflow(issue) {
+		return time.Time{}, special, err
 	}
 	runs, err := r.inRunningTree(ctx, issue)
 	if err != nil || !runs {
@@ -175,7 +175,7 @@ func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role
 	return left, nil
 }
 
-func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
+func (r *outbox) bootStartsCheckOrRetro(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
 	var starts bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
