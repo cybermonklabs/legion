@@ -8,7 +8,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,6 +28,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { conversationPath } from "../decisions-filter/decisions-parts";
+import { useAddressReport, useDrawing } from "../drawing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
@@ -183,19 +183,25 @@ export function PlanFilterBody({
   }, [entries, inView, root]);
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
-  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
-  // this page instead of taking it away, and draws it again where the reader comes back to it.
-  // The browser drops the focus of the row the chart landed on, so the landing belongs to each
-  // drawing of the page: React makes the layout effects again as it draws the page, which is how
-  // the chart knows to land again.
-  const drawnBefore = useRef(false);
-  useLayoutEffect(() => {
-    if (!drawnBefore.current) {
-      drawnBefore.current = true;
-      return;
-    }
-    setTaken(undefined);
-  }, []);
+  // A drawing the page must place again is a landing of the chart's too (`../drawing.tsx`): the
+  // chart reads the page's count rather than watching for drawings of its own.
+  const drawing = useDrawing();
+  const landedIn = useRef(drawing);
+  if (landedIn.current !== drawing) {
+    landedIn.current = drawing;
+    if (taken !== undefined) setTaken(undefined);
+  }
+  // The address the chart lands on owns the page's placing while its task loads and once it is
+  // drawn; only a view that has answered without it lets that placing go.
+  useAddressReport(
+    revealed === undefined
+      ? undefined
+      : draws(revealed)
+        ? "ready"
+        : drawsRows
+          ? "missing"
+          : "pending"
+  );
   const landing = revealed !== undefined && revealed !== taken;
   const show = (next: boolean): void => {
     setTaken(revealed);

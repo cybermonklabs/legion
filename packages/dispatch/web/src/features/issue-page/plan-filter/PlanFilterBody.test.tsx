@@ -32,6 +32,7 @@ import { focusPageMain } from "../../shell/roving";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
+import { PageDrawings } from "../drawing";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
@@ -749,12 +750,23 @@ test("the chart drawn again after the shell's fallback lands the address's step 
     if (held.loading !== undefined) throw held.loading;
     return null;
   };
+  // The page's drawings come from the shell's provider, inside the boundary that hides the page,
+  // as in `app.tsx`; `page` is the element the provider keeps the reader's place in.
+  const page = { current: null as HTMLElement | null };
   const view = renderBody(root, {
     reveal: [root, named],
     wrap: (drawn) => (
       <Suspense fallback={<p>A page is loading</p>}>
         <Hold />
-        {drawn}
+        <PageDrawings page={page}>
+          <main
+            ref={(element) => {
+              page.current = element;
+            }}
+          >
+            {drawn}
+          </main>
+        </PageDrawings>
       </Suspense>
     ),
   });
@@ -769,7 +781,8 @@ test("the chart drawn again after the shell's fallback lands the address's step 
       view.queryByText("A page is loading"),
       "the page was taken away instead of hidden under the fallback"
     ).not.toBeNull();
-    // The browser drops the focus of an element it no longer draws.
+    // The browser drops the focus of an element it no longer draws. That is the hide, not the
+    // reader: the provider marks its own hide, so this drop takes no place of the reader's away.
     act(() => (document.activeElement as HTMLElement | null)?.blur());
 
     held.loading = undefined;
