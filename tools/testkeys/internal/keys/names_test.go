@@ -264,3 +264,34 @@ func TestTheNamesWithAKeyAreThoseThatTestingGives(t *testing.T) {
 		t.Errorf("the sets gave %d names with a key and %d without, too few to judge either", keyed, refused)
 	}
 }
+
+// counted is the fixture of the review of #14627 at a61a432cd67: the first "same" has no key, and
+// testing counts it all the same, so the closure after it runs as same#01 and what that closure
+// registers runs as same#01/deep.
+const counted = `package subs
+
+import "testing"
+
+func TestMixed(t *testing.T) {
+	body := func(t *testing.T) {}
+	t.Run("same", body)
+	t.Run("same", func(t *testing.T) {
+		t.Run("deep", func(t *testing.T) { t.Log("nested") })
+	})
+	t.Run("same#01/deep", func(t *testing.T) { t.Log("slash") })
+}
+`
+
+// A registration without a key takes its number as any other does, and the name that testing then
+// gives the closures after it has a key that holds them.
+func TestARegistrationWithoutAKeyIsCountedAsTestingCountsIt(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t, map[string]string{"subs/subs.go": "package subs\n", "subs/subs_test.go": counted})
+	c.pkg = "./subs"
+	c.turns(map[string]func(c *checkout) []string{
+		"the closure that testing runs as same#01/deep": func(c *checkout) []string {
+			c.edit("subs/subs_test.go", `t.Log("nested")`, `t.Error("nested")`)
+			return []string{"TestMixed/same#01/deep"}
+		},
+	})
+}
