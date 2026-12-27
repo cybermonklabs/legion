@@ -4,18 +4,19 @@ import { decodeEnvelope, UnsupportedEnvelopeFormatError } from "./envelope";
 import { publicationDigest, sourcePublicationId, statedSender } from "./envoy-native-digest";
 import { textBytes } from "./envoy-native-text";
 
+function bodyWith(fields: object): string {
+  const members = new Map<string, string>(Object.entries(fields));
+  const body = vectors.sender_base.map(([key, value]) => {
+    const member = `"${key}":${members.get(key) ?? value}`;
+    members.delete(key);
+    return member;
+  });
+  for (const key of [...members.keys()].sort()) body.push(`"${key}":${members.get(key)}`);
+  return `{${body.join(",")}}`;
+}
+
 function senderBodies(row: (typeof vectors.senders)[number]): (string | Uint8Array)[] {
-  let text = row.body ?? "";
-  if (row.with) {
-    const members = new Map<string, string>(Object.entries(row.with));
-    const body = vectors.sender_base.map(([key, value]) => {
-      const member = `"${key}":${members.get(key) ?? value}`;
-      members.delete(key);
-      return member;
-    });
-    for (const key of [...members.keys()].sort()) body.push(`"${key}":${members.get(key)}`);
-    text = `{${body.join(",")}}`;
-  }
+  let text = row.with ? bodyWith(row.with) : (row.body ?? "");
   if (row.nest) {
     text = text.replace(row.nest.at, "[".repeat(row.nest.depth) + "]".repeat(row.nest.depth));
   }
@@ -61,6 +62,21 @@ for (const row of vectors.senders) {
   senderOccurrences.set(row.name, occurrence);
   test(`stated sender: ${row.name}${occurrence > 1 ? ` (vector ${occurrence})` : ""}`, () => {
     for (const body of senderBodies(row)) expect(statedSender(body)).toBe(row.sender);
+  });
+}
+for (const row of vectors.original_copies) {
+  test(`original copy: ${row.name}`, () => {
+    const body = bodyWith(row.with);
+    if (row.status === "supported") {
+      expect(JSON.parse(JSON.stringify(decodeEnvelope(body)))).toEqual({
+        ...JSON.parse(bodyWith(row.carried ?? row.with)),
+        format: 1,
+      });
+      expect(statedSender(body)).toBe("ses_a");
+    } else {
+      expect(() => decodeEnvelope(body)).toThrow();
+      expect(statedSender(body)).toBe("");
+    }
   });
 }
 for (const row of vectors.refused_ids) {

@@ -13,14 +13,16 @@ import (
 )
 
 type envelopeShape struct {
-	kind       string
-	minLength  int
-	bounded    bool
-	minimum    float64
-	required   []string
-	properties map[string]envelopeShape
-	items      *envelopeShape
-	values     []string
+	kind         string
+	minLength    int
+	streamID     bool
+	jsonSequence bool
+	bounded      bool
+	minimum      float64
+	required     []string
+	properties   map[string]envelopeShape
+	items        *envelopeShape
+	values       []string
 }
 
 var envelopeWireShape = envelopeShape{kind: "object",
@@ -51,6 +53,14 @@ var envelopeWireShape = envelopeShape{kind: "object",
 			bounded: true,
 			minimum: 0},
 		"read_state": {kind: "string"},
+		"original_copy": {kind: "object",
+			required: []string{"stream_id", "sequence"},
+			properties: map[string]envelopeShape{"stream_id": {kind: "string",
+				streamID: true},
+				"sequence": {kind: "integer",
+					bounded:      true,
+					minimum:      1,
+					jsonSequence: true}}},
 		"mention_dedupe_keys": {kind: "object",
 			items: &envelopeShape{kind: "string"}},
 		"role": {kind: "string",
@@ -217,6 +227,9 @@ func (s envelopeShape) admits(raw json.RawMessage) bool {
 	case "string":
 		var value string
 		if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength {
+			return false
+		}
+		if s.streamID && !ValidStreamID(value) {
 			return false
 		}
 		if len(s.values) > 0 {

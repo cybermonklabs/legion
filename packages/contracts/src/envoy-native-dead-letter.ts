@@ -16,6 +16,7 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const DEAD_LETTER_FORMS = ["session", "role", "inherited"] as const;
 export const DEAD_LETTER_SERVICE_KINDS = ["dispatch", "daemon"] as const;
+export const DEAD_LETTER_UNKNOWN_KIND = "unknown";
 
 interface DeadLetterFields {
   identity: { context?: string; mailbox_subject: string; mailbox_seq: number };
@@ -33,7 +34,8 @@ type DeadLetterRoleRouting =
   | {
       kind: (typeof DEAD_LETTER_SERVICE_KINDS)[number];
       subject: string;
-    };
+    }
+  | { kind: typeof DEAD_LETTER_UNKNOWN_KIND };
 
 interface DeadLetterHolder {
   holder: string;
@@ -64,6 +66,7 @@ const DEAD_LETTER_KEYS = [
   "sender_routing",
 ] as const;
 const HOLDER_KEYS = ["holder", "holder_generation", "holder_epoch"] as const;
+const ROLE_SENDER_KINDS = [...DEAD_LETTER_SERVICE_KINDS, DEAD_LETTER_UNKNOWN_KIND] as const;
 
 function isNonEmpty(value: string): boolean {
   return value !== "";
@@ -83,9 +86,15 @@ function sessionSenderRouting(reader: RecordReader): DeadLetterSessionRouting {
 
 function roleSenderRouting(reader: RecordReader): DeadLetterRoleRouting {
   if (!reader.has("kind")) return sessionSenderRouting(reader);
+  reader.keys(["kind"], ["subject"]);
+  const kind = reader.oneOf("kind", ROLE_SENDER_KINDS);
+  if (kind === DEAD_LETTER_UNKNOWN_KIND) {
+    reader.keys(["kind"]);
+    return { kind };
+  }
   reader.keys(["kind", "subject"]);
   return {
-    kind: reader.oneOf("kind", DEAD_LETTER_SERVICE_KINDS),
+    kind,
     subject: reader.matching("subject", isOriginSubject, "a sender routing subject"),
   };
 }

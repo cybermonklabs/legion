@@ -60,6 +60,17 @@
       "x-empty-is-present": true,
       "description": "What the writer of a notice knows of whether its message was read before the message ended: unknown where it cannot tell, as for a message it imported or recovered, and any other string a later writer adds. An open string: a reader keeps a present value verbatim, the empty string included, apart from an absent field, which is the native path. A present value never shows that nobody read the message, and it decides no reader's outcome."
     },
+    "original_copy": {
+      "type": "object",
+      "x-zero-is-absent": true,
+      "required": ["stream_id", "sequence"],
+      "properties": {
+        "stream_id": { "type": "string", "x-native-form": "stream_id" },
+        "sequence": { "type": "integer", "minimum": 1, "x-native-form": "sequence" }
+      },
+      "additionalProperties": false,
+      "description": "The stream identity and sequence of the original stored DATA copy that a sender notice reports on, not the notice's position or a replacement marker. The original stream identity remains meaningful after restore. Absence states no original-copy coordinate."
+    },
     "mention_dedupe_keys": {
       "type": "object",
       "additionalProperties": { "type": "string" },

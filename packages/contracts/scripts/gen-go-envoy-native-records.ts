@@ -1,4 +1,8 @@
-import { DEAD_LETTER_FORMS, DEAD_LETTER_SERVICE_KINDS } from "../src/envoy-native-dead-letter";
+import {
+  DEAD_LETTER_FORMS,
+  DEAD_LETTER_SERVICE_KINDS,
+  DEAD_LETTER_UNKNOWN_KIND,
+} from "../src/envoy-native-dead-letter";
 import {
   ENVOY_CAPABILITY_PATTERN,
   ENVOY_LEGACY_POSITION_TOKEN,
@@ -66,6 +70,10 @@ ${goWordList("DeadLetterForm", "deadLetterForms", "form", "DEAD_LETTER_FORMS", D
 
 var deadLetterServiceKinds = []string{${DEAD_LETTER_SERVICE_KINDS.map((kind) => JSON.stringify(kind)).join(", ")}}
 
+// DeadLetterUnknownKind is the kind of a role-form record's sender routing that names no sender and
+// no subject. Generated from DEAD_LETTER_UNKNOWN_KIND.
+const DeadLetterUnknownKind = ${JSON.stringify(DEAD_LETTER_UNKNOWN_KIND)}
+
 type DeadLetter struct {
 	Form string \`json:"form"\`
 	Identity DeadLetterCopyIdentity \`json:"identity"\`
@@ -106,7 +114,7 @@ type DeadLetterReason struct {
 type DeadLetterSenderRouting struct {
 	Kind string \`json:"kind,omitempty"\`
 	SessionID string \`json:"session_id,omitempty"\`
-	Subject string \`json:"subject"\`
+	Subject string \`json:"subject,omitempty"\`
 }
 
 // The protocol version a presence and a position carry, and the version a transfer state carries

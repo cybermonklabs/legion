@@ -322,6 +322,33 @@
       },
       "json": "{\"form\":\"role\",\"identity\":{\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.architect\",\"mailbox_seq\":41},\"recipient\":{\"project\":\"INFRA\",\"role\":\"architect\"},\"holder\":\"ses_h\",\"holder_generation\":1,\"holder_epoch\":1765492620123456,\"mailbox_stream_id\":\"mbx-restored\",\"reason\":{\"kind\":\"agent_input_refused\",\"case\":\"role_mailbox\"},\"sender_routing\":{\"kind\":\"dispatch\",\"subject\":\"notifications.envoy.kept.expired.INFRA.architect\"}}",
       "identity": "{\"mailbox_stream_id\":\"mbx-restored\",\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.architect\",\"mailbox_seq\":41}"
+    },
+    {
+      "name": "role 1 from an unknown sender",
+      "record": {
+        "form": "role",
+        "identity": {
+          "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.architect",
+          "mailbox_seq": 41
+        },
+        "recipient": {
+          "project": "INFRA",
+          "role": "architect"
+        },
+        "holder": "ses_h",
+        "holder_generation": 1,
+        "holder_epoch": 1765492620123456,
+        "mailbox_stream_id": "mbx-1",
+        "reason": {
+          "kind": "agent_input_refused",
+          "case": "role_mailbox"
+        },
+        "sender_routing": {
+          "kind": "unknown"
+        }
+      },
+      "json": "{\"form\":\"role\",\"identity\":{\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.architect\",\"mailbox_seq\":41},\"recipient\":{\"project\":\"INFRA\",\"role\":\"architect\"},\"holder\":\"ses_h\",\"holder_generation\":1,\"holder_epoch\":1765492620123456,\"mailbox_stream_id\":\"mbx-1\",\"reason\":{\"kind\":\"agent_input_refused\",\"case\":\"role_mailbox\"},\"sender_routing\":{\"kind\":\"unknown\"}}",
+      "identity": "{\"mailbox_stream_id\":\"mbx-1\",\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.architect\",\"mailbox_seq\":41}"
     }
   ],
   "invalid": [
@@ -663,6 +690,36 @@
         "name": "a service subject that holds a lone surrogate",
         "form": "role",
         "routing": "{\"kind\":\"daemon\",\"subject\":\"notifications.envoy.kept.daemon.INFRA.\\ud800\"}"
+      },
+      {
+        "name": "an unknown kind beside an empty subject",
+        "form": "role",
+        "routing": "{\"kind\":\"unknown\",\"subject\":\"\"}"
+      },
+      {
+        "name": "an unknown kind beside a null subject",
+        "form": "role",
+        "routing": "{\"kind\":\"unknown\",\"subject\":null}"
+      },
+      {
+        "name": "an unknown kind beside an empty session_id",
+        "form": "role",
+        "routing": "{\"kind\":\"unknown\",\"session_id\":\"\"}"
+      },
+      {
+        "name": "an unknown kind beside a null session_id",
+        "form": "role",
+        "routing": "{\"kind\":\"unknown\",\"session_id\":null}"
+      },
+      {
+        "name": "an unknown kind with a key of no variant",
+        "form": "role",
+        "routing": "{\"kind\":\"unknown\",\"project\":\"INFRA\"}"
+      },
+      {
+        "name": "a session routing without a subject",
+        "form": "role",
+        "routing": "{\"session_id\":\"ses_a\"}"
       }
     ],
     "typed": [
@@ -730,6 +787,36 @@
         "form": "role",
         "routing": "{\"kind\":\"dispatch\",\"subject\":\"notifications.envoy.kept.expired.INFRA.r001-abcdefghijklmnopqrstuvwxyz-01234567r002-abcdefghijklmnopqrstuvwxyz-01234567r003-abcdefghijklmnopqrstuvwxyz-01234567r004-abcdefghijklmnopqrstuvwxyz-01234567r005-abcdefghijklmnopqrstuvwxyz-01234567r006-abcdefghijklmnopqrstuvwxyz-01234567r007-abcdefghijklmnopqrstuvwxyz-01234567r008-abcdefghijklmnopqrstuvwxyz-01234567r009-abcdefghijklmnopqrstuvwxyz-01234567r010-abcdefghijklmnopqrstuvwxyz-01234567r011-abcdefghijklmnopqrstuvwxyz-01234567r012-abcdefghijklmnopqrstuvwxyz-01234567r013-abcdefghijklmnopqrstuvwxyz-01234567r014-abcdefghijklmnopqrstuvwxyz-01234567r015-abcdefghijklmnopqrstuvwxyz-01234567r016-abcdefghijklmnopqrstuvwxyz-01234567r017-abcdefghijklmnopqrstuvwxyz-01234567r018-abcdefghijklmnopqrstuvwxyz-01234567r019-abcdefghijklmnopqrstuvwxyz-01234567r020-abcdefghijklmnopqrstuvwxyz-01234567r021-abcdefghijklmnopqrstuvwxyz-01234567r022-abcdefghijklmnopqrstuvwxyz-01234567r023-abcdefghijklmnopqrstuvwxyz-01234567r024-abcdefghijklmnopqrstuvwxyz-01234567r025-abcdefghijklmnopqrstuvwxyz-01234567r026-abcdefghijklmnopqrstuvwxyz-01234567r027-abcdefghijklmnopqrstuvwxyz-01234567r028-abcdefghijklmnopqrstuvwxyz-01234567r029-abcdefghijklmnopqrstuvwxyz-01234567r030-abcdefghijklmnopqrstuvwxyz-01234567r031-abcdefghijklmnopqrstuvwxyz-01234567r032-abcdefghijklmnopqrstuvwxyz-01234567r033-abcdefghijklmnopqrstuvwxyz-01234567r034-abcdefghijklmnopqrstuvwxyz-01234567r035-abcdefghijklmnopqrstuvwxyz-01234567r036-abcdefghijklmnopqrstuvwxyz-01234567r037-abcdefghijklmnopqrstuvwxyz-01234567r038-abcdefghijklmnopqrstuvwxyz-01234567r039-abcdefghijklmnopqrstuvwxyz-01234567r040-abcdefghijklmnopqrstuvwxyz-01234567r041-abcdefghijklmnopqrstuvwxyz-01234567r042-abcdefghijklmnopqrstuvwxyz-01234567r043-abcdefghijklmnopqrstuvwxyz-01234567r044-abcdefghijklmnopqrstuvwxyz-01234567r045-abcdefghijklmnopqrstuvwxyz-01234567r046-abcdefghijklmnopqrstuvwxyz-01234567r047-abcdefghijklmnopqrstuvwxyz-01234567r048-abcdefghijklmnopqrstuvwxyz-01234567r049-abcdefghijklmnopqrstuvwxyz-01234567r050-abcdefghijklmnopqrstuvwxyz-01234567r051-abcdefghijklmnopqrstuvwxyz-01234567r052-abcdefghijklmnopqrstuvwxyz-01234567r053-abcdefghijklmnopqrstuvwxyz-01234567r054-abcdefghijklmnopqrstuvwxyz-01234567r055-abcdefghijklmnopqrstuvwxyz-01234567r056-abcdefghijklmnopqrstuvwxyz-01234567r057-abcdefghijklmnopqrstuvwxyz-01234567r058-abcdefghijklmnopqrstuvwxyz-01234567r059-abcdefghijklmnopqrstuvwxyz-01234567r060-abcdefghijklmnopqrstuvwxyz-01234567r061-abcdefghijklmnopqrstuvwxyz-01234567r062-abcdefghijklmnopqrstuvwxyz-01234567r063-abcdefghijklmnopqrstuvwxyz-01234567r064-abcdefghijklmnopqrstuvwxyz-01234567r065-abcdefghijklmnopqrstuvwxyz-01234567r066-abcdefghijklmnopqrstuvwxyz-01234567r067-abcdefghijklmnopqrstuvwxyz-01234567r068-abcdefghijklmnopqrstuvwxyz-01234567r069-abcdefghijklmnopqrstuvwxyz-01234567r070-abcdefghijklmnopqrstuvwxyz-01234567r071-abcdefghijklmnopqrstuvwxyz-01234567r072-abcdefghijklmnopqrstuvwxyz-01234567r073-abcdefghijklmnopqrstuvwxyz-01234567r074-abcdefghijklmnopqrstuvwxyz-01234567r075-abcdefghijklmnopqrstuvwxyz-01234567r076-abcdefghijklmnopqrstuvwxyz-01234567r077-abcdefghijklmnopqrstuvwxyz-01234567r078-abcdefghijklmnopqrstuvwxyz-01234567r079-abcdefghijklmnopqrstuvwxyz-01234567r080-abcdefghijklmnopqrstuvwxyz-01234567r081-abcdefghijklmnopqrstuvwxyz-01234567r082-abcdefghijklmnopqrstuvwxyz-01234567r083-abcdefghijklmnopqrstuvwxyz-01234567r084-abcdefghijklmnopqrstuvwxyz-01234567r085-abcdefghijklmnopqrstuvwxyz-01234567r086-abcdefghijklmnopqrstuvwxyz-01234567r087-abcdefghijklmnopqrstuvwxyz-01234567r088-abcdefghijklmnopqrstuvwxyz-01234567r089-abcdefghijklmnopqrstuvwxyz-01234567r090-abcdefghijklmnopqrstuvwxyz-01234567r091-abcdefghijklmnopqrstuvwxyz-01234567r092-abcdefghijklmnopqrstuvwxyz-01234567r093-abcdefghijklmnopqrstuvwxyz-01234567r094-abcdefghijklmnopqrstuvwxyz-01234567r095-abcdefghijklmnopqrstuvwxyz-01234567r096-abcdefghijklmnopqrstuvwxyz-01234567r097-abcdefghijklmnopqrstuvwxyz-01234567r098-abcdefghijklmnopqrstuvwxyz-01234567r099-abcdefghijklmnopqrstuvwxyz-01234567r100-abcdefghijklmnopqrstuvwxyz-01\"}",
         "reason": "subject is not a sender routing subject"
+      },
+      {
+        "name": "an unknown kind beside a subject",
+        "form": "role",
+        "routing": "{\"kind\":\"unknown\",\"subject\":\"notifications.agent.INFRA.ses_a\"}"
+      },
+      {
+        "name": "an unknown kind beside a session_id",
+        "form": "role",
+        "routing": "{\"kind\":\"unknown\",\"session_id\":\"ses_a\"}"
+      },
+      {
+        "name": "an unknown kind on the session form",
+        "form": "session",
+        "routing": "{\"kind\":\"unknown\"}"
+      },
+      {
+        "name": "an unknown kind on the inherited form",
+        "form": "inherited",
+        "routing": "{\"kind\":\"unknown\"}"
+      },
+      {
+        "name": "a service kind beside an empty subject",
+        "form": "role",
+        "routing": "{\"kind\":\"dispatch\",\"subject\":\"\"}"
+      },
+      {
+        "name": "a session routing with an empty subject",
+        "form": "session",
+        "routing": "{\"session_id\":\"ses_a\",\"subject\":\"\"}"
       }
     ]
   }
