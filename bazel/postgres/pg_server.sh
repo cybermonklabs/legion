@@ -84,6 +84,17 @@ if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=t
 fi
 timing initdb "$began"
 
+if [ -n "${INIT_SQL:-}" ]; then
+  if ! "$bin/postgres" --single -D "$data" -c exit_on_error=on -c fsync=off template1 \
+    <"$runfiles/$INIT_SQL" >>"$log" 2>&1; then
+    echo "pg_server.sh: a statement of $INIT_SQL failed; its output is above, or in $log" >&2
+    if [ "$log" != /dev/stderr ]; then
+      tail -n 20 -- "$log" >&2
+    fi
+    exit 1
+  fi
+fi
+
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
 

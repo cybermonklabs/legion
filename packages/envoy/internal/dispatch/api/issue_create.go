@@ -208,17 +208,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		holder, err := resolveImportHolder(r.Context(), s.deps.Store.Pool, input.External, externalRepo, externalNumber)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
+		if err == nil {
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}
-		if holder != nil {
-			if holder.hidden || holder.project != input.Project {
-				s.writeHandlerError(w, r, externalImportMismatch(input.External, *holder, input.Project))
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, holder.key, input.Project, actor)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if input.Title == "" {
@@ -362,6 +358,25 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if input.External != "" {
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(externalRepo, externalNumber)}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, externalRepo, externalNumber)
+		switch {
+		case err == nil:
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			return
+		case !errors.Is(err, pgx.ErrNoRows):
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -615,18 +630,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			holder, err := resolveImportHolder(r.Context(), s.deps.Store.Pool, input.External, externalRepo, externalNumber)
-			switch {
-			case err == nil && holder == nil:
-				err = pgx.ErrNoRows
-			case err == nil && holder.hidden:
-				err = externalImportMismatch(input.External, *holder, input.Project)
-			}
+			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.respondWithExistingExternalIssue(w, r, holder.key, input.Project, actor)
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}
 	}
@@ -887,6 +896,21 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	check := *outcome.Check
 	check.outcome, check.reason = nearCopyNotMade, nearCopyNotMadeUnrecorded
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
+}
+
+// externalIssueForImport finds an existing import and checks that it belongs to the destination
+// project before its key can be returned to the caller.
+func externalIssueForImport(ctx context.Context, q store.Queryer, ref, project, repo, number string) (string, error) {
+	holder, err := resolveImportHolder(ctx, q, ref, repo, number)
+	switch {
+	case err != nil:
+		return "", err
+	case holder == nil:
+		return "", pgx.ErrNoRows
+	case holder.hidden || holder.project != project:
+		return "", externalImportMismatch(ref, *holder, project)
+	}
+	return holder.key, nil
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds

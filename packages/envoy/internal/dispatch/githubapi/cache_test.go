@@ -221,6 +221,30 @@ func TestProxyCacheReplacesAChangedAnswer(t *testing.T) {
 	}
 }
 
+func TestAProxyMissReadSendsNoClientETag(t *testing.T) {
+	t.Parallel()
+	client, fake := newProxyRig(t)
+	var validators []string
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		validators = append(validators, r.Header.Get("If-None-Match"))
+		w.Header().Set("ETag", `"pull-706"`)
+		if r.Header.Get("If-None-Match") == `"pull-706"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"title":"unchanged"}`)
+	}
+	path := "repos/acme/web/pulls/706"
+	for i := range 2 {
+		if got := cacheRequest(client, newResponseCache(), path); got.Code != http.StatusOK || got.Body.String() != `{"title":"unchanged"}` {
+			t.Fatalf("read %d: status %d body %q, want GitHub's 200", i+1, got.Code, got.Body.String())
+		}
+	}
+	if len(validators) != 2 || validators[0] != "" || validators[1] != "" {
+		t.Fatalf("the two reads GitHub was sent carried If-None-Match %q, want none on either", validators)
+	}
+}
+
 func TestProxyCacheEvictsTheLeastRecentlyUsedEntry(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()

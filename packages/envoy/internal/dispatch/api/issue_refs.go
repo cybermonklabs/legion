@@ -37,6 +37,11 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 	if err != nil {
 		return "", err
 	}
+	return oneIssueRefKey(ref, keys)
+}
+
+// oneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
+func oneIssueRefKey(ref string, keys []string) (string, error) {
 	switch len(keys) {
 	case 0:
 		return "", pgx.ErrNoRows
@@ -75,7 +80,7 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 	}
 	rows, err := q.Query(ctx, `
 		select distinct i.key from issue_external_links l join issues i on i.key=l.issue_key
-		where l.url = any($1) order by i.key
+		where lower(l.url) = any($1) order by i.key
 	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
@@ -107,7 +112,7 @@ func resolveImportHolder(ctx context.Context, q store.Queryer, external, repo, n
 	var holders []importHolder
 	read := func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `select distinct i.key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-			where l.url = any($1) order by i.key`, externalURLs(repo, number))
+			where lower(l.url) = any($1) order by i.key`, externalURLs(repo, number))
 		if err != nil {
 			return err
 		}

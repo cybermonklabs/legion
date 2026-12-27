@@ -51,7 +51,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Denied', '{"kind":"user","id":"alice"}', '00000003')`,
-		`update issues set project_key = 'PRIV' where key = 'PUB-1'`,
+		`update issues set key = 'PRIV-2', project_key = 'PRIV', number = 2 where key = 'PUB-1'`,
 	} {
 		if _, err := request.Exec(outsider, statement); !refusedByPolicy(err) {
 			t.Fatalf("WITH CHECK allowed %s: %v", statement, err)

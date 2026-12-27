@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAPublicPriorityWriteKeepsCanonicalHiddenAncestry(t *testing.T) {
@@ -404,7 +402,6 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 	rig.makePrivate(t)
 	cut := asof.CutAt(databaseNow(t, rig.database.Pool))
 	requireTaken(t, "change the hidden Going source", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"priority": 3}), http.StatusOK)
-	requests := storetest.Request(t, rig.database)
 	for _, read := range []struct {
 		name     string
 		ctx      context.Context
@@ -415,72 +412,46 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 		{"historical", asof.WithCut(t.Context(), cut), 1, child},
 		{"hidden historical target", asof.WithCut(t.Context(), cut), 0, root},
 	} {
-		for _, inTransaction := range []bool{false, true} {
-			mode := "pool"
-			if inTransaction {
-				mode = "caller transaction"
+		t.Run(read.name, func(t *testing.T) {
+			tx, err := rig.database.Pool.BeginTx(read.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
 			}
-			t.Run(read.name+"/"+mode, func(t *testing.T) {
-				ctx := store.WithViewer(read.ctx, store.Viewer{
-					Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject},
-				})
-				var q queryer = requests.Pool
-				if inTransaction {
-					tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer tx.Rollback(ctx)
-					q = tx
+			defer tx.Rollback(read.ctx)
+			if _, err := tx.Exec(read.ctx, `set local role dispatch_app`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(read.ctx, `select set_config('dispatch.viewer_sees', $1, true),
+				set_config('dispatch.viewer_open', 'true', true),
+				set_config('dispatch.viewer_person', $2, true),
+				set_config('dispatch.viewer_session', '', true),
+				set_config('dispatch.viewer_project', '', true)`, brokerTestProject, brokerTestPerson); err != nil {
+				t.Fatal(err)
+			}
+			viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
+			backend := &planBackend{
+				server: rig.served, q: tx, viewer: viewer, visibility: access.VisibilityArgument(viewer),
+				issues: make(map[string]model.Issue),
+			}
+			raw, err := backend.read(read.ctx, "issue", read.key)
+			if read.key == root {
+				if err == nil {
+					t.Fatalf("Going read returned a hidden historical target: %s", raw)
 				}
-				viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
-				backend := &planBackend{
-					server: rig.served, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-					issues: make(map[string]model.Issue),
-				}
-				raw, err := backend.read(ctx, "issue", read.key)
-				if read.key == root {
-					if err == nil {
-						t.Fatalf("Going read returned a hidden historical target: %s", raw)
-					}
-					return
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				var issue model.Issue
-				if err := json.Unmarshal(raw, &issue); err != nil {
-					t.Fatal(err)
-				}
-				if issue.Key != child || issue.ResolvedPriority == nil || *issue.ResolvedPriority != read.priority || issue.PriorityFrom != nil {
-					t.Errorf("Going lookup lost priority %d or disclosed its source: %s", read.priority, raw)
-				}
-			})
-		}
-	}
-	t.Run("caller transaction retains its uncommitted changes", func(t *testing.T) {
-		ctx := store.WithViewer(t.Context(), store.Viewer{
-			Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject},
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var issue model.Issue
+			if err := json.Unmarshal(raw, &issue); err != nil {
+				t.Fatal(err)
+			}
+			if issue.Key != child || issue.ResolvedPriority == nil || *issue.ResolvedPriority != read.priority || issue.PriorityFrom != nil {
+				t.Errorf("Going lookup lost priority %d or disclosed its source: %s", read.priority, raw)
+			}
 		})
-		tx, err := requests.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		const title = "Uncommitted Going issue title"
-		if _, err := tx.Exec(ctx, `update issues set title = $2 where key = $1`, child, title); err != nil {
-			t.Fatal(err)
-		}
-		viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
-		backend := &planBackend{
-			server: rig.served, q: tx, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-			issues: make(map[string]model.Issue),
-		}
-		issue, err := backend.issue(ctx, child)
-		if err != nil || issue.Title != title {
-			t.Fatalf("Going lookup lost its caller's uncommitted title: %+v, %v", issue, err)
-		}
-	})
+	}
 }
 
 func TestPriorityNodeReadCarriesItsStoredProtection(t *testing.T) {

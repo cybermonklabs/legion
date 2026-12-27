@@ -74,6 +74,9 @@ The comment on [`brokerTokenActor`](https://github.com/cybermonklabs/legion/blob
 The live socket (`GET /ws/live`) and the document socket (`GET /ws/doc/{room}`) each ask, while they are open, whether the credential that opened them still resolves (`api.whileCallerResolves`), and for this credential both ask one check, the broker's introspection answer alone (`api.brokerTokenStillLive`):
 the upgrade's proof authenticated it and cannot be presented a second time.
 That check spends nothing of the source address's introspection bucket, so a stranger who empties the bucket of an address that every client behind one load balancer shares closes no socket opened from it.
+An upgrade's verification answers a prompt broker failure, its second ask included, `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when present.
+On the live socket, a check that ends a pending viewer or page-build read, and on the document socket one that ends a pending viewer or room read, answers the upgrade as that check found: a prompt broker failure the same `503`, and a check with no answer by its own deadline or within its bound `500 INTERNAL`.
+An established socket still closes for a reconnect on broker unavailability.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 The document socket (`GET /ws/doc/{room}`) takes a person's sign-in, a personal token that holds `person`, or an access token the secrets broker issued under DPoP.
@@ -206,6 +209,7 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 for a broker token, its spent DPoP proof and, wherever the process holds no memory of the tie (on its session's first request in the process, when the token names another person than the one the process last tied the session to, or when its memory of 4096 sessions dropped the session), the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)), both of which the token's verification records before the refusal; for a personal token, its last use.
 `GET /api/v1/issues/{key}/results` is a read:
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
+Nor does it ask for a whole read, which a writer's read in legacy serving asks for at each open pull request's current head where it lists a GitHub Actions run whose suite has no run in the listener's CI record (`pull_request_heads.ci_read_whole_sha`, `delivery.RequestCIWholeReads`, one statement for every such head of the read and no GitHub request).
 In event serving, both read each check CI proves from Dispatch's [CI record](/legion/dispatch/server/ci-intake/), without listing check runs at GitHub or writing to that record.
 In [legacy serving](/legion/dispatch/server/ci-lane/), both list the head's check runs from GitHub.
 It reads the writer's commit-pull claims and default-branch cache without changing them, then uses its own GitHub answers for the rest of the request.
@@ -489,14 +493,20 @@ A non-null `needs` takes precedence unless both members carry identical JSON byt
 Identical bytes select `blocked_by`, retaining its input and JSON-decoder refusals; equal decoded lists with different whitespace or escape bytes select `needs`.
 The `dispatch issue` command sends identical bytes under both names, so its writes keep the `blocked_by` refusals.
 A null under either name is absent: a null `needs` leaves `blocked_by` to decide, and a patch with both null or absent leaves the dependencies unchanged.
-Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the list.
+Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the blockers that the writer sees.
+A list in a patch replaces only the blockers that the writer sees (`visibleBlockers`).
+A hidden blocker stays, and the answer and the events that the writer reads leave it out.
+A list that moves no blocker that the writer sees appends an `issue.updated` that does not name `blocked_by` in `changed`, whether or not the issue holds a hidden one.
+The limit of 20 blockers counts what the writer sees after the write, so an issue can hold more in all, and only a write that adds a blocker is refused for it.
+A patch takes a list of more than 20 keys only where the writer sees each key among the issue's blockers.
+It reads those blockers before the check of the targets (`seenBlockersForLongLists`), and the merge counts them again under the locks.
 [`issue_relations.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_relations.go) owns the member selection and refusals.
 Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
 This write path adds no `graph_tuples` rows or projection columns.
 `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` also take `needs_add` and `needs_remove`, which add and remove the blocked-by links they name and keep every other link the issue holds.
 Each route's entry in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) gives how many keys each member takes, their refusals, the cycle code and the `needs_change` the answer carries.
 Only a key of `needs_add` is a target: the check before any lock and the check under the locks read those keys alone (`writeNeedsChange` under the locks).
-A key of `needs_remove` gets no check, since removing a link closes no cycle.
+A key of `needs_remove` gets no check, since removing a link closes no cycle, and removes nothing where the writer does not see it among the issue's blockers.
 The write takes the dependency locks that a replacement write takes (`lockIssueDependencyWrite`), reads the issue's links under them and merges the change into that read (`mergeNeeds`), so two such writes of one issue run one after the other and each keeps the change of the other.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The result write and its dry run, in both API versions, leave out checks from projects the caller cannot see when they resolve the body's `check`.
@@ -536,7 +546,7 @@ A project counts as private from the start of its change to private: while its n
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage, the answerer and `GET /api/v2/issues`; or each member of a batch read runs its own route's gate.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;

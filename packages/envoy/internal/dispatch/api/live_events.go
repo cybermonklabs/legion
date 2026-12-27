@@ -226,12 +226,12 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 	}
 	ctx, cancel := d.server.socketReadContext(d.ctx)
 	defer cancel()
-	marks, arguments, err := d.server.ownMarksInSight(ctx, socketReaderActor(ctx), []any{ids})
+	selection, seen, arguments, err := d.server.eventsInSight(ctx, socketReaderActor(ctx), []any{ids})
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.server.readEventRows(ctx, model.Actor{}, eventSelect+`
-		where e.id = any($1::bigint[])`+marks+` order by e.id asc
+	rows, err := d.server.readEventRows(ctx, model.Actor{}, selection+`
+		where e.id = any($1::bigint[]) and `+seen+` order by e.id asc
 	`, arguments...)
 	if err != nil {
 		return nil, err
@@ -316,12 +316,12 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		if !unchanged {
 			return nil, errSocketEventLogChanged
 		}
-		marks, arguments, err := d.server.ownMarksInSight(ctx, socketReaderActor(ctx), []any{ids})
+		selection, seen, arguments, err := d.server.eventsInSight(ctx, socketReaderActor(ctx), []any{ids})
 		if err != nil {
 			return nil, err
 		}
-		rows, err = d.server.readEventRows(ctx, model.Actor{}, eventSelect+`
-			where e.id = any($1::bigint[])`+marks+` order by e.id asc
+		rows, err = d.server.readEventRows(ctx, model.Actor{}, selection+`
+			where e.id = any($1::bigint[]) and `+seen+` order by e.id asc
 		`, arguments...)
 		if err != nil {
 			return nil, err

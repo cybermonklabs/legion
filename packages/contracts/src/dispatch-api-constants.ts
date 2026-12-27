@@ -149,7 +149,11 @@ export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
  */
 export const ISSUE_TITLE_MAX = 1000;
 
-/** Maximum entries in an issue's blocked_by input, before duplicate keys are removed. */
+/**
+ * The most blockers that the writer of an issue sees once a write has added one. A create names at
+ * most this many, before duplicate keys are removed, and a patch names more only where its writer
+ * sees each key among the issue's blockers.
+ */
 export const MAX_ISSUE_BLOCKERS = 20;
 
 /**
@@ -743,7 +747,9 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. An answer already marked for its meaning half keeps that mark. */
+ *  across kinds. In a process that moves its database to BM25, the built-in read answers instead
+ *  and orders eligible candidates its own way. An answer already marked for its meaning half
+ *  keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
@@ -1059,4 +1065,21 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
  */
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
+}
+
+/** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
+export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;
+
+/** Reads a known Stop no-answer cause without loading the response schema. */
+export function readAgentInterruptNoAnswerCause(
+  payload: unknown
+): (typeof AGENT_INTERRUPT_NO_ANSWER_CAUSES)[number] | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const response = payload as { code?: unknown; error?: unknown; cause?: unknown };
+  if (response.code !== "AGENT_NO_ANSWER" || typeof response.error !== "string") return undefined;
+  const responseCause = response.cause;
+  for (const cause of AGENT_INTERRUPT_NO_ANSWER_CAUSES) {
+    if (responseCause === cause) return cause;
+  }
+  return undefined;
 }

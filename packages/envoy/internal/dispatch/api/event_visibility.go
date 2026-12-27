@@ -259,11 +259,11 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 	}
-	projected, err := projection.Apply(fields, event.Project, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
+	projected, err := projection.Apply(payload, fields, event.Project, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
 	if err != nil || projected != nil || !changed {
 		return projected, err
 	}
-	return json.Marshal(fields)
+	return contracts.EncodeInStoredOrder(payload, fields)
 }
 
 func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {

@@ -77,12 +77,15 @@ type shape struct {
 	mine bool
 	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
 	narrowed bool
+	// hidesRows is Request.HidesRows.
+	hidesRows bool
 }
 
 func shapeOf(r Request, which half) shape {
 	return shape{
 		which: which, counting: r.CountsOnly, unread: r.State == StateUnread, trees: r.Trees,
 		mine: waitingOf(r) == any(r.Reader), narrowed: r.Issue != "" || r.Artifact != "",
+		hidesRows: r.HidesRows,
 	}
 }
 
@@ -391,11 +394,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		return st, nil
 	}
 
-	head += `,
-	       array(select jsonb_array_elements_text(` + viewer + `::jsonb->'sees')),
-	       ` + access.ViewerFlag(viewer, "open") + `,
-	       ` + access.ViewerFlag(viewer, "private")
-
 	ctes += `,
 	paged as materialized (
 		select e.kind, e.id, e.type, e.at from entries e
@@ -467,6 +465,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	for _, column := range columns {
 		st.text += `,
 	       ` + column
+	}
+	if sh.hidesRows {
+		st.text = refs.ReadPastHiddenParents(st.text)
 	}
 	st.args = b.args
 	return st, nil
@@ -543,7 +544,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 			with recursive subjects as (
 				select distinct i.key from asks a join issues i on i.key = a.issue_key
 				where a.id = any(` + pageAsks + `)
-			), ` + refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved") + `
+			), ` + refs.IssuePriorityTerms + `
 			select ` + inboxsql.AskReadColumns + `,
 			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,

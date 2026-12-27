@@ -26,13 +26,13 @@ var Analyzer = &analysis.Analyzer{
 }
 
 var itemRowTables = []string{
-	sqltext.TablePattern("comments"), sqltext.TablePattern("messages"), sqltext.TablePattern("asks"),
-	sqltext.TablePattern("comment_block_state"), sqltext.TablePattern("message_block_state"), sqltext.TablePattern("ask_block_state"),
+	"comments", "messages", "asks",
+	"comment_block_state", "message_block_state", "ask_block_state",
 }
 
 var (
 	itemRowWrite = regexp.MustCompile(
-		`\b(?:insert\s+into|update|delete\s+from)\s+(?:` + strings.Join(itemRowTables, "|") + `)`)
+		`\b(?:insert\s+into|update|delete\s+from)\s+(?:` + strings.Join(itemRowTables, "|") + `)\b`)
 	formattedTableWrite = regexp.MustCompile(
 		`\b(?:insert\s+into|delete\s+from)\s+%[sq]\b|\bupdate\s+%[sq]\b[^%]*\bset\b`)
 	writeKeywordTail = regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+$`)
@@ -218,24 +218,19 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
-	"internal/dispatch/store/live_undelivered_marks.go": {
-		"repairUndeliveredMark": "the stored summary issue's owner through TryLockOwners before the message row, revalidated before source attachment",
-	},
-	"internal/dispatch/store/row_security_comment_marks.go": {
-		"fillRetainedCommentSources": "the captured comments' canonical owners through lockCopiedItemOwners before the capture UPDATE",
-	},
-	"internal/dispatch/store/row_security_copy_refresh.go": {
-		"refreshCopiedRowsWithOwners": "the target item's canonical owners before its row lock, acquired by lockCopiedItemOwners or checked by the caller-held owner entry point",
-	},
-	"internal/dispatch/store/row_security_live_fill.go": {
-		"fillUndeliveredIdentities": "the captured messages' canonical owners through lockCopiedItemOwners before source identity attachment",
-	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
 	"internal/dispatch/store/meaning_vectors_private.go": {
-		"dropMeaningVectorPartitionStep": "none, and none to take: it moves vector rows to the default partition and queues repairs, not item rows",
+		"emptyMeaningVectorPartition": "none, and none to take: it moves vector rows to the default partition and queues repairs, not item rows",
+	},
+	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": {
+		"writeBoard": issueListSeedException,
+	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       listSeedException,
+		"seedPerson": listSeedException,
 	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,
@@ -254,6 +249,16 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+const listSeedException = "none, and none to take: the list seed writes the asks, comments and " +
+	"messages of owners it creates itself in the same run, into the database of a list-page test " +
+	"or of the load stack's seed before the reads they measure, so no other writer names those " +
+	"owners while it writes"
+
+const issueListSeedException = "none, and none to take: the issue list seed writes its board's open " +
+	"asks on issues it creates itself in the same run, into the database of an issue-list test or " +
+	"of the load stack's seed before the reads they measure, so no other writer names those issues " +
+	"while it writes"
 
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +

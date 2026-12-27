@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -223,7 +224,7 @@ func (cfg listenerDeliveryHandlerConfig) recipientAllows(ctx context.Context, se
 			return false, err
 		}
 	}
-	role, lane := roleOfLaneTopic(item.Topic)
+	role, lane := roleframe.RoleOfTopic(item.Topic)
 	if !lane {
 		role = item.Role
 	}

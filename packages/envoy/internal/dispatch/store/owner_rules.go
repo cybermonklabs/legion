@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // OwnerRule names one read or write that a request makes as the tables' owner, because its caller
@@ -57,6 +59,24 @@ func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	return fmt.Errorf("%s: owner rule %q: %w", declared.route, rule, ErrOwnerRuleNotDeclared)
 }
 
+// requireStatementRules refuses a request's statement that calls a function which reads hidden rows
+// under a rule its route does not declare.
+func requireStatementRules(ctx context.Context, sql string) error {
+	if !strings.Contains(sql, "dispatch_issue_inherited_values(") {
+		return nil
+	}
+	return checkOwnerRule(ctx, OwnerReadsIssueInheritance)
+}
+
+func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
+	for _, queued := range batch.QueuedQueries {
+		if err := requireStatementRules(ctx, queued.SQL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
 	switchBackSQL    = `select set_config('role', '` + RequestRole + `', true)`
@@ -101,6 +121,34 @@ type requestTx struct {
 	pgx.Tx
 	role          *txRole
 	viewerContext context.Context
+}
+
+func (t *requestTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := requireStatementRules(ctx, sql); err != nil {
+		return nil, err
+	}
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+func (t *requestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := requireStatementRules(ctx, sql); err != nil {
+		return errRow{err: err}
+	}
+	return t.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (t *requestTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := requireStatementRules(ctx, sql); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t *requestTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if err := requireBatchRules(ctx, batch); err != nil {
+		return errBatchResults{err: err}
+	}
+	return t.Tx.SendBatch(ctx, batch)
 }
 
 func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {

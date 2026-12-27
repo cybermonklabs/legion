@@ -177,7 +177,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(r.Context())
+	through, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -188,20 +188,20 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.after
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2 and ` + eventPeopleKnown
+	before := ""
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
-		statement += ` and e.id < $3`
+		before = ` and e.id < $3`
 	}
-	who := s.requestReader(r)
-	marks, arguments, err := s.ownMarksInSight(r.Context(), who, arguments)
+	caller := s.requestReader(r)
+	selection, seen, arguments, err := s.eventsInSight(r.Context(), caller, arguments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
-	statement += marks + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
+	page := fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := s.readEventRows(r.Context(), caller, selection+` where e.id > $1 and e.id <= $2 and `+seen+before+page, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

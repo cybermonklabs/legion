@@ -69,7 +69,8 @@ type liveSocket struct {
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
 
-	deliveryDiscard map[string]bool
+	deliveryDiscard       map[string]bool
+	deliveryFreshnessSent *deliveryFreshnessVerdict
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -448,8 +449,6 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, signedIn, err := s.optionalActor(r)
-	authTimeOf(r.Context()).observe()
-	liveUpgradeResolved(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -460,15 +459,15 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
+	if ended := socketCheckEndOf(r); ended != nil {
+		s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+		return
+	}
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	var answered http.Header
-	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
-		answered = http.Header{tokenExpiresHeader: expires}
-	}
-	conn, err := upgrader.Upgrade(w, r, answered)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
@@ -607,10 +606,11 @@ func (s *server) shutAllLiveSockets(code int, reason string) {
 }
 
 type liveSocketSet struct {
-	mu      sync.Mutex
-	open    map[*liveSocket]struct{}
-	serving duty.Work
-	viewers socketViewerReads
+	mu           sync.Mutex
+	open         map[*liveSocket]struct{}
+	serving      duty.Work
+	viewers      socketReads[model.Viewer]
+	everyProject socketReads[bool]
 }
 
 func (set *liveSocketSet) add(socket *liveSocket) bool {

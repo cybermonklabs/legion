@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -473,6 +474,15 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_outcome_check":                                   onlySQL("the outcome sweeper's SQL derives and writes the outcomes, not a Go enum"),
 	"write_suggestions.write_suggestions_role_check":                                      onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                               onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
+	"search_builtin_ranking.search_builtin_ranking_singleton_check":                       singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                            numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                             numericInvariant,
+	"workflow_run_launches.workflow_run_launches_session_check":                           canonicalText,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                          numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                    numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                     rowInvariant,
+	"workflow_run_reports.workflow_run_reports_rating_pair":                               rowInvariant,
+	"workflow_run_reports.workflow_run_reports_state_check":                               words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
 }

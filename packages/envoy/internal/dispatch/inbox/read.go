@@ -117,7 +117,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		}
 		importer, err := pool.BeginTx(importCtx, pgx.TxOptions{
 			IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
-			BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot '` + snapshot + `'`,
+			BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot ` + store.QuoteLiteral(snapshot),
 		})
 		if !importState.CompareAndSwap(importPending, importHeld) {
 			if err == nil {

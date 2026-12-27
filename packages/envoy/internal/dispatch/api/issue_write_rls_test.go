@@ -555,8 +555,35 @@ func TestIssueOwnerOperationsPreserveHiddenChecksAndEffects(t *testing.T) {
 				if err := database.Pool.QueryRow(t.Context(), `select count(*) from issues where key in ('PUB-1', 'PRIV-1') and status = 'in_progress' and closed_at is null`).Scan(&open); err != nil || open != 2 {
 					t.Fatalf("reopen changed %d issues, want both: %v", open, err)
 				}
+				var events int
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = 'PRIV-1'`).Scan(&events); err != nil || events == 0 {
+					t.Fatalf("the hidden parent holds %d events, want its reopening: %v", events, err)
+				}
+				requireTaken(t, "rename the reopened issue", issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"title": "Renamed under a hidden parent"}), http.StatusOK)
 			}
+			requireIssueSideTables(t, database)
 		})
+	}
+}
+
+// requireIssueSideTables holds the tables that triggers keep beside issues to what the issues and
+// their events say, whoever wrote them.
+func requireIssueSideTables(t *testing.T, database *store.Store) {
+	t.Helper()
+	var stale string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(i.key || ' ' || wrong.held, ', ' order by i.key, wrong.held), '')
+		from issues i cross join lateral (
+			select 'newest event' as held where (select l.last_event_id from issue_last_event l where l.key = i.key)
+				is distinct from (select max(e.id) from events e where e.issue_key = i.key)
+			union all
+			select 'folded title' where (select f.title_folded from issue_folds f where f.key = i.key) is distinct from issue_fold(i.title)
+			union all
+			select 'place among the issues with no event' where exists (select 1 from issues_never_appended n where n.key = i.key) <> (i.last_seq = 0)
+		) wrong`).Scan(&stale); err != nil {
+		t.Fatalf("read the tables kept beside issues: %v", err)
+	}
+	if stale != "" {
+		t.Errorf("the write left these stale: %s", stale)
 	}
 }
 
@@ -770,4 +797,56 @@ func TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers(t *testing
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = 'PRIV-1' and type = 'child.removed'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("hidden parent has %d removal events, want 1: %v", count, err)
 	}
+}
+
+func TestAParentTooDeepRefusalCountsNoUnseenIssue(t *testing.T) {
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	chain := func(root string, first, links int) string {
+		t.Helper()
+		seedIssueWriteRow(t, database, root, "", "triage", "M"+root, nil)
+		parent := root
+		for number := first; number < first+links; number++ {
+			key := fmt.Sprintf("PUB-%d", number)
+			seedIssueWriteRow(t, database, key, parent, "triage", "M"+key, nil)
+			parent = key
+		}
+		return parent
+	}
+	underUnseen := chain("PRIV-1", 101, parentDepthCap)
+	underSeen := chain("PUB-200", 201, parentDepthCap)
+	seedIssueWriteRow(t, database, "PUB-300", "", "triage", "MPUB-300", nil)
+	seedIssueWriteRow(t, database, "PRIV-300", "PUB-300", "triage", "MPRIV-300", nil)
+	seedIssueWriteRow(t, database, "PUB-400", "", "triage", "MPUB-400", nil)
+	seedIssueWriteRow(t, database, "PUB-401", "PUB-400", "triage", "MPUB-401", nil)
+	const counted, withheld = " 33 links below", "more than 32 links below"
+	scenarios := []struct {
+		name, method, path string
+		body               map[string]any
+		everyIssue, unseen string
+	}{
+		{"create below an unseen root", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underUnseen, "force": true}, withheld, withheld},
+		{"create below seen issues", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underSeen, "force": true}, withheld, withheld},
+		{"move below an unseen root", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-131"}, counted, withheld},
+		{"move with an unseen child", http.MethodPatch, "/api/v1/issues/PUB-300", map[string]any{"parent": "PUB-231"}, counted, withheld},
+		{"move below seen issues", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-231"}, counted, counted},
+	}
+	requireRefusals := func(stage, person string, seesEveryIssue bool) {
+		t.Helper()
+		for _, scenario := range scenarios {
+			text := scenario.everyIssue
+			if !seesEveryIssue {
+				text = scenario.unseen
+			}
+			refused := issueWriteRequest(t, mounted, person, scenario.method, scenario.path, scenario.body)
+			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), text) {
+				t.Errorf("%s, %s as %s: %d %s, want 409 PARENT_INPUT saying %q", stage, scenario.name, person, refused.Code, refused.Body, text)
+			}
+		}
+	}
+	requireRefusals("while public", "bob", true)
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	requireRefusals("once private", "bob", false)
+	requireRefusals("once private", "alice", true)
 }

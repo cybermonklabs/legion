@@ -70,11 +70,6 @@ func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 
 func boundAtCut(t testing.TB, statement string, cut asof.Cut) string {
 	t.Helper()
-	var err error
-	statement, err = bindIssueInheritance(asof.WithCut(t.Context(), cut), statement)
-	if err != nil {
-		t.Fatalf("bind inherited values to the cut %s: %v", cut, err)
-	}
 	bound, err := asof.Bind(statement, cut)
 	if err != nil {
 		t.Fatalf("bind a statement to the cut %s: %v", cut, err)

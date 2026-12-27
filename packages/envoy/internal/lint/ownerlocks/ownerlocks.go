@@ -82,7 +82,8 @@ var TriggerLocks = map[string]map[string][]string{
 }
 
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/events/broker.go": {"lockEventOwner"},
+	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
+	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
 }
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}

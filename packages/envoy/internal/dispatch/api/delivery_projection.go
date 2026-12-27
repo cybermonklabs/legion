@@ -42,7 +42,7 @@ func (s *server) projectDeliverySettings(ctx context.Context, settings delivery.
 		act := settings.UpdatedBy.Act
 		texts = append(texts, &act.Session, &act.TokenID, &act.TokenName, &act.Agent, &act.Run)
 	}
-	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
+	if err := projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
 		return delivery.DeliverySettings{}, err
 	}
 	return settings, nil
@@ -77,23 +77,25 @@ func (s *server) projectDeliverySelection(ctx context.Context, pop deliveryPopul
 	}
 	pop.issues = maps.Clone(pop.issues)
 	issues := make(map[string]*deliveryIssue, len(pop.issues))
-	var from issueKeyProjection
 	for key, issue := range pop.issues {
 		value := new(issue)
 		value.components = slices.Clone(value.components)
+		if value.priorityFrom != nil {
+			value.priorityFrom = new(*value.priorityFrom)
+		}
 		issues[key] = value
-		from.fields = append(from.fields, &value.priorityFrom)
+		texts = append(texts, &value.title, value.priorityFrom)
 	}
-	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
-		return deliveryPopulation{}, err
-	}
-	if err := from.apply(ctx, s.deps.Store.Pool, false); err != nil {
+	if err := projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
 		return deliveryPopulation{}, err
 	}
 	for key, title := range titles {
 		pop.titles[key] = *title
 	}
 	for key, issue := range issues {
+		if issue.priorityFrom != nil && *issue.priorityFrom == "" {
+			issue.priorityFrom = nil
+		}
 		pop.issues[key] = *issue
 	}
 	return pop, nil
@@ -105,10 +107,17 @@ func (s *server) projectDeliveryTimeline(ctx context.Context, answer deliveryTim
 	}
 	texts := deliveryMeasuresText(&answer.Measures)
 	answer.PRs = slices.Clone(answer.PRs)
-	var from issueKeyProjection
 	for i := range answer.PRs {
-		texts = append(texts, &answer.PRs[i].Title)
-		from.fields = append(from.fields, &answer.PRs[i].PriorityFrom)
+		pr := &answer.PRs[i]
+		texts = append(texts, &pr.Title)
+		if pr.IssueTitle != nil {
+			pr.IssueTitle = new(*pr.IssueTitle)
+			texts = append(texts, pr.IssueTitle)
+		}
+		if pr.PriorityFrom != nil {
+			pr.PriorityFrom = new(*pr.PriorityFrom)
+			texts = append(texts, pr.PriorityFrom)
+		}
 	}
 	answer.Runs = slices.Clone(answer.Runs)
 	for i := range answer.Runs {
@@ -130,42 +139,57 @@ func (s *server) projectDeliveryTimeline(ctx context.Context, answer deliveryTim
 	for i := range answer.SessionGroups {
 		texts = append(texts, &answer.SessionGroups[i].Name)
 	}
+	type titleField struct {
+		values map[string]string
+		key    string
+		text   *string
+	}
+	titleFields := make([]titleField, 0, len(answer.IssueTitles)+len(answer.SessionTitles))
+	answer.IssueTitles = maps.Clone(answer.IssueTitles)
 	answer.SessionTitles = maps.Clone(answer.SessionTitles)
-	titles := make(map[string]*string, len(answer.SessionTitles))
-	for key, title := range answer.SessionTitles {
-		value := new(title)
-		titles[key] = value
-		texts = append(texts, value)
+	for _, titles := range []map[string]string{answer.IssueTitles, answer.SessionTitles} {
+		for key, title := range titles {
+			value := new(title)
+			titleFields = append(titleFields, titleField{titles, key, value})
+			texts = append(texts, value)
+		}
 	}
 	if answer.Freshness.LastError != nil {
 		answer.Freshness.LastError = new(*answer.Freshness.LastError)
 		texts = append(texts, answer.Freshness.LastError)
 	}
-	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
+	if err := projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
 		return deliveryTimelineWithMeasures{}, err
 	}
-	if err := from.apply(ctx, s.deps.Store.Pool, false); err != nil {
-		return deliveryTimelineWithMeasures{}, err
+	for i := range answer.PRs {
+		if from := answer.PRs[i].PriorityFrom; from != nil && *from == "" {
+			answer.PRs[i].PriorityFrom = nil
+		}
 	}
-	for key, title := range titles {
-		answer.SessionTitles[key] = *title
+	for _, field := range titleFields {
+		field.values[field.key] = *field.text
 	}
 	return answer, nil
 }
 
 func deliveryMeasuresText(answer *deliveryMeasuresResponse) []*string {
-	if answer.Freshness.LastError == nil {
-		return nil
+	var texts []*string
+	answer.UnownedP0 = slices.Clone(answer.UnownedP0)
+	for i := range answer.UnownedP0 {
+		texts = append(texts, &answer.UnownedP0[i].Title)
 	}
-	answer.Freshness.LastError = new(*answer.Freshness.LastError)
-	return []*string{answer.Freshness.LastError}
+	if answer.Freshness.LastError != nil {
+		answer.Freshness.LastError = new(*answer.Freshness.LastError)
+		texts = append(texts, answer.Freshness.LastError)
+	}
+	return texts
 }
 
 func (s *server) projectDeliveryMeasures(ctx context.Context, answer deliveryMeasuresResponse) (deliveryMeasuresResponse, error) {
 	if !viewerHidesRows(ctx) {
 		return answer, nil
 	}
-	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, deliveryMeasuresText(&answer)...); err != nil {
+	if err := projectRelationshipText(ctx, s.deps.Store.Pool, deliveryMeasuresText(&answer)...); err != nil {
 		return deliveryMeasuresResponse{}, err
 	}
 	return answer, nil
@@ -196,7 +220,7 @@ func (s *server) projectDeliveryPipeline(ctx context.Context, answer deliveryPip
 		answer.Freshness.LastError = new(*answer.Freshness.LastError)
 		texts = append(texts, answer.Freshness.LastError)
 	}
-	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
+	if err := projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
 		return deliveryPipelineResponse{}, err
 	}
 	return answer, nil

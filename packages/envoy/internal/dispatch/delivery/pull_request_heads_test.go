@@ -1748,11 +1748,10 @@ func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, num
 		t.Fatalf("begin the read of the spelling #%d is written under: %v", number, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stored, err := readStoredCredit(ctx, tx, gadgetsRepo, number)
+	surviving, err = storedHeadSpelling(ctx, tx, gadgetsRepo, number)
 	if err != nil {
 		t.Fatalf("read the spelling #%d is written under: %v", number, err)
 	}
-	surviving = stored.repo
 	dropped = spellings[0]
 	if surviving == dropped {
 		dropped = spellings[1]
