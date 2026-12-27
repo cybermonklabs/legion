@@ -76,16 +76,12 @@ func TestCreateMessageAlwaysReturnsDeliveriesArray(t *testing.T) {
 
 func newTargetedMessageHandler(t *testing.T, envoyURL string) (http.Handler, *store.Store) {
 	t.Helper()
-	return newTargetedMessageHandlerOn(t, envoyURL, nil)
+	return newTargetedMessageHandlerOn(t, envoyURL, clocktest.Held())
 }
 
 func newTargetedMessageHandlerOn(t *testing.T, envoyURL string, clock *clocktest.Fake) (http.Handler, *store.Store) {
 	t.Helper()
-	options := testServerOptions{envoyURL: envoyURL, relay: true}
-	if clock != nil {
-		options.clock = clock
-	}
-	handler, database, _ := newTestServer(t, options)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: envoyURL, relay: true, clock: clock})
 	return handler, database
 }
 
