@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `scripts/corpus-copy.sh` finishes a restore whose migrations already installed `pg_textsearch`.
+  Its last check uses the installed extension and leaves it in place, and creates and drops the
+  extension only where the database has none.
+time: 2026-12-27T08:49:00Z
+custom:
+  Issue: pr6945

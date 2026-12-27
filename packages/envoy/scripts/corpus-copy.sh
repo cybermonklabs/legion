@@ -550,12 +550,17 @@ restart_postgres() {
 probe_textsearch() {
   psql_copy >> "$report" <<'SQL'
 BEGIN;
-CREATE EXTENSION pg_textsearch;
+SELECT NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_textsearch') AS create_extension \gset
+\if :create_extension
+CREATE EXTENSION pg_textsearch WITH SCHEMA public;
+\endif
 CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
 SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
   'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
 DROP INDEX public.copy_run_probe_bm25;
+\if :create_extension
 DROP EXTENSION pg_textsearch;
+\endif
 COMMIT;
 SQL
 }
