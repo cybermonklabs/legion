@@ -239,7 +239,7 @@ func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, p
 		}
 		caller, err := s.deps.BrokerTokens.FreshCaller(ctx, r)
 		if err != nil {
-			return pre, s.brokerTokenRefusal(err)
+			return pre, s.verifyRefusal(err)
 		}
 		if model.CanonicalLogin(caller.Person) != person {
 			return pre, errorf(apicode.Unauthorized, "the broker token no longer names this person")
