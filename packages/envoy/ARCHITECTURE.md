@@ -55,6 +55,11 @@ The three share one module, which pins their dependency versions, and one image;
   Each canonical write transaction in that scope begins on the lock-owning connection, so a lost session ends the transaction rather than letting it commit after another request has taken the run.
   Work that is not part of the run's write - the membership refresh, the conditional-edit queue's release, post-commit `write_suggestions` storage and the room-sync sender's connection - leaves the scope with `store.WithoutAttempt`.
 
+- A transaction that appends events takes the owner lock of each event's issue, document or project before it writes or locks a row.
+  So it waits for another writer while it holds no transaction id, and an unrelated write or an index build does not wait behind it.
+  It reads which owners it needs first and reads again under their locks; where the owners changed in between, it writes nothing for the old ones.
+  `internal/dispatch/store/advisorystore/README.md` has the order of the locks, and the comment on `markInboxReadThreads` (`internal/dispatch/api/inbox_read.go`) has the order of the row locks after them.
+
 - A serialization failure or deadlock restarts a write's handler only before the attempt made anything durable or sent answer bytes.
   The handler runs at most three times.
   Three such conflicting attempts produce `503 WRITE_CONFLICT`.
@@ -68,6 +73,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Compaction reads the document in a snapshot and holds no room lock while it folds.
 
 - No call outside Postgres runs inside a request's write transaction.
+
+- A migration that drops an object which an earlier build's statements can still call waits first for every transaction that was open when it started.
+  Only the end of a transaction proves that it calls the object no more: a missing process row, an old heartbeat or an idle query text does not.
+  When they do not end in time the migration refuses and changes nothing, so the earlier build goes on serving.
+  `internal/dispatch/store/README.md` ("Contracting the retired owner-lock gate") has the one such migration.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

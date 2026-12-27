@@ -9,6 +9,13 @@ body: |-
   `envoy_dispatch_write_conflicts_total` count retries and conflict responses by route.
   Document settlement and repository-discovery writes run outside the request's attempt and
   its before-commit steps, so those writes cannot mark the caller's request key.
+  A write that appends events takes the locks of the issues, documents and projects of those
+  events before it writes or locks a row, so it holds no transaction id while it waits for
+  another writer. This covers the Inbox marks, the architecture and spec sources, the
+  architecture importer, deploy records, merge groups, stack lending and the pull request intake.
+  Migration `20261226053908_owner_lock_gate_contract` drops the two functions and the table that
+  the retired owner-lock gate kept for earlier builds. It waits up to five minutes for the
+  transactions that are open when it starts, and refuses without a change if one remains.
   Dispatch's write-guard tests use declared, cacheable package metadata and compiler exports
   instead of compiling dependencies during each test run. The tests retain their whole-program
   source analysis and planted controls.
