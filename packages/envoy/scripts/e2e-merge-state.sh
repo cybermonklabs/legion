@@ -173,8 +173,8 @@ begin build
 {
   [ -n "$listener_bin" ] || go -C "$envoy_dir" build -o "$work/bin/listener" ./cmd/listener
   [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch
-  go -C "$envoy_dir" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
-  go -C "$envoy_dir" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/build.log" 2>&1 || fail "a build failed; see $evidence/logs/build.log"
 listener_bin=${listener_bin:-$work/bin/listener}
 dispatch_bin=${dispatch_bin:-$work/bin/envoy-dispatch}

@@ -90,6 +90,8 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
 )
 
@@ -159,6 +161,11 @@ go_deps.module_override(
     patch_strip = 1,
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:nats-server-stamp.patch"],
+    path = "github.com/nats-io/nats-server/v2",
 )
 use_repo(
     go_deps,

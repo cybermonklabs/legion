@@ -134,6 +134,6 @@ build_control_driver() {
   [ "$(grep -cF -- "$mutation_mark" "$changed")" = "$mutation_count" ] ||
     fail "the scratch copy's $mutation_file holds no line the $control control changes ($mutation_count lines must hold '$mutation_mark')"
   note "the $control control's change: $(diff "$root/$mutation_file" "$changed" | tr '\n' ' ')"
-  go -C "$tree/packages/daemon" test -c -tags e2e -o "$out" ./internal/daemon || fail "the $control control's driver did not build"
+  go -C "$tree/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$out" ./internal/daemon || fail "the $control control's driver did not build"
   cp "$root/$mutation_file" "$changed" || fail "could not put $root/$mutation_file back in the scratch copy"
 }

@@ -86,4 +86,15 @@ expect 'the runner, a script step that reported no case: no step reports a resul
 expect 'the runner, a script step that reported no case: no later step runs and no run.json is written' \
   "$(find "$scratch/silent-out/step-2.log" "$scratch/silent-dest/run.json" 2>/dev/null | wc -l)" 0
 
+stamp_helper=$runner_tree/packages/envoy/scripts/nats-server-stamp.sh
+mkdir -p "${stamp_helper%/*}"
+printf '#!/usr/bin/env bash\necho -stamp-of-the-tested-tree\n' >"$stamp_helper"
+chmod +x "$stamp_helper"
+expect "the runner, a tested tree with no nats-server stamp: its Go tests take no flag of one" \
+  "$(grep -c -- '^-C mod test .*-stamp-of-the-tested-tree' "$FAKE_CALLS/go" || true)" 0
+runner stamped "$scratch/mixed.json"
+expect "the runner, a tested tree with a nats-server stamp: it finishes" "$runner_status" 0
+expect "the runner, a tested tree with a nats-server stamp: its Go tests take that stamp's flags" \
+  "$(grep -c -- '^-C mod test .*-stamp-of-the-tested-tree' "$FAKE_CALLS/go" || true)" 1
+
 exit "$failed"

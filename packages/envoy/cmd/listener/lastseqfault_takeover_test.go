@@ -123,10 +123,12 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       lsfTakeoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
+		ControlsShow:       "skipped",
 		NoRead:             lsfNoRead,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
+		Reads:              []string{subject},
 		Shape:              lastseqfault.AfterLanding,
 		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
@@ -161,6 +163,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 		Effects: func(ctx context.Context, t *testing.T, _ *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) []string {
 			return race.afterFault(ctx, t, trial).effects
 		},
+		Expect: afterLandingExpect(),
 	})
 }
 
@@ -202,10 +205,12 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       lsfHandoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
+		ControlsShow:       "skipped",
 		NoRead:             lsfNoRead,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
+		Reads:              []string{subject},
 		Shape:              lastseqfault.AfterLanding,
 		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
@@ -248,6 +253,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 			lines := []string{fmt.Sprintf("premise: the first record's passes copied only role messages 1 and 2, and did not finish in the %s before the successor's re-claim", lsfReclaimAfter)}
 			return append(lines, race.afterFault(ctx, t, trial).effects...)
 		},
+		Expect: afterLandingExpect(),
 	})
 }
 
@@ -283,6 +289,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
+		Reads:              []string{subject},
 		Shape:              lastseqfault.BeforeLanding,
 		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
@@ -352,6 +359,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
+		Reads:              []string{subject},
 		Shape:              lastseqfault.BeforeLanding,
 		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
@@ -394,6 +402,16 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 		},
 		Expect: inFlightExpect(),
 	})
+}
+
+func afterLandingExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
+	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
+	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {
+		if trial.Variant == lastseqfault.PlantedSuccess || trial.Variant == lastseqfault.PlantedNoGate {
+			expect[trial] = lastseqfault.Expectation{Harms: []string{"skipped"}}
+		}
+	}
+	return expect
 }
 
 // inFlightExpect is what the in-flight shape's trials show where it is not the default: each

@@ -119,7 +119,7 @@ pass
 begin stack
 psql_env DATABASE_URL -X -q -v ON_ERROR_STOP=1 -c "create database $run_db" >/dev/null || fail "could not create $run_db"
 db_created=1
-go -C "$root/packages/envoy" build -o "$work/natsd" ./internal/testnats/cmd/natsd || fail "./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/natsd" ./internal/testnats/cmd/natsd || fail "./internal/testnats/cmd/natsd did not build"
 start_process nats "$work/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
   grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$evidence/logs/nats.log"

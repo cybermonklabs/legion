@@ -131,6 +131,9 @@ case "$1 ${3:-}" in
   '-C mod')
     [[ $# == 5 && $4 == edit && $5 == -json ]]
     jq -cn '{Module: {Path: "example.test/mod"}}' ;;
+  '-C env')
+    [[ $# == 4 && $4 == GOVERSION ]]
+    echo go1.0 ;;
   '-C build')
     source=$2/cmd/dispatch/main.go
     [ -f "$source" ] || { echo "no ./cmd/dispatch in $2" >&2; exit 1; }

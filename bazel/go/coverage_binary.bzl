@@ -26,10 +26,19 @@ An explicit coverpkg selects packages such as the standard-library walks above. 
 modules emits the go list mapping of every non-standard dependency to its module. The same
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
 
+Every build takes the stamp of nats-server's gitCommit (nats_server_stamp.bzl): go test -c reads the
+module's own source, without the patch that stamps Bazel's go_library of the server, and Go's
+linker ignores the -X of a package that the binary does not link.
+
 seed names a go_module_seed (bazel/go/module_seed.bzl) of the same flags, so that the build compiles
-this repository's packages alone. A coverpkg that names slices, sort or maps changes the archive of
+this repository's packages alone. The stamp stays out of the seed's flags: go keys a link by
+-ldflags, and no compiled package. A coverpkg that names slices, sort or maps changes the archive of
 nearly every package, since each imports them, so such a build needs a seed whose flags name them too.
 """
+
+load(":nats_server_stamp.bzl", "NATS_SERVER_GIT_COMMIT")
+
+_NATS_SERVER_STAMP = "-X=github.com/nats-io/nats-server/v2/server.gitCommit=" + NATS_SERVER_GIT_COMMIT
 
 def _memory_1500(_os, _inputs_size):
     return {"cpu": 2, "memory": 1500}
@@ -80,6 +89,7 @@ def _go_coverage_test_binary_impl(ctx):
     args.add(ctx.attr.covermode)
     args.add(",".join(ctx.attr.coverpkg))
     args.add(modules.path if modules else "")
+    args.add(_NATS_SERVER_STAMP)
 
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")

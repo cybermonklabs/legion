@@ -233,6 +233,6 @@ TWO_TREE_CONTROL=server-is-client LATE_COMPLETION_EVIDENCE_DIR="$OUT/server-is-c
 Run the unchanged older-boundary check separately through the same off-pod route.
 
 ```sh
-go -C packages/daemon test -count=1 -v \
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -v \
   -run '^TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk$' ./internal/daemon
 ```

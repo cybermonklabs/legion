@@ -632,7 +632,7 @@ hold `mint`.
 
 ```sh
 cd packages/envoy
-go test ./internal/cipher/... ./cmd/cipherd/...
+go test $(scripts/nats-server-stamp.sh) ./internal/cipher/... ./cmd/cipherd/...
 ```
 
 Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.

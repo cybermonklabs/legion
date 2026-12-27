@@ -20,8 +20,8 @@ func main() {
 }
 
 func run(args []string) (err error) {
-	if !(len(args) == 5 && args[0] == "sdk" || len(args) == 10 && args[0] == "coverage") {
-		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES SOURCES")
+	if !(len(args) == 5 && args[0] == "sdk" || len(args) == 11 && args[0] == "coverage") {
+		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES LDFLAGS SOURCES")
 	}
 	goBin, err := filepath.Abs(args[1])
 	if err != nil {
@@ -62,7 +62,7 @@ func run(args []string) (err error) {
 	}
 
 	root := filepath.Join(tmp, "src")
-	if err := stageSources(root, args[9]); err != nil {
+	if err := stageSources(root, args[10]); err != nil {
 		return err
 	}
 	cwd := filepath.Join(root, args[4])
@@ -83,7 +83,7 @@ func run(args []string) (err error) {
 			return err
 		}
 	}
-	cmd := goCommand(goBin, cwd, env, "test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-covermode="+args[6], "-coverpkg="+coverpkg, ".")
+	cmd := goCommand(goBin, cwd, env, "test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-ldflags="+args[9], "-covermode="+args[6], "-coverpkg="+coverpkg, ".")
 	return cmd.Run()
 }
 

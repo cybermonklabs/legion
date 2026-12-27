@@ -161,9 +161,9 @@ bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # on
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bun x --no-install tsgo --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
-go -C packages/daemon test ./...                             # the Legion daemon
-go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
-go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./...  # the Legion daemon
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./...   # Envoy, Dispatch's server and the Secrets Broker
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 go -C packages/envoy run ./cmd/dispatch-modules lint        # check the Dispatch module boundaries
@@ -178,12 +178,12 @@ bun run dispatch:local                                       # Dispatch, seeded 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `packages/daemon/internal/prompts/roles/pod.md` keeps in the pod the tests and files a role
 added or changed, run by name, such as
-`go -C packages/daemon test ./internal/api -run '^TestName$'`,
+`go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/api -run '^TestName$'`,
 `(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
 also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
 vet the packages it touched, such as
 `go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
-vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
+vet and build, such as `go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./...`, `go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./...`,
 `go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to a build Job.
@@ -253,10 +253,9 @@ the pod's) that name it by the same URL take it one test at a time, under any `-
 that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, on a Linux host, after `scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
-(the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
-as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
-The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
+and otherwise after `GOWORK=off go -C packages/envoy build $(packages/envoy/scripts/nats-server-stamp.sh) -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2`
+(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,

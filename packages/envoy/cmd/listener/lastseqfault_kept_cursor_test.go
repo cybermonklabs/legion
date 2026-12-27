@@ -108,7 +108,12 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // Where neither has anything to act on, the control outcome is none: the case expects it where it
 // happens, in the after-landing shape's transient trial, and Effects says why (keptCursorNoControl).
 func TestLastSeqFaultTheKeptRoleCursor(t *testing.T) {
-	lastseqfault.Run(t, keptCursorCase(lastseqfault.AfterLanding))
+	c := keptCursorCase(lastseqfault.AfterLanding)
+	noGate := lastseqfault.Trial{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}
+	if !c.Expect[noGate].EveryBuild {
+		t.Fatalf("row A3 does not mark %s to show no harm on every build (Expectation.EveryBuild)", noGate)
+	}
+	lastseqfault.Run(t, c)
 }
 
 func TestLastSeqFaultTheKeptRoleCursorBeforeLanding(t *testing.T) {
@@ -129,10 +134,12 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       "every kept copy forwarded again, as the inventory gives it",
 		NamedOutcomeSource: lsfOutcomeSource,
+		ControlsShow:       "skipped",
 		NoRead:             noRead,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            bus.KeptRoleCursorSubject(lsfKeptRole),
+		Reads:              []string{bus.KeptRoleCursorSubject(lsfKeptRole), bus.KeptRoleSubject(lsfKeptRole)},
 		Shape:              shape,
 		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
@@ -172,11 +179,18 @@ const keptCursorNoControl = "no read of the second walk answered \"not found\", 
 	"which roleKeepLaneCursor.write's PublishCursorAt names), the " +
 	"first walk's, so the cursor did not go back behind an earlier copy's Kept for the planted reader to act on"
 
-// keptCursorExpect is what A3's trials show where it is not the default, by shape: in the
-// after-landing shape the transient fault's planted-no-gate control has nothing to act on.
 var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
-		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {None: keptCursorNoControl},
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {Harms: []string{"lost"}},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                        {None: keptCursorNoControl, EveryBuild: true},
+	},
+	lastseqfault.BeforeLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                       {Harms: []string{"skipped"}},
 	},
 }
 
