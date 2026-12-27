@@ -52,8 +52,9 @@ func (f *ResultsFacts) Missing(ctx context.Context, issueKey string, pending *di
 // Missing again, for at most delivery.SettleRounds rounds, so a fact an answer exposes, such as the
 // merge hold of a commit a branch was found to hold, is read in a later round. Each fact is read
 // once a settle, within reads: once reads are spent, the facts left of the round are stored unread
-// (delivery.UnreadReadBound) and the settle ends. A read GitHub refuses is counted and leaves
-// nothing stored unread; a permit refused (delivery.ErrSendAllowanceSpent) ends the settle with
+// (delivery.UnreadReadBound) and the settle ends. A read GitHub refuses is counted, and Resolve
+// stores the refusal in the fact's home (delivery.ReadRefused); a permit refused
+// (delivery.ErrSendAllowanceSpent) ends the settle with
 // that error and stores nothing for its fact; any other failed read ends it with the error under
 // policy.RefuseOnFailure, and is stored unread (delivery.UnreadReadFailed) under policy.FailedBy
 // otherwise. A fact already stored unread is read again only under policy.RefuseOnFailure, and
