@@ -1094,10 +1094,13 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
 	}
-	// A listing has no author or status-change event. Do not let its snapshot consume the
-	// sequence of a stopped issue's eventual authorized move.
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
-		return nil
+		// A listing records what Dispatch shows but supplies no authority to resume a stop.
+		if stored.DispatchStatus == summary.Status && stored.LastDispatchSeq >= summary.Seq {
+			return nil
+		}
+		stored.DispatchStatus, stored.LastDispatchSeq = summary.Status, max(stored.LastDispatchSeq, summary.Seq)
+		return a.engine.WriteIssue(ctx, tx, *stored)
 	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
@@ -1169,7 +1172,7 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
-	if stored.Outdates(record.EventSeq, observation.Seq) {
+	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
 		return nil
 	}
 	handed := observation.HandedOver

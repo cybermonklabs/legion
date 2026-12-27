@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,6 +26,14 @@ func NewMirror(store record.Store, project string) *Mirror {
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
+		if fact.Seq > 0 && fact.Status == "todo" && (fact.StatusChanged || fact.StatusMoveSeq == fact.Seq) &&
+			(fact.PersonActor != "" || fact.DaemonActor && fact.Requester == claim.RoleController) {
+			before, err := m.store.DispatchIssueApplied(ctx, tx, fact.Key)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			record.NoteDispatchEvent(ctx, fact.Key, fact.Seq, before)
+		}
 		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, Status: fact.Status, Blockers: fact.Blockers,
 			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank}
 		reading := readingOf(observed)

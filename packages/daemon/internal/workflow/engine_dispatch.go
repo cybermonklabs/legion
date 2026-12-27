@@ -33,6 +33,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
+	listedResume := fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
+		authorizedStoppedTodo(*issue, fact, fact.StatusChanged || fact.StatusMoveSeq == fact.Seq) &&
+		record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -58,7 +61,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if issue.Outdates(record.EventSeq, fact.Seq) {
+	if issue.Outdates(record.EventSeq, fact.Seq) && !listedResume {
 		return intake.Result{}, nil
 	}
 	if !fact.DaemonActor && !fact.ResolvedOnly {
@@ -84,7 +87,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
 		return intake.Result{}, err
 	}
-	resumed, err := e.resumeStopped(ctx, tx, *issue, fact)
+	resumed, err := e.resumeStopped(ctx, tx, *issue, fact, listedResume)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -153,6 +156,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
+	if listedResume && resumed {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.listedResumeIssue, runs.listedResumeSeq = issue.Key, fact.Seq
+	}
 	return intake.Result{}, nil
 }
 
@@ -191,14 +201,16 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 // person's; an issue below one also resumes on its project's controller's move, which is the
 // authority that moves a child. Clearing the mark is all this does: the status the move carries is
 // written by the caller that owns that write, so no second writer of issue status appears here.
-func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if issue.StoppedBy == "" || fact.Status != "todo" || !fact.StatusChanged && !statusMoved(&issue, fact) {
-		return false, nil
-	}
-	if fact.PersonActor == "" && (claim.IsTreeRoot(issue.Key, issue.Tree) || !controllerStatusWrite(fact)) {
+func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, listedResume bool) (bool, error) {
+	if !authorizedStoppedTodo(issue, fact, listedResume || fact.StatusChanged || statusMoved(&issue, fact)) {
 		return false, nil
 	}
 	return true, e.store.ClearStopped(ctx, tx, issue.Key)
+}
+
+func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue, moved bool) bool {
+	return issue.StoppedBy != "" && fact.Status == "todo" && moved &&
+		(fact.PersonActor != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
 func runsNextChange(issue record.Issue) bool {

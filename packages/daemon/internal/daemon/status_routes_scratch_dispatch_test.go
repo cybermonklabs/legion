@@ -272,19 +272,26 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	setDispatchStatus(t, baseURL, commented, "backlog")
 	settled(t, d, "take the person's backlog of "+commented, func(s api.State) bool { return s.Issues[commented].Status == "backlog" })
 	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+commented+"/comments", map[string]any{"body": "A note on the warmed paths."}, nil)
+	commentedEvents := scratchEventsOf(t, baseURL, commented)
 	commentedAt := scratchIssueOf(t, baseURL, commented).LastSeq
-	if status, body = d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: commented}, false); status != http.StatusOK ||
-		strings.TrimSpace(string(body)) != "{}" {
-		t.Fatalf("rerun_child of %s after a comment = %d %s, want 200 {}", commented, status, body)
-	}
-	if shown := scratchIssueOf(t, baseURL, commented); shown.Status != "todo" || shown.LastSeq <= commentedAt {
-		t.Fatalf("Dispatch shows %s %s at sequence %d, want the rerun's todo written after %d", commented, shown.Status, shown.LastSeq, commentedAt)
-	}
+	status, body = d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: commented}, false)
+	refusedAs(t, "architect rerun after the person's backlog and comment", status, body, http.StatusConflict, "CHILD_STOPPED")
+	requireEventsUnchanged(t, baseURL, commented, "the stopped child's architect rerun was refused", commentedEvents)
 	state, stateBody = settled(t, d, "answer its own state", func(api.State) bool { return true })
-	if run := state.Issues[commented].Generation; run != generations[commented]+1 {
-		t.Fatalf("the record of %s is in run %d once rerun_child answered, want its next run, %d\nstate %s", commented, run, generations[commented]+1, stateBody)
+	if got := state.Issues[commented]; got.Status != "backlog" || got.Generation != generations[commented] {
+		t.Fatalf("the stopped child's refused rerun left %+v, want backlog in its original run %d\nstate %s", got, generations[commented], stateBody)
 	}
-	t.Logf("row 8: rerun_child of %s after a comment at sequence %d answered %d %s; Dispatch shows it todo, and the record is in run %d",
+	movedByPerson(t, baseURL, commented, "todo")
+	if shown := scratchIssueOf(t, baseURL, commented); shown.Status != "todo" || shown.LastSeq <= commentedAt {
+		t.Fatalf("Dispatch shows %s %s at sequence %d, want the person's todo written after %d", commented, shown.Status, shown.LastSeq, commentedAt)
+	}
+	state, stateBody = settled(t, d, "take the person's todo of "+commented, func(s api.State) bool {
+		return s.Issues[commented].Generation > generations[commented]
+	})
+	if run := state.Issues[commented].Generation; run != generations[commented]+1 {
+		t.Fatalf("the record of %s is in run %d after its person's todo, want its next run %d\nstate %s", commented, run, generations[commented]+1, stateBody)
+	}
+	t.Logf("row 8: rerun_child of %s at sequence %d answered %d %s without writing; the person's todo started run %d",
 		commented, commentedAt, status, bytes.TrimSpace(body), state.Issues[commented].Generation)
 
 	reached, release = hold.arm(t, statusWriteKey("rerun_child", iceboxed))
@@ -358,7 +365,6 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	for _, want := range []statusWriteLine{
 		{"set_status", waiting, "todo", controllerCaller, landedAt},
 		{"release_children", first, "todo", architectCaller, firstAt},
-		{"rerun_child", commented, "todo", architectCaller, commentedAt},
 	} {
 		only(statusWriteLandedLine, want)
 	}
@@ -394,7 +400,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 			named[line.issue] += len(each)
 		}
 	}
-	for issue, want := range map[string]int{foreign: 0, foreignChild: 0, waveMember: 0, waiting: 3} {
+	for issue, want := range map[string]int{foreign: 0, foreignChild: 0, waveMember: 0, commented: 0, waiting: 3} {
 		if named[issue] != want {
 			t.Errorf("the log holds %d status-write lines naming %s, want %d", named[issue], issue, want)
 		}

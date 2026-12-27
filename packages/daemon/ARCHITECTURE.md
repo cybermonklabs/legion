@@ -84,6 +84,8 @@ A fact passes through one pipeline:
 - The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
   A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.

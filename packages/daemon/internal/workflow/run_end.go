@@ -19,17 +19,19 @@ type runAt struct {
 }
 
 type factRuns struct {
-	ends          map[runAt]StepEnd
-	closed        map[string]bool
-	handOffs      []handOff
-	after         []afterStart
-	settled       bool
-	owesSlot      bool
-	parentChanged bool
-	endedRuns     map[string]bool
-	carried       map[string][]record.Defect
-	slotStarts    []string
-	backward      map[string]string
+	ends              map[runAt]StepEnd
+	closed            map[string]bool
+	handOffs          []handOff
+	after             []afterStart
+	settled           bool
+	owesSlot          bool
+	parentChanged     bool
+	endedRuns         map[string]bool
+	carried           map[string][]record.Defect
+	slotStarts        []string
+	backward          map[string]string
+	listedResumeIssue string
+	listedResumeSeq   int64
 }
 
 type afterStart struct {
@@ -87,6 +89,12 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 func DispatchParentChangedInFact(ctx context.Context) bool {
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && runs.parentChanged
+}
+
+// DispatchResumeAtListedSeq identifies a stopped root's status move left for admission to take.
+func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && seq > 0 && runs.listedResumeIssue == key && runs.listedResumeSeq == seq
 }
 
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {

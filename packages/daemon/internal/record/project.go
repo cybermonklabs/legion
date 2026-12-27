@@ -924,10 +924,16 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // holds is not queued: it keeps its Dispatch status, so the status alone would read as waiting, and
 // the admission would give it a slot that its own resume has not asked for.
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
-		return false
-	}
-	return issue.StoppedBy == "" && !issue.AwaitingPerson() && issue.Status == "todo"
+	return issue.StoppedBy == "" && hasQueuedRootPlace(issue, lifecycle, gate)
+}
+
+func StoppedQueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	return issue.StoppedBy != "" && hasQueuedRootPlace(issue, lifecycle, gate)
+}
+
+func hasQueuedRootPlace(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	return issue.HandedOver && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.MergeReadWaits &&
+		!ran(issue, lifecycle, gate) && !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
