@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -117,7 +118,8 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 
 // Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
 // reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
-// it reads each repository whole.
+// it reads each repository whole. The pass carries an id of its own (WithReadID), which its line names
+// as read_id and the incomplete-read stamps its head writes leave name.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
 	return r.sweep(ctx, r.events == nil)
 }
@@ -128,7 +130,8 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	id := uuid.NewString()
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(WithReadID(ctx, id), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
@@ -197,7 +200,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	}
 	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), files, &cost)...)
 	r.logUnread(&cost)
-	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
+	r.logger.Info("dispatch: merge window reconcile pass", "read_id", id, "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
 		"events_caught_up", caughtUp, "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,

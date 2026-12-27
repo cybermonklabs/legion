@@ -535,7 +535,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), heads: heads}
 	for _, head := range heads {
-		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
+		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA, unproven: !head.Proven})
 	}
 
 	var words checkWordsMemo
@@ -547,14 +547,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	type subjectCI struct {
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]checkStateCI
+		unproven         map[string]bool
 	}
 	reads := make([]subjectCI, len(subjects))
 	var mapRepos []string
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
+		unproven := map[string]bool{}
 		for _, pr := range subject.pullRequests {
 			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
 				applicable[id] = true
+				unproven[id] = unproven[id] || pr.unproven
 			}
 		}
 		for _, check := range checks {
@@ -564,8 +567,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			reads[index].checks = append(reads[index].checks, check)
 			if _, valid := checkapply.RepoScope(check.CIRepo); valid {
 				reads[index].ciChecks = append(reads[index].ciChecks, check)
+			} else {
+				delete(unproven, check.BlockID)
 			}
 		}
+		reads[index].unproven = unproven
 		if key := refs.RepoKey(subject.repo); !slices.Contains(mapRepos, key) && slices.ContainsFunc(reads[index].ciChecks, func(check displaymodel.CheckBlock) bool {
 			return validCICheck(check, hasOrdinaryResult(check.Results))
 		}) {
@@ -629,14 +635,14 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			check := placed[scoped.BlockID]
 			read, proved := reads[index].cis[check.BlockID]
 			head.checks = append(head.checks, check.BlockID)
-			head.states = append(head.states, stateAtSubject(check, subject, read, proved, derived[check.BlockID][subject.head]))
+			head.states = append(head.states, stateAtSubject(check, subject, reads[index].unproven[check.BlockID], read, proved, derived[check.BlockID][subject.head]))
 		}
 		computed.heads = append(computed.heads, head)
 	}
 	return computed, nil
 }
 
-func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
+func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, unproven bool, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
 	conflicted := passAndFailCommits(met)
@@ -654,6 +660,9 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
 	state := subjectState(own, basis, subject.repo, read.fallback, conflicted, ci)
+	if unproven {
+		state = model.PassStandsSubject{Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed}
+	}
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
@@ -734,7 +743,12 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 
 func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
+	type pullKey struct {
+		repo   string
+		number int
+	}
 	grouped := map[subjectKey]*checkStateSubject{}
+	unproven := map[pullKey]bool{}
 	var order []subjectKey
 	add := func(repo, head, branch, rowRepo string, number int, isFormer bool) {
 		key := subjectKey{strings.ToLower(repo), head}
@@ -749,7 +763,10 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 		}) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo})
+		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{
+			number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo,
+			unproven: unproven[pullKey{strings.ToLower(rowRepo), number}],
+		})
 		subject.current = subject.current || !isFormer
 	}
 	var repos, branches, rowRepos []string
@@ -757,6 +774,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 	for _, head := range heads {
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
+			unproven[pullKey{strings.ToLower(rowRepo), head.Number}] = !head.Proven
 			add(head.Repo, head.HeadSHA, branch, rowRepo, head.Number, false)
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
@@ -812,6 +830,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 
 type checkStateBasis struct {
 	repo, head string
+	unproven   bool
 }
 
 type checkStatesPlacement struct {
@@ -846,24 +865,28 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		results := slices.Clone(check.Results)
 		for index := range results {
 			result := &results[index]
-			stands := model.CommitOtherCommit
+			stands := model.ResultCommitStands{Answer: model.CommitOtherCommit}
 			inScope := true
 			if scope != "" {
 				resultRepo, _ := checkapply.RepoScope(p.resultRepo(*result))
 				inScope = scope == resultRepo
 			}
+			atBasis := func(basis checkStateBasis) bool {
+				return (scope == "" || scope == basis.repo) && p.at(*result, basis.repo, basis.head)
+			}
 			switch {
 			case !inScope:
 			case former != nil:
 				if (scope == "" || scope == former.repo) && p.at(*result, former.repo, former.head) {
-					stands = model.CommitAtBasis
+					stands.Answer = model.CommitAtBasis
 				}
-			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
-				return (scope == "" || scope == basis.repo) && p.at(*result, basis.repo, basis.head)
-			}):
-				stands = model.CommitAtBasis
+			case slices.ContainsFunc(p.bases, atBasis):
+				stands.Answer = model.CommitAtBasis
+				if !slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool { return !basis.unproven && atBasis(basis) }) {
+					stands = model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+				}
 			}
-			result.CommitStands = &model.ResultCommitStands{Answer: stands}
+			result.CommitStands = &stands
 		}
 		check.Results = results
 		placed[check.BlockID] = check

@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
-
-// GitHub (refuseUnknownCommit, linkedRepositoryHolds). Each read is a GitHub call the record
 const linkedPullRequestReads = 10
 
 // refuseUnknownCommit resolves a result's repository before its transaction opens.
@@ -107,7 +104,6 @@ func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
 	return nil
 }
 
-// request's repository is not among them: refuseUnknownCommit reads it as a linked repository.
 func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []string {
 	var others []string
 	for _, head := range heads {
@@ -252,7 +248,6 @@ func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueK
 	return linked, nil
 }
 
-// or merged, which refuseUnknownCommit refuses the record for, to be made again.
 func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
 	for index, number := range link.numbers {
 		if reads.left == 0 {
@@ -291,7 +286,6 @@ type commitRepository struct {
 	read   delivery.RepositoryRead
 }
 
-// a repository GitHub said holds the commit when the result was recorded (refuseUnknownCommit).
 func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
 	named := c.rowRepository(ctx, issueKey, commitRepo)
 	owner := commitRepository{linked: c.spelledOnce(named), named: named}
@@ -351,15 +345,23 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
+		c.met(compared.causes...)
 		return compared
 	}
+	var compared comparison
+	causes := c.capture(func() { compared = c.readLinkedBranchBases(ctx, check, repo) })
+	compared.causes = causes
+	c.linkedBases[key] = compared
+	return compared
+}
+
+func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	walked := c.spelledOnce(repo)
 	if check.When == checkWhenAfterMerge {
 		compared := c.repositoryBranchBases(ctx, check, walked, true)
 		for index := range compared.bases {
 			compared.bases[index].Repo = repo
 		}
-		c.linkedBases[key] = compared
 		return compared
 	}
 	ownRepo, answered := c.repositoryOf(ctx, check.IssueKey)
@@ -368,7 +370,7 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	}
 	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
 	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
-	if !own.read || len(own.pulls) == 0 && !linked.read {
+	if !own.read || len(own.pulls) == 0 && !linked.read || c.mergedNotKnown(own, linked.repos) {
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
@@ -386,31 +388,36 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if missed {
 		compared.mergeUnread = model.ReasonReadFailed
 	}
-	c.linkedBases[key] = compared
 	return compared
 }
 
 type linkedMergesAnswer struct {
-	repos []string
-	read  bool
+	repos  []string
+	read   bool
+	causes []readCause
 }
 
 func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey string) linkedMergesAnswer {
 	if answer, held := c.linkedMerges[issueKey]; held {
+		c.met(answer.causes...)
 		return answer
 	}
-	links, err := c.server.linkedRepositories(ctx, c.server.deps.Store.Pool, issueKey)
-	answer := linkedMergesAnswer{read: err == nil}
-	if err != nil {
-		slog.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
-	}
-	for _, link := range links {
-		set := c.mergesIn(ctx, issueKey, link.repo, true)
-		answer.read = answer.read && set.read
-		if len(set.pulls) > 0 {
-			answer.repos = append(answer.repos, link.repo)
+	var answer linkedMergesAnswer
+	answer.causes = c.capture(func() {
+		links, err := c.server.linkedRepositories(c.server.resultsReadOn(ctx, dependencyLinkedRepositories), c.server.deps.Store.Pool, issueKey)
+		answer.read = err == nil
+		if err != nil {
+			c.log.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
+			c.met(readCause{key: causeKey{dependency: dependencyLinkedRepositories, issue: issueKey}, err: err})
 		}
-	}
+		for _, link := range links {
+			set := c.mergesIn(ctx, issueKey, link.repo, true)
+			answer.read = answer.read && set.read
+			if len(set.pulls) > 0 {
+				answer.repos = append(answer.repos, link.repo)
+			}
+		}
+	})
 	c.linkedMerges[issueKey] = answer
 	return answer
 }

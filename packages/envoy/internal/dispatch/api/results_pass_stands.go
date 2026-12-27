@@ -168,6 +168,9 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	for _, head := range compared.subjects {
 		ci, read := compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)]
 		subject := subjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci)
+		if compared.unprovenAt(head.repo, head.basis) {
+			subject = model.PassStandsSubject{Basis: head.basis, Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed, CI: subject.CI}
+		}
 		stands.Subjects = append(stands.Subjects, subject)
 		switch {
 		case subject.Answer == model.PassStandsNo:
@@ -182,7 +185,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 		stands.Reason = model.PassStandsReasonPassAndFail
 	}
 	placedNowhere := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return !result.CIAbsent && result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown
+		return !result.CIAbsent && result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown && !compared.unprovenNonSubjects[result.ID]
 	})
 	switch {
 	case compared.unread != "" && stands.Reason != model.PassStandsReasonPassAndFail:

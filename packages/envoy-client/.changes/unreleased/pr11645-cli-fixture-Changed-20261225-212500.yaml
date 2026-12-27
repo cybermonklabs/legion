@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's API integration test runs the declared CLI bundle instead of copying the source tree and installing its dependencies inside the test's deadline.
+time: 2026-12-25T21:25:00Z
+custom:
+  Issue: pr11645

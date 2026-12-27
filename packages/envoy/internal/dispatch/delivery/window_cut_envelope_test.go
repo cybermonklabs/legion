@@ -240,7 +240,7 @@ func (w *cutWindow) clear(t *testing.T, columns string) {
 const noClaim = "(no claim)"
 
 const (
-	clearKeys          = "commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null"
+	clearKeys          = "commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null, attribution_commit_keys_head = null, attribution_commit_keys = null, attribution_commit_trailer_keys = null, attribution_history_decided = null"
 	clearKeysAndInputs = clearKeys + ", read_inputs_digest = null"
 )
 
