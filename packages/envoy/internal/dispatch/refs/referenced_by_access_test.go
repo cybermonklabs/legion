@@ -232,7 +232,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		name, issue, document, bob string
 	}
 	shapes := []anchorCase{
-		{"project-hidden anchor", "ACME-2", projectDocument, spec},
+		{"project-hidden anchor", "ACME-2", projectDocument, ""},
 		{"project-hidden anchor without a fallback", "ACME-4", projectDocument, ""},
 	}
 	if authorVisibility {
@@ -260,7 +260,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		items = append(items, referencedByHiddenDocument("the withheld scope document", hiddenFromBob, document))
 	}
 	if !authorVisibility {
-		shapes = append(shapes, anchorCase{"conversation-hidden anchor", "ACME-2", conversationDocument, spec})
+		shapes = append(shapes, anchorCase{"conversation-hidden anchor", "ACME-2", conversationDocument, ""})
 	}
 
 	type fieldCase struct {
@@ -415,12 +415,12 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 	for _, issue := range []string{"ACME-1", "ACME-2", "PRIV-1"} {
 		seed.issue(issue, nil, seed.at(0))
 	}
-	insertScopeDocument(t, seed.tx, "ACME-2", "spec", true)
+	spec := insertScopeDocument(t, seed.tx, "ACME-2", "spec", true)
 	document, _ := seed.document("", "readable-ask-scope-md", seed.at(1))
 	direct, _ := seed.document("", "direct-comment-scope-md", seed.at(1))
 	type fieldCase struct {
 		name, kind, id, parentID string
-		direct                   bool
+		direct, unanchored       bool
 	}
 	var cases []fieldCase
 	minute := 100
@@ -444,75 +444,114 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 		minute--
 		cases = append(cases, fieldCase{name: askIssue + "/direct comment scope", kind: "comment", id: directComment, direct: true})
 	}
+	unanchored := insertScopeAsk(t, seed.tx, "ACME-2", "", nil)
+	reserveForAuthor(t, seed.tx, "ask", unanchored)
+	unanchoredComment := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", askID: unanchored})
+	seed.mention("comment", unanchoredComment, "ACME-1", seed.at(minute))
+	cases = append(cases, fieldCase{name: "ACME-2/comment on an unanchored ask", kind: "comment", id: unanchoredComment, unanchored: true})
 	seed.commit()
-	for _, who := range []model.Actor{privateAuthor, privateReader} {
-		whole, err := Edges(ctx, database.Pool, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
-		if err != nil {
-			t.Fatalf("read the ordinary whole list as %s: %v", who.ID, err)
-		}
-		for _, test := range cases {
-			at := slices.IndexFunc(whole, func(edge Edge) bool { return edge.Node.Kind == test.kind && edge.Node.ID == test.id })
-			if at < 0 {
-				t.Errorf("%s: the ordinary whole list as %s has no readable %s %s", test.name, who.ID, test.kind, test.id)
-				continue
+	requireScopes := func(t *testing.T, bob string) {
+		for _, who := range []model.Actor{privateAuthor, privateReader} {
+			whole, err := Edges(ctx, database.Pool, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
+			if err != nil {
+				t.Fatalf("read the ordinary whole list as %s: %v", who.ID, err)
 			}
-			node := whole[at].Node
-			want := document
-			if test.direct {
-				want = direct
-			}
-			if test.kind == "comment" {
-				assertReferencedByScopeJSON(t, "ordinary "+test.name+" as "+who.ID, node, want)
-			}
-			if test.parentID != "" {
-				if node.Parent == nil || node.Parent.Kind != "comment" || node.Parent.ID != test.parentID {
-					t.Errorf("ordinary %s as %s: parent %+v; want comment %s", test.name, who.ID, node.Parent, test.parentID)
+			for _, test := range cases {
+				at := slices.IndexFunc(whole, func(edge Edge) bool { return edge.Node.Kind == test.kind && edge.Node.ID == test.id })
+				if at < 0 {
+					t.Errorf("%s: the ordinary whole list as %s has no readable %s %s", test.name, who.ID, test.kind, test.id)
 					continue
 				}
-				assertReferencedByScopeJSON(t, "ordinary "+test.name+" parent as "+who.ID, node.Parent, want)
+				node := whole[at].Node
+				want := bob
+				if who == privateAuthor {
+					want = document
+					if test.unanchored {
+						want = spec
+					}
+				}
+				if test.direct {
+					want = direct
+				}
+				if test.kind == "comment" {
+					assertReferencedByScopeJSON(t, "ordinary "+test.name+" as "+who.ID, node, want)
+				}
+				if test.parentID != "" {
+					if node.Parent == nil || node.Parent.Kind != "comment" || node.Parent.ID != test.parentID {
+						t.Errorf("ordinary %s as %s: parent %+v; want comment %s", test.name, who.ID, node.Parent, test.parentID)
+						continue
+					}
+					assertReferencedByScopeJSON(t, "ordinary "+test.name+" parent as "+who.ID, node.Parent, want)
+				}
+			}
+		}
+		for _, surface := range referencedBySurfaces {
+			for _, reader := range []referencedByReader{referencedByAlice, referencedByBob, referencedByAllAlice, referencedByAllBob} {
+				t.Run(string(surface)+"/"+reader.name, func(t *testing.T) {
+					query := referencedByQueryFor("ACME-1", surface, reader)
+					joined, _ := joinPages(t, ctx, database.Pool, reader.who, query, 3)
+					if len(joined) != len(cases) {
+						t.Errorf("read %d rows; want all %d readable comments and blocks", len(joined), len(cases))
+					}
+					for _, test := range cases {
+						at := slices.IndexFunc(joined, func(edge Edge) bool { return edge.Node.Kind == test.kind && edge.Node.ID == test.id })
+						if at < 0 {
+							t.Errorf("%s: no readable %s %s", test.name, test.kind, test.id)
+							continue
+						}
+						node := joined[at].Node
+						want := bob
+						if reader.who == privateAuthor {
+							want = document
+							if test.unanchored {
+								want = spec
+							}
+						}
+						if test.direct {
+							want = direct
+						}
+						if test.kind == "comment" {
+							assertReferencedByScopeJSON(t, test.name, node, want)
+						}
+						if test.parentID != "" {
+							if node.Parent == nil || node.Parent.Kind != "comment" || node.Parent.ID != test.parentID {
+								t.Errorf("%s: parent %+v; want readable comment %s", test.name, node.Parent, test.parentID)
+								continue
+							}
+							assertReferencedByScopeJSON(t, test.name+" parent", node.Parent, want)
+						}
+					}
+					count, err := ReferencedByCount(ctx, database.Pool, reader.who, query)
+					if err != nil || count != len(cases) {
+						t.Errorf("count %d, error %v; want %d readable sources", count, err, len(cases))
+					}
+				})
 			}
 		}
 	}
-	for _, surface := range referencedBySurfaces {
-		for _, reader := range []referencedByReader{referencedByAlice, referencedByBob, referencedByAllAlice, referencedByAllBob} {
-			t.Run(string(surface)+"/"+reader.name, func(t *testing.T) {
-				query := referencedByQueryFor("ACME-1", surface, reader)
-				joined, _ := joinPages(t, ctx, database.Pool, reader.who, query, 3)
-				if len(joined) != len(cases) {
-					t.Errorf("read %d rows; want all %d readable comments and blocks", len(joined), len(cases))
-				}
-				for _, test := range cases {
-					at := slices.IndexFunc(joined, func(edge Edge) bool { return edge.Node.Kind == test.kind && edge.Node.ID == test.id })
-					if at < 0 {
-						t.Errorf("%s: no readable %s %s", test.name, test.kind, test.id)
-						continue
-					}
-					node := joined[at].Node
-					want := ""
-					if reader.who == privateAuthor {
-						want = document
-					}
-					if test.direct {
-						want = direct
-					}
-					if test.kind == "comment" {
-						assertReferencedByScopeJSON(t, test.name, node, want)
-					}
-					if test.parentID != "" {
-						if node.Parent == nil || node.Parent.Kind != "comment" || node.Parent.ID != test.parentID {
-							t.Errorf("%s: parent %+v; want readable comment %s", test.name, node.Parent, test.parentID)
-							continue
-						}
-						assertReferencedByScopeJSON(t, test.name+" parent", node.Parent, want)
-					}
-				}
-				count, err := ReferencedByCount(ctx, database.Pool, reader.who, query)
-				if err != nil || count != len(cases) {
-					t.Errorf("count %d, error %v; want %d readable sources", count, err, len(cases))
-				}
-			})
+	requireScopes(t, spec)
+	for _, test := range cases {
+		if test.kind != "comment" || test.direct || test.unanchored {
+			continue
+		}
+		var bound bool
+		if err := database.Pool.QueryRow(ctx, `select `+CommentScopesReaderBound(`$1::uuid`, `null::text`), test.id).Scan(&bound); err != nil {
+			t.Fatalf("read whether the scope of %s is reader-bound: %v", test.name, err)
+		}
+		if !bound {
+			t.Errorf("%s resolves to %s for alice and to ACME-2's spec for bob, yet is not reader-bound", test.name, document)
 		}
 	}
+	reserve, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin reserving ACME-2's spec: %v", err)
+	}
+	defer func() { _ = reserve.Rollback(ctx) }()
+	reserveForAuthor(t, reserve, "artifact", documentAddress(t, reserve, spec))
+	if err := reserve.Commit(ctx); err != nil {
+		t.Fatalf("reserve ACME-2's spec for its author: %v", err)
+	}
+	t.Run("ACME-2 spec reserved for its author", func(t *testing.T) { requireScopes(t, "") })
 }
 
 // Of 17 documents that each cite an issue from a block whose excerpt calls a footnote, the second

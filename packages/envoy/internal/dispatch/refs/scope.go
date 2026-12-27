@@ -23,15 +23,7 @@ var (
 )
 
 func commentOwnScopeOf(askDocument string) string {
-	return commentOwnScopeUsing(askDocument, nil)
-}
-
-func commentOwnScopeUsing(askDocument string, document func(string) string) string {
-	anchor, owner := store.CastableUUID(`c.anchor->>'artifact_id'`), `c.artifact_id`
-	if document != nil {
-		anchor, owner = document(anchor), document(owner)
-	}
-	return `coalesce(` + anchor + `, ` + owner + `, ` + askDocument + `)`
+	return `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askDocument + `)`
 }
 
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
@@ -53,27 +45,11 @@ type ScopeMeta struct {
 }
 
 func askDocuments(ask string) string {
-	return askDocumentsUsing(ask, nil)
-}
-
-func askDocumentsUsing(ask string, document func(string) string) string {
-	block, anchor, owner := ask+`.block_artifact_id`, store.CastableUUID(ask+`.anchor->>'artifact_id'`), ask+`.artifact_id`
-	if document != nil {
-		block, anchor, owner = document(block), document(anchor), document(owner)
-	}
-	return block + `, ` + anchor + `, ` + owner
+	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
 }
 
 func AskScopeColumn(ask, spec string) string {
-	return askScopeUsing(ask, spec, nil)
-}
-
-func askScopeUsing(ask, spec string, document func(string) string) string {
-	id := spec + `.id`
-	if document != nil {
-		id = document(id)
-	}
-	return `coalesce(` + askDocumentsUsing(ask, document) + `, ` + id + `)`
+	return `coalesce(` + askDocuments(ask) + `, ` + spec + `.id)`
 }
 
 func AskScopeJoin(ask, spec string) string {
@@ -170,7 +146,9 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
-	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
+	visible := scopeVisibleTo(&args, who)
+	own, joins := commentOwnScopeFor(visible), commentStepJoins(visible)
+	ownVisible, specVisible, commentVisible := commentStepTests(visible)
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
@@ -181,15 +159,15 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
 		) as (
-			select 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
+			select 1, c.id, `+own+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
-			from comments c `+commentStepJoins+`
+			from comments c `+joins+`
 			where c.id = `+key+commentVisible+`
 			union all
-			select w.depth + 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
+			select w.depth + 1, c.id, `+own+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to `+commentStepJoins+`
+			join comments c on c.id = w.reply_to `+joins+`
 			where w.own_doc is null
 			  and w.reply_to is not null
 			  and not (w.reply_to = any(w.path))`+commentVisible+`
