@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,84 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestOnlyRelevantStopsCancelAPreparation(t *testing.T) {
+	t.Parallel()
+	for _, queued := range []bool{true, false} {
+		for _, tc := range []struct {
+			name           string
+			current, stop  uint64
+			replay, cancel bool
+		}{
+			{"stale", 2, 1, false, false},
+			{"no incumbent", 0, 2, false, false},
+			{"answered", 0, 2, true, false},
+			{"reused id", 2, 2, true, false},
+			{"serving", 2, 2, false, true},
+			{"candidate", 2, 3, false, true},
+			{"abandoned", 0, 3, false, true},
+			{"later", 0, 4, false, true},
+			{"disconnect", 2, 0, false, true},
+		} {
+			t.Run(fmt.Sprintf("queued=%t/%s", queued, tc.name), func(t *testing.T) {
+				t.Parallel()
+				m := &manager{requests: make(map[string]request), stderr: io.Discard}
+				stop := shimwire.LauncherStop{ID: "stop", Generation: tc.stop, GraceMs: 1000}
+				if tc.replay {
+					if res := m.stop(stop); !res.OK {
+						t.Fatal(res)
+					}
+					if tc.current != 0 {
+						stop.GraceMs++
+					}
+				}
+				if tc.current != 0 {
+					m.child = &child{generation: tc.current}
+				}
+				q := newCommandQueue()
+				reader, peer := net.Pipe()
+				defer peer.Close()
+				defer reader.Close()
+				go q.read(shimwire.NewReader(reader), nil)
+				interrupt := func() {
+					if tc.stop == 0 {
+						peer.Close()
+					} else if err := shimwire.NewWriter(peer).WriteFrame(stop); err != nil {
+						t.Fatal(err)
+					}
+					testwait.Receive(t, "the stop or disconnect to enter the command queue", q.ready)
+				}
+				if queued {
+					interrupt()
+				}
+				ctx, cancel := q.beginPreparation(t.Context(), m, 3)
+				defer cancel()
+				var entered bool
+				m.cfg.prepareClient = func(ctx context.Context, h shimwire.HarnessIdentity, env []string, stderr io.Writer) (*os.File, os.FileInfo, error) {
+					entered = true
+					if !queued {
+						interrupt()
+					}
+					if err := ctx.Err(); err != nil {
+						return nil, nil, err
+					}
+					f, err := os.Open("/bin/true")
+					if err != nil {
+						return nil, nil, err
+					}
+					info, err := f.Stat()
+					return f, info, err
+				}
+				h := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("b", 64)}
+				p, result := m.prepareHarness(ctx, shimwire.LauncherPrepareHarness{ID: "new", Generation: 3, Harness: h, Env: h.Environment()}, nil)
+				defer p.close()
+				if !entered || tc.cancel == result.OK || errors.Is(ctx.Err(), context.Canceled) != tc.cancel {
+					t.Fatalf("stop=%d serving=%d prepared=%v canceled=%v err=%s", tc.stop, tc.current, result.OK, ctx.Err(), result.Error)
+				}
+			})
+		}
+	}
+}
 
 func TestRuntimeOnlyAdvertisesAndChecksItsOwnDefault(t *testing.T) {
 	t.Parallel()

@@ -405,7 +405,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 		switch command := next.frame.(type) {
 		case shimwire.LauncherPrepareHarness:
 			m.prepared.close()
-			preparing, cancel := commands.beginPreparation(ctx)
+			preparing, cancel := commands.beginPreparation(ctx, m, command.Generation)
 			m.prepared, answer = m.prepareHarness(preparing, command, defaultOMP)
 			cancel()
 		case shimwire.LauncherDiscardHarness:
@@ -491,7 +491,7 @@ type commandQueue struct {
 	frames          []readCommand
 	ready           chan struct{}
 	starts          map[uint64][]chan struct{}
-	preparing       context.CancelFunc
+	preparing       func(readCommand)
 	credentialReady chan shimwire.LauncherCredentialReady
 	ended           chan struct{}
 }
@@ -500,19 +500,34 @@ func newCommandQueue() *commandQueue {
 	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
 }
 
-// Preparation and stop share one command loop. Cancel a fetch on a stop
-// even when the reader queued both frames before the loop saw either.
-func (q *commandQueue) beginPreparation(parent context.Context) (context.Context, context.CancelFunc) {
+// A stale or replayed stop cannot act on a running child or its replacement.
+// The reader uses the same test for a stop queued before preparation began.
+func (q *commandQueue) beginPreparation(parent context.Context, m *manager, generation uint64) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
-	q.mu.Lock()
-	for _, queued := range q.frames {
-		stop, ok := queued.frame.(shimwire.LauncherStop)
-		if queued.err != nil || ok && stop.Validate() == nil {
+	interrupt := func(in readCommand) {
+		if in.err != nil {
 			cancel()
-			break
+			return
+		}
+		stop, ok := in.frame.(shimwire.LauncherStop)
+		if !ok || stop.Validate() != nil {
+			return
+		}
+		m.mu.Lock()
+		_, answered := m.requests[stop.ID]
+		serving := m.child != nil && stop.Generation == m.child.generation
+		m.mu.Unlock()
+		// A reused ID either returns the recorded response or refuses
+		// different arguments. Neither case attempts a stop.
+		if !answered && (serving || stop.Generation >= generation) {
+			cancel()
 		}
 	}
-	q.preparing = cancel
+	q.mu.Lock()
+	for _, queued := range q.frames {
+		interrupt(queued)
+	}
+	q.preparing = interrupt
 	q.mu.Unlock()
 	return ctx, func() { q.mu.Lock(); q.preparing = nil; q.mu.Unlock(); cancel() }
 }
@@ -525,6 +540,9 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 		}
 		next := readCommand{frame: frame, err: err}
 		q.mu.Lock()
+		if q.preparing != nil {
+			q.preparing(next)
+		}
 		switch command := frame.(type) {
 		case shimwire.LauncherStart:
 			next.mark = startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: q.ended}
@@ -542,16 +560,10 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 			if command.Validate() != nil {
 				break
 			}
-			if q.preparing != nil {
-				q.preparing()
-			}
 			for _, stopped := range q.starts[command.Generation] {
 				close(stopped)
 			}
 			delete(q.starts, command.Generation)
-		}
-		if err != nil && q.preparing != nil {
-			q.preparing()
 		}
 		q.frames = append(q.frames, next)
 		q.mu.Unlock()
