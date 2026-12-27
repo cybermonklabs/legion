@@ -464,6 +464,7 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 		exec(`alter table ` + trigger.table + ` disable trigger ` + trigger.name)
 	}
 	exec(`delete from comments where id = any($1::uuid[])`, gone)
+	immediately(t, tx)
 	exec(`create temporary table dumped_watermarks on commit drop as select * from comment_watermarks`)
 	exec(`create temporary table dumped_marks on commit drop as select * from comment_list_marks`)
 	exec(`truncate comment_watermarks, comment_list_marks`)
@@ -483,6 +484,10 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the restore of %s: %v", list.target, err)
+	}
+	if restored := readCommentListHistory(t, served, list); restored.watermark != history.watermark {
+		t.Fatalf("the restore of %s committed watermark %d before any later write, want the restored %d",
+			list.target, restored.watermark, history.watermark)
 	}
 }
 
