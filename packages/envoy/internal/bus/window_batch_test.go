@@ -254,62 +254,6 @@ func TestAFastBatchWhoseConnectionIsCutAnswersUnavailable(t *testing.T) {
 	requireBatchPrefix(t, client, items, int(info.State.Msgs))
 }
 
-// A batch waits for the answer to its first message alone. The proxy holds the first batch's commit,
-// so that batch stays open, and holds every answer of the server from the second batch's first one on:
-// the stream still stores the whole second batch, which a batch that waited for further flow
-// acknowledgements would leave cut short, and the second batch is covered while the first is open.
-func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
-	t.Parallel()
-	_, url := testnats.Start(t)
-	proxy := testnats.StartProxy(t, url)
-	client := batchClient(t, proxy.URL())
-	items := batchItems(300)
-	other := batchItems(300)
-	for i := range other {
-		other[i].Topic = "notifications.dispatch.issue.T-2.message.created"
-		other[i].EventID += "-other"
-		other[i].DedupeKey += "-other"
-	}
-	direct := testnats.Connect(t, url)
-	t.Cleanup(direct.Close)
-	js, err := direct.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := client.Conn.NumSubscriptions()
-	var answered atomic.Int32
-	client.ObserveAcknowledgedSends(func(time.Duration) {
-		if answered.Add(1) == 2 {
-			proxy.FreezeServerReplies()
-		}
-	})
-	held := proxy.Withhold(items[299].Topic, items[299].Payload)
-	defer held.Release()
-	first := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome
-	testwait.Receive(t, "first commit held open", held.Held())
-	second := client.WindowUntil(nil).PublishBatchAsync(t.Context(), other).Outcome
-	testwait.Until(t, "the stream to store the whole second batch, every answer after its first held", func() (uint64, bool) {
-		info, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: other[0].Topic})
-		if err != nil {
-			t.Fatal(err)
-		}
-		stored := info.State.Subjects[other[0].Topic]
-		return stored, stored == uint64(len(other))
-	})
-	proxy.Restore()
-	requireBatchCovered(t, testwait.Receive(t, "second batch", second), len(other))
-	select {
-	case outcome := <-first:
-		t.Fatalf("control: the first batch ended %+v before its commit was released, want it open beside the second", outcome)
-	default:
-	}
-	held.Release()
-	requireBatchCovered(t, testwait.Receive(t, "first batch", first), len(items))
-	if after := client.Conn.NumSubscriptions(); after != before {
-		t.Fatalf("subscriptions = %d, want original %d", after, before)
-	}
-}
-
 func TestAFastBatchThatStopsLeavesNoSubscription(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []string{"refused midway", "deadline", "connection lost between messages"} {

@@ -465,8 +465,11 @@ func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {
 	case <-run.done:
 		t.Fatalf("the stalled read left the lane unread, and its scan ended %+v", run.end)
 	}
+	pings := scene.proxy.Withhold("", "")
+	defer pings.Release()
 	expire("1 hour")
 	answer.Release()
+	pings.Release()
 	run.await(t)
 	scene.requireCovered(t, 40)
 	scene.assertStored(t, written, "")
@@ -527,6 +530,8 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 		close(late.done)
 	}()
 	testwait.Receive(t, "the commit of the first holder's batch held at the proxy", held.Held())
+	pings := scene.proxy.Withhold("", "")
+	defer pings.Release()
 	lapseHold(t, scene.database, scene.outbox.instance)
 	next, hold := scene.successorOffTheProxy(t)
 	before := next.mark()
@@ -548,6 +553,7 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 		t.Fatal("setup: the first holder's own clock says that its hold has passed")
 	}
 	held.Release()
+	pings.Release()
 	testwait.Receive(t, "the first holder's scan to return", late.done)
 	scene.requireCovered(t, 10)
 	if !late.end.fenced {
@@ -577,11 +583,14 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	ended := make(chan scanEnd, 1)
 	go func() { ended <- scene.outbox.scan(t.Context(), first) }()
 	testwait.Receive(t, "the batch of the first take stored with its commit's answer withheld", held.Held())
+	pings := scene.proxy.Withhold("", "")
+	defer pings.Release()
 	again := takeHold(t, scene.outbox)
 	if first.TakeID() == again.TakeID() {
 		t.Fatal("setup: the process's two takes share one id")
 	}
 	held.Release()
+	pings.Release()
 	if end := testwait.Receive(t, "the first take's scan", ended); !end.fenced {
 		t.Fatalf("the first take's scan ended %+v, want it fenced by its record", end)
 	}

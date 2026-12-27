@@ -3,7 +3,6 @@
 package natsgrant_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
-
-type outboxCommitWait struct{ wait time.Duration }
-
-func (c outboxCommitWait) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, c.wait)
-}
 
 // On a server that enforces natsgrant's grants, Dispatch's outbox connection takes its replies
 // under DispatchOutboxInbox. While a window's fast batch waits for the stream's commit answer,
@@ -70,8 +64,9 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	require.NoError(t, admin.Flush())
 
 	proxy := testnats.StartProxy(t, server.URL())
+	acknowledgements := clocktest.New(time.Now())
 	client, err := bus.Connect([]string{proxy.URL()}, bus.WithName("dispatch-outbox"),
-		bus.WithInboxPrefix(natsgrant.DispatchOutboxInbox("outbox-inbox")), bus.WithPublishAcknowledgementClock(outboxCommitWait{2 * time.Second}),
+		bus.WithInboxPrefix(natsgrant.DispatchOutboxInbox("outbox-inbox")), bus.WithPublishAcknowledgementClock(acknowledgements),
 		bus.WithEnvironment(func(key string) (string, bool) {
 			if key == bus.NkeySeedEnvVar {
 				return dispatchSeed, true
@@ -93,6 +88,8 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	defer held.Drop()
 	answer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome
 	testwait.Receive(t, "the stream's commit answer held at the proxy", held.Held())
+	pings := proxy.Withhold("", "")
+	defer pings.Drop()
 	first, err := window.NextMsgWithContext(testnats.Context(t))
 	require.NoError(t, err)
 	tokens := strings.Split(first.Reply, ".")
@@ -120,13 +117,6 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 		require.NoError(t, conn.Flush(), "%s: flush", forger.role)
 	}
 
-	outcome := testwait.Receive(t, "the window's outcome", answer)
-	info, err := adminJS.StreamInfo(bus.Stream)
-	require.NoError(t, err)
-	if uint64(outcome.Stored) > info.State.Msgs || outcome.Err == nil {
-		t.Fatalf("the window's outcome %+v came while the stream's commit answer was held: a forged answer on %s reached the fast publisher",
-			outcome, inbox)
-	}
 	for _, f := range refusals {
 		for {
 			err := testwait.Receive(t, f.role+"'s refusal of "+f.subject, errs[f.role])
@@ -136,8 +126,18 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 			t.Logf("%s: another asynchronous error: %v", f.role, err)
 		}
 	}
+	waits := acknowledgements.AwaitArmed(t, "the window's wait for its commit's answer", 1)
+	acknowledgements.Set(waits[len(waits)-1])
+	outcome := testwait.Receive(t, "the window's outcome", answer)
+	info, err := adminJS.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	if uint64(outcome.Stored) > info.State.Msgs || outcome.Err == nil {
+		t.Fatalf("the window's outcome %+v came while the stream's commit answer was held: a forged answer on %s reached the fast publisher",
+			outcome, inbox)
+	}
 
 	held.Drop()
+	pings.Drop()
 	testwait.Until(t, "the window's commit stored", func() (uint64, bool) {
 		info, err := adminJS.StreamInfo(bus.Stream)
 		return info.State.Msgs, err == nil && info.State.Msgs >= uint64(len(items))
@@ -167,6 +167,8 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 		defer controlHeld.Drop()
 		controlAnswer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), controlItems).Outcome
 		testwait.Receive(t, "the control window's commit answer held at the proxy", controlHeld.Held())
+		controlPings := proxy.Withhold("", "")
+		defer controlPings.Drop()
 		first, err := controlWindow.NextMsgWithContext(testnats.Context(t))
 		require.NoError(t, err)
 		tokens := strings.Split(first.Reply, ".")

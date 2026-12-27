@@ -244,6 +244,7 @@ func seedRoleHolder(t *testing.T, admin *natsgo.Conn, holder, host, role string)
 type forgedWindow struct {
 	written []model.Event
 	held    *testnats.Withheld
+	pings   *testnats.Withheld
 	forged  []string
 	counted []int64
 	stored  map[string][]string
@@ -270,6 +271,8 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 		count := held.Count()
 		return count, count == 2
 	})
+	pings := proxy.Withhold("", "")
+	t.Cleanup(pings.Drop)
 	sends := len(lane) * len(written)
 	forged := f.forge(t, lane, sends-2, sends)
 	testwait.Until(t, issue+": the server's refusal of each answer forged on the batch's reply subjects, or an event of the lane counted published", func() ([]string, bool) {
@@ -286,7 +289,7 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 			}
 		}
 	}
-	return forgedWindow{written: written, held: held, forged: forged, counted: counted, stored: stored, forging: f}
+	return forgedWindow{written: written, held: held, pings: pings, forged: forged, counted: counted, stored: stored, forging: f}
 }
 
 // A session's forged commit answer counts no event of Dispatch's outbox published, on the reply
@@ -397,6 +400,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			})
 
 			window.held.Release()
+			window.pings.Release()
 			testwait.Until(t, "every event of the lane published", func() (int, bool) {
 				published := len(publishedOf(t, database, window.written))
 				return published, published == len(window.written)

@@ -662,6 +662,87 @@ func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 	}
 }
 
+// A batch waits for the answer to its first message alone. The proxy holds the first batch's commit,
+// so that batch stays open, and holds every answer of the server from the second batch's first one on:
+// the stream still stores the whole second batch, which a batch that waited for further flow
+// acknowledgements would leave cut short, and the second batch is covered while the first is open.
+// Both batches wait an hour for an answer, so orbit.go pings for neither: a third of the product's wait
+// into a held commit, its ping would have the server end the batch without that commit.
+func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	client, err := ConnectOwningStream([]string{proxy.URL()}, WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	setStreamAllowsBatches(t, client.Conn, true)
+	const count = 300
+	batch := func(topic, name string) []contracts.Envelope {
+		items := make([]contracts.Envelope, count)
+		for i := range items {
+			items[i] = sizeEnvelope(topic, fmt.Sprintf("%s-%03d-only", name, i))
+			items[i].EventID = fmt.Sprintf("%s-%d", name, i)
+			items[i].DedupeKey = items[i].EventID
+		}
+		return items
+	}
+	publish := func(items []contracts.Envelope) <-chan BatchOutcome {
+		w := client.WindowUntil(nil).(*window)
+		w.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+			return newOrbitFastPublisher(js, append(opts, jetstreamext.FastPublishFlowControl{AckTimeout: time.Hour})...)
+		}
+		return w.PublishBatchAsync(t.Context(), items).Outcome
+	}
+	requireCovered := func(what string, outcome <-chan BatchOutcome) {
+		t.Helper()
+		if got := testwait.Receive(t, what, outcome); got.Err != nil || got.Sent != count || got.Stored != count {
+			t.Fatalf("%s = %+v, want Sent and Stored %d with no error", what, got, count)
+		}
+	}
+	items := batch("notifications.dispatch.issue.T-1.message.created", "first")
+	other := batch("notifications.dispatch.issue.T-2.message.created", "second")
+	direct := testnats.Connect(t, url)
+	t.Cleanup(direct.Close)
+	js, err := direct.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := client.Conn.NumSubscriptions()
+	var answered atomic.Int32
+	client.ObserveAcknowledgedSends(func(time.Duration) {
+		if answered.Add(1) == 2 {
+			proxy.FreezeServerReplies()
+		}
+	})
+	held := proxy.Withhold(items[count-1].Topic, items[count-1].Payload)
+	defer held.Release()
+	first := publish(items)
+	testwait.Receive(t, "first commit held open", held.Held())
+	second := publish(other)
+	testwait.Until(t, "the stream to store the whole second batch, every answer after its first held", func() (uint64, bool) {
+		info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: other[0].Topic})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := info.State.Subjects[other[0].Topic]
+		return stored, stored == count
+	})
+	proxy.Restore()
+	requireCovered("second batch", second)
+	select {
+	case outcome := <-first:
+		t.Fatalf("control: the first batch ended %+v before its commit was released, want it open beside the second", outcome)
+	default:
+	}
+	held.Release()
+	requireCovered("first batch", first)
+	if after := client.Conn.NumSubscriptions(); after != before {
+		t.Fatalf("subscriptions = %d, want original %d", after, before)
+	}
+}
+
 func TestAFastBatchWhoseServerFallsSilentAnswersNotAcknowledgedAfterItsWait(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
