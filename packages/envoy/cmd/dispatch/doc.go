@@ -820,7 +820,8 @@
 // caller is the first of these that applies:
 //
 //   - person: a signed-in person, by the login the line names, and the person whose run an agent
-//     call's read serves (accesslog.WithCaller), by that person's login.
+//     call's read, approved command-bar write or routed reversal serves (accesslog.WithCaller),
+//     by that person's login.
 //   - session: a session, by the id the line names, whether the request named it or a
 //     broker-issued token proved it; for a delegated broker token, the session that acts for the
 //     token's subject.
