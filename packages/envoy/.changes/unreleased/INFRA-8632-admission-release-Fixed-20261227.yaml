@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Releases a followers read's topic and a texts read's context before
+  catch-up sends the answer, so a caller that asks for the next page as soon as
+  it has one is no longer refused.
+time: 2026-12-27T15:40:00Z
+custom:
+  Issue: INFRA-8632

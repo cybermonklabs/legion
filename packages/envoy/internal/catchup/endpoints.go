@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,7 +32,7 @@ type requestReceivedAtContext struct{}
 // the request's member that holds it where that is not request_id (idField), and the answer to a
 // request id that carries refusal in place of a result. undecoded, where set, is told of each request
 // whose body does not decode, before it is refused. admit, where set, admits each request
-// before it is served and answers the release that the handler runs once the answer is published.
+// before it is served and answers the release that the handler runs once the answer is built.
 type answering[Req, Ans listenerwire.CatchupWireType] struct {
 	requestID  func(Req) string
 	idField    string
@@ -164,7 +165,9 @@ func (s *Service) storedReads() func(context.Context, *bus.ServiceRequest) error
 // handler is the handler of an endpoint that answers as a says: it reads a request's body as Req,
 // refuses a body that does not decode as one (refuseBody), so a body of another type, a JetStream
 // acknowledgement forwarded into the store account among them, does nothing, and answers one that
-// does with serve's answer, or answers nothing where serve reports none is owed.
+// does with serve's answer, or answers nothing where serve reports none is owed. An admitted request
+// is released once its answer is built and before the answer is sent, so a caller that holds the
+// answer finds the admission free for its next request.
 func handler[Req, Ans listenerwire.CatchupWireType](s *Service, a answering[Req, Ans], serve func(ctx context.Context, req *bus.ServiceRequest, request Req) (Ans, bool)) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
 		request, err := a.decodeRequest(req.Data())
@@ -174,13 +177,15 @@ func handler[Req, Ans listenerwire.CatchupWireType](s *Service, a answering[Req,
 			}
 			return refuseBody(ctx, req, s, a)
 		}
+		release := func() {}
 		if a.admit != nil {
-			release, refusal := a.admit(req, request)
+			admitted, refusal := a.admit(req, request)
 			if refusal != nil {
 				return a.publish(ctx, req, s, a.refused(a.requestID(request), refusal))
 			}
-			defer release()
+			release = sync.OnceFunc(admitted)
 		}
+		defer release()
 		answer, owed := serve(ctx, req, request)
 		if !owed {
 			return nil
@@ -188,6 +193,7 @@ func handler[Req, Ans listenerwire.CatchupWireType](s *Service, a answering[Req,
 		if a.publishing != nil {
 			a.publishing(ctx)
 		}
+		release()
 		return a.publish(ctx, req, s, answer)
 	}
 }

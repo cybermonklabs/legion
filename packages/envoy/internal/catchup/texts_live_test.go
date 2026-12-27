@@ -138,11 +138,11 @@ func TestTextsServesOneRequestOfAContextAtATime(t *testing.T) {
 	}
 }
 
-// A replica holds a texts request's admission of its context until its answer is published (R2:
-// "A replica serves at most one texts request of a context at a time"): while the test holds the
-// first request's answer after it is built and before it is published, a second request of the
-// context answers unavailable, and the first then answers alpha's text.
-func TestTextsHoldsItsContextUntilItsAnswerIsPublished(t *testing.T) {
+// A replica holds a texts request's admission of its context until its answer is built (R2: "A
+// replica serves at most one texts request of a context at a time"): while the test holds the first
+// request as it has its answer, a second request of the context answers unavailable, and the first
+// then answers alpha's text.
+func TestTextsHoldsItsContextUntilItsAnswerIsBuilt(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	reached := make(chan struct{}, 1)
 	released := make(chan struct{})
@@ -166,7 +166,7 @@ func TestTextsHoldsItsContextUntilItsAnswerIsPublished(t *testing.T) {
 	first := collectionAsync(c, listenerwire.CatchupVerbTexts, encode(t, request))
 	testwait.Receive(t, "the first texts answer, built and not yet published", reached)
 	if second := textsOf(t, c, digests...); second.Refusal == nil || second.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
-		t.Errorf("the texts request sent while the first answer waited to be published answered %+v, want unavailable", second)
+		t.Errorf("the texts request sent while the first was still held with its answer answered %+v, want unavailable", second)
 	}
 	release()
 	answer, err := listenerwire.DecodeCatchupTextsAnswer(collectionReply(t, first), request)

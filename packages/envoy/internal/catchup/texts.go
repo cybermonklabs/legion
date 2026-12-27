@@ -13,7 +13,7 @@ import (
 )
 
 // serveTexts answers a context's texts read, which the endpoint's handler admitted for the context
-// on this replica (admitTextsRequest) and releases once this answer is published. After the hold
+// on this replica (admitTextsRequest) and releases once this answer is built. After the hold
 // read and the classification it serves a registered head and a nonlost retired head whose
 // registration resolves, the sixth row's included, and refuses every other head bad_request, an
 // unavailable classification unavailable. A registered class that asks a confirmation or witness
@@ -120,9 +120,9 @@ func servesTexts(c classification) bool {
 }
 
 // admitTextsRequest admits request, a texts read of the context its subject names (admitTexts), in
-// the endpoint's handler, which releases it once the answer is published, so a second request of
-// the context that arrives while the first is answered is refused: bad_request for a subject that
-// names no context, and admitTexts' refusal answered unavailable.
+// the endpoint's handler, which releases it once the answer is built, so a second request of the
+// context that arrives while the first is served is refused: bad_request for a subject that names no
+// context, and admitTexts' refusal answered unavailable.
 func (s *Service) admitTextsRequest(req *bus.ServiceRequest, _ listenerwire.CatchupTextsRequest) (func(), *listenerwire.CatchupRefusal) {
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbTexts)
 	if !ok {
