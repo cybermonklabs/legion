@@ -28,6 +28,7 @@ import (
 
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
 	t.Parallel()
+	t.Fatal("TESTER planted control: c-two-builds-release")
 	b := unmigratedPair(t, openPreviousBuild(t))
 	binary := candidateWithLaneMigration(t, "blocked", `alter table projects add column twobuild_pending int;`)
 	var old [2]*dispatchProcess
