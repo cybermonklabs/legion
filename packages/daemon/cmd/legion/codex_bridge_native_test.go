@@ -293,8 +293,13 @@ refresh_interval_ms = 300000
 	t.Setenv("LEGION_CODEX_RESUME_THREAD_ID", "01a16d62-8b29-72ab-88b3-77a7bc9478d3")
 	t.Setenv("LEGION_CODEX_RESUME_MARKER", filepath.Join(home, "absent-origin.json"))
 	missing := startNativeBridge(t, ctx, wrapper)
-	if err := missing.wait(); err == nil {
-		t.Fatal("the bridge started a fresh thread in place of a missing recorded thread")
+	select {
+	case err := <-missing.done:
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("the bridge did not refuse a missing recorded thread: %v, %v", err, ctx.Err())
+		}
+	case <-ctx.Done():
+		t.Fatalf("the bridge did not refuse a missing recorded thread: %v", ctx.Err())
 	}
 	if _, err := os.Stat(missingMarker); !os.IsNotExist(err) {
 		t.Fatalf("the failed resume wrote a marker: %v", err)
