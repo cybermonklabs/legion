@@ -218,6 +218,51 @@ const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote t
 const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
 const BASH_WORDS = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
 
+test("queue-only card is not a completed row", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const card = "envoy:\n  from: sender-session\n  id: retained-mail\n  message: Run this once."
+  await writeFile(
+    transcript,
+    [
+      user("initial", null, "Start"),
+      native("queue-only", "initial", {
+        content: card,
+        operation: "enqueue",
+        type: "queue-operation",
+      }),
+    ].map((row) => `${JSON.stringify(row)}\n`).join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(
+    transcript,
+    `${JSON.stringify(native("completed", "initial", {
+      attachment: {
+        prompt: card,
+        source_uuid: "queued-input",
+        type: "queued_command",
+      },
+      rendered: [{
+        content: [
+          "<system-reminder>",
+          "The user sent a new message while you were working:",
+          card,
+          "This is how Claude Code surfaces messages the user sends mid-turn",
+          "</system-reminder>",
+        ].join("\n"),
+      }],
+      type: "attachment",
+    }))}\n`,
+  )
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:completed"])
+})
+
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")

@@ -408,6 +408,34 @@ describe("EnvoyClient", () => {
     ).toThrow(/answered delivery mode consumer/);
   });
 
+  test("a keyed loss in a registration answer cannot be dropped or malformed", () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+    };
+    const key = { stream_id: "lost-stream", sequence: 12 };
+    expect(parseSubscribeAnswer({
+      ...interest, delivery: { ...CONSUMER, gap: true, gap_key: key },
+    }).delivery).toMatchObject({ gap: true, gap_key: key });
+    for (const gap_key of [
+      { sequence: 12 },
+      { stream_id: "", sequence: 12 },
+      { stream_id: "s", sequence: 0 },
+      { stream_id: "s", sequence: -1 },
+      { stream_id: "s", sequence: 1.5 },
+      { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() => parseSubscribeAnswer({
+        ...interest, delivery: { ...CONSUMER, gap: true, gap_key },
+      })).toThrow();
+    }
+    expect(() => parseSubscribeAnswer({
+      ...interest, delivery: { ...CONSUMER, gap: false, gap_key: key },
+    })).toThrow();
+  });
+
   test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
     const answer = {
       session_id: "ses_sender",

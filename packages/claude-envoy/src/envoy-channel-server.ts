@@ -1,5 +1,5 @@
 import { type Stats, unwatchFile, watchFile } from "node:fs"
-import { rm } from "node:fs/promises"
+import { appendFile, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
@@ -146,6 +146,15 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
+import { createClaudeHostRecords } from "./claude-host-records"
+import { CLAUDE_SAVE_SOCKET, type ClaudeKeeper, createClaudeKeeper } from "./claude-keeper"
+import {
+  claudeHandledIdentity, createClaudeRecordDelivery, createClaudeRecordRuntime, recordClaudeGap,
+  type ClaudeRecordDelivery, type ClaudeRecordRuntime, untilAborted,
+} from "./claude-record-delivery"
+import {
+  claudeRecordReplay, claudeRecordStateWriter, takeOverClaudeRecords,
+} from "./claude-record-takeover"
 import {
   claudeProjectDirectory,
   claudeSessionId,
@@ -286,6 +295,7 @@ export interface ChannelNotification {
   readonly take?: TakenMessage
   readonly blocks?: readonly ModContentBlock[]
   readonly carried?: string
+  readonly inputUuid?: string
 }
 
 export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
@@ -307,7 +317,11 @@ export interface ChannelWithdrawal {
   readonly reason: string
 }
 
-export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
+export type ChannelNotificationOutcome =
+  | "taken"
+  | ChannelWithdrawal
+  | { readonly outcome: "not-known"; readonly reason: string }
+  | { readonly outcome: "repeat-pending"; readonly reason: string; readonly inputUuid: string }
 
 export interface ChannelNotifier {
   notification(
@@ -407,11 +421,18 @@ export interface ChannelSessionOptions {
   readonly connection: ChannelConnection
   readonly notifier: ChannelNotifier
   readonly claudeStop?: ClaudeStopHost
+  readonly hostRecords?: {
+    readonly configDir: string
+    readonly requiresKeeper: boolean
+    readonly keeper?: ClaudeKeeper
+    readonly ready?: () => Promise<void>
+  }
   readonly capabilities: () => readonly DeliveryCapability[]
   readonly router?: (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    records?: ClaudeRecordRuntime,
   ) => UserTurnRouter
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
@@ -975,6 +996,9 @@ export function createChannelDelivery(input: {
                   : input.notifier.notification(card, deliveryKey)
               })
             : await write.handoff()
+        if (typeof outcome === "object" && outcome.outcome !== "withdrawn") {
+          throw new Error(`Claude input remains unconfirmed: ${outcome.reason}`)
+        }
         if (typeof outcome === "object") {
           if (write === undefined || rendered.delivery === undefined) {
             throw new Error(
@@ -1163,6 +1187,34 @@ async function flushThroughRedials(
   }
 }
 
+/** Host records find a message's row by the transcript's id, so only a session served under it keeps them. */
+export function sessionHostRecords(session: {
+  readonly served: string
+  readonly transcript: string
+  readonly configDir: string
+  readonly requiresKeeper: boolean
+  readonly bridge?: Pick<ReturnType<typeof createInboxNotifier>, "capabilities"> | undefined
+}): NonNullable<ChannelSessionOptions["hostRecords"]> | undefined {
+  const { bridge, configDir, requiresKeeper } = session
+  if (session.served !== session.transcript) return undefined
+  return {
+    configDir,
+    requiresKeeper,
+    ...(bridge === undefined
+      ? {}
+      : {
+          ready: async () => {
+            const offered = await bridge.capabilities()
+            if (!offered.inputUuid || !offered.correlatedAnswers) {
+              throw new Error(
+                "the Legion bridge has no stable input UUID and correlated-answer capability",
+              )
+            }
+          },
+        }),
+  }
+}
+
 export async function startChannelSession(options: ChannelSessionOptions): Promise<ChannelSession> {
   const { identity } = options
   let directSubject = legacyAgentSubject(identity.id)
@@ -1198,7 +1250,25 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
-  const delivery = createChannelDelivery({
+  let recorded: ClaudeRecordRuntime | undefined
+  const recordRuntimes = new Set<ClaudeRecordRuntime>()
+  const retireRecords = (active: ClaudeRecordRuntime | undefined): void => {
+    if (active === undefined) return
+    void active.idle().finally(() => {
+      active.close()
+      recordRuntimes.delete(active)
+    }).catch(() => undefined)
+  }
+  const recordsEnd = new AbortController()
+  const closeRecords = (): void => {
+    recordsEnd.abort()
+    for (const active of recordRuntimes) active.close()
+  }
+  if (options.startSignal?.aborted === true) closeRecords()
+  else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
+  let recordDelivery: ClaudeRecordDelivery | undefined
+  let recordsFailure: string | undefined
+  const legacyDelivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
     taken,
@@ -1221,8 +1291,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     stderr: sessionStderr,
     stopping: () => shuttingDown,
   })
+  const delivery: ChannelDeliveryPath = {
+    enqueue: (frame, lifetime) => (recordDelivery ?? legacyDelivery).enqueue(frame, lifetime),
+    inbox: () => (recordDelivery ?? legacyDelivery).inbox(),
+    notice: (content, addressed) => (recordDelivery ?? legacyDelivery).notice(content, addressed),
+    markWaitingPersonMessages: () => (recordDelivery ?? legacyDelivery).markWaitingPersonMessages(),
+  }
   const turnStopLifetime = options.claudeStop === undefined ? undefined : new AbortController()
-  const turnStop =
+  const stopHost =
     options.claudeStop === undefined
       ? undefined
       : createClaudeStop({
@@ -1232,6 +1308,16 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           log: sessionStderr,
           signal: turnStopLifetime?.signal,
         })
+  const turnStop: ClaudeStop | undefined = stopHost === undefined ? undefined : {
+    get capability() { return stopHost.capability },
+    ...(stopHost.watchTurns === undefined ? {} : { watchTurns: stopHost.watchTurns }),
+    async stopTurn(turn) {
+      const records = recordDelivery
+      const outcome = await stopHost.stopTurn(turn)
+      if (outcome.outcome !== "stopped" || records === undefined) return outcome
+      return { outcome: "stopped", withdrawn: await records.savedWithdrawals(outcome.withdrawn) }
+    },
+  }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
   const handoffFile =
@@ -1271,10 +1357,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   let ledgerBound: string | undefined
 
   const tellGapNotice = (notice: ConsumerGapNotice): void => {
-    showNotice(gapNoticeText(notice)).catch((error: unknown) => {
-      sessionStderr(
-        `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
-      )
+    void showNotice(gapNoticeText(notice)).catch((error: unknown) => {
+      sessionStderr(`envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`)
     })
   }
 
@@ -1304,6 +1388,70 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   const restoreDelivery = async (): Promise<readonly string[]> => {
     const sessionId = identity.id
+    const config = options.hostRecords
+    if (config !== undefined) {
+      const binding = { sessionId, journalId: sessionId }
+      const open = async () => {
+        await config.ready?.()
+        const keeper =
+          config.keeper ?? (config.requiresKeeper ? createClaudeKeeper({ sessionId }) : undefined)
+        const pod = keeper === undefined ? {} : { keeper }
+        const records = createClaudeHostRecords({ binding, configDir: config.configDir, ...pod })
+        const restored = await takeOverClaudeRecords({
+          binding,
+          records,
+          configDir: config.configDir,
+          stateDirectory: options.stateDirectory,
+          ...pod,
+          listenerTopics: async () =>
+            (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
+        })
+        if (restored.kind === "found") return { records, view: restored.value }
+        throw new Error(
+          restored.kind === "unavailable" ? restored.reason : "the records did not initialize",
+        )
+      }
+      let opened: Awaited<ReturnType<typeof open>>
+      try {
+        opened = await untilAborted(open(), recordsEnd.signal)
+      } catch (error) {
+        const reason = messageFor(error)
+        if (recordsFailure !== reason) {
+          sessionStderr(`envoy-channel: durable delivery is disconnected — ${reason}\n`)
+        }
+        recordsFailure = reason
+        return []
+      }
+      recordsFailure = undefined
+      if (shuttingDown) return []
+      const active = createClaudeRecordRuntime({
+        binding,
+        records: opened.records,
+        log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
+      })
+      recorded = active
+      recordRuntimes.add(active)
+      const snapshot = claudeRecordReplay(opened.view)
+      stateWriter = claudeRecordStateWriter(active, snapshot, () =>
+        relay?.sessionID === sessionId ? relay.delivery.snapshot() : undefined,
+      )
+      recordDelivery = createClaudeRecordDelivery({
+        identity, runtime: () => active, notifier: options.notifier, router: () => routing?.router,
+        reply: (target, result, recipient) => postDispatchReply({ id: recipient, directory: identity.directory }, options.configFile, target, result, userAgent, recipient),
+        ...(options.dispatch === undefined ? {} : { dispatch: options.dispatch }),
+        ...(options.deliveryWritten === undefined ? {} : { deliveryWritten: options.deliveryWritten }),
+        ...(terminalMod === undefined
+          ? {}
+          : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
+        stderr: sessionStderr, stopping: () => shuttingDown,
+      })
+      ledger.restore(snapshot)
+      ledgerBound = sessionId
+      await restoreTurns()
+      openRelay(sessionId, stateWriter, snapshot.consumer)
+      void active.displaysConfirmed().catch(() => undefined)
+      return rememberedTopics(snapshot.state?.topics)
+    }
     const file = replayStateFile(options.stateDirectory, sessionId)
     const snapshot = await readReplayState(file).catch((error: unknown): ReplayStateFile => {
       sessionStderr(
@@ -1322,6 +1470,25 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     routing = undefined
     const build = options.router
     if (build === undefined) return
+    if (options.hostRecords !== undefined) {
+      const active = recorded
+      if (active === undefined) return
+      const state: UserTurnState = {
+        handled: () => false,
+        handle: async () => { throw new Error("Claude acceptance must use HostRecords") },
+        command: () => undefined,
+        queueCommand: async () => { throw new Error("Claude commands must use HostRecords") },
+        startCommand: async () => { throw new Error("Claude commands must use HostRecords") },
+        settleCommand: async () => { throw new Error("Claude commands must use HostRecords") },
+        messageOf: active.messageOf,
+        delivered: async () => { throw new Error("Claude row attribution must use HostRecords") },
+        idle: async () => undefined,
+      }
+      const router = build(state, reply, taken, active)
+      routers.add(router)
+      routing = { router, state }
+      return
+    }
     const route = (state: UserTurnState): UserTurnRouting => {
       const router = build(state, reply, taken)
       routers.add(router)
@@ -1406,6 +1573,35 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       frame.nak(closedRelayRefusal())
       return
     }
+    if (recorded !== undefined) {
+      const handoff: RelayHandoff = {
+        frame, claim: { release() {}, settle() {} }, handed: false, replyOnClose: undefined,
+      }
+      owner.handoffs.add(handoff)
+      try {
+        const pending = delivery.enqueue({
+          subject: frame.subject, raw: frame.data, late: frame.late, frame,
+          deliveryKey: deliveryIdentity(frame.data)?.dedupe_key,
+        }, {
+          isOpen: () => relayOpen(owner),
+          started: () => { handoff.handed = true; handoff.replyOnClose = undefined },
+          replyOnClose: (reply) => { handoff.replyOnClose = reply },
+        })
+        frame.release()
+        await pending
+        frame.done()
+        owner.delivery.persist()
+      } catch (error) {
+        if (!relayOpen(owner)) {
+          await finishClosedHandoff(handoff, closedRelayRefusal())
+          return
+        }
+        throw error
+      } finally {
+        owner.handoffs.delete(handoff)
+      }
+      return
+    }
     const identityOf = deliveryIdentity(frame.data)
     const claim = dedupe.claim(identityOf)
     if (claim === undefined) {
@@ -1474,12 +1670,36 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     restored: ConsumerDeliverySnapshot | undefined,
   ): void => {
     closeRelay()
+    let gapRegistrationPending = false
+    const records = recorded
     const consumer: ConsumerDelivery = createConsumerDelivery({
       sessionID,
-      ledger,
+      ledger: options.hostRecords === undefined ? ledger : {
+        delivered: () => false,
+        liveFailed: async (sessionId, envelope, error) => {
+          if (records === undefined || sessionId !== records.binding.sessionId) return false
+          if (!(await ledger.liveFailed(sessionId, envelope, error))) return false
+          await records.complete(
+            claudeHandledIdentity(records.binding, renderInbound(JSON.stringify(envelope), sessionId)),
+            { kind: "failed", shown: false, reason: messageFor(error) },
+          )
+          return true
+        },
+      },
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
         gap: tellGapNotice,
+        ...(records === undefined ? {} : {
+          durableGap: async (notice: ConsumerGapNotice & {
+            readonly key: { readonly stream_id: string; readonly sequence: number }
+          }) => {
+            await recordClaudeGap(
+              records, options.notifier, notice,
+              JSON.stringify([notice.key.stream_id, notice.key.sequence]),
+            )
+            gapRegistrationPending = true
+          },
+        }),
         log: (message, error) => {
           sessionStderr(
             `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
@@ -1494,6 +1714,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             `envoy-channel: could not persist the consumer delivery state — ${messageFor(error)}\n`,
           )
         })
+        if (gapRegistrationPending) {
+          gapRegistrationPending = false
+          void registrations.register().catch((error: unknown) => {
+            sessionStderr(`envoy-channel: could not confirm the saved gap — ${messageFor(error)}\n`)
+          })
+        }
         return true
       },
     })
@@ -1724,12 +1950,30 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
   let stampFailureReported = false
 
+  const openRecordedDelivery = async (): Promise<void> => {
+    for (const topic of expandSubscriptionTopics(await restoreDelivery())) {
+      userTopics.add(topic)
+      followedTopics.follow(topic)
+    }
+    if (recorded === undefined) {
+      throw new Error(`durable delivery is disconnected: ${recordsFailure ?? "the records are not open"}`)
+    }
+  }
+
   const register = async (sent: RegistrationSend): Promise<SubscribeResult | undefined> => {
     if (shuttingDown) return
-    if (handoffDeliveryPending && connectionLost === undefined) {
-      await followSession?.()
-      if (shuttingDown) return
-      await restoreDelivery()
+    const reopening = handoffDeliveryPending && connectionLost === undefined
+    const unopened = options.hostRecords !== undefined && recorded === undefined
+    if (unopened && handoffDeliveryPending && !reopening) {
+      throw new Error("the new session's relay is not connected")
+    }
+    if (reopening || unopened) {
+      if (reopening) {
+        await followSession?.()
+        if (shuttingDown) return
+      }
+      if (options.hostRecords === undefined) await restoreDelivery()
+      else await openRecordedDelivery()
       handoffDeliveryPending = false
       await withTimeout(
         connection.flush(),
@@ -1742,6 +1986,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       })
       if (shuttingDown) return
     }
+    if (options.hostRecords !== undefined && !interestsRead) await syncRegisteredInterests()
     const title = options.title?.(identity.id) ?? ""
     if (
       options.stampTitle !== undefined &&
@@ -1975,11 +2220,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       followedTopics.unfollow([nextSubject])
       return undefined
     }
+    const leaving = recorded
+    const leavingState = stateWriter
+    if (options.hostRecords !== undefined) {
+      recorded = undefined
+      recordDelivery = undefined
+      userTopics.clear()
+      followedTopics.unfollow([])
+      followedTopics.follow(nextSubject)
+      interestsRead = false
+      ledgerBound = undefined
+      stateWriter = undefined
+    }
     identity.set(next)
     shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     directSubject = nextSubject
     closeRelay()
+    if (leaving !== undefined) {
+      void Promise.resolve(closingRelays.get(previous)?.closed)
+        .then(() => leavingState?.idle())
+        .then(() => retireRecords(leaving))
+        .catch(() => retireRecords(leaving))
+    }
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)
     handoffDeliveryPending = true
     followedTopics.unfollow([previousSubject])
@@ -2253,6 +2516,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
   watchConnection(connection)
 
+  // From here `shutdown` ends these waits, after it has given the last saves their time.
+  options.startSignal?.removeEventListener("abort", closeRecords)
+
   return {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
@@ -2342,6 +2608,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       registrations.stop()
       if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
       closeRelay()
+      recordsEnd.abort()
       const settleBy = Date.now() + shutdownSettleMs
       const deregistered = settledWithin(registryWrites, shutdownSettleMs)
         .then(async () => {
@@ -2373,6 +2640,16 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         process.stderr.write(
           `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
         )
+      }
+      if (options.hostRecords !== undefined) {
+        await settledWithin(
+          Promise.all([
+            ...Array.from(recordRuntimes, (active) => active.idle()),
+            stateWriter?.idle(),
+          ]),
+          Math.max(0, settleBy - Date.now()),
+        )
+        closeRecords()
       }
       await stateWriter?.idle()
       for (const router of routers) await router.idle()
@@ -2748,6 +3025,29 @@ export async function runEnvoyChannelServer(): Promise<void> {
     sessionId: claudeRuntimeId,
     env: process.env,
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+    attribute: async (row) => {
+      let messageId: string | undefined
+      try {
+        messageId = await claude.attributeRow(row)
+      } catch (error) {
+        serverStderr(`envoy-channel: could not save a person row's attribution — ${messageFor(error)}\n`)
+        return { saved: false }
+      }
+      const saved = messageId !== undefined
+      const proof = configuredValue(process.env["LEGION_HOST_RECORDS_PROOF_DIR"])
+      if (saved && proof !== undefined) {
+        await appendFile(join(proof, "events.jsonl"), JSON.stringify({
+          at: Date.now(),
+          operation: row.phase === "before-next" ? "mod-before-next" : "mod-after-next",
+          pid: process.pid,
+          binding: { sessionId: identity.id, journalId: identity.id },
+          uuid: row.uuid, door: row.door, submitted: row.submitted,
+          dispatchMessageId: messageId,
+          ...(row.wrote === undefined ? {} : { wrote: row.wrote }),
+        }) + "\n", { mode: 0o600 })
+      }
+      return { saved, ...(proof === undefined ? {} : { trace: true as const }) }
+    },
   }).then(
     (link) => {
       modLink = link
@@ -2772,6 +3072,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    records?: ClaudeRecordRuntime,
   ): UserTurnRouter => {
     const options: UserTurnRouterOptions = {
       commandWaitingMs,
@@ -2783,6 +3084,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       sessionId: () => identity.id,
       state,
       taken,
+      ...(records === undefined ? {} : { records }),
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       ...(inbox === undefined
         ? {}
@@ -2867,10 +3169,20 @@ export async function runEnvoyChannelServer(): Promise<void> {
           agentStream?.useConnection(next)
         },
       })
+      const hostRecords = sessionHostRecords({
+        served: identity.id,
+        transcript: claudeRuntimeId,
+        configDir: configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+        requiresKeeper:
+          pane?.launcherSaves === true ||
+          configuredValue(process.env[CLAUDE_SAVE_SOCKET]) !== undefined,
+        bridge: inbox,
+      })
       const started = await startChannelSession({
         identity,
         connection,
         notifier,
+        ...(hostRecords === undefined ? {} : { hostRecords }),
         claudeStop: {
           inboxSocket,
           stopSocket,

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
+refuse() { printf 'host-records-relay: %s\n' "$*" >&2; exit 2; }
+case ${1:-} in
+  --help|-h)
+    printf '%s\n' 'usage: host-records-relay.sh --host claude --case conformance|handled|outage|upgrade|lost-record|follows|origin|stop|expiry|receipt-time|event-restore|all [--schedule name] [--base exact-commit] --evidence-dir directory'
+    exit 0 ;;
+esac
+[ "$(uname -s)" = Linux ] || refuse 'the packed host proof needs native Linux'
+for tool in bun go npm psql jq curl python3 socat setsid sha256sum tar git tmux; do
+  command -v "$tool" >/dev/null 2>&1 || refuse "required executable $tool is not on PATH"
+done
+[ -n "${LEGION_TEST_PG_DSN:-}" ] || refuse 'LEGION_TEST_PG_DSN must name an isolated loopback PostgreSQL with pgvector'
+[ -d "$root/node_modules" ] && [ -d "$root/scripts/node_modules/nats" ] || refuse 'install the checked-out frozen Bun workspace before running this driver'
+exec bun "$root/scripts/e2e/host-records-relay.ts" "$@"

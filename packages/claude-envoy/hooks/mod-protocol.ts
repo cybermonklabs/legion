@@ -14,6 +14,8 @@ export const MOD_ROUTE_RESULTS = "/results"
 
 export const MOD_ROUTE_REQUESTS = "/requests"
 
+export const MOD_ROUTE_ROW_ATTRIBUTION = "/row-attribution"
+
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409
@@ -356,6 +358,7 @@ export type ComposerRecovery =
       readonly text: string
       readonly messageId: string
       readonly eventId?: string
+      readonly attributionToken?: string
     }
   | {
       readonly kind: "command"
@@ -385,7 +388,9 @@ export interface ModCallArguments {
     readonly eventId?: string
     readonly content: readonly ModContentBlock[]
     readonly message: ModUnreadMessage
+    readonly attributionToken?: string
   }
+  "session.recorded": { readonly eventId: string }
   "session.state": undefined
   "session.withdraw": {
     readonly turnId: string
@@ -420,6 +425,7 @@ export interface ModCallResults {
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
     | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
+  "session.recorded": { readonly uuid?: string }
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
   "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
@@ -470,6 +476,20 @@ export interface ModEventsBody {
 
 export interface ModResultsBody {
   readonly results: readonly ModResult[]
+}
+
+export interface ModRowAttribution {
+  readonly token: string
+  readonly uuid: string
+  readonly door: ModAppendDoor
+  readonly submitted: boolean
+  readonly phase: "before-next" | "after-next"
+  readonly wrote?: "message" | "pointer"
+}
+
+export interface ModRowAttributionAnswer {
+  readonly saved: boolean
+  readonly trace?: true
 }
 
 export interface ModRequestsBody {

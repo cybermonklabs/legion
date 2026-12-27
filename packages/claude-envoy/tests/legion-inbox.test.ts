@@ -6,6 +6,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   createInboxNotifier,
+  InboxCapabilityMissingError,
   paneCardText,
   stopTurn,
   trackPaneCards,
@@ -32,7 +33,8 @@ interface InboxLine {
   readonly content?: string
   readonly blocks?: readonly { readonly type: string; readonly text?: string }[]
   readonly message?: string
-  readonly kind?: "stop" | "turns"
+  readonly inputUuid?: string
+  readonly kind?: "stop" | "turns" | "capabilities"
   readonly turn?: string
 }
 
@@ -67,6 +69,12 @@ function send(socket: Socket, line: object): void {
 
 function notification(content: string, eventID?: string) {
   return { content, ...(eventID === undefined ? {} : { eventId: eventID }) }
+}
+
+const inputUuid = "0547e889-7355-4a40-ac5b-51e618223ee9"
+
+function offer(id: string) {
+  return { id, ok: true, capabilities: { inputUuid: true, correlatedAnswers: true } }
 }
 
 test("writes each delivery as one line keyed by its event id and resolves on the bridge's ok", async () => {
@@ -211,6 +219,124 @@ test("an answer for another id still rejects", async () => {
   const notifier = createInboxNotifier(socketPath)
   await expect(notifier.notification(notification("held", "evt-me"))).rejects.toThrow("evt-me")
   await expect(stopTurn(socketPath, "bridge-turn")).rejects.toThrow("id")
+})
+
+test("a person's message the bridge cannot account for resolves as not known, not as withdrawn or refused", async () => {
+  const { socketPath } = await inbox(({ id }) => ({
+    id,
+    ok: false,
+    code: "not_known",
+    error: "Claude Code did not say whether it ran",
+  }))
+  expect(await createInboxNotifier(socketPath).notification(notification("sent"))).toEqual({
+    outcome: "not-known",
+    reason: "Claude Code did not say whether it ran",
+  })
+})
+
+test("a negotiated inbox matches answers to deliveries by id, in any order", async () => {
+  const delivered = Promise.withResolvers<Socket>()
+  const { socketPath, lines } = await inbox((line, socket) => {
+    if (line.kind === "capabilities") return offer(line.id)
+    if (lines.length === 3) delivered.resolve(socket)
+    return undefined
+  })
+  const notifier = createInboxNotifier(socketPath)
+  expect(await notifier.capabilities()).toEqual({ inputUuid: true, correlatedAnswers: true })
+  const repeat = notifier.notification({ ...notification("words", "evt-repeat"), inputUuid })
+  const next = notifier.notification(notification("next", "evt-next"))
+  const socket = await delivered.promise
+  expect(lines.slice(1)).toEqual([
+    { id: "evt-repeat", content: "words", inputUuid },
+    { id: "evt-next", content: "next" },
+  ])
+  send(socket, { id: "evt-next", ok: true })
+  expect(await next).toBe("taken")
+  send(socket, { id: "evt-repeat", ok: false, code: "repeat_pending", error: "already sent" })
+  expect(await repeat).toEqual({ outcome: "repeat-pending", reason: "already sent", inputUuid })
+})
+
+test("two waiting deliveries of one event each get their own answer", async () => {
+  const delivered = Promise.withResolvers<Socket>()
+  const { socketPath, lines } = await inbox((line, socket) => {
+    if (line.kind === "capabilities") return offer(line.id)
+    if (lines.length === 3) delivered.resolve(socket)
+    return undefined
+  })
+  const notifier = createInboxNotifier(socketPath)
+  await notifier.capabilities()
+  const first = notifier.notification(notification("first", "evt-same"))
+  const second = notifier.notification(notification("second", "evt-same"))
+  const socket = await delivered.promise
+  send(socket, { id: lines[2]?.id, ok: false, code: "withdrawn", error: "stopped" })
+  expect(await second).toEqual({ outcome: "withdrawn", reason: "stopped" })
+  send(socket, { id: lines[1]?.id, ok: true })
+  expect(await first).toBe("taken")
+})
+
+test("a bridge without the capability never gets an input UUID, and still takes ordinary mail", async () => {
+  const { socketPath, lines } = await inbox(({ id, kind }) =>
+    kind === undefined
+      ? { id, ok: true }
+      : { id, ok: false, error: `the bridge reads no inbox line of kind ${kind}` },
+  )
+  const notifier = createInboxNotifier(socketPath)
+  expect(await notifier.capabilities()).toEqual({ inputUuid: false, correlatedAnswers: false })
+  await expect(
+    notifier.notification({ ...notification("words", "evt-person"), inputUuid }),
+  ).rejects.toBeInstanceOf(InboxCapabilityMissingError)
+  expect(await notifier.notification(notification("card", "evt-card"))).toBe("taken")
+  expect(lines.slice(1)).toEqual([{ id: "evt-card", content: "card" }])
+})
+
+test("a message that carries an input UUID waits for the bridge's capabilities, and later mail stays behind it", async () => {
+  const asked = Promise.withResolvers<{ readonly id: string; readonly socket: Socket }>()
+  const { socketPath, lines } = await inbox((line, socket) => {
+    if (line.kind !== "capabilities") return { id: line.id, ok: true }
+    asked.resolve({ id: line.id, socket })
+    return undefined
+  })
+  const notifier = createInboxNotifier(socketPath)
+  const person = notifier.notification({ ...notification("words", "evt-person"), inputUuid })
+  const card = notifier.notification(notification("card", "evt-card"))
+  const { id, socket } = await asked.promise
+  expect(lines).toHaveLength(1)
+  send(socket, offer(id))
+  expect(await Promise.all([person, card])).toEqual(["taken", "taken"])
+  expect(lines.slice(1).map((line) => line.id)).toEqual(["evt-person", "evt-card"])
+})
+
+test("an inbox that offered nothing still refuses an answer out of order", async () => {
+  const { socketPath } = await inbox(({ id }) =>
+    id === "evt-second" ? { id, ok: true } : undefined,
+  )
+  const notifier = createInboxNotifier(socketPath)
+  const results = await Promise.allSettled([
+    notifier.notification(notification("first", "evt-first")),
+    notifier.notification(notification("second", "evt-second")),
+  ])
+  expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"])
+})
+
+test("a lost inbox rejects each delivery it owed, and the next connection asks for capabilities first", async () => {
+  const { socketPath, lines } = await inbox((line, socket) => {
+    if (line.kind !== "capabilities") return { id: line.id, ok: true }
+    if (lines.length > 1) return offer(line.id)
+    socket.destroy()
+    return undefined
+  })
+  const notifier = createInboxNotifier(socketPath)
+  const lost = await Promise.allSettled([
+    notifier.notification({ ...notification("words", "evt-person"), inputUuid }),
+    notifier.notification(notification("card", "evt-card")),
+  ])
+  expect(lost.map((result) => result.status)).toEqual(["rejected", "rejected"])
+  expect(await notifier.notification(notification("after", "evt-after"))).toBe("taken")
+  expect(lines.map((line) => line.kind ?? line.id)).toEqual([
+    "capabilities",
+    "capabilities",
+    "evt-after",
+  ])
 })
 
 test("a turns watch drops a wrong id, reconnects with a new id, and clears a lost turn", async () => {

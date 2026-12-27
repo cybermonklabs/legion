@@ -34,12 +34,20 @@ function isId(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== ""
 }
 
-function answerFor(line: string, id: string): Record<string, unknown> {
+function answerFor(
+  line: string,
+  ...ids: readonly string[]
+): Record<string, unknown> & { readonly id: string } {
   const parsed: unknown = JSON.parse(line)
-  if (parsed === null || typeof parsed !== "object" || !("id" in parsed) || parsed.id !== id) {
-    throw new Error(`the Legion inbox did not answer with id ${id}`)
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    !("id" in parsed) ||
+    !ids.some((id) => id === parsed.id)
+  ) {
+    throw new Error(`the Legion inbox did not answer with id ${ids.join(" or ")}`)
   }
-  return parsed as Record<string, unknown>
+  return parsed as Record<string, unknown> & { readonly id: string }
 }
 
 function connectInbox(
@@ -80,68 +88,197 @@ function connectInbox(
   return socket
 }
 
-export function createInboxNotifier(socketPath: string): {
-  notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
-} {
+export interface InboxCapabilities {
+  readonly inputUuid: boolean
+  readonly correlatedAnswers: boolean
+}
+
+export interface InboxNotification extends ChannelNotification {
+  readonly inputUuid?: string
+}
+
+export interface InboxNotKnown {
+  readonly outcome: "not-known"
+  readonly reason: string
+}
+
+export interface InboxRepeatPending {
+  readonly outcome: "repeat-pending"
+  readonly reason: string
+  readonly inputUuid: string
+}
+
+export type InboxNotificationOutcome =
+  | ChannelNotificationOutcome
+  | InboxNotKnown
+  | InboxRepeatPending
+
+/** The bridge never got the message: it does not offer the capability the message needs. */
+export class InboxCapabilityMissingError extends Error {
+  override readonly name = "InboxCapabilityMissingError"
+
+  constructor(readonly capability: keyof InboxCapabilities) {
+    super(`the Legion inbox does not offer ${capability}`)
+  }
+}
+
+export interface InboxNotifier {
+  capabilities(): Promise<InboxCapabilities>
+  notification(notification: InboxNotification): Promise<InboxNotificationOutcome>
+}
+
+function offeredCapabilities(answer: Record<string, unknown>): InboxCapabilities {
+  const offered = answer["ok"] === true ? answer["capabilities"] : undefined
+  const named =
+    offered !== null && typeof offered === "object" ? (offered as Record<string, unknown>) : {}
+  return {
+    inputUuid: named["inputUuid"] === true,
+    correlatedAnswers: named["correlatedAnswers"] === true,
+  }
+}
+
+function deliveryOutcome(
+  answer: Record<string, unknown>,
+  inputUuid: string | undefined,
+): InboxNotificationOutcome | undefined {
+  if (answer["ok"] === true) return "taken"
+  if (answer["ok"] !== false) return undefined
+  const reason = isId(answer["error"]) ? answer["error"] : "the bridge gave no reason"
+  switch (answer["code"]) {
+    case "withdrawn":
+      return { outcome: "withdrawn", reason }
+    case "not_known":
+      return { outcome: "not-known", reason }
+    case "repeat_pending":
+      return inputUuid === undefined ? undefined : { outcome: "repeat-pending", reason, inputUuid }
+    default:
+      return undefined
+  }
+}
+
+export function createInboxNotifier(socketPath: string): InboxNotifier {
+  interface Waiting {
+    readonly answered: (answer: Record<string, unknown>, line: string) => void
+    readonly failed: (error: Error) => void
+  }
+  interface Delivery {
+    readonly notification: InboxNotification
+    readonly settle: PromiseWithResolvers<InboxNotificationOutcome>
+  }
   interface Connection {
     readonly socket: Socket
-    readonly waiting: {
-      readonly id: string
-      readonly settle: PromiseWithResolvers<ChannelNotificationOutcome>
-    }[]
+    readonly waiting: Map<string, Waiting>
+    readonly held: Delivery[]
+    handshake?: Promise<InboxCapabilities>
+    capabilities?: InboxCapabilities
   }
   let current: Connection | undefined
+  let negotiates = false
+
+  const write = (connection: Connection, id: string, body: object, waiting: Waiting): void => {
+    connection.waiting.set(id, waiting)
+    connection.socket.write(`${JSON.stringify({ id, ...body })}\n`)
+  }
+
+  const send = (connection: Connection, delivery: Delivery): void => {
+    const { notification, settle } = delivery
+    const { inputUuid } = notification
+    if (
+      connection.held.length > 0 ||
+      (inputUuid !== undefined && connection.capabilities === undefined)
+    ) {
+      connection.held.push(delivery)
+      void negotiate(connection)
+      return
+    }
+    if (inputUuid !== undefined && connection.capabilities?.inputUuid !== true) {
+      settle.reject(new InboxCapabilityMissingError("inputUuid"))
+      return
+    }
+    const named = notification.eventId ?? randomUUID()
+    const id = connection.waiting.has(named) ? randomUUID() : named
+    write(
+      connection,
+      id,
+      {
+        content: notification.content,
+        blocks: notification.blocks,
+        message: notification.messageId,
+        carried: notification.carried,
+        inputUuid,
+      },
+      {
+        answered: (answer, line) => {
+          const outcome = deliveryOutcome(answer, inputUuid)
+          if (outcome !== undefined) {
+            settle.resolve(outcome)
+            return
+          }
+          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
+          settle.reject(new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
+        },
+        failed: settle.reject,
+      },
+    )
+  }
+
+  const negotiate = (connection: Connection): Promise<InboxCapabilities> => {
+    negotiates = true
+    if (connection.handshake !== undefined) return connection.handshake
+    const settle = Promise.withResolvers<InboxCapabilities>()
+    settle.promise.catch(() => undefined)
+    connection.handshake = settle.promise
+    write(
+      connection,
+      randomUUID(),
+      { kind: "capabilities" },
+      {
+        answered: (answer) => {
+          const capabilities = offeredCapabilities(answer)
+          connection.capabilities = capabilities
+          settle.resolve(capabilities)
+          for (const delivery of connection.held.splice(0)) send(connection, delivery)
+        },
+        failed: settle.reject,
+      },
+    )
+    return connection.handshake
+  }
+
   const connected = (): Connection => {
     if (current !== undefined && !current.socket.destroyed) return current
-    const waiting: Connection["waiting"] = []
+    const waiting: Connection["waiting"] = new Map()
+    const held: Connection["held"] = []
     const socket = connectInbox(
       socketPath,
       (line) => {
-        const pending = waiting[0]
-        if (pending === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
-        const answer = answerFor(line, pending.id)
-        waiting.shift()
-        if (answer["ok"] === true) pending.settle.resolve("taken")
-        else if (answer["ok"] === false && answer["code"] === "withdrawn") {
-          const reason = answer["error"]
-          pending.settle.resolve({
-            outcome: "withdrawn",
-            reason:
-              typeof reason === "string" && reason.trim() !== ""
-                ? reason
-                : "the bridge gave no reason",
-          })
-        } else {
-          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          pending.settle.reject(
-            new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
-          )
-        }
+        const [next] = waiting.keys()
+        if (next === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
+        const ids = connection.capabilities?.correlatedAnswers === true ? waiting.keys() : [next]
+        const answer = answerFor(line, ...ids)
+        const pending = waiting.get(answer.id)
+        waiting.delete(answer.id)
+        pending?.answered(answer, line)
       },
       (error) => {
-        if (current?.socket === socket) current = undefined
-        for (const pending of waiting.splice(0)) pending.settle.reject(error)
+        if (current === connection) current = undefined
+        const unanswered = [...waiting.values()]
+        waiting.clear()
+        for (const pending of unanswered) pending.failed(error)
+        for (const delivery of held.splice(0)) delivery.settle.reject(error)
       },
     )
-    current = { socket, waiting }
-    return current
+    const connection: Connection = { socket, waiting, held }
+    current = connection
+    if (negotiates) void negotiate(connection)
+    return connection
   }
 
   return {
+    capabilities: async () => await negotiate(connected()),
     notification(notification) {
-      const id = notification.eventId ?? randomUUID()
-      const settle = Promise.withResolvers<ChannelNotificationOutcome>()
-      const connection = connected()
-      connection.waiting.push({ id, settle })
-      connection.socket.write(
-        `${JSON.stringify({
-          id,
-          content: notification.content,
-          blocks: notification.blocks,
-          message: notification.messageId,
-          carried: notification.carried,
-        })}\n`,
-      )
+      const settle = Promise.withResolvers<InboxNotificationOutcome>()
+      send(connected(), { notification, settle })
       return settle.promise
     },
   }

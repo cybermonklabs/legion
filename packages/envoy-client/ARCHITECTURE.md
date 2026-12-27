@@ -8,8 +8,9 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Listener access: the client of the listener's `/v1` contracts, the role reads, and the NATS connection options every session plugin dials with.
 
-- Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
-  A host keeps only how it shows a card, warns and persists.
+- Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), durable host records and the topic policy the hosts share.
+  A host adapter stores records and finds or confirms exact conversation rows; shared policy decides whether a delivery is handled.
+  The older delivery ledger remains readable for takeover.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
@@ -24,8 +25,21 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
 
-- A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
-  The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
+- A confirmed host makes the effect durable, commits its completion record, then answers the relay `done`.
+  A conversation effect names its original session, journal incarnation and exact saved entry or byte range.
+  A side question or command names the confirmed Dispatch answer instead.
+  Admission releases the next harness handoff without settling the earlier frame.
+  A storage outage keeps the frame pending with progress and never enters delivery failure give-up.
+
+- Handled identities stay for the conversation's lifetime without count eviction.
+  Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
+  An exact person attempt includes its target, mode and text version, while a different attempt uses the existing 72-hour shown-effect window.
+  A started or answered command never launches again.
+
+- Record projection validates an append batch before exposing any of it.
+  Adapters commit the bytes before publishing the prepared projection.
+  Optional unknown records remain byte-for-byte intact, and unsupported required records or unreadable initialized storage stop handling rather than become an empty history.
+  Startup imports completed legacy effects and replaces follows at each detected older-writer takeover, but ignores legacy lists marked `host_records`.
 
 - A refusal's class (`refused:<class>`) goes just before the `nak` it explains, and a refusal episode's summary goes on a frame's reply subject while the relay still awaits that frame: at the frame's placement, or before the first `nak` of the close, since the listener forgets a reply subject once its frame is answered.
   Neither is an answer: the client's answers, their order and its give-up after a frame's third failure are the same without them.

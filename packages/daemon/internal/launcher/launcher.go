@@ -872,15 +872,40 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	keeper.takeSeams(m.cfg)
-	recreated := false
-	var sessions *ompsessions.Conn
-	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.cfg.resumeLookup, m.stderr); err != nil {
+	if keeper != nil && command.Claim != "" {
+		keeper.own(command.Claim, command.Generation, m.launcherID+"-"+strconv.FormatUint(command.Generation, 10))
+		if err := keeper.open(ctx, nil); err != nil {
 			return abandon(err)
 		}
 	}
-	if err := keeper.open(ctx, sessions); err != nil {
-		return abandon(err)
+	recreated := false
+	if command.ResumeFile != "" {
+		var sessions *ompsessions.Conn
+		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.cfg.resumeLookup, m.stderr); err != nil {
+			return abandon(err)
+		}
+		if !keeper.fenced() {
+			if err := keeper.open(ctx, sessions); err != nil {
+				return abandon(err)
+			}
+		} else {
+			closeSessions(sessions)
+		}
+	}
+	if command.ResumeFile == "" && !keeper.fenced() {
+		if err := keeper.open(ctx, nil); err != nil {
+			return abandon(err)
+		}
+	}
+	if keeper.fenced() {
+		if err := keeper.startSocket(filepath.Join(dir, claudeSaveSocketName)); err != nil {
+			return abandon(err)
+		}
+		visible := filepath.Join(dir, claudeSaveSocketName)
+		if m.namespaced {
+			visible = filepath.Join(generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation), claudeSaveSocketName)
+		}
+		env = mergeEnv(env, []string{claudeSaveSocketVariable + "=" + visible})
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})

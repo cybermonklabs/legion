@@ -7,6 +7,8 @@ import type {
 import {
   HOST_STOPPED,
   MOD_PLUGIN_NAME,
+  type ModAppendDoor,
+  type ModAppendOrigin,
   type ModCallArguments,
   type ModCallResults,
   type ModContentBlock,
@@ -22,17 +24,12 @@ const PROMPT_ROW_MS = 2_000
 
 const TURN_START_MS = 2_000
 
-const CARD_RECORD_MAX = 256
-
 const CARD_KEY_PREFIX = "message:"
 
 export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
   readonly storeGet: (key: string) => Promise<unknown>
-  readonly storeSet: (key: string, value: unknown) => Promise<void>
-  readonly storeDelete: (key: string) => Promise<void>
-  readonly storeKeys: () => Promise<string[]>
 }
 
 interface WatchedRow {
@@ -46,21 +43,21 @@ export interface RowStamp {
   readonly dispatchMessageId?: string
 }
 
-interface AwaitedRow {
-  readonly text: string
+export interface RowClaim {
   readonly stamp: RowStamp
+  readonly attributionToken?: string
 }
 
-type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
+interface AwaitedRow {
+  readonly door: "prompt" | "note"
+  readonly text: string
+  readonly claim: RowClaim
+}
 
-function recordedWrite(value: unknown): RecordedWrite | undefined {
-  if (typeof value !== "object" || value === null) return undefined
-  if (!("as" in value)) return undefined
-  const { as } = value
-  if (as === "prompt") return { as }
-  if (as !== "row") return undefined
-  const uuid = "uuid" in value ? value.uuid : undefined
-  return typeof uuid === "string" ? { uuid, as } : undefined
+function rowText(content: readonly ModContentBlock[]): string {
+  return content
+    .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
+    .join("\n")
 }
 
 export interface MessageWriterOptions {
@@ -84,14 +81,19 @@ export interface MessageWriter {
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
   readonly stepRequested: () => void
-  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
+  readonly claimRow: (
+    content: readonly ModContentBlock[],
+    origin: ModAppendOrigin,
+    door: ModAppendDoor,
+  ) => RowClaim | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
   readonly withdraw: (args: ModCallArguments["session.withdraw"]) => boolean
   readonly cancelWithdrawal: (token: string) => Promise<ModCallResults["session.withdraw-cancel"]>
   readonly notePending: () => Promise<void> | undefined
-  readonly rememberPrompt: (engine: WriterHost, eventId: string) => Promise<void>
+  readonly recordedRow: (engine: WriterHost, eventId: string) => Promise<string | undefined>
+  readonly rememberPrompt: (eventId: string) => void
   readonly pointerPending: () => Promise<void> | undefined
 }
 
@@ -106,27 +108,18 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let committed: { readonly token: string; readonly stop: Promise<ModWithdrawal> } | undefined
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
-  const writing = new Map<string, Promise<void>>()
+  const writes = new Map<string, Promise<ModCallResults["session.message"]>>()
+  let appending: Promise<void> = Promise.resolve()
 
   const recordKey = (eventId: string): string =>
     `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
 
-  const remember = async (
-    engine: WriterHost,
-    eventId: string,
-    write: RecordedWrite,
-  ): Promise<void> => {
-    try {
-      await engine.storeSet(recordKey(eventId), write)
-      const keys = (await engine.storeKeys()).filter((key) => key.startsWith(CARD_KEY_PREFIX))
-      for (const old of keys.slice(0, keys.length - CARD_RECORD_MAX)) {
-        await engine.storeDelete(old)
-      }
-    } catch {}
-  }
-
-  const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
-    const waiting: AwaitedRow = { text, stamp }
+  const awaitRow = (
+    door: AwaitedRow["door"],
+    text: string,
+    claim: RowClaim,
+  ): { readonly drop: () => void } => {
+    const waiting: AwaitedRow = { door, text, claim }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
@@ -135,15 +128,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return { drop }
   }
 
-  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
-    const text = content
-      .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
-      .join("\n")
-    const at = awaitedRows.findIndex((waiting) => text.includes(waiting.text))
+  const claimRow: MessageWriter["claimRow"] = (content, origin, door) => {
+    if (origin.kind !== "plugin" || origin.name !== MOD_PLUGIN_NAME) return undefined
+    const text = rowText(content)
+    const at = awaitedRows.findIndex(
+      (waiting) => waiting.door === door && text.includes(waiting.text),
+    )
     const waiting = awaitedRows[at]
     if (waiting === undefined) return undefined
     awaitedRows.splice(at, 1)
-    return waiting.stamp
+    return waiting.claim
   }
 
   const unread = (): string[] => {
@@ -183,21 +177,21 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     engine: WriterHost,
     text: string,
     asUser: boolean,
-    stamp: RowStamp,
+    claim: RowClaim,
   ): Promise<{ readonly drop?: string }> => {
     prompting = true
-    const row = awaitRow(text, stamp)
+    const row = awaitRow("prompt", text, claim)
     let answer: PromptSubmitResult
     try {
       answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
     } catch (error) {
       row.drop()
-      stopPrompting(stamp.wrote !== "pointer")
+      stopPrompting(claim.stamp.wrote !== "pointer")
       throw error
     }
     if (answer.drop !== undefined) {
       row.drop()
-      stopPrompting(stamp.wrote !== "pointer")
+      stopPrompting(claim.stamp.wrote !== "pointer")
       return { drop: answer.drop }
     }
     void sleep(PROMPT_ROW_MS).then(row.drop)
@@ -213,7 +207,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         engine,
         unreadRowPrompt(rows.map(([, row]) => row.message)),
         false,
-        { wrote: "pointer" },
+        { stamp: { wrote: "pointer" } },
       )
       if (drop === HOST_STOPPED) return
       for (const [uuid, row] of rows) {
@@ -225,6 +219,26 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     void pending.then(() => {
       if (pointing === pending) pointing = undefined
     })
+  }
+
+  const appendNote = (
+    engine: WriterHost,
+    content: ModCallArguments["session.message"]["content"],
+    claim?: RowClaim,
+  ): Promise<SessionAppendResult> => {
+    const run = appending.then(async () => {
+      const row = claim === undefined ? undefined : awaitRow("note", rowText(content), claim)
+      try {
+        return await engine.append({ message: { type: "user", content } })
+      } finally {
+        row?.drop()
+      }
+    })
+    appending = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   const writeMessage = async (
@@ -246,12 +260,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message.kind === "card" && message.dispatchMessageId !== undefined
         ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
         : { wrote: "message" }
+    const claim: RowClaim = {
+      stamp,
+      ...(args.attributionToken === undefined ? {} : { attributionToken: args.attributionToken }),
+    }
     if (turn === undefined && !prompting) {
       const sent = await submitPrompt(
         engine,
         args.message.text,
         args.message.kind === "person",
-        stamp,
+        claim,
       )
       if (sent.drop === undefined) return { as: "prompt" }
       if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
@@ -259,7 +277,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       stoppedCard = true
     }
-    const answer = await engine.append({ message: { type: "user", content: args.content } })
+    const answer = await appendNote(engine, args.content, claim)
     if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
     send({
       kind: "append",
@@ -286,31 +304,20 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     eventId: string,
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
-    const settle = Promise.withResolvers<ModCallResults["session.message"]>()
-    const behind = writing.get(eventId)
-    const run = (behind === undefined ? Promise.resolve() : behind.catch(() => undefined)).then(
-      async () => {
-        let written: ModCallResults["session.message"]
-        try {
-          const recorded = recordedWrite(
-            await engine.storeGet(recordKey(eventId)).catch(() => undefined),
-          )
-          written = recorded ?? (await writeMessage(engine, args))
-          if (recorded === undefined && written.deny === undefined) {
-            await remember(engine, eventId, written)
-          }
-        } catch (error) {
-          settle.reject(error)
-          return
-        }
-        settle.resolve(written)
-      },
-    )
-    writing.set(eventId, run)
-    void run.finally(() => {
-      if (writing.get(eventId) === run) writing.delete(eventId)
-    })
-    return settle.promise
+    const behind = writes.get(eventId)
+    const run = (async () => {
+      const earlier = await behind?.catch(() => undefined)
+      if (earlier !== undefined && earlier.deny === undefined) return earlier
+      return await writeMessage(engine, args)
+    })()
+    writes.set(eventId, run)
+    const forget = (): void => {
+      if (writes.get(eventId) === run) writes.delete(eventId)
+    }
+    void run.then((written) => {
+      if (written.deny !== undefined) forget()
+    }, forget)
+    return run
   }
 
   const commitWithdrawal = async (
@@ -339,9 +346,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
     try {
       const text = `The person withdrew ${rows.length} ${rows.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
-      const answer = await engine.append({
-        message: { type: "user", content: [{ type: "text", text }] },
-      })
+      const answer = await appendNote(engine, [{ type: "text", text }])
       if (answer.deny !== undefined)
         return { token: armed.token, withdrawn: [], error: answer.deny }
       for (const [uuid] of rows) watched.delete(uuid)
@@ -415,6 +420,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     notePending: () => noting?.promise,
     pointerPending: () => pointing,
-    rememberPrompt: (engine, eventId) => remember(engine, eventId, { as: "prompt" }),
+    async recordedRow(engine, eventId) {
+      const recorded: unknown = await engine.storeGet(recordKey(eventId))
+      if (typeof recorded !== "object" || recorded === null) return undefined
+      if (!("as" in recorded) || recorded.as !== "row" || !("uuid" in recorded)) return undefined
+      return typeof recorded.uuid === "string" ? recorded.uuid : undefined
+    },
+    rememberPrompt: (eventId) => {
+      writes.set(eventId, Promise.resolve({ as: "prompt" }))
+    },
   }
 }

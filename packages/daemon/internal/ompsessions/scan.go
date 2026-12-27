@@ -177,11 +177,11 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 		titled = nil
 		rows, err := p.query(ctx,
 			"SELECT path, title, title_source, head FROM ("+
-				"SELECT path, title, title_source, 0 AS kind, 0::bigint AS start_offset, substr(content, 1, $1) AS head FROM public.omp_session_files "+
+				"SELECT path, title, title_source, 0 AS kind, 0::bigint AS start_offset, substr(content, 1, $1) AS head FROM public.omp_session_files WHERE path NOT LIKE $2 "+
 				"UNION ALL "+
 				"SELECT p.path, f.title, f.title_source, 1, p.start_offset, substr(p.content, 1, $1) "+
-				"FROM public.omp_session_files_parts p JOIN public.omp_session_files f ON f.path = p.path WHERE p.start_offset < $1"+
-				") pieces ORDER BY path, kind, start_offset", headBytes)
+				"FROM public.omp_session_files_parts p JOIN public.omp_session_files f ON f.path = p.path WHERE p.start_offset < $1 AND f.path NOT LIKE $2"+
+				") pieces ORDER BY path, kind, start_offset", headBytes, KeeperMetadataPrefix+"%")
 		if err != nil {
 			return err
 		}

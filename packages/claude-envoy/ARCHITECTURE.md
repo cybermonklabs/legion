@@ -23,6 +23,19 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
+- The shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
+  A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
+  Local confirmation syncs that row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
+  The completion record is confirmed separately before the relay receives `done`.
+
+- Claude's host-record file and transcript retain their original session binding across a restart.
+  A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
+  A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
+
+- File-backed records use an OS advisory lock on a stable sidecar inode.
+  The lock protects short read, repair, append and sync operations, and ends with its process.
+  It is not a claim over delivery: no lock is held while a harness takes a message.
+
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
   The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.

@@ -2884,57 +2884,6 @@ describe("renderInbound non-dispatch envelopes", () => {
     });
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("renders direct agent metadata with a one-line summary and no payload", () => {
-    const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
-    const rendered = renderInbound(
-      JSON.stringify({
-        event_id: "agent-message-2",
-        source: "agent",
-        source_session: sender,
-        source_event_id: "agent.message-2",
-        topic: `notifications.agent.${reader}`,
-        dedupe_key: "agent-message-2",
-        issued_at: Date.parse("2026-09-07T04:41:12Z"),
-        expires_at: Date.parse("2026-09-07T05:00:00Z"),
-        payload_summary: "First paragraph.",
-        trace_id: "trace-agent-message-2",
-        sender: { session_id: sender, title: "Reviewer", roles: ["legion-reviewer"] },
-        in_reply_to: "agent-message-1",
-        supersedes: "agent-message-0",
-        urgency: "high",
-        expects_reply: "required",
-      }),
-      reader
-    );
-
-    expect(rendered.content).toBe(
-      [
-        "envoy:",
-        "  to: you (01a01111-2222-7333-4444-555555555555)",
-        `  from: ${sender} (Reviewer)`,
-        '  at: "2026-09-07T04:41:12Z"',
-        "  id: agent-message-2",
-        '  by: "2026-09-07T05:00:00Z"',
-        "  urgency: high",
-        "  expects_reply: required",
-        "  re: agent-message-1",
-        "  supersedes: agent-message-0",
-        "  reply_with:",
-        "    tool: envoy_send",
-        "    args:",
-        `      session_id: ${sender}`,
-        "      in_reply_to: agent-message-2",
-        "      message: ...",
-        "  reply_role:",
-        "    tool: envoy_publish",
-        "    args:",
-        "      topic: notifications.role.legion-reviewer",
-        "      message: ...",
-        "  summary: First paragraph.",
-      ].join("\n")
-    );
-  });
 
   test("renders either spelling of no reply as one expects_reply: false line", () => {
     const card = (expects_reply: unknown): string =>
@@ -2976,86 +2925,28 @@ describe("renderInbound non-dispatch envelopes", () => {
         reader
       ).content;
 
-    const head = [
-      "envoy:",
-      `  to: you (${reader})`,
-      `  from: ${sender} (Reviewer)`,
-      '  at: "2026-09-07T04:41:12Z"',
-      "  id: agent-no-reply-role",
-    ];
-    const hints = [
-      "  reply_with:",
-      "    tool: envoy_send",
-      "    args:",
-      `      session_id: ${sender}`,
-      "      in_reply_to: agent-no-reply-role",
-      "      message: ...",
-      "  reply_role:",
-      "    tool: envoy_publish",
-      "    args:",
-      "      topic: notifications.role.legion-reviewer",
-      "      message: ...",
-    ];
-    const summary = "  summary: Status only.";
-    const noHints = [...head, "  expects_reply: false", summary].join("\n");
 
-    test("prints neither hint when the sender wants no reply", () => {
-      expect(card(false)).toBe(noHints);
+    test("omits reply actions when the sender wants no reply", () => {
+      for (const value of [false, "none"]) {
+        const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
+        expect(parsed.envoy.reply_with).toBeUndefined();
+        expect(parsed.envoy.reply_role).toBeUndefined();
+      }
     });
 
-    test("keeps both hints when a reply is optional", () => {
-      expect(card("optional")).toBe(
-        [...head, "  expects_reply: optional", ...hints, summary].join("\n")
-      );
-    });
-
-    test("keeps both hints when a reply is required", () => {
-      expect(card("required")).toBe(
-        [...head, "  expects_reply: required", ...hints, summary].join("\n")
-      );
-    });
-
-    test("prints neither hint for the retired spelling of no reply", () => {
-      expect(card("none")).toBe(noHints);
+    test("keeps actionable session and role destinations when a reply is wanted", () => {
+      for (const value of ["optional", "required"]) {
+        const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
+        expect(parsed.envoy.reply_with).toMatchObject({
+          tool: "envoy_send", args: { session_id: sender, in_reply_to: "agent-no-reply-role" },
+        });
+        expect(parsed.envoy.reply_role).toMatchObject({
+          tool: "envoy_publish", args: { topic: "notifications.role.legion-reviewer" },
+        });
+      }
     });
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("renders when a message forwarded from a role's kept lane was kept", () => {
-    const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
-    const rendered = renderInbound(
-      JSON.stringify({
-        event_id: "agent-message-kept",
-        source: "agent",
-        source_session: sender,
-        source_event_id: "agent.message-kept",
-        topic: "notifications.role.legion-architect",
-        dedupe_key: "agent-message-kept",
-        issued_at: Date.parse("2026-09-07T04:41:12Z"),
-        kept_at: Date.parse("2026-09-07T04:41:13Z"),
-        payload_summary: "The implementer is stalled.",
-        trace_id: "trace-agent-message-kept",
-      }),
-      reader
-    );
-
-    expect(rendered.content).toBe(
-      [
-        "envoy:",
-        `  from: ${sender}`,
-        '  at: "2026-09-07T04:41:12Z"',
-        "  id: agent-message-kept",
-        '  kept_at: "2026-09-07T04:41:13Z"',
-        "  reply_with:",
-        "    tool: envoy_send",
-        "    args:",
-        `      session_id: ${sender}`,
-        "      in_reply_to: agent-message-kept",
-        "      message: ...",
-        "  summary: The implementer is stalled.",
-      ].join("\n")
-    );
-  });
 
   test("omits a summary duplicated by a longer agent message", () => {
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";

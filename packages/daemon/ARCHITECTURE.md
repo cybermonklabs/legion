@@ -255,6 +255,23 @@ A fact passes through one pipeline:
   A pod's home and `/tmp` go with the pod.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
+- A Claude Code keeper acquires its claim/session fence before reading restored files.
+  Every save checks the launch generation and unique opening in the same transaction as the write.
+  Transcript, phase and host-record files retain their original keys in the session store.
+  First acquisition pads existing rows and reserves known absent rows, so an older byte-length-only writer cannot overwrite a replacement's files.
+  Later writes never shrink a row's stored byte length.
+  Source byte offsets remain distinct from the padding in storage.
+
+- A requested Claude Code save confirms exact transcript ranges and a separate host-record prefix by reading them back from the database.
+  The receipt names the original session, journal incarnation, generation and opening.
+  The private save socket accepts only the keeper's fixed files; it exposes neither SQL nor arbitrary paths.
+  A stale opening returns no receipt and stops saving.
+  An unfenced rollback interval stays recorded until the host acknowledges its imported checkpoint.
+
+- The Claude bridge reports a sent person's input as withdrawn only when exact lifecycle evidence says it was cancelled before starting.
+  Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
+  Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
+
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.

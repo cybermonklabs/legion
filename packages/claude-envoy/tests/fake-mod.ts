@@ -77,6 +77,8 @@ export async function startFakeMod(
   const answerOf = async (request: ModRequest): Promise<ModResultValue> => {
     const answers = options.answers ?? {}
     switch (request.call) {
+      case "session.recorded":
+        return (await answers["session.recorded"]?.(request.args)) ?? {}
       case "session.message": {
         const own = answers["session.message"]
         if (own !== undefined) return await own(request.args)

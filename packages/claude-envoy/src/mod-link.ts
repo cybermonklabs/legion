@@ -8,7 +8,9 @@ import {
   type ServerResponse,
 } from "node:http"
 import { dirname } from "node:path"
+import { z } from "zod"
 import {
+  MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
@@ -16,6 +18,7 @@ import {
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_SOCKET_PATH_MAX_BYTES,
   MOD_STATUS_TAKEN,
   MOD_URL_BASE,
@@ -29,6 +32,8 @@ import {
   type ModRequestsBody,
   type ModResult,
   type ModResultValue,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
 import { shorterInterval } from "./shorter-interval"
@@ -70,6 +75,7 @@ export interface ModLinkOptions {
   readonly sessionId: string
   readonly env: Readonly<Record<string, string | undefined>>
   readonly warn?: (text: string) => void
+  readonly attribute?: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
 }
 
 interface HeldPoll {
@@ -159,6 +165,22 @@ function readResults(body: unknown): readonly ModResult[] | undefined {
       "ok" in result &&
       typeof result.ok === "boolean",
   )
+}
+
+const RowAttributionSchema = z.object({
+  token: z.string().min(1),
+  uuid: z.string().min(1),
+  door: z.enum(MOD_APPEND_DOORS),
+  submitted: z.boolean(),
+  phase: z.enum(["before-next", "after-next"]),
+  wrote: z.enum(["message", "pointer"]).optional(),
+})
+
+function readRowAttribution(body: unknown): ModRowAttribution | undefined {
+  const parsed = RowAttributionSchema.safeParse(body)
+  if (!parsed.success) return undefined
+  const { wrote, ...row } = parsed.data
+  return wrote === undefined ? row : { ...row, wrote }
 }
 
 function createEventStream(limit: number): ModEventStream {
@@ -323,7 +345,10 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     }
     if (
       incoming.method !== "POST" ||
-      (route !== MOD_ROUTE_EVENTS && route !== MOD_ROUTE_RESULTS && route !== MOD_ROUTE_REQUESTS)
+      (route !== MOD_ROUTE_EVENTS &&
+        route !== MOD_ROUTE_RESULTS &&
+        route !== MOD_ROUTE_REQUESTS &&
+        route !== MOD_ROUTE_ROW_ATTRIBUTION)
     ) {
       answerJson(response, 404, { error: `no route ${incoming.method ?? ""} ${route ?? ""}` })
       return
@@ -348,6 +373,17 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       body = text.length === 0 ? {} : JSON.parse(text)
     } catch {
       answerJson(response, 400, { error: "the body is not JSON" })
+      return
+    }
+    if (route === MOD_ROUTE_ROW_ATTRIBUTION) {
+      heard()
+      const row = readRowAttribution(body)
+      if (row === undefined) {
+        answerJson(response, 400, { error: "the body names no row" })
+        return
+      }
+      const answer = (await options.attribute?.(row)) ?? { saved: false }
+      answerJson(response, 200, answer satisfies ModRowAttributionAnswer)
       return
     }
     if (route === MOD_ROUTE_EVENTS) {

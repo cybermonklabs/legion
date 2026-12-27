@@ -1,6 +1,8 @@
 import { decode, encode } from "@toon-format/toon";
 
 export interface InboundCard {
+  readonly id?: string | undefined;
+  readonly sessionId?: string | undefined;
   readonly from: string | undefined;
   readonly dispatch: boolean;
   readonly words: { readonly text: string; readonly line: number } | undefined;
@@ -40,7 +42,22 @@ export function readInboundCard(text: string): InboundCard | undefined {
     return undefined;
   }
   const envoy = fieldOf(decoded, "envoy");
+  const printedId = fieldOf(envoy, "id") ?? fieldOf(envoy, "event_id");
   const from = fieldOf(envoy, "from");
+  const sourceSession = fieldOf(envoy, "source_session");
+  const reply = fieldOf(envoy, "reply_with");
+  const replySession = fieldOf(reply, "tool") === "envoy_send"
+    ? fieldOf(fieldOf(reply, "args"), "session_id")
+    : undefined;
+  const legacySession = typeof from === "string"
+    ? /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: \([\s\S]*\))?$/i.exec(from)?.[1]
+    : undefined;
+  const sessionId = typeof sourceSession === "string" && sourceSession !== ""
+    ? sourceSession
+    : typeof replySession === "string" &&
+        (from === replySession || (typeof from === "string" && from.startsWith(`${replySession} (`) && from.endsWith(")")))
+      ? replySession
+      : legacySession;
   const dispatch = fieldOf(envoy, "dispatch");
   const wordsAt = (depth: number, key: string, value: unknown): InboundCard["words"] => {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
@@ -73,8 +90,12 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const owner = fieldOf(dispatch, "owner");
   return {
     bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
+    ...(typeof printedId === "string" && printedId !== "" && printedId !== "unknown"
+      ? { id: printedId }
+      : {}),
     dispatch: dispatch !== undefined,
     from: typeof from === "string" ? from : undefined,
+    ...(sessionId === undefined ? {} : { sessionId }),
     note: typeof note === "string" ? note : undefined,
     words,
     structured:

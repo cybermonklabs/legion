@@ -1,12 +1,15 @@
 package claudebridge
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -622,7 +625,7 @@ func TestNativeLateRowsAndStopDoNotAffectNextTurn(t *testing.T) {
 
 func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 	for _, positive := range []bool{false, true} {
-		name := "zero_turn_withdrawn"
+		name := "zero_turn_outcome_not_known"
 		turns := "0"
 		if positive {
 			name, turns = "singleton_positive_taken", "2"
@@ -638,8 +641,8 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 			b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":` + turns + `,"user_message_uuids":["` + input + `"]}`))
 			select {
 			case got := <-answer:
-				if got.OK != positive || !positive && got.Code != "withdrawn" {
-					t.Fatalf("delivery answer: %+v, want taken=%t", got, positive)
+				if got.OK != positive || !positive && got.Code != "not_known" {
+					t.Fatalf("delivery answer: %+v, want taken=%t and no false withdrawal", got, positive)
 				}
 			default:
 				t.Fatal("delivery was neither taken nor withdrawn")
@@ -649,8 +652,8 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 				if !got.OK || got.Outcome != "stopped" || got.Withdrawn == nil {
 					t.Fatalf("Stop answer: %+v", got)
 				}
-				if positive && len(*got.Withdrawn) != 0 || !positive && (len(*got.Withdrawn) != 1 || (*got.Withdrawn)[0] != "dispatch-person") {
-					t.Fatalf("taken=%t but withdrawn=%v", positive, got.Withdrawn)
+				if len(*got.Withdrawn) != 0 {
+					t.Fatalf("a sent input was reported withdrawn without cancellation evidence: taken=%t, withdrawn=%v", positive, got.Withdrawn)
 				}
 			default:
 				t.Fatal("Stop was not answered")
@@ -1298,4 +1301,259 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 		expectNoExtraReport(t, r)
 		r.quiet()
 	})
+}
+
+const nextInput = "1547e889-7355-4a40-ac5b-51e618223ee9"
+
+const zeroTurnInterrupt = `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":0,"user_message_uuids":["` + recordedInput + `"]}`
+
+func identityRefused(t *testing.T, ch <-chan InboxAnswer, code string) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if got.OK || got.Code != code || got.Error == "" {
+			t.Fatalf("answer %+v, want code %q and a reason", got, code)
+		}
+	default:
+		t.Fatalf("no answer, want code %q", code)
+	}
+}
+
+func identityStop(b *bridge) <-chan InboxAnswer {
+	stopped := make(chan InboxAnswer, 2)
+	b.requestStop(stopRequest{id: "stop", turn: b.turn, answer: stopped}, false)
+	return stopped
+}
+
+func identityStopped(t *testing.T, ch <-chan InboxAnswer, withdrawn ...string) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if !got.OK || got.Outcome != "stopped" || got.Withdrawn == nil || !slices.Equal(*got.Withdrawn, withdrawn) {
+			t.Fatalf("Stop answer %+v, want stopped with %v withdrawn", got, withdrawn)
+		}
+	default:
+		t.Fatal("Stop was not answered")
+	}
+}
+
+func identityPerson(b *bridge) (string, <-chan InboxAnswer) {
+	answer := make(chan InboxAnswer, 2)
+	b.deliver(delivery{id: "person", message: "dispatch-person", content: "same text", answer: answer})
+	return b.native.uuid, answer
+}
+
+func identityStable(b *bridge, id, input string) <-chan InboxAnswer {
+	answer := make(chan InboxAnswer, 2)
+	b.deliver(delivery{id: id, uuid: input, message: "dispatch-" + id, content: "same text", answer: answer})
+	return answer
+}
+
+func TestNativeStopRequiresExactNotRunEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, state      string
+		started, foreign bool
+		withdrawn        []string
+	}{
+		{name: "cancelled before start", state: "cancelled", withdrawn: []string{"dispatch-person"}},
+		{name: "discarded before start", state: "discarded", withdrawn: []string{"dispatch-person"}},
+		{name: "refused before start", state: "refused", withdrawn: []string{"dispatch-person"}},
+		{name: "completed is not cancellation", state: "completed"},
+		{name: "cancelled after start", state: "cancelled", started: true},
+		{name: "other input cancelled", state: "cancelled", foreign: true},
+		{name: "generic interrupt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := identityBridge()
+			input, answer := identityPerson(b)
+			identityRow(b, input, "queued")
+			if tc.started {
+				identityStart(b, input)
+			}
+			stopped := identityStop(b)
+			if tc.state != "" {
+				named := input
+				if tc.foreign {
+					named = "other-input"
+				}
+				identityRow(b, named, tc.state)
+			}
+			identityLine(b, input, zeroTurnInterrupt)
+			code := "not_known"
+			if tc.withdrawn != nil {
+				code = "withdrawn"
+			}
+			identityRefused(t, answer, code)
+			identityStopped(t, stopped, tc.withdrawn...)
+			identityEcho(b, input)
+			identityPending(t, answer)
+		})
+	}
+}
+
+func TestNativeStopNamesAnInputCancelledBehindAnotherTurnsCleanResult(t *testing.T) {
+	b := identityBridge()
+	input, answer := identityPerson(b)
+	identityRow(b, input, "queued")
+	stopped := identityStop(b)
+	b.fromClaude([]byte(e6Recorded[45]))
+	identityPending(t, answer)
+	identityPending(t, stopped)
+	identityRow(b, input, "cancelled")
+	identityRefused(t, answer, "withdrawn")
+	identityStopped(t, stopped, "dispatch-person")
+}
+
+func TestNativeStopTimeoutKeepsRunOccupied(t *testing.T) {
+	for _, positive := range []bool{true, false} {
+		t.Run(map[bool]string{true: "own result", false: "late interrupt"}[positive], func(t *testing.T) {
+			b := identityBridge()
+			input, answer := identityPerson(b)
+			turn := b.turn
+			identityStart(b, input)
+			stopped := identityStop(b)
+			b.cfg.Clock.(*stopClock).raise(turnStopTimeout)
+			b.expireStopIfReady()
+			select {
+			case got := <-stopped:
+				if !got.OK || got.Outcome != "not_taken" || got.Withdrawn != nil {
+					t.Fatalf("timed-out Stop %+v", got)
+				}
+			default:
+				t.Fatal("Stop was not answered at its bound")
+			}
+			identityPending(t, answer)
+			if b.turn != turn || b.native.uuid != input {
+				t.Fatal("a timeout cleared a running Claude turn")
+			}
+			_, next := identitySend(b, "next")
+			identityPending(t, next)
+			if positive {
+				identityOwnResult(b, input)
+				identityAnswer(t, answer, true)
+			} else {
+				identityLine(b, input, zeroTurnInterrupt)
+				identityRefused(t, answer, "not_known")
+			}
+			if b.native.uuid == input || len(b.toClaude.pending) != 3 {
+				t.Fatal("the actual result did not release the next input")
+			}
+		})
+	}
+}
+
+func TestBridgeRepeatEchoDoesNotBlockNextDelivery(t *testing.T) {
+	t.Run("same process", func(t *testing.T) {
+		b := identityBridge()
+		first := identityStable(b, "first", recordedInput)
+		repeat := identityStable(b, "repeat", recordedInput)
+		identityRefused(t, repeat, "repeat_pending")
+		next := identityStable(b, "next", nextInput)
+		identityEcho(b, recordedInput)
+		identityRefused(t, first, "repeat_pending")
+		if b.native.uuid != nextInput {
+			t.Fatal("a replay-only step blocked the next distinct input")
+		}
+		identityStart(b, nextInput)
+		identityOwnResult(b, nextInput)
+		identityAnswer(t, next, true)
+		identityPending(t, first)
+		identityPending(t, repeat)
+		if len(b.toClaude.pending) != 2 || b.turn != "" {
+			t.Fatal("a repeat wrote another input or kept the turn")
+		}
+	})
+	t.Run("ordered single inbox connection", func(t *testing.T) {
+		b := identityBridge()
+		client, server := net.Pipe()
+		events, stop, served := make(chan event), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(served)
+			serveInbox(server, events, stop, b.cfg.clock(), b.log)
+		}()
+		t.Cleanup(func() {
+			_ = client.Close()
+			close(stop)
+			<-served
+		})
+		c := &inboxClient{t: t, conn: client, answers: bufio.NewReader(client)}
+		for _, line := range [][2]string{{"first", recordedInput}, {"repeat", recordedInput}, {"next", nextInput}} {
+			c.stable(line[0], line[1], "same text")
+			select {
+			case ev := <-events:
+				b.deliver(*ev.delivery)
+			case <-time.After(waitBound(t)):
+				t.Fatalf("the inbox handed on no delivery %s", line[0])
+			}
+		}
+		identityEcho(b, recordedInput)
+		c.deliveryAnswer("first", "Claude Code only echoed input "+recordedInput, "repeat_pending")
+		c.deliveryAnswer("repeat", "the bridge already has input "+recordedInput, "repeat_pending")
+		identityStart(b, nextInput)
+		identityEcho(b, nextInput)
+		c.deliveryAnswer("next", "", "")
+		identityOwnResult(b, nextInput)
+		if len(b.toClaude.pending) != 2 || b.turn != "" {
+			t.Fatal("the next delivery did not complete behind the repeat")
+		}
+	})
+}
+
+func TestNativeStableInputUUIDKeepsRealRunOccupied(t *testing.T) {
+	b := identityBridge()
+	first := identityStable(b, "first", recordedInput)
+	identityStart(b, recordedInput)
+	turn := b.turn
+	identityRefused(t, identityStable(b, "repeat", recordedInput), "repeat_pending")
+	next := identityStable(b, "next", nextInput)
+	identityEcho(b, recordedInput)
+	identityAnswer(t, first, true)
+	if b.turn != turn || b.native.uuid != recordedInput || len(b.toClaude.pending) != 1 {
+		t.Fatal("a replay echo cleared an actual running turn")
+	}
+	identityOwnResult(b, recordedInput)
+	identityPending(t, next)
+	if b.native.uuid != nextInput || len(b.toClaude.pending) != 2 {
+		t.Fatal("the actual result did not release the next distinct input")
+	}
+	identityRefused(t, identityStable(b, "ended-repeat", recordedInput), "repeat_pending")
+	if len(b.toClaude.pending) != 2 {
+		t.Fatal("an ended UUID was issued again")
+	}
+}
+
+func TestNativeReplayOnlyEchoLeavesAnotherRunningTurn(t *testing.T) {
+	b := identityBridge()
+	first := identityStable(b, "first", recordedInput)
+	turn := b.turn
+	b.fromClaude([]byte(e6Recorded[43]))
+	next := identityStable(b, "next", nextInput)
+	identityEcho(b, recordedInput)
+	identityRefused(t, first, "repeat_pending")
+	if b.turn != turn || len(b.toClaude.pending) != 1 {
+		t.Fatal("a replay-only echo ended the turn Claude Code runs")
+	}
+	b.fromClaude([]byte(e6Recorded[45]))
+	if b.native.uuid != nextInput || len(b.toClaude.pending) != 2 {
+		t.Fatal("the running turn's result did not release the next input")
+	}
+	identityPending(t, next)
+}
+
+func TestNativeStableInputWithdrawnUnsentCanBeSentLater(t *testing.T) {
+	b := identityBridge()
+	b.prompt(shimwire.Prompt{ID: "task", Message: "task"})
+	prompt := b.native.uuid
+	identityStart(b, prompt)
+	unsent := identityStable(b, "person", recordedInput)
+	identityRefused(t, identityStable(b, "repeat", recordedInput), "repeat_pending")
+	stopped := identityStop(b)
+	identityLine(b, prompt, zeroTurnInterrupt)
+	identityRefused(t, unsent, "withdrawn")
+	identityStopped(t, stopped, "dispatch-person")
+	later := identityStable(b, "later", recordedInput)
+	identityPending(t, later)
+	if b.native.uuid != recordedInput {
+		t.Fatal("an input Claude Code never got was held as a repeat")
+	}
 }

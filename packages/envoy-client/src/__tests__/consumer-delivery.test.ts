@@ -378,6 +378,44 @@ describe("relay frames", () => {
     });
   });
 
+  test("a keyed loss requires both valid identity headers and a gap", () => {
+    const decode = (extra: Record<string, string>) => {
+      const headers: Record<string, string> = {
+        "Envoy-Subject": ISSUE,
+        "Envoy-Stream-Seq": "42",
+        "Envoy-Stream-Id": STREAM,
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-10-27T05:00:01Z",
+        ...extra,
+      };
+      return decodeRelayFrame({
+        data: "{}",
+        headers: { get: (name) => headers[name] ?? "" },
+        reply: "_INBOX.gap-key",
+      });
+    };
+    const keyed = {
+      "Envoy-Gap": "true",
+      "Envoy-Gap-Stream-Id": "lost-stream",
+      "Envoy-Gap-Stream-Seq": "12",
+    };
+    expect(decode(keyed)).toMatchObject({
+      frame: { gap: true, gapKey: { stream_id: "lost-stream", sequence: 12 } },
+    });
+    for (const invalid of [
+      { ...keyed, "Envoy-Gap-Stream-Id": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "0" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "-1" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "1.5" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "9007199254740992" },
+      { ...keyed, "Envoy-Gap": "false" },
+    ]) {
+      expect(decode(invalid)).toHaveProperty("error");
+    }
+    expect(decode({ "Envoy-Gap": "true" })).toMatchObject({ frame: { gap: true } });
+  });
+
   test("a frame that cannot decode is answered done and never handed over", () => {
     const { delivery, replies, handed, logs } = setup();
     delivery.receive({ data: "{}", headers: { get: () => "" }, reply: "_INBOX.bad" });

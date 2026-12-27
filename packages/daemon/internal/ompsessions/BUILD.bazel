@@ -4,6 +4,7 @@ go_library(
     name = "ompsessions",
     srcs = [
         "evidence.go",
+        "keeper.go",
         "leftsettings.go",
         "ompsessions.go",
         "open.go",
@@ -30,6 +31,7 @@ go_test(
         "bound_test.go",
         "child_linux_test.go",
         "child_other_test.go",
+        "keeper_test.go",
         "left_test.go",
         "leftlog_test.go",
         "leftsettings_test.go",

@@ -73,6 +73,9 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 		b.pendingStop.requests = append(b.pendingStop.requests, req)
 		b.log.Printf("stop %s joins stop %s", req.id, b.pendingStop.requests[0].id)
 	default:
+		for i := range b.taking {
+			b.taking[i].stopped = true
+		}
 		b.pendingStop = &turnStop{
 			requests: []stopRequest{req}, queued: len(b.queue), deferred: deferred,
 			bound: b.cfg.clock().After(turnStopTimeout), started: time.Now(),
@@ -153,32 +156,35 @@ func (res resultLine) interrupted() bool {
 	return false
 }
 
-func (b *bridge) withdrawForStop(aborted bool) []string {
-	captured := b.queue[:b.pendingStop.queued]
-	person := func(d delivery) bool { return d.message != "" }
-	if len(b.taking) == 0 && len(captured) == 0 {
-		return nil
-	}
-	if !aborted && !slices.ContainsFunc(captured, person) {
-		return nil
-	}
-	var ids []string
-	var reason string
+func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, withdrawn []string) {
 	withdraw := func(d delivery) bool {
 		if d.message == "" {
 			return false
 		}
-		if reason == "" {
-			reason = "withdrawn by a stop of turn " + b.turn
-		}
-		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: "withdrawn"}
-		ids = append(ids, d.message)
+		d.refuse(codeWithdrawn, "withdrawn by a stop of turn "+b.turn)
+		withdrawn = append(withdrawn, d.message)
 		return true
 	}
-	b.taking = slices.DeleteFunc(b.taking, withdraw)
+	b.taking = slices.DeleteFunc(b.taking, func(d delivery) bool {
+		switch {
+		case !d.stopped || d.message == "":
+			return false
+		case dropped:
+			return withdraw(d)
+		}
+		d.refuse(codeNotKnown, "a stop of turn "+b.turn+" found this message already with Claude Code, which did not say whether it ran")
+		return true
+	})
+	if b.pendingStop == nil || !aborted && len(withdrawn) == 0 && (!stepped || len(b.queue) == 0) {
+		return "nothing", nil
+	}
+	captured := b.queue[:b.pendingStop.queued]
+	if len(captured) == 0 {
+		return "stopped", withdrawn
+	}
 	n := len(slices.DeleteFunc(captured, withdraw))
 	b.queue = slices.Delete(b.queue, n, len(captured))
-	return ids
+	return "stopped", withdrawn
 }
 
 func (b *bridge) addWatch(w *turnWatch) {

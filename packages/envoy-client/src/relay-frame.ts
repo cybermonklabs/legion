@@ -1,4 +1,5 @@
 import { rfc3339Millis } from "./rfc3339";
+import type { EnvoyGapKey } from "./transport";
 
 export const RelayHeader = {
   subject: "Envoy-Subject",
@@ -7,6 +8,8 @@ export const RelayHeader = {
   delivered: "Envoy-Delivered",
   storedAt: "Envoy-Stored-At",
   gap: "Envoy-Gap",
+  gapStreamID: "Envoy-Gap-Stream-Id",
+  gapStreamSeq: "Envoy-Gap-Stream-Seq",
   probe: "Envoy-Probe",
   firstHandling: "Envoy-First-Handling",
   firstHandlingReply: "Envoy-First-Handling-Reply",
@@ -30,6 +33,7 @@ export interface RelayFrame {
   readonly storedAt: string;
   readonly storedAtMs: number;
   readonly gap: boolean;
+  readonly gapKey?: EnvoyGapKey;
   readonly data: string;
   readonly reply: string;
   readonly firstHandlingEpoch?: string | undefined;
@@ -65,6 +69,17 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
   const firstHandlingEpoch = headers.get(RelayHeader.firstHandling) || undefined;
   const firstHandlingReply = headers.get(RelayHeader.firstHandlingReply) || undefined;
+  const gap = headers.get(RelayHeader.gap) === "true";
+  const gapStreamID = headers.get(RelayHeader.gapStreamID) || undefined;
+  const gapStreamSeq = headers.get(RelayHeader.gapStreamSeq) || undefined;
+  let gapKey: EnvoyGapKey | undefined;
+  if (gapStreamID !== undefined || gapStreamSeq !== undefined) {
+    const sequence = positiveInteger(gapStreamSeq);
+    if (!gap || gapStreamID === undefined || sequence === undefined) {
+      return { error: "bad Envoy gap identity" };
+    }
+    gapKey = { stream_id: gapStreamID, sequence };
+  }
   return {
     frame: {
       subject,
@@ -73,7 +88,8 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
       delivered,
       storedAt,
       storedAtMs,
-      gap: headers.get(RelayHeader.gap) === "true",
+      gap,
+      ...(gapKey === undefined ? {} : { gapKey }),
       data: typeof message.data === "string" ? message.data : decoder.decode(message.data),
       reply,
       ...(firstHandlingEpoch === undefined ? {} : { firstHandlingEpoch }),

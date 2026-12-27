@@ -17,6 +17,7 @@ import { subjectsOverlap } from "./stream-topics";
 import {
   type DeliveryAnswer,
   type DeliveryRequest,
+  type EnvoyGapKey,
   expandSubscriptionTopics,
   type ResumePoint,
 } from "./transport";
@@ -101,6 +102,12 @@ export interface ConsumerFrame extends RelayFrame {
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
   gap(notice: ConsumerGapNotice): void;
+  /**
+   * Tells one keyed loss. Fulfil it only once the notice and its record are both durable: that alone
+   * confirms the loss to the listener, which otherwise repeats it. A repeat of a recorded loss
+   * fulfils without a second notice.
+   */
+  durableGap?(notice: ConsumerGapNotice & { readonly key: EnvoyGapKey }): Promise<void>;
   log(message: string, error?: unknown): void;
 }
 
@@ -196,6 +203,10 @@ function summaryNumber(value: number): number {
   return Math.min(Math.max(0, Math.floor(value)), SUMMARY_NUMBER_MAX);
 }
 
+function gapID(key: EnvoyGapKey): string {
+  return `${key.stream_id}:${key.sequence}`;
+}
+
 export function createConsumerDelivery(options: ConsumerDeliveryOptions): ConsumerDelivery {
   const { host, ledger, sessionID } = options;
   const render = options.render ?? renderInbound;
@@ -215,6 +226,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let gapTold = false;
   let replacedTold = false;
   let gapFloor: number | undefined;
+  const keyedGaps = new Set<string>();
+  const confirmedGaps: EnvoyGapKey[] = [];
+  let registeredGap: EnvoyGapKey | undefined;
   let closed = false;
   let persisted = JSON.stringify({ follows: {} } satisfies ConsumerDeliverySnapshot);
   const entries = new Map<string, Entry>();
@@ -245,6 +259,26 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const tellGap = (kind: ConsumerGapNotice["kind"]) => {
     if (kind === "stream_recreated") replacedTold = true;
     safely("gap notice", () => host.gap({ kind, message: GAP_MESSAGES[kind] }));
+  };
+  const tellKeyedGap = async ({ stream_id, sequence }: EnvoyGapKey): Promise<void> => {
+    const key: EnvoyGapKey = { stream_id, sequence };
+    const id = gapID(key);
+    if (keyedGaps.has(id)) return;
+    keyedGaps.add(id);
+    if (host.durableGap === undefined) {
+      tellGap("retention_gap");
+      return;
+    }
+    try {
+      await host.durableGap({ kind: "retention_gap", message: GAP_MESSAGES.retention_gap, key });
+    } catch (error) {
+      keyedGaps.delete(id);
+      log(`the gap notice for sequence ${sequence} was not recorded; it stays unconfirmed`, error);
+      return;
+    }
+    if (closed) return;
+    confirmedGaps.push(key);
+    safely("gap confirmation", () => persist(true));
   };
 
   const addRefusal = (entry: Entry, refusal: RefusalClass, at = monotonic()) => {
@@ -493,7 +527,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
     if (!firstHandling) send(frame.reply, "received");
 
-    if (frame.gap && !gapTold) tellGap("retention_gap");
+    if (frame.gap) {
+      if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
+      else if (!gapTold) tellGap("retention_gap");
+    }
     gapTold = false;
     if (frame.streamID !== streamID) {
       if (streamID !== undefined && (written !== undefined || held.size > 0)) {
@@ -586,10 +623,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     };
   };
 
-  const persist = (): void => {
+  const persist = (force = false): void => {
     const current = snapshot();
     const serialized = JSON.stringify(current);
-    if (serialized === persisted) return;
+    if (!force && serialized === persisted) return;
     if (!options.persist(current)) return;
     persisted = serialized;
   };
@@ -606,13 +643,25 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       const resume = resumePoint();
       registeredResume = resume;
       replacedTold = false;
+      registeredGap = confirmedGaps[0];
       return {
         consumer: true,
         epoch: currentEpoch.id,
         ...(resume === undefined ? {} : { resume }),
+        ...(host.durableGap === undefined ? {} : { confirms_gap: true }),
+        ...(registeredGap === undefined ? {} : { confirmed_gap: registeredGap }),
       };
     },
     answered(answer) {
+      if (closed) return;
+      if (
+        registeredGap !== undefined &&
+        (answer.gap_key === undefined || gapID(answer.gap_key) !== gapID(registeredGap))
+      ) {
+        confirmedGaps.shift();
+        keyedGaps.delete(gapID(registeredGap));
+      }
+      registeredGap = undefined;
       const asked = registeredResume;
       if (answer.stream_id !== "" && answer.stream_id !== streamID) {
         tellReplacedResume(answer.stream_id);
@@ -627,7 +676,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           written = floor;
           gapFloor = floor;
         }
-        if (!replacedTold && !repeated) tellGap("retention_gap");
+        if (answer.gap_key !== undefined) void tellKeyedGap(answer.gap_key);
+        else if (!replacedTold && !repeated) tellGap("retention_gap");
         gapTold = true;
       } else {
         gapFloor = undefined;
@@ -652,7 +702,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       for (const topic of topics) follows.delete(topic);
       persist();
     },
-    persist,
+    persist: () => persist(),
     resumePoint,
     snapshot,
     restore(restored) {
@@ -667,6 +717,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     },
     close(refusal = "switch") {
       closed = true;
+      confirmedGaps.length = 0;
       queue.length = 0;
       const unsettled = [...entries.values()];
       const at = monotonic();

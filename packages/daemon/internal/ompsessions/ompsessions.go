@@ -540,38 +540,50 @@ func Append(ctx context.Context, conn *Conn, path string, saved int64, content [
 		return fmt.Errorf("write session %s: the table holds no row to append to", path)
 	}
 	return write(ctx, conn, path, saved, func(p pinned) error {
-		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
-			path, saved, string(content)); err != nil {
-			return err
-		}
-		_, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
-			path, saved+int64(len(content)), mtime.UnixMilli())
-		return err
+		return appendContent(ctx, p, path, saved, content, mtime)
 	})
 }
 
 func Replace(ctx context.Context, conn *Conn, path string, saved int64, content []byte, mtime time.Time) error {
 	return write(ctx, conn, path, saved, func(p pinned) error {
-		if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
-			path, len(content), mtime.UnixMilli()); err != nil {
-			return err
-		}
-		if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
-			return err
-		}
-		for start := 0; start < len(content); {
-			end := min(start+partBytes, len(content))
-			for end < len(content) && content[end]&0xc0 == 0x80 {
-				end--
-			}
-			if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
-				path, start, string(content[start:end])); err != nil {
-				return err
-			}
-			start = end
-		}
-		return nil
+		return replaceContent(ctx, p, path, content, mtime)
 	})
+}
+
+func insertPart(ctx context.Context, p pinned, path string, start int64, content []byte) error {
+	_, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+		path, start, string(content))
+	return err
+}
+
+func appendContent(ctx context.Context, p pinned, path string, saved int64, content []byte, mtime time.Time) error {
+	if err := insertPart(ctx, p, path, saved, content); err != nil {
+		return err
+	}
+	_, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
+		path, saved+int64(len(content)), mtime.UnixMilli())
+	return err
+}
+
+func replaceContent(ctx context.Context, p pinned, path string, content []byte, mtime time.Time) error {
+	if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
+		path, len(content), mtime.UnixMilli()); err != nil {
+		return err
+	}
+	if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
+		return err
+	}
+	for start := 0; start < len(content); {
+		end := min(start+partBytes, len(content))
+		for end < len(content) && content[end]&0xc0 == 0x80 {
+			end--
+		}
+		if err := insertPart(ctx, p, path, int64(start), content[start:end]); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
 }
 
 func write(ctx context.Context, conn *Conn, path string, saved int64, apply func(p pinned) error) error {

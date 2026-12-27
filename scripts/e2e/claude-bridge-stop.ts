@@ -32,6 +32,9 @@ type Frame = {
   type?: string;
   subtype?: string;
   id?: string;
+  uuid?: string;
+  command_uuid?: string;
+  state?: string;
   command?: string;
   success?: boolean;
   agentInvoked?: boolean;
@@ -795,14 +798,27 @@ async function early(mode: "fresh" | "resumed" | "later") {
           stopAnswerMs,
           "early delivery's answer"
         );
-        assert(
-          accepted.ok
-            ? answer.withdrawn?.length === 0
-            : accepted.code === "withdrawn" &&
-                answer.withdrawn?.length === 1 &&
-                answer.withdrawn[0] === message,
-          "the early delivery was neither taken nor correctly withdrawn"
-        );
+        const states = step.stream
+          .filter(
+            (row) =>
+              row.channel === "claude.out" &&
+              row.frame.type === "command_lifecycle" &&
+              row.frame.command_uuid === step.input.frame.uuid
+          )
+          .map((row) => row.frame.state);
+        const dropped =
+          !states.includes("started") &&
+          ["cancelled", "discarded", "refused"].some((state) => states.includes(state));
+        if (!accepted.ok && dropped) {
+          assert(accepted.code === "withdrawn", "a cancelled delivery was not answered withdrawn");
+          assert.deepEqual(answer.withdrawn, [message], "the stop did not name the cancelled message");
+        } else {
+          assert(
+            accepted.ok || accepted.code === "not_known",
+            "the early delivery was answered neither taken nor not known"
+          );
+          assert.deepEqual(answer.withdrawn, [], "the stop named a message Claude did not cancel");
+        }
         await interruptedTranscript(bridge, before, step);
         await bridge.idle(watch, turnFrom);
         const ends = bridge.rpc.values.slice(rpcFrom).filter((frame) => frame.type === "agent_end");

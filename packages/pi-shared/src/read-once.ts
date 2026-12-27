@@ -1,4 +1,5 @@
-import { cardContentDigest, cardEventID, cardText } from "./card-content";
+import { readInboundCard } from "@legion/envoy-client/inbound-card";
+import { cardContentDigest, cardText } from "./card-content";
 
 export function readOnce<T extends {}>(
   read: (value: object) => T | undefined
@@ -68,7 +69,7 @@ function readFacts(value: object): StoredFacts | undefined {
   const event = stringField(details, "event_id");
   if (event !== undefined) return { ...facts, cardKey: card ?? event };
   const content: unknown = "content" in value ? value.content : undefined;
-  const cardEvent = cardEventID(cardText(content));
+  const cardEvent = readInboundCard(cardText(content))?.id;
   return {
     ...facts,
     cardKey: card ?? stringField(details, "dispatchMessageId") ?? cardContentDigest(content),
