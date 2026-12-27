@@ -373,6 +373,20 @@ func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []
 	return checkStateEventsAfter(t, rig.database, after)
 }
 
+func TestTheSettlerKeepsTheRawIDOfADocumentCheckWithAReservedPrefix(t *testing.T) {
+	t.Parallel()
+	const id = "block:build"
+	r := newCheckStatesRig(t, ":::check{id=\""+id+"\" "+ciCheckOrdinary+"}\nThe service builds at the head.\n:::\n")
+	writeHead(t, r.database, ciJobRepository, 70, headCommit, "open", r.issue)
+	events := settleBy(t, r, r.settler)
+	if got := eventsOfCheck(events, id, headCommit); len(got) != 1 {
+		t.Fatalf("the stored check set omitted its raw block ID %q: %v", id, eventLines(events))
+	}
+	if escaped := eventsOfCheck(events, "block:"+id, headCommit); len(escaped) != 0 {
+		t.Fatalf("the stored check set used an applicability key as its ID: %v", eventLines(escaped))
+	}
+}
+
 type stateWant struct {
 	check, head, state, reason string
 }

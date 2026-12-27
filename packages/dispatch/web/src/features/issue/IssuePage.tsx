@@ -194,13 +194,12 @@ function RoleDocumentPanel({
   tab: "verification" | "plan";
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
-  const renderDocument = (hasAuthoredContent: boolean) =>
+  const renderDocument = () =>
     activated ? (
       <Tab
         active={active}
         artifact={artifact}
         documentHasWords={documentHasWords}
-        hasAuthoredContent={hasAuthoredContent}
         issueKey={issueKey}
       >
         {artifact === undefined ? null : (
@@ -225,13 +224,7 @@ function RoleDocumentPanel({
       id={`issue-${tab}-panel`}
       role="tabpanel"
     >
-      {tab === "verification" && activated ? (
-        <AuthoredConversationProjection issue={issueKey} kind="check" visible={active}>
-          {renderDocument}
-        </AuthoredConversationProjection>
-      ) : (
-        renderDocument(false)
-      )}
+      {renderDocument()}
     </div>
   );
 }

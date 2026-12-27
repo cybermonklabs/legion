@@ -39,6 +39,9 @@ func (p passRoles) any() bool {
 }
 
 func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	if check.State == "proposed" {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo}
+	}
 	if compared.live {
 		return liveResultStands(check, compared)
 	}

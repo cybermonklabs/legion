@@ -36,8 +36,8 @@ describe("check.state_changed as Go writes it", () => {
 
   test("a notice names failed runs apart from the results that count", () => {
     const payload = {
-      ...(fixture.check_form as Record<string, unknown>),
-      ci_case: "failure",
+      ...CheckStateChangedEventPayloadSchema.parse(fixture.check_form),
+      ci_case: "failure" as const,
       results: ["ci-run:12"],
       failed_ci_run_ids: [10],
     };

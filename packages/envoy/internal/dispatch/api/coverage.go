@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -46,6 +47,19 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
+	coverage, err := s.issueCoverageBlocks(ctx, q, who, issueKey, trees)
+	if err != nil {
+		return displaymodel.IssueCoverage{}, err
+	}
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		if err := appendConversationCoverage(ctx, q, who, &coverage, trees); err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+	}
+	return coverage, nil
+}
+
+func (s *server) issueCoverageBlocks(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
@@ -146,7 +160,11 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	gaps := []string{}
 	for _, requirement := range coverage.Requirements {
 		if requirement.Checks == 0 && requirement.State != graphstore.StateProposed {
-			gaps = append(gaps, noCheckGap(requirement.BlockID))
+			id := requirement.BlockID
+			if strings.HasPrefix(requirement.Ref, "dispatch://requirement/") {
+				id = requirement.Ref
+			}
+			gaps = append(gaps, noCheckGap(id))
 		}
 	}
 	return gaps

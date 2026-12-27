@@ -140,24 +140,45 @@ export function parseCanonicalBlockReference(value: string): DispatchBlockRefere
 
 export const PARENT_ATTRIBUTE = "parent";
 
-export function parseBlockPointerValue(value: string): string[] | undefined {
-  if (blockPointerValueProblem(value) !== undefined) {
+type BlockPointerField = { readonly block: string; readonly attribute: string };
+
+const REQUIREMENT_NODE_REFERENCE =
+  /^dispatch:\/\/requirement\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function permitsRequirementReference(field: BlockPointerField | undefined): boolean {
+  return (
+    (field?.block === "plan_task" && field.attribute === "serves") ||
+    (field?.block === "decision" && field.attribute === "shaped")
+  );
+}
+
+export function parseBlockPointerValue(
+  value: string,
+  field?: BlockPointerField
+): string[] | undefined {
+  if (blockPointerValueProblem(value, field) !== undefined) {
     return undefined;
   }
   return value === "" ? [] : value.split(" ");
 }
 
-export function blockPointerValueProblem(value: string): string | undefined {
+export function blockPointerValueProblem(
+  value: string,
+  field?: BlockPointerField
+): string | undefined {
   if (value === "") {
     return undefined;
   }
   if (value.startsWith(" ") || value.endsWith(" ") || value.includes("  ")) {
     return `${JSON.stringify(value)} must be block references separated by exactly one space, with none leading or trailing`;
   }
-  return blockPointersProblem(value.split(" "));
+  return blockPointersProblem(value.split(" "), field);
 }
 
-export function blockPointersProblem(values: readonly string[]): string | undefined {
+export function blockPointersProblem(
+  values: readonly string[],
+  field?: BlockPointerField
+): string | undefined {
   const seen = new Set<string>();
   for (const value of values) {
     const item = itemBlockKind(value);
@@ -165,7 +186,10 @@ export function blockPointersProblem(values: readonly string[]): string | undefi
       const article = item === "ask" ? "an" : "a";
       return `${JSON.stringify(value)} is a block of ${article} ${item}: a block[] attribute points only at a block of a document`;
     }
-    if (parseCanonicalBlockReference(value) === undefined) {
+    if (
+      parseCanonicalBlockReference(value) === undefined &&
+      !(permitsRequirementReference(field) && REQUIREMENT_NODE_REFERENCE.exec(value)?.[0] === value)
+    ) {
       return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>`;
     }
     if (seen.has(value)) {

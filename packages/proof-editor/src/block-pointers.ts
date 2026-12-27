@@ -91,9 +91,10 @@ export function findBlock(
 }
 
 export function parseBlockPointers(typeName: string, name: string, value: string): string[] {
-  const pointers = parseBlockPointerValue(value);
+  const field = { block: typeName, attribute: name };
+  const pointers = parseBlockPointerValue(value, field);
   const problem =
-    pointers === undefined ? blockPointerValueProblem(value) : parentProblem(name, pointers);
+    pointers === undefined ? blockPointerValueProblem(value, field) : parentProblem(name, pointers);
   if (problem !== undefined || pointers === undefined) {
     throw new Error(
       `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`

@@ -114,7 +114,7 @@ function validateValue(
         );
       }
       const problem =
-        blockPointersProblem(value as readonly string[]) ??
+        blockPointersProblem(value as readonly string[], { block: typeName, attribute: name }) ??
         parentProblem(name, value as readonly string[]);
       if (problem !== undefined)
         throw new Error(

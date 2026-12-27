@@ -53,6 +53,9 @@ func (m *checkWordsMemo) annotate(ctx context.Context, q store.Queryer, check *d
 }
 
 func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
+	if check.ArtifactID == "" && result.CheckArtifactID == "" {
+		return check.SHA256 != result.CheckSHA256, nil
+	}
 	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
 		return false, nil
 	}

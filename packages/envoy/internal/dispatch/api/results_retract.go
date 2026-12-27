@@ -245,12 +245,17 @@ func standingRetraction(ctx context.Context, q queryer, id string) (model.CheckR
 func loadCheckResultRetractions(
 	ctx context.Context, q queryer, artifactID string,
 ) (map[string]model.CheckResultRetracted, error) {
+	return loadTargetCheckRetractions(ctx, q, artifactID, "")
+}
+
+func loadTargetCheckRetractions(ctx context.Context, q queryer, artifactID, issue string) (map[string]model.CheckResultRetracted, error) {
+	where, target := resultTargetWhere(artifactID, issue)
 	rows, err := q.Query(ctx, `
 		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at
 		from check_result_retractions retraction
 		join check_results result on result.id = retraction.result_id
-		where result.check_artifact_id = $1::uuid
-	`, artifactID)
+		where `+where+`
+	`, target)
 	if err != nil {
 		return nil, fmt.Errorf("read the retractions of document %s: %w", artifactID, err)
 	}

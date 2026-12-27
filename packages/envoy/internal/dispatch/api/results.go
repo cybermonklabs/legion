@@ -46,9 +46,14 @@ type checkBlockRef struct {
 	BlockID    string
 }
 
+func resultCheckIdentity(check displaymodel.CheckBlock) checkBlockRef {
+	return checkBlockRef{IssueKey: check.IssueKey, ArtifactID: check.ArtifactID, BlockID: check.BlockID}
+}
+
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
+	revision                string
 	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
 	approvedDocumentVersion int
 }
@@ -394,6 +399,13 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 				return s.resolveResultRequestCommit(ctx, request, resolution)
 			}
 			pool, check := s.deps.Store.Pool, request.check.checkBlockRef
+			if check.ArtifactID == "" {
+				next, err := s.resolveCheck(ctx, pool, request.issueKey, request.callerProject, request.input.Check)
+				if err != nil {
+					return checkResolution{}, err
+				}
+				return s.resolveResultRequestCommit(ctx, request, next.checkResolution)
+			}
 			if err := refuseHiddenResultCheck(ctx, pool, request.callerProject, check.IssueKey, request.input.Check); err != nil {
 				return checkResolution{}, err
 			}
@@ -490,7 +502,13 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
-	indexed, err := lockedCheckBasis(ctx, tx, check, resolved.indexedCheck)
+	var indexed indexedCheck
+	if check.ArtifactID == "" {
+		now, readErr := s.resolveCheck(ctx, tx, issueKey, callerProject, input.Check)
+		indexed, err = now.indexedCheck, readErr
+	} else {
+		indexed, err = lockedCheckBasis(ctx, tx, check, resolved.indexedCheck)
+	}
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -513,7 +531,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := refuseHiddenResultCheck(ctx, tx, callerProject, check.IssueKey, input.Check); err != nil {
 		return recordedCheckResult{}, err
 	}
-	if indexed.Version == 0 && resolved.pinnedDocumentVersion == 0 && indexed.approvalCandidate == resolved.approvalCandidate {
+	if check.ArtifactID != "" && indexed.Version == 0 && resolved.pinnedDocumentVersion == 0 && indexed.approvalCandidate == resolved.approvalCandidate {
 		return recordedCheckResult{}, unknownCheck(input.Check)
 	}
 	if stale {
@@ -661,37 +679,37 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		return issueCheckResults{}, nil, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
-	if !held {
-		return body, nil, nil
-	}
-	var checks []displaymodel.CheckBlock
-	if atCut {
-		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
-	}
-	if err != nil {
-		return issueCheckResults{}, nil, err
-	}
-	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
-	if err != nil {
-		return issueCheckResults{}, nil, err
-	}
-	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
-	if err != nil {
-		return issueCheckResults{}, nil, err
-	}
-	for index := range checks {
-		results := recorded[checks[index].BlockID]
-		if results == nil {
-			results = []displaymodel.CheckResult{}
+	checks := body.Checks
+	if held {
+		if atCut {
+			checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
+		} else {
+			checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 		}
-		for result := range results {
-			if retraction, held := retracted[results[result].ID]; held {
-				results[result].Retracted = &retraction
+		if err != nil {
+			return issueCheckResults{}, nil, err
+		}
+		if err := attachCheckResults(ctx, s.deps.Store.Pool, checks, artifact.ID, ""); err != nil {
+			return issueCheckResults{}, nil, err
+		}
+	}
+	if !atCut {
+		authored, err := graphChecksForResults(ctx, s.deps.Store.Pool, issueKey)
+		if err != nil {
+			return issueCheckResults{}, nil, err
+		}
+		if len(authored) > 0 {
+			if err := attachCheckResults(ctx, s.deps.Store.Pool, authored, "", issueKey); err != nil {
+				return issueCheckResults{}, nil, err
+			}
+			checks = append(checks, authored...)
+			if !held {
+				repo = checkIssueRepository(ctx, s.deps.Store.Pool, issueKey)
 			}
 		}
-		checks[index].Results = results
+	}
+	if !held && len(checks) == 0 {
+		return body, nil, nil
 	}
 	var reader *comparisonReader
 	if !atCut {
@@ -720,12 +738,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		}
 	}
 	if view.check != "" {
-		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
-		if index == -1 {
-			checks = checks[:0]
-		} else {
-			checks = checks[index : index+1]
-		}
+		checks = selectCheckHistory(checks, view.check)
 	}
 	for index := range checks {
 		check := &checks[index]
@@ -742,6 +755,17 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 	}
 	body.Checks = checks
 	return body, reader, nil
+}
+
+func selectCheckHistory(checks []displaymodel.CheckBlock, reference string) []displaymodel.CheckBlock {
+	index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.Ref == reference })
+	if index == -1 {
+		index = slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == reference })
+	}
+	if index == -1 {
+		return checks[:0]
+	}
+	return checks[index : index+1]
 }
 
 func keepStandingResults(check *displaymodel.CheckBlock) {

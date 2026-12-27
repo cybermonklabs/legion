@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
+const checkResultColumns = `id::text, issue_key, check_issue_key, coalesce(check_artifact_id::text, ''), check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo,
 	carried_from, ci_absent, ci_superseded, ci_superseding_run_id`
@@ -28,7 +28,7 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 			failed, skipped, excluded, verdict, screenshots, session, actor, event_seq, commit_repo, check_subject, check_program,
 			carried_from, ci_absent
 		)
-		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+		values ($1::uuid, $2, $3, nullif($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 		returning created_at
 	`,
 		result.ID, result.IssueKey, result.CheckIssueKey, result.CheckArtifactID, result.CheckBlockID,
@@ -40,12 +40,17 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 }
 
 func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
+	return loadTargetCheckResults(ctx, q, artifactID, "")
+}
+
+func loadTargetCheckResults(ctx context.Context, q queryer, artifactID, issue string) (map[string][]displaymodel.CheckResult, error) {
+	where, target := resultTargetWhere(artifactID, issue)
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`
-		from check_results
-		where check_artifact_id = $1::uuid
+		from check_results result
+		where `+where+`
 		order by check_block_id, created_at desc, id desc
-	`, artifactID)
+	`, target)
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
@@ -65,6 +70,37 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 		return nil, err
 	}
 	return results, nil
+}
+
+func resultTargetWhere(artifactID, issue string) (string, string) {
+	if artifactID != "" {
+		return "result.check_artifact_id = $1::uuid", artifactID
+	}
+	return "result.check_artifact_id is null and result.check_issue_key = $1", issue
+}
+
+func attachCheckResults(ctx context.Context, q queryer, checks []displaymodel.CheckBlock, artifactID, issue string) error {
+	recorded, err := loadTargetCheckResults(ctx, q, artifactID, issue)
+	if err != nil {
+		return err
+	}
+	retracted, err := loadTargetCheckRetractions(ctx, q, artifactID, issue)
+	if err != nil {
+		return err
+	}
+	for index := range checks {
+		results := recorded[checks[index].BlockID]
+		if results == nil {
+			results = []displaymodel.CheckResult{}
+		}
+		for result := range results {
+			if retraction, held := retracted[results[result].ID]; held {
+				results[result].Retracted = &retraction
+			}
+		}
+		checks[index].Results = results
+	}
+	return nil
 }
 
 func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
@@ -100,13 +136,16 @@ type ciSupersedingRun struct {
 	outcome ciSupersession
 }
 
-const fallbackCommitScope = `check_artifact_id = $1::uuid and check_block_id = $2
+const fallbackCommitScope = `check_artifact_id is not distinct from nullif($1, '')::uuid and check_block_id = $2
 	and commit_repo = $3 and commit_sha = $4 and ci_absent`
 
 const fallbackSupersessionScope = fallbackCommitScope +
-	` and (check_version = $5 or check_sha256 = $6 or check_version = any($7::integer[]))`
+	` and (check_sha256 = $6 or (check_artifact_id is not null and (check_version = $5 or check_version = any($7::integer[]))))`
 
 func equivalentFallbackVersions(ctx context.Context, q queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
+	if check.ArtifactID == "" {
+		return nil, nil
+	}
 	rows, err := q.Query(ctx, `select distinct check_version from check_results where `+fallbackCommitScope+`
 		and check_version <> $5 and check_sha256 <> $6`, check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256)
 	if err != nil {

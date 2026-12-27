@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -228,28 +227,42 @@ func currentRelationshipSQL(kind, id, relation, toKind string) string {
 }
 
 func ConversationSourcePresent(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
-	if sourceUsesUUID(kind) && uuid.Validate(id) != nil {
-		return false, nil
+	parent := NodeKey{Kind: kind, ID: id}
+	present, err := ConversationSourcesPresent(ctx, q, []NodeKey{parent})
+	return present[parent], err
+}
+
+func ConversationSourcesPresent(ctx context.Context, q store.Queryer, parents []NodeKey) (map[NodeKey]bool, error) {
+	present := make(map[NodeKey]bool, len(parents))
+	if len(parents) == 0 {
+		return present, nil
 	}
-	var statement string
-	switch kind {
-	case KindComment:
-		statement = `select exists(select 1 from comments where id=$1::uuid and deleted_at is null)`
-	case KindMessage:
-		statement = `select exists(select 1 from messages where id=$1::uuid and deleted_at is null)`
-	case KindAsk:
-		statement = `select exists(select 1 from asks where id=$1::uuid and state<>'retracted')`
-	case blockKind:
-		statement = `select exists(` + planTaskSourceOwner(`$1::text`) + `)`
-	default:
-		statement = `select exists(select 1 from graph_nodes where id=$1 and kind=$2 and state<>'gone')`
-		var found bool
-		err := q.QueryRow(ctx, statement, id, kind).Scan(&found)
-		return found, err
+	kinds, ids := make([]string, len(parents)), make([]string, len(parents))
+	for index, parent := range parents {
+		kinds[index], ids[index] = parent.Kind, parent.ID
 	}
-	var found bool
-	err := q.QueryRow(ctx, statement, id).Scan(&found)
-	return found, err
+	rows, err := q.Query(ctx, `
+		select parent.kind,parent.id from unnest($1::text[],$2::text[]) parent(kind,id)
+		cross join lateral (select case when pg_input_is_valid(parent.id, 'uuid') then parent.id::uuid end as id) as parsed
+		where case parent.kind
+			when 'comment' then exists(select 1 from comments where id=parsed.id and deleted_at is null)
+			when 'message' then exists(select 1 from messages where id=parsed.id and deleted_at is null)
+			when 'ask' then exists(select 1 from asks where id=parsed.id and state<>'retracted')
+			when 'block' then exists(`+planTaskSourceOwner(`parent.id`)+`)
+			else exists(select 1 from graph_nodes where id=parent.id and kind=parent.kind and state<>'gone')
+		end`, kinds, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var parent NodeKey
+		if err := rows.Scan(&parent.Kind, &parent.ID); err != nil {
+			return nil, err
+		}
+		present[parent] = true
+	}
+	return present, rows.Err()
 }
 
 type conversationChange struct {

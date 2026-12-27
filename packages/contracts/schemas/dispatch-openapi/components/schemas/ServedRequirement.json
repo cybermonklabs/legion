@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "ref": {
+      "type": "string"
+    },
+    "removed": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ref"
+  ],
+  "type": "object"
+}

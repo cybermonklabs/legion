@@ -50,7 +50,7 @@ type comparisonReader struct {
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]comparedBranchCommit
 	branchFetches     map[[3]string]*delivery.BranchComparison
-	headCI            map[string]map[ciHeadKey]*model.CheckCI
+	headCI            map[checkBlockRef]map[ciHeadKey]*model.CheckCI
 	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
 	answers           delivery.HeadAnswers
@@ -168,7 +168,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		check.Repo = *repo
 	}
 	compared := c.comparedWith(ctx, *check)
-	compared.ci = c.headCI[check.BlockID]
+	compared.ci = c.headCI[resultCheckIdentity(*check)]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	c.prefetchDefaultBranch(ctx, *check, compared)

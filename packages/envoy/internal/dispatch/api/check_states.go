@@ -558,7 +558,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			}
 		}
 		for _, check := range checks {
-			if !applicable[check.BlockID] {
+			if !applicable[resultApplicabilityID(check)] {
 				continue
 			}
 			reads[index].checks = append(reads[index].checks, check)

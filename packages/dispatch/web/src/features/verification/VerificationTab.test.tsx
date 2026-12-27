@@ -178,7 +178,7 @@ test("the check reads only its own history when an older server returns all chec
     rows.map((row) => row.textContent?.match(/(?:Newest|Second|Third) evidence/u)?.[0])
   ).toEqual(["Newest evidence", "Second evidence", "Third evidence"]);
   expect(getIssueResults).toHaveBeenCalledTimes(2);
-  expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { check: "c1" });
+  expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { check: kept.ref });
 });
 
 test("each check reads the server's answer over every result of it", async () => {
@@ -879,16 +879,17 @@ test("a check the server gives no ci reads as an ordinary check", async () => {
   expect(screen.queryByTestId("verification-check-ci-unproved")).toBeNull();
 });
 
-test("an issue with no Verification document shows the command that makes one", () => {
+test("an issue with neither a Verification document nor authored checks shows the upload command", async () => {
   const { getIssueResults, view } = renderTab(undefined, []);
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();
   };
 
-  const empty = screen.getByTestId("verification-empty");
+  const empty = await screen.findByTestId("verification-empty");
   expect(empty.textContent).toContain("CORE-1 has no Verification document.");
   expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name verification.md");
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
-  expect(getIssueResults).not.toHaveBeenCalled();
+  expect(getIssueResults).toHaveBeenCalledTimes(1);
+  expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { results: "standing" }, true);
 });
