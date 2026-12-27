@@ -61,11 +61,12 @@ type closeCheckInputs struct {
 	basis                closeCheckBasis
 	artifact, version    string
 	update               string
+	approved             int
 	results, retractions []string
 }
 
 func (a closeCheckInputs) equal(b closeCheckInputs) bool {
-	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
+	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update && a.approved == b.approved &&
 		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions)
 }
 
@@ -196,11 +197,14 @@ func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string
 		return inputs, err
 	}
 	inputs.artifact = artifact.ID
+	if inputs.approved, err = approvedVerificationVersion(ctx, q, artifact.ID); err != nil {
+		return inputs, err
+	}
 	err = q.QueryRow(ctx, `
 		select coalesce((select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), ''),
 		       coalesce((select version::text || ':' || xmin::text from doc_updates
 		                 where artifact_id = $1 order by version desc limit 1), ''),
-		       coalesce(array_agg(result.id::text order by result.id), '{}'),
+		       coalesce(array_agg(result.id::text || ':' || result.xmin::text order by result.id), '{}'),
 		       coalesce(array_agg(retraction.result_id::text order by result.id)
 		         filter (where retraction.result_id is not null), '{}')
 		  from check_results result
