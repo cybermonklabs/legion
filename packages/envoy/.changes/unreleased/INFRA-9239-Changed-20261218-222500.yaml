@@ -7,6 +7,9 @@ body: |-
   once the clone holds objects, with an error that names both formats. `merge-bot-check`'s
   required-set read hashes `ci.yaml` in the repository's own object format, SHA-1 or SHA-256, taken
   from the id it is compared with, and refuses an id of neither.
+  The daemon release gate reads a deployment repository of either object format: its
+  `--deployment-ref`, the commit GitHub answers, the project manifest's revision and the VM hub's
+  files.
   The Inbox keeps its list mounted when the last row is dismissed, so focus follows the list's
   visibility. Phone composer tests await the loaded dialog, and Agents round-trip tests await
   the committed Inbox before returning.

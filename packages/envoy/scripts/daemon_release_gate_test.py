@@ -14,6 +14,8 @@ GATE = Path(__file__).with_name("daemon-release-gate.sh")
 DEPLOYMENT = "example-org/example-deployment"
 DEPLOYMENT_HEAD = "b" * 40
 CANDIDATE_HEAD = "c" * 40
+SHA256_DEPLOYMENT_HEAD = "b" * 64
+SHA256_CANDIDATE_HEAD = "c" * 64
 COMMIT = "1234567"
 REVISION = "abcdef0"
 RELEASE_REVISION = "d" * 40
@@ -63,10 +65,15 @@ case "$*" in
     'api repos/{DEPLOYMENT}/commits/{CANDIDATE_HEAD} --jq .sha')
         printf '%s\\n' '{CANDIDATE_HEAD}'
         ;;
-    'api repos/{DEPLOYMENT}/git/trees/{DEPLOYMENT_HEAD}?recursive=1')
+    'api repos/{DEPLOYMENT}/commits/{SHA256_CANDIDATE_HEAD} --jq .sha')
+        printf '%s\\n' '{SHA256_CANDIDATE_HEAD}'
+        ;;
+    'api repos/{DEPLOYMENT}/git/trees/{DEPLOYMENT_HEAD}?recursive=1'|\\
+    'api repos/{DEPLOYMENT}/git/trees/{SHA256_DEPLOYMENT_HEAD}?recursive=1')
         cat "$(dirname "$0")/listener-tree.json"
         ;;
-    'api repos/{DEPLOYMENT}/tarball/{DEPLOYMENT_HEAD}')
+    'api repos/{DEPLOYMENT}/tarball/{DEPLOYMENT_HEAD}'|\\
+    'api repos/{DEPLOYMENT}/tarball/{SHA256_DEPLOYMENT_HEAD}')
         cat "$(dirname "$0")/listener-repo.tgz"
         ;;
     'api repos/cybermonklabs/legion/compare/{COMMIT}...{REVISION} --jq {{status,behind_by}}'|\\
@@ -191,12 +198,26 @@ cat "$(dirname "$0")/trusted.json"
 
     def test_gate_refuses_an_unidentified_deployment_revision(self):
         self.projects({"key": "EXAMPLE", "image": IMAGE})
-        for answer in ("", "main"):
+        for answer in ("", "main", "b" * 39, "b" * 63, "b" * 65, "B" * 64):
             with self.subTest(answer=answer):
                 self.environment["GATE_TEST_DEPLOYMENT_HEAD"] = answer
                 result = self.run_gate()
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn("cannot identify", result.stdout)
+                self.assertNotIn("imagetools", self.calls.read_text(encoding="utf-8"))
+
+    def test_gate_reads_the_default_branch_of_a_sha256_deployment(self):
+        self.environment["GATE_TEST_DEPLOYMENT_HEAD"] = SHA256_DEPLOYMENT_HEAD
+        self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=SHA256_DEPLOYMENT_HEAD)
+        self.verdict(self.run_gate(), 0, "GATE OPEN")
+
+    def test_a_manifest_at_another_revision_than_the_deployment_refuses(self):
+        for revision in (CANDIDATE_HEAD, SHA256_DEPLOYMENT_HEAD, "main"):
+            with self.subTest(revision=revision):
+                self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=revision)
+                result = self.run_gate()
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn(f"names revision {revision}, but", result.stdout)
                 self.assertNotIn("imagetools", self.calls.read_text(encoding="utf-8"))
 
     def test_neutral_manifest_passes_and_reads_only_the_active_daemon_pin(self):
@@ -328,7 +349,7 @@ cat "$(dirname "$0")/trusted.json"
         self.assertIn("built as https://github.com/example-org/previous-source", result.stdout)
         self.assertNotIn("/contents/", self.calls.read_text(encoding="utf-8"))
 
-    def listener_graph(self):
+    def listener_graph(self, object_hash="sha1", tree_hash=None):
         files = {"envoy/go.mod": b"module example.invalid/envoy\n", "envoy/main.go": b"package main\n"}
         tree = []
         with tarfile.open(self.scratch / "listener-repo.tgz", "w:gz") as archive:
@@ -337,18 +358,30 @@ cat "$(dirname "$0")/trusted.json"
                 member.size = len(contents)
                 archive.addfile(member, io.BytesIO(contents))
                 git_blob = f"blob {len(contents)}\0".encode() + contents
-                tree.append({"path": name, "type": "blob", "sha": hashlib.sha1(git_blob).hexdigest()})
+                tree.append({"path": name, "type": "blob", "sha": hashlib.new(object_hash, git_blob).hexdigest()})
+        tree_id = hashlib.new(tree_hash or object_hash, b"tree").hexdigest()
         (self.scratch / "listener-tree.json").write_text(
-            json.dumps({"truncated": False, "tree": tree}), encoding="utf-8"
+            json.dumps({"sha": tree_id, "truncated": False, "tree": tree}), encoding="utf-8"
         )
 
     def test_listeners_with_canonical_sources_do_not_need_a_project_census(self):
-        self.listener_graph()
         self.environment.pop("DAEMON_RELEASE_GATE_PROJECTS")
         self.environment.pop("DAEMON_RELEASE_GATE_PROJECTS_RENDERER")
-        result = self.run_gate("--listeners")
-        self.verdict(result, 0, "GATE OPEN")
-        self.assertIn("PASS: dispatch-server", result.stdout)
+        for object_hash, head in (("sha1", DEPLOYMENT_HEAD), ("sha256", SHA256_DEPLOYMENT_HEAD)):
+            with self.subTest(object_hash=object_hash):
+                self.listener_graph(object_hash)
+                self.environment["GATE_TEST_DEPLOYMENT_HEAD"] = head
+                result = self.run_gate("--listeners")
+                self.verdict(result, 0, "GATE OPEN")
+                self.assertIn("PASS: dispatch-server", result.stdout)
+
+    def test_listeners_refuse_a_tree_that_names_its_objects_in_two_formats(self):
+        for object_hash, tree_hash in (("sha1", "sha256"), ("sha256", "sha1")):
+            with self.subTest(object_hash=object_hash):
+                self.listener_graph(object_hash, tree_hash)
+                result = self.run_gate("--listeners")
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn("names its objects in no one format of 40 or 64 hex digits", result.stdout)
 
     def test_listener_alias_requires_a_matching_render(self):
         self.listener_graph()
@@ -405,9 +438,20 @@ cat "$(dirname "$0")/trusted.json"
                 self.assertNotIn("PASS: EXAMPLE", result.stdout)
 
     def test_direct_gate_checks_an_explicit_candidate_revision(self):
-        self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=CANDIDATE_HEAD)
-        result = self.run_gate("--deployment-ref", CANDIDATE_HEAD)
-        self.verdict(result, 0, "GATE OPEN")
+        for head in (CANDIDATE_HEAD, SHA256_CANDIDATE_HEAD):
+            with self.subTest(head=head):
+                self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=head)
+                result = self.run_gate("--deployment-ref", head)
+                self.verdict(result, 0, "GATE OPEN")
+
+    def test_a_deployment_ref_that_is_no_full_commit_id_is_refused(self):
+        self.projects({"key": "EXAMPLE", "image": IMAGE})
+        for ref in ("c" * 39, "c" * 41, "c" * 63, "c" * 65, "C" * 64, "main"):
+            with self.subTest(ref=ref):
+                result = self.run_gate("--deployment-ref", ref)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("--deployment-ref must be a full lowercase commit ID", result.stderr)
+                self.assertFalse(self.calls.exists())
 
     def test_clients_require_the_default_branch(self):
         self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=CANDIDATE_HEAD)
