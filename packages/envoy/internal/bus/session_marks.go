@@ -12,11 +12,37 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const sessionMarkGet = "$JS.API.DIRECT.GET.KV_" + native.SessionMarksBucket + ".$KV." + native.SessionMarksBucket + "." + native.SessionMarkKeyPrefix
+const (
+	sessionMarkStream  = "KV_" + native.MarksBucket
+	sessionMarkSubject = "$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix
+	sessionMarkGet     = "$JS.API.DIRECT.GET." + sessionMarkStream + "." + sessionMarkSubject
+)
 
+// ErrUnreadableSessionMark is a stored mark.<sid> that the native mark contract refuses. Such a
+// mark may stand, so no reader takes it for an absent or an ended one.
+var ErrUnreadableSessionMark = errors.New("the session mark does not decode under the native mark contract")
+
+// SessionMarkRequest sends one JetStream API request. The direct read and the leader read of a
+// mark take the same one.
 type SessionMarkRequest func(context.Context, string, []byte) (*nats.Msg, error)
 
-// ReadSessionMark requests one literal key. It needs neither a bucket handle nor a write grant.
+// RequestWithContext lets a SessionMarkRequest serve as a JetStreamAPI's requests.
+func (r SessionMarkRequest) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return r(ctx, subject, data)
+}
+
+// DecodeSessionMark decodes mark.<sid> under the native mark contract, the one grammar every
+// reader of the key shares. A record the contract refuses answers ErrUnreadableSessionMark.
+func DecodeSessionMark(id string, data []byte) (native.MarkRecord, error) {
+	record, err := native.DecodeMarkRecord(data)
+	if err != nil {
+		return native.MarkRecord{}, fmt.Errorf("%w: mark.%s: %w", ErrUnreadableSessionMark, id, err)
+	}
+	return record, nil
+}
+
+// ReadSessionMark requests one literal key by direct get, which any replica can answer. It needs
+// neither a bucket handle nor a write grant.
 func ReadSessionMark(ctx context.Context, request SessionMarkRequest, id string) ([]byte, error) {
 	if !native.ValidNativeSessionID(id) {
 		return nil, nil
@@ -35,14 +61,18 @@ func ReadSessionMark(ctx context.Context, request SessionMarkRequest, id string)
 	}
 }
 
-// SessionSuspension reads the standing state and display time, not a host or title.
+// SessionSuspension reads the standing state and the stored display time, not a host or title.
+// A direct get can come from a replica, so this read is for display alone.
 func (c *Client) SessionSuspension(ctx context.Context, id string) (standing bool, markedAt string, err error) {
 	data, err := ReadSessionMark(ctx, c.requestConfirmed, id)
 	if err != nil || data == nil {
 		return false, "", err
 	}
-	mark, err := native.DecodeSessionMark(data)
-	return mark.Standing, mark.MarkedAt, err
+	record, err := DecodeSessionMark(id, data)
+	if err != nil || record.Ended != nil {
+		return false, "", err
+	}
+	return true, record.MarkedAtText(), nil
 }
 
 // SessionSuspensionAtLeader reads the mark at the stream's leader, for a write that its absence
@@ -53,30 +83,42 @@ func (c *Client) SessionSuspensionAtLeader(ctx context.Context, id string) (bool
 		ctx, cancel = context.WithTimeout(ctx, c.ownBucketReadTimeout())
 		defer cancel()
 	}
-	return readSessionMarkAtLeader(ctx, JetStreamAPI{Requests: confirmedRequests{c}}, id)
+	return readSessionMarkAtLeader(ctx, JetStreamAPI{Requests: SessionMarkRequest(c.requestConfirmed)}, id)
 }
 
-type confirmedRequests struct{ client *Client }
-
-func (r confirmedRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	return r.client.requestConfirmed(ctx, subject, data)
+// ReadSessionMarkAtLeader reads one mark at the stream's leader: nil where the leader holds no
+// value for it, the stored bytes where it holds one. A direct get can come from a replica that has
+// not yet stored the mark's newest value, so only this read shows that a mark does not stand.
+func ReadSessionMarkAtLeader(ctx context.Context, request SessionMarkRequest, id string) ([]byte, error) {
+	return sessionMarkAtLeader(ctx, JetStreamAPI{Requests: request}, id)
 }
 
-// readSessionMarkAtLeader takes a leader's "no message" as an absent mark only where the leader's
-// index of exactly that subject lists none; where it lists one it cannot read, the mark may stand.
+// readSessionMarkAtLeader is the claim's read: whether the mark stands at the stream's leader. An
+// answer that is neither a record the contract reads nor a confirmed absence is an error, and an
+// error frees no claim.
 func readSessionMarkAtLeader(ctx context.Context, api JetStreamAPI, id string) (bool, error) {
-	if !native.ValidNativeSessionID(id) {
-		return false, nil
+	data, err := sessionMarkAtLeader(ctx, api, id)
+	if err != nil || data == nil {
+		return false, err
 	}
-	stream := "KV_" + native.SessionMarksBucket
-	subject := "$KV." + native.SessionMarksBucket + "." + native.SessionMarkKeyPrefix + id
+	record, err := DecodeSessionMark(id, data)
+	return err == nil && record.Ended == nil, err
+}
+
+// sessionMarkAtLeader takes a leader's "no message" as an absent mark only where the leader's
+// index of exactly that subject lists none; where it lists one it cannot read, the mark may stand.
+func sessionMarkAtLeader(ctx context.Context, api JetStreamAPI, id string) ([]byte, error) {
+	if !native.ValidNativeSessionID(id) {
+		return nil, nil
+	}
+	stream, subject := sessionMarkStream, sessionMarkSubject+id
 	request, err := json.Marshal(lastStoredMessageRequest{LastFor: subject})
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
 	if err != nil {
-		return false, fmt.Errorf("read session mark %s at the stream leader: %w", id, err)
+		return nil, fmt.Errorf("read session mark %s at the stream leader: %w", id, err)
 	}
 	var got struct {
 		Error   *jetstream.APIError `json:"error,omitempty"`
@@ -86,38 +128,33 @@ func readSessionMarkAtLeader(ctx context.Context, api JetStreamAPI, id string) (
 		} `json:"message,omitempty"`
 	}
 	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		return false, fmt.Errorf("decode the leader's answer for session mark %s: %w", id, err)
+		return nil, fmt.Errorf("decode the leader's answer for session mark %s: %w", id, err)
 	}
 	if got.Error != nil && got.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
 		listed, err := subjectListed(ctx, api, stream, subject)
 		if err != nil {
-			return false, fmt.Errorf("read the stream leader's index of session mark %s: %w", id, err)
+			return nil, fmt.Errorf("read the stream leader's index of session mark %s: %w", id, err)
 		}
 		if listed {
-			return false, &UnreadableSubjectError{Stream: stream, Subject: subject}
+			return nil, &UnreadableSubjectError{Stream: stream, Subject: subject}
 		}
-		return false, nil
+		return nil, nil
 	}
 	if got.Error != nil {
-		return false, fmt.Errorf("read session mark %s at the stream leader: %w", id, got.Error)
+		return nil, fmt.Errorf("read session mark %s at the stream leader: %w", id, got.Error)
 	}
 	if got.Message == nil {
-		return false, fmt.Errorf("the leader's answer for session mark %s holds no message", id)
+		return nil, fmt.Errorf("the leader's answer for session mark %s holds no message", id)
 	}
 	var operation string
 	if len(got.Message.Header) > 0 {
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {
-			return false, fmt.Errorf("decode the headers of session mark %s: %w", id, err)
+			return nil, fmt.Errorf("decode the headers of session mark %s: %w", id, err)
 		}
 		operation = header.Get(kvOperationHeader)
 	}
-	data, err := sessionMarkBody(operation, got.Message.Data)
-	if err != nil || data == nil {
-		return false, err
-	}
-	mark, err := native.DecodeSessionMark(data)
-	return mark.Standing, err
+	return sessionMarkBody(operation, got.Message.Data)
 }
 
 func sessionMarkBody(operation string, data []byte) ([]byte, error) {

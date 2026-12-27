@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
@@ -35,6 +37,69 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	return uri, kv
 }
 
+// canonicalMark is a standing mark.<sid> as native.EncodeMarkRecord writes it, from the fields of
+// the shared vector "an ended mark with its snapshot", after change edits the record.
+func canonicalMark(t *testing.T, change func(*native.MarkRecord)) string {
+	t.Helper()
+	record := native.MarkRecord{
+		Owner: "legion", Actor: "actor-7", BindingGeneration: 2, N: 3,
+		PublicationID: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Lane: native.OwnerWakePrefix + "legion",
+		Source:   native.MarkPosition{StreamID: "NOTIF7a1Qx", Seq: 120},
+		MarkedAt: time.Date(2026, 12, 24, 10, 0, 0, 123456789, time.UTC),
+		Version:  4, Term: native.MarkTerm{Counter: 5, StreamID: "FANOUT5c2W"},
+	}
+	if change != nil {
+		change(&record)
+	}
+	encoded, err := native.EncodeMarkRecord(record)
+	if err != nil {
+		t.Fatalf("the native contract refuses the test's mark record: %v", err)
+	}
+	return string(encoded)
+}
+
+// endedAtTheRecordsN ends the record as the shared vector does: case (a) at the record's own N.
+func endedAtTheRecordsN(record *native.MarkRecord) {
+	record.Ended = &native.MarkEnded{
+		Case: native.MarkEndCaseA, N: record.N, Applied: native.MarkPosition{StreamID: "NOTIF7a1Qx", Seq: 140},
+		At: time.Date(2026, 12, 24, 10, 5, 30, 0, time.UTC), Snapshot: native.MarkPosition{StreamID: "CTXREC3b9K", Seq: 77},
+	}
+}
+
+// refusedMark changes one field of a canonical mark, and checks that the native contract refuses
+// the result, so each refusal row fails for the reason it names.
+func refusedMark(t *testing.T, canonical, before, after string) string {
+	t.Helper()
+	if strings.Count(canonical, before) != 1 {
+		t.Fatalf("%q is not in the canonical mark exactly once: %s", before, canonical)
+	}
+	refused := strings.Replace(canonical, before, after, 1)
+	if _, err := native.DecodeMarkRecord([]byte(refused)); err == nil {
+		t.Fatalf("the native contract reads %s, which the test needs refused", refused)
+	}
+	return refused
+}
+
+// The rows each reader refuses as unreadable, never as an absent or ended mark: the shared
+// vectors' N mismatches, an end whose snapshot names no position, and a standing mark whose
+// marked_at is missing or is not a canonical time.
+func refusedMarks(t *testing.T) map[string]string {
+	t.Helper()
+	standing, ended := canonicalMark(t, nil), canonicalMark(t, endedAtTheRecordsN)
+	const stamp = `"marked_at":"2026-12-24T10:00:00.123456789Z",`
+	return map[string]string{
+		"an end naming an older mark":       refusedMark(t, ended, `"case":"a","n":3`, `"case":"a","n":2`),
+		"an end naming a newer mark":        refusedMark(t, ended, `"case":"a","n":3`, `"case":"a","n":4`),
+		"an end with an empty snapshot":     refusedMark(t, ended, `"snapshot":{"stream_id":"CTXREC3b9K","seq":77}`, `"snapshot":{}`),
+		"a standing mark with no time":      refusedMark(t, standing, stamp, ``),
+		"a standing mark with no real time": refusedMark(t, standing, stamp, `"marked_at":"not a time",`),
+		"a time that is not canonical":      refusedMark(t, standing, stamp, `"marked_at":"2026-12-24T10:00:00.1234567890Z",`),
+		"a state of two forms":              refusedMark(t, standing, `"state":{"standing":{}}`, `"state":{"standing":{},"ended":{}}`),
+		"a state of an unknown form":        refusedMark(t, standing, `"state":{"standing":{}}`, `"state":{"removing":{}}`),
+		"no JSON value":                     `{`,
+	}
+}
+
 func TestSessionMarkMustDecodeToDecideWhetherClaimIsHeld(t *testing.T) {
 	t.Parallel()
 	uri, kv := leaderReadBucket(t, "envoy_session_marks")
@@ -45,26 +110,24 @@ func TestSessionMarkMustDecodeToDecideWhetherClaimIsHeld(t *testing.T) {
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
 	const id = "test-session"
-	const stamp = "2026-12-22T08:09:10.123456789Z"
-	check := func(body, want string, standing, unavailable bool) {
+	check := func(name, body, want string, standing, unreadable bool) {
 		t.Helper()
 		if _, err := kv.Put("mark."+id, []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 		active, got, err := client.SessionSuspension(ctx, id)
-		if active != standing || got != want || (err != nil) != unavailable {
-			t.Errorf("%s: standing=%t, time=%q, err=%v; want %t, %q, unavailable=%t", body, active, got, err, standing, want, unavailable)
+		if active != standing || got != want || (err != nil) != unreadable || errors.Is(err, ErrUnreadableSessionMark) != unreadable {
+			t.Errorf("%s: standing=%t, time=%q, err=%v; want %t, %q, unreadable=%t", name, active, got, err, standing, want, unreadable)
 		}
 	}
-	check(`{"state":{"standing":{}},"marked_at":"`+stamp+`"}`, stamp, true, false)
-	check(`{"state":{"standing":{}}}`, "", true, false)
-	check(`{"state":{"standing":{}},"marked_at":"not a time"}`, "", true, false)
-	check(`{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}},"marked_at":"`+stamp+`"}`, "", false, false)
-	check(`{"state":{"standing":{},"ended":{}}}`, "", false, true)
-	check(`{"state":{"ended":{}}}`, "", false, true)
-	check(`{"state":{"removing":{}}}`, "", false, true)
-	check(`{"state":{},"marked_at":"`+stamp+`"}`, "", false, true)
-	check(`{`, "", false, true)
+	check("a standing mark", canonicalMark(t, nil), "2026-12-24T10:00:00.123456789Z", true, false)
+	check("a time with no fraction", canonicalMark(t, func(record *native.MarkRecord) {
+		record.MarkedAt = time.Date(2026, 12, 22, 8, 9, 10, 0, time.UTC)
+	}), "2026-12-22T08:09:10Z", true, false)
+	check("an ended mark", canonicalMark(t, endedAtTheRecordsN), "", false, false)
+	for name, body := range refusedMarks(t) {
+		check(name, body, "", false, true)
+	}
 }
 
 // A claim write acts on a mark's absence or end, which a replica that is behind can answer, so the
@@ -96,8 +159,9 @@ func TestTheClaimsMarkReadAsksTheStreamLeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := testwait.Context(t)
-	const standing = `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z"}`
-	const ended = `{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}}}`
+	standing := canonicalMark(t, nil)
+	ended := canonicalMark(t, endedAtTheRecordsN)
+	refused := refusedMarks(t)
 	put := func(id, body string) {
 		t.Helper()
 		if _, err := kv.Put("mark."+id, []byte(body)); err != nil {
@@ -107,6 +171,9 @@ func TestTheClaimsMarkReadAsksTheStreamLeader(t *testing.T) {
 	put("standing", standing)
 	put("ended", ended)
 	put("unreadable", `{`)
+	for name, body := range refused {
+		put(strings.ReplaceAll(name, " ", "-"), body)
+	}
 	put("deleted", standing)
 	if err := kv.Delete("mark.deleted"); err != nil {
 		t.Fatal(err)
@@ -157,6 +224,13 @@ func TestTheClaimsMarkReadAsksTheStreamLeader(t *testing.T) {
 		held, err := client.SessionSuspensionAtLeader(ctx, tc.id)
 		if held != tc.held || (err != nil) != tc.unavailable {
 			t.Errorf("leader read of mark.%s = %t, %v; want standing=%t, unavailable=%t", tc.id, held, err, tc.held, tc.unavailable)
+		}
+	}
+	for name := range refused {
+		id := strings.ReplaceAll(name, " ", "-")
+		held, err := client.SessionSuspensionAtLeader(ctx, id)
+		if held || !errors.Is(err, ErrUnreadableSessionMark) {
+			t.Errorf("leader read of mark.%s (%s) = %t, %v; want an unreadable mark, which frees no claim", id, name, held, err)
 		}
 	}
 	if standing, _, err := client.SessionSuspension(ctx, "unknown-operation"); standing || err == nil {
@@ -211,6 +285,54 @@ func TestTheClaimsMarkReadTakesARefusedGrantForNoAnswer(t *testing.T) {
 		if held || !errors.Is(err, refused) {
 			t.Errorf("the claim's mark read over %v = %t, %v; want an error naming it, never an absent mark", refused, held, err)
 		}
+	}
+}
+
+// The cross-family gate's regression test at a1ba6a07: an end for an older mark is no end of the
+// current one, so the claim's leader read refuses it and frees nothing. The fixture is the shared
+// vector "an ended mark with its snapshot", byte for byte.
+func TestSol10ClaimLeaderRejectsAnEndForAnOlderMark(t *testing.T) {
+	const good = `{"owner":"legion","actor":"actor-7","binding_generation":2,"n":3,"publication_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0","lane":"notifications.envoy.ownerwake.legion","source":{"stream_id":"NOTIF7a1Qx","seq":120},"marked_at":"2026-12-24T10:00:00.123456789Z","visibility":{"unknown":{}},"state":{"ended":{"case":"a","n":3,"applied":{"stream_id":"NOTIF7a1Qx","seq":140},"at":"2026-12-24T10:05:30Z","snapshot":{"stream_id":"CTXREC3b9K","seq":77}}},"version":4,"term":{"counter":5,"stream_id":"FANOUT5c2W"}}`
+	if strings.Count(good, `"case":"a","n":3`) != 1 {
+		t.Fatal("bad fault anchor")
+	}
+	if decoded, err := native.DecodeMarkRecord([]byte(good)); err != nil {
+		t.Fatalf("the shared vector does not decode: %v", err)
+	} else if encoded, err := native.EncodeMarkRecord(decoded); err != nil || string(encoded) != good {
+		t.Fatalf("the fixture is not the canonical encoding of its record: %s, %v", encoded, err)
+	}
+	bad := strings.Replace(good, `"case":"a","n":3`, `"case":"a","n":2`, 1)
+	for _, row := range []struct {
+		name            string
+		body            string
+		wantUnavailable bool
+	}{
+		{"genuine end of current mark", good, false},
+		{"end names prior mark generation", bad, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			decoded, canonicalErr := native.DecodeMarkRecord([]byte(row.body))
+			if row.wantUnavailable {
+				if canonicalErr == nil || !strings.Contains(canonicalErr.Error(), "state.ended.n is not the record's n") {
+					t.Fatalf("canonical decoder: %v", canonicalErr)
+				}
+			} else if canonicalErr != nil || decoded.Ended == nil || decoded.N != 3 || decoded.Ended.N != 3 {
+				t.Fatalf("fixture is not a valid, matching end: %+v / %v", decoded, canonicalErr)
+			}
+			data, err := json.Marshal(map[string]any{"message": map[string]any{"data": []byte(row.body)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := &scriptedRequests{answers: []string{string(data)}}
+			held, err := readSessionMarkAtLeader(t.Context(), JetStreamAPI{Requests: req}, "ses-checked")
+			want := []string{"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}
+			if !slices.Equal(req.sent, want) {
+				t.Fatalf("wrong control: sent %v, want %v", req.sent, want)
+			}
+			if held || (err != nil) != row.wantUnavailable {
+				t.Fatalf("claim leader read held=%t err=%v, want held=false unavailable=%t (canonical decoder: %v)", held, err, row.wantUnavailable, canonicalErr)
+			}
+		})
 	}
 }
 

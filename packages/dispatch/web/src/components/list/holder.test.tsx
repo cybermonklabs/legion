@@ -352,6 +352,51 @@ test("the issue read's own holder_state outranks an agent list that does not nam
   }
 });
 
+test("a suspended holder is labelled Suspended, not Running, and keeps its claim over an older unresponsive registry entry", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      runningAgent({
+        session_id: "session-one",
+        title: "Implementer",
+        last_seen: lastSeen,
+        state: "unresponsive",
+      }),
+    ])
+  );
+  const view = header({ ...base, claim }, { holder_state: "suspended" });
+  try {
+    const chip = await screen.findByTestId("issue-claim");
+    await waitFor(() =>
+      expect(
+        chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
+      ).toBe("suspended")
+    );
+    expect(within(chip).getByRole("img", { name: "Suspended" })).toBeDefined();
+    expect(within(chip).queryByRole("img", { name: "Running" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-claim-unresponsive")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-claim-takeable")).not.toBeInTheDocument();
+    expect(
+      claimIsTakeable(
+        claim,
+        {
+          lastSeen: () => lastSeen,
+          state: () => "unresponsive" as const,
+          titles: new Map([["session-one", "Implementer"]]),
+        },
+        Date.now(),
+        { holder_state: "suspended" }
+      )
+    ).toBe(false);
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
 function stalledRegistry(sessionID: string, lastSeen: number | undefined) {
   return {
     lastSeen: (id: string) => (id === sessionID ? lastSeen : undefined),

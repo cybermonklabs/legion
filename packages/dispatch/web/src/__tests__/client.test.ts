@@ -2066,6 +2066,76 @@ test("listAgentStates against a Dispatch with no states route answers the same r
   expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
 });
 
+test("listAgentStates against a Dispatch with no states route keeps a suspended row suspended, with or without a heartbeat", async () => {
+  const listed = [
+    {
+      capabilities: ["steer"],
+      dir: "/work/asleep",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 0,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: [],
+      session_id: "asleep-session",
+      state: "suspended",
+      suspended_since: "2026-12-22T08:09:10.123456789Z",
+      title: "Asleep",
+    },
+    {
+      capabilities: ["steer"],
+      dir: "/work/dozing",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 1_700_000_000_700,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: [],
+      session_id: "dozing-session",
+      state: "suspended",
+      suspended_since: "2026-12-22T09:10:11Z",
+      title: "Dozing",
+    },
+  ];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/agents/states")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/agents/states" },
+        { status: 404 }
+      );
+    }
+    if (path === "/api/v1/agents") return Response.json(listed);
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  expect(await api.listAgentStates(["dozing-session", "asleep-session"], [])).toEqual([
+    {
+      capabilities: ["steer"],
+      dir: "/work/asleep",
+      host: "devbox",
+      last_seen: null,
+      machine_id: "devbox",
+      roles: [],
+      session_id: "asleep-session",
+      state: "suspended",
+      title: "Asleep",
+    },
+    {
+      capabilities: ["steer"],
+      dir: "/work/dozing",
+      host: "devbox",
+      last_seen: 1_700_000_000_700,
+      machine_id: "devbox",
+      roles: [],
+      session_id: "dozing-session",
+      state: "suspended",
+      title: "Dozing",
+    },
+  ]);
+  expect(stub.requests.at(-1)?.path).toBe("/api/v1/agents");
+});
+
 test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
   const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
   const stub = stubFetch(({ path }) => {

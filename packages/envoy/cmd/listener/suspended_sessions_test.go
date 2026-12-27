@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,146 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// sessionMark is a standing mark.<sid> as native.EncodeMarkRecord writes it: the shared vectors'
+// writer fields, marked at 2026-12-22T08:09:10Z, after each change.
+func sessionMark(t *testing.T, changes ...func(*native.MarkRecord)) string {
+	t.Helper()
+	record := native.MarkRecord{
+		Owner: "legion", Actor: "actor-7", BindingGeneration: 2, N: 3,
+		PublicationID: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Lane: native.OwnerWakePrefix + "legion",
+		Source:   native.MarkPosition{StreamID: "NOTIF7a1Qx", Seq: 120},
+		MarkedAt: time.Date(2026, 12, 22, 8, 9, 10, 0, time.UTC),
+		Version:  4, Term: native.MarkTerm{Counter: 5, StreamID: "FANOUT5c2W"},
+	}
+	for _, change := range changes {
+		change(&record)
+	}
+	encoded, err := native.EncodeMarkRecord(record)
+	if err != nil {
+		t.Fatalf("the native contract refuses the test's mark record: %v", err)
+	}
+	return string(encoded)
+}
+
+func markTime(text string) func(*native.MarkRecord) {
+	return func(record *native.MarkRecord) {
+		at, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			panic(err)
+		}
+		record.MarkedAt = at
+	}
+}
+
+func markTitle(title string) func(*native.MarkRecord) {
+	return func(record *native.MarkRecord) { record.Title = &title }
+}
+
+func markHost(host string) func(*native.MarkRecord) {
+	return func(record *native.MarkRecord) { record.Host = &host }
+}
+
+func markProjects(projects ...string) func(*native.MarkRecord) {
+	return func(record *native.MarkRecord) {
+		record.StoredVisibility = &native.Visibility{Known: true, Projects: append([]string{}, projects...)}
+	}
+}
+
+func markVisibilityUnknown(record *native.MarkRecord) {
+	record.StoredVisibility = &native.Visibility{}
+}
+
+// markEnded ends the record as the shared vector "an ended mark with its snapshot" does.
+func markEnded(record *native.MarkRecord) {
+	record.Ended = &native.MarkEnded{
+		Case: native.MarkEndCaseA, N: record.N, Applied: native.MarkPosition{StreamID: "NOTIF7a1Qx", Seq: 140},
+		At: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), Snapshot: native.MarkPosition{StreamID: "CTXREC3b9K", Seq: 77},
+	}
+}
+
+// refusedSessionMark changes one field of a canonical mark and checks that the native contract
+// refuses the result, so each such row is left out for the reason it names.
+func refusedSessionMark(t *testing.T, canonical, before, after string) string {
+	t.Helper()
+	if strings.Count(canonical, before) != 1 {
+		t.Fatalf("%q is not in the canonical mark exactly once: %s", before, canonical)
+	}
+	refused := strings.Replace(canonical, before, after, 1)
+	if _, err := native.DecodeMarkRecord([]byte(refused)); err == nil {
+		t.Fatalf("the native contract reads %s, which the test needs refused", refused)
+	}
+	return refused
+}
+
+const (
+	markDirectGet   = "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark."
+	markLeaderGet   = "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"
+	markLeaderIndex = "$JS.API.STREAM.INFO.KV_envoy_session_marks"
+	markSubject     = "$KV.envoy_session_marks.mark."
+)
+
+// directMarkReply answers a direct get as a copy holding body does: 404 where it holds none.
+func directMarkReply(body string, found bool) *nats.Msg {
+	reply := nats.NewMsg("reply")
+	reply.Header.Set("Nats-Time-Stamp", "2026-12-22T09:10:11.987654321Z")
+	if found {
+		reply.Data = []byte(body)
+	} else {
+		reply.Header.Set("Status", "404")
+	}
+	return reply
+}
+
+// leaderMarkReply answers the stream leader's read of one mark, whose session read names: its
+// last message where read gives one, a delete marker where it gives deleted, and otherwise no
+// message, which the leader's index of that subject lists where listed is true.
+func leaderMarkReply(subject string, request []byte, read func(id string) (body string, deleted, listed bool)) (*nats.Msg, error) {
+	var asked struct {
+		LastFor string `json:"last_by_subj"`
+		Filter  string `json:"subjects_filter"`
+	}
+	if err := json.Unmarshal(request, &asked); err != nil {
+		return nil, err
+	}
+	reply := nats.NewMsg("reply")
+	switch subject {
+	case markLeaderGet:
+		id, ok := strings.CutPrefix(asked.LastFor, markSubject)
+		if !ok {
+			return nil, errors.New("unexpected leader read of " + asked.LastFor)
+		}
+		body, deleted, _ := read(id)
+		var answer any
+		switch {
+		case deleted:
+			answer = map[string]any{"message": map[string]any{"hdrs": []byte("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n")}}
+		case body != "":
+			answer = map[string]any{"message": map[string]any{"data": []byte(body)}}
+		default:
+			answer = map[string]any{"error": map[string]any{"code": 404, "err_code": 10037, "description": "no message found"}}
+		}
+		data, err := json.Marshal(answer)
+		reply.Data = data
+		return reply, err
+	case markLeaderIndex:
+		id, ok := strings.CutPrefix(asked.Filter, markSubject)
+		if !ok {
+			return nil, errors.New("unexpected leader index read of " + asked.Filter)
+		}
+		state := map[string]any{"messages": 0}
+		total := 0
+		if _, _, listed := read(id); listed {
+			state, total = map[string]any{"messages": 1, "subjects": map[string]int{asked.Filter: 1}}, 1
+		}
+		data, err := json.Marshal(map[string]any{"total": total, "state": state, "cluster": map[string]any{"leader": "n1"}})
+		reply.Data = data
+		return reply, err
+	}
+	return nil, errors.New("unexpected mark lookup subject " + subject)
+}
 
 func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 	t.Parallel()
@@ -27,12 +168,14 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 	register(t, d, "awake", session.SessionEntry{MachineID: "test-machine", Title: "running", Projects: []string{"OUT"}})
 	register(t, d, "no-project-live", session.SessionEntry{MachineID: "test-machine", BrokerToken: true})
 	const markedAt = "2026-12-22T08:09:10.123456789Z"
+	// The contract's title bound is 256 bytes: a 256-byte title is read, one past it refused.
+	atBound := sessionMark(t, markTime(markedAt), markHost("example-devpods"), markTitle(strings.Repeat("é", 128)), markProjects())
 	marks := fakeSessionMarks(t, map[string]string{
-		"asleep":               `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"waiting","visibility":{"projects":["OUT"]}}`,
-		"no-project-suspended": `{"state":{"standing":{}},"marked_at":"` + markedAt + `","title":"waiting without a project","visibility":{"projects":[]}}`,
-		"unknown":              `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"hidden","visibility":{"unknown":{}}}`,
-		"missing":              `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"hidden"}`,
-		"oversized":            `{"state":{"standing":{}},"marked_at":"` + markedAt + `","host":"example-devpods","title":"` + strings.Repeat("é", 129) + `","visibility":{"projects":[]}}`,
+		"asleep":               sessionMark(t, markTime(markedAt), markHost("example-devpods"), markTitle("waiting"), markProjects("OUT")),
+		"no-project-suspended": sessionMark(t, markTime(markedAt), markTitle("waiting without a project"), markProjects()),
+		"unknown":              sessionMark(t, markTime(markedAt), markHost("example-devpods"), markTitle("hidden"), markVisibilityUnknown),
+		"missing":              sessionMark(t, markTime(markedAt), markHost("example-devpods"), markTitle("hidden")),
+		"oversized":            refusedSessionMark(t, atBound, strings.Repeat("é", 128), strings.Repeat("é", 129)),
 	})
 	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{marks: marks.read})
 	const path = "/v1/sessions?include=suspended"
@@ -91,7 +234,7 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 		}
 		check(path, response.Body.String(), tc.ids...)
 	}
-	marks.set("asleep", `{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}},"marked_at":"`+markedAt+`","visibility":{"projects":["OUT"]}}`)
+	marks.set("asleep", sessionMark(t, markTime(markedAt), markProjects("OUT"), markEnded))
 	check(path, read(path), "awake", "no-project-live", "no-project-suspended")
 	marks.set("asleep", "")
 	check(path, read(path), "awake", "no-project-live", "no-project-suspended")
@@ -104,8 +247,8 @@ func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	register(t, d, "awake", session.SessionEntry{MachineID: "test-machine", Title: "running", Projects: []string{"OUT"}})
-	const listed = `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z","title":"waiting","visibility":{"projects":["OUT"]}}`
-	const ended = `{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}},"visibility":{"projects":["OUT"]}}`
+	listed := sessionMark(t, markTitle("waiting"), markProjects("OUT"))
+	ended := sessionMark(t, markProjects("OUT"), markEnded)
 	marks := fakeSessionMarks(t, map[string]string{"asleep": listed})
 	available := true
 	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
@@ -136,9 +279,13 @@ func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
 	marks.set("finished", ended)
 	listing("an ended mark beside a listed one", get(path), "complete")
 	for name, record := range map[string]string{
-		"unknown visibility": `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z","visibility":{"unknown":{}}}`,
-		"no visibility":      `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z"}`,
-		"no marked_at":       `{"state":{"standing":{}},"visibility":{"projects":["OUT"]}}`,
+		"unknown visibility":          sessionMark(t, markVisibilityUnknown),
+		"no visibility":               sessionMark(t),
+		"no marked_at":                refusedSessionMark(t, listed, `"marked_at":"2026-12-22T08:09:10Z",`, ``),
+		"an end naming an older mark": refusedSessionMark(t, ended, `"case":"a","n":3`, `"case":"a","n":2`),
+		"an end naming a newer mark":  refusedSessionMark(t, ended, `"case":"a","n":3`, `"case":"a","n":4`),
+		"an end with an empty snapshot": refusedSessionMark(t, ended,
+			`"snapshot":{"stream_id":"CTXREC3b9K","seq":77}`, `"snapshot":{}`),
 		"an unreadable mark": `{`,
 	} {
 		marks.set("left-out", record)
@@ -200,7 +347,7 @@ func TestSuspendedRosterPreservesRegistrationAndSurvivesUnavailableMarks(t *test
 	})
 	const stamp = "2026-12-22T08:09:10.123456789Z"
 	marks := fakeSessionMarks(t, map[string]string{
-		"session": `{"state":{"standing":{}},"marked_at":"` + stamp + `","title":"mark title","visibility":{"projects":[]}}`,
+		"session": sessionMark(t, markTime(stamp), markTitle("mark title"), markProjects()),
 	})
 	bucketAvailable := true
 	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
@@ -248,7 +395,7 @@ func TestSuspendedRowDoesNotLendMarkScopeToUnknownRegistrationFields(t *testing.
 		Dir: "/private-registration",
 	})
 	marks := fakeSessionMarks(t, map[string]string{
-		"session": `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z","title":"verified-title","host":"verified-host","visibility":{"projects":["OUT"]}}`,
+		"session": sessionMark(t, markTitle("verified-title"), markHost("verified-host"), markProjects("OUT")),
 	})
 	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
 		dispatchPrincipal: testDispatchPrincipal, marks: marks.read,
@@ -303,20 +450,177 @@ func (f sessionMarkFixture) read(ctx context.Context, ids []string) ([]suspended
 			}
 			return keys, nil
 		},
-		request: func(_ context.Context, subject string, _ []byte) (*nats.Msg, error) {
-			id, ok := strings.CutPrefix(subject, "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.")
-			if !ok {
-				return nil, errors.New("unexpected mark lookup subject")
+		request: func(_ context.Context, subject string, data []byte) (*nats.Msg, error) {
+			if id, ok := strings.CutPrefix(subject, markDirectGet); ok {
+				body, found := f.records[id]
+				return directMarkReply(body, found), nil
 			}
-			reply := nats.NewMsg("reply")
-			reply.Header.Set("Nats-Time-Stamp", "2026-12-22T09:10:11.987654321Z")
-			if body, found := f.records[id]; found {
-				reply.Data = []byte(body)
-			} else {
-				reply.Header.Set("Status", "404")
-			}
-			return reply, nil
+			// The fixture's leader holds what its copies hold.
+			return leaderMarkReply(subject, data, func(id string) (string, bool, bool) {
+				body, found := f.records[id]
+				return body, false, found
+			})
 		},
 	}
 	return store.list(ctx, ids)
+}
+
+// The cross-family gate's regression test at a1ba6a07: the leader's stored-key read and a
+// replica's direct read can disagree on the same key. A direct answer that the mark is absent or
+// ended lets the list leave the mark out and still say it is complete only where the stream
+// leader gives that answer too.
+func TestSol10RosterDoesNotSayCompleteWhenIndexAndReplicaDisagree(t *testing.T) {
+	d, clock := stalledSessionsRig(t)
+	register(t, d, "asleep", session.SessionEntry{MachineID: "test-machine", Title: "was running", Projects: []string{"OUT"}})
+	clock.advance(3 * time.Hour)
+	d.sessions.PruneLapsed()
+	if _, presence := d.sessions.Lookup("asleep"); presence != session.Gone {
+		t.Fatalf("control: presence is %s, want gone", presence)
+	}
+	register(t, d, "awake", session.SessionEntry{MachineID: "test-machine", Title: "running", Projects: []string{"OUT"}})
+	standing := sessionMark(t, markProjects("OUT"))
+	olderEnded := sessionMark(t, markProjects("OUT"), markEnded)
+	// What the stream leader answers for mark.asleep: no read at all, a refusal (a NATS user
+	// without the leader-read grant), a delete marker, a subject its index lists but it cannot
+	// read, a subject its index no longer lists, or the record it holds.
+	const (
+		noLeaderRead = ""
+		refused      = "refused"
+		deleted      = "deleted"
+		unreadable   = "unreadable"
+		unlisted     = "unlisted"
+	)
+	for _, tc := range []struct {
+		name, direct, leader, want string
+		keyInLeaderIndex           bool
+		wantIDs, wantLeaderReads   int
+	}{
+		{"standing confirmed", standing, noLeaderRead, "complete", true, 2, 0},
+		{"lagging replica misses listed mark", "", refused, "partial", true, 1, 1},
+		{"lagging replica returns older ended mark", olderEnded, refused, "partial", true, 1, 1},
+		{"genuinely unlisted control", "", noLeaderRead, "complete", false, 1, 0},
+		{"leader shows the mark a lagging replica misses", "", standing, "complete", true, 2, 1},
+		{"leader shows the mark standing over a replica's older end", olderEnded, standing, "complete", true, 2, 1},
+		{"leader confirms the replica's end", olderEnded, olderEnded, "complete", true, 1, 1},
+		{"leader confirms the mark deleted", "", deleted, "complete", true, 1, 1},
+		{"leader lists the mark but cannot read it", "", unreadable, "partial", true, 1, 1},
+		{"leader no longer lists the mark", "", unlisted, "complete", true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var indexReads, directReads, leaderReads int
+			marks := sessionMarkStore{
+				keys: func(_ context.Context, bucket, filter string) ([]string, error) {
+					indexReads++
+					if bucket != "envoy_session_marks" || filter != "mark.>" {
+						return nil, errors.New("wrong index filter")
+					}
+					if !tc.keyInLeaderIndex {
+						return nil, nil
+					}
+					return []string{"mark.asleep"}, nil
+				},
+				request: func(_ context.Context, subject string, data []byte) (*nats.Msg, error) {
+					if strings.HasPrefix(subject, markDirectGet) {
+						directReads++
+						if subject != markDirectGet+"asleep" {
+							return nil, errors.New("wrong direct subject")
+						}
+						return directMarkReply(tc.direct, tc.direct != ""), nil
+					}
+					if subject == markLeaderGet {
+						leaderReads++
+					}
+					if tc.leader == refused {
+						return nil, nats.ErrPermissionViolation
+					}
+					return leaderMarkReply(subject, data, func(id string) (string, bool, bool) {
+						switch {
+						case id != "asleep" || tc.leader == unlisted:
+							return "", false, false
+						case tc.leader == deleted:
+							return "", true, true
+						case tc.leader == unreadable:
+							return "", false, true
+						}
+						return tc.leader, false, true
+					})
+				},
+			}
+			handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{marks: marks.list})
+			r := httptest.NewRecorder()
+			handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive,suspended", nil))
+			if got := r.Header().Get("Envoy-Suspended-Listing"); got != tc.want {
+				t.Errorf("Envoy-Suspended-Listing=%q, want %q with leader key=%t, %d direct and %d leader reads; body=%s",
+					got, tc.want, tc.keyInLeaderIndex, directReads, leaderReads, r.Body)
+			}
+			var rows []listenerwire.SessionInfo
+			if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &rows) != nil || len(rows) != tc.wantIDs || rows[len(rows)-1].SessionID != "awake" {
+				t.Fatalf("HTTP %d, got rows %s want %d including awake", r.Code, r.Body, tc.wantIDs)
+			}
+			if tc.wantIDs == 2 && (rows[0].SessionID != "asleep" || rows[0].State != listenerwire.SessionSuspended || rows[0].MarkedAt != "2026-12-22T08:09:10Z") {
+				t.Errorf("the leader's standing mark should show asleep suspended at its stored time: %+v", rows[0])
+			}
+			wantDirect := 0
+			if tc.keyInLeaderIndex {
+				wantDirect = 1
+			}
+			if indexReads != 1 || directReads != wantDirect || leaderReads != tc.wantLeaderReads {
+				t.Errorf("index/direct/leader reads=%d/%d/%d, want 1/%d/%d", indexReads, directReads, leaderReads, wantDirect, tc.wantLeaderReads)
+			}
+		})
+	}
+}
+
+// The listener takes a mark's title, host and project keys only within the native contract's
+// bounds, and gives Dispatch exactly the verified project keys of a shown row's mark, which
+// Dispatch's roster check of each row's projects reads. A mark past a bound is withheld, so the
+// list says it is partial; it is never shown with fewer keys or a cut field.
+func TestASuspendedRowKeepsTheContractsBoundsAndItsVerifiedProjects(t *testing.T) {
+	t.Parallel()
+	if native.MarkProjectsMax != 64 || native.MarkTitleMaxBytes != 256 || native.MarkHostMaxBytes != 64 {
+		t.Fatalf("the contract's bounds are %d projects, a %d-byte title and a %d-byte host; the listener's own were 64, 256 and 64",
+			native.MarkProjectsMax, native.MarkTitleMaxBytes, native.MarkHostMaxBytes)
+	}
+	d, _ := stalledSessionsRig(t)
+	projects := make([]string, native.MarkProjectsMax)
+	for i := range projects {
+		projects[i] = fmt.Sprintf("P%02d", i)
+	}
+	title, host := strings.Repeat("é", native.MarkTitleMaxBytes/2), strings.Repeat("h", native.MarkHostMaxBytes)
+	atBounds := sessionMark(t, markTitle(title), markHost(host), markProjects(projects...))
+	last := fmt.Sprintf("%q]", projects[len(projects)-1])
+	marks := fakeSessionMarks(t, map[string]string{
+		"at-bounds":     atBounds,
+		"projects-past": refusedSessionMark(t, atBounds, last, fmt.Sprintf("%q,%q]", projects[len(projects)-1], "Q00")),
+		"title-past":    refusedSessionMark(t, atBounds, title, title+"é"),
+		"host-past":     refusedSessionMark(t, atBounds, `"host":"`+host+`"`, `"host":"`+host+`h"`),
+	})
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+		dispatchPrincipal: testDispatchPrincipal, marks: marks.read,
+	})
+	list := func(want string) []listenerwire.SessionInfo {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive,suspended", nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
+		var rows []listenerwire.SessionInfo
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &rows) != nil {
+			t.Fatalf("roster: %d %s", response.Code, response.Body.String())
+		}
+		if got := response.Header().Get("Envoy-Suspended-Listing"); got != want {
+			t.Errorf("Envoy-Suspended-Listing=%q, want %q: %s", got, want, response.Body.String())
+		}
+		return rows
+	}
+	rows := list("partial")
+	if len(rows) != 1 || rows[0].SessionID != "at-bounds" || rows[0].Title != title || rows[0].Host != host ||
+		rows[0].Projects == nil || !slices.Equal(*rows[0].Projects, projects) {
+		t.Fatalf("want only at-bounds, whole, with its %d project keys: %+v", len(projects), rows)
+	}
+	for _, id := range []string{"projects-past", "title-past", "host-past"} {
+		marks.set(id, "")
+	}
+	if rows := list("complete"); len(rows) != 1 || rows[0].SessionID != "at-bounds" {
+		t.Fatalf("want at-bounds alone: %+v", rows)
+	}
 }

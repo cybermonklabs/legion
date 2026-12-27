@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const tmuxPlaceWire = `{` +
@@ -213,9 +214,19 @@ func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
 	marks := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
 		Bucket: "envoy_session_marks", Storage: natsgo.MemoryStorage,
 	})
-	_, err := marks.Put("mark."+id, []byte(`{"state":{"standing":{}},"marked_at":"`+stamp+
-		`","host":"direct mark host","title":"direct mark title","visibility":{"projects":["PRIV"]}}`))
+	host, title := "direct mark host", "direct mark title"
+	record, err := native.EncodeMarkRecord(native.MarkRecord{
+		Owner: "legion", Actor: "actor-7", BindingGeneration: 2, N: 3,
+		PublicationID: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Lane: native.OwnerWakePrefix + "legion",
+		Source:   native.MarkPosition{StreamID: "NOTIF7a1Qx", Seq: 120},
+		MarkedAt: time.Date(2026, 12, 22, 8, 9, 10, 123456789, time.UTC), Host: &host, Title: &title,
+		StoredVisibility: &native.Visibility{Known: true, Projects: []string{"PRIV"}},
+		Version:          4, Term: native.MarkTerm{Counter: 5, StreamID: "FANOUT5c2W"},
+	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marks.Put("mark."+id, record); err != nil {
 		t.Fatal(err)
 	}
 	rig.served.deps.SessionSuspension = client.SessionSuspension

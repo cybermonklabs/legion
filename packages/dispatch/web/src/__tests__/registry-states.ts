@@ -2,48 +2,18 @@ import { type Mock, spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
-import { api } from "../api/client";
+import { api, statesOfList } from "../api/client";
 import type { Agent, AgentStateRow } from "../api/types";
 import { agentStatesQuery, chunkNames } from "../features/refs/agent-registry";
 import { answerRequests } from "./network";
 
-export function stateRow(agent: Agent): AgentStateRow {
-  const state =
-    agent.state === "unresponsive" || agent.state === "suspended" ? agent.state : "live";
-  return {
-    capabilities: agent.capabilities,
-    dir: agent.dir,
-    host: agent.host,
-    last_seen: state !== "live" && agent.last_seen !== 0 ? agent.last_seen : null,
-    machine_id: agent.machine_id,
-    ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
-    roles: agent.roles,
-    session_id: agent.session_id,
-    state,
-    title: agent.title,
-  };
-}
-
-function statesAnswer(
-  listed: readonly Agent[],
-  sessions: readonly string[],
-  roles: readonly string[]
-): AgentStateRow[] {
-  return listed
-    .filter(
-      (agent) =>
-        sessions.includes(agent.session_id) ||
-        (agent.roles ?? []).some((role) => roles.includes(role))
-    )
-    .sort((left, right) => (left.session_id < right.session_id ? -1 : 1))
-    .map(stateRow);
-}
-
+// The mocks answer a states read with the client's own full-list conversion, so a test's rows
+// follow what the real fallback returns; client.test.ts pins that conversion with literal rows.
 export function statesOf(
   agents: readonly Agent[] | (() => readonly Agent[])
 ): (sessions: readonly string[], roles: readonly string[]) => Promise<AgentStateRow[]> {
   return async (sessions, roles) =>
-    statesAnswer(typeof agents === "function" ? agents() : agents, sessions, roles);
+    statesOfList(typeof agents === "function" ? agents() : agents, sessions, roles);
 }
 
 export interface RegistrySpies {
@@ -62,7 +32,7 @@ export function answerRegistry(answer: ListenerAnswer, spies?: RegistrySpies): R
   };
   listAgents.mockImplementation(listed);
   listAgentStates.mockImplementation(async (sessions, roles) =>
-    statesAnswer(await listed(), sessions, roles)
+    statesOfList(await listed(), sessions, roles)
   );
   return { listAgentStates, listAgents };
 }
@@ -76,7 +46,7 @@ export function seedChunk(
   const { roles, sessions } = chunkNames(values);
   client.setQueryData(
     agentStatesQuery(values).queryKey,
-    statesAnswer(agents, sessions, roles),
+    statesOfList(agents, sessions, roles),
     options
   );
 }
@@ -85,7 +55,7 @@ export function answerStatesRequests(agents: readonly Agent[]): void {
   answerRequests(
     http.get("/api/v1/agents/states", ({ request }) => {
       const query = new URL(request.url).searchParams;
-      const items = statesAnswer(agents, query.getAll("id"), query.getAll("role"));
+      const items = statesOfList(agents, query.getAll("id"), query.getAll("role"));
       return Response.json({ items, limit: 100, offset: 0, total: items.length });
     })
   );

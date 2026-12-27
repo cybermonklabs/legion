@@ -928,7 +928,8 @@ function watchBody(
   });
 }
 
-function statesOfList(
+/** A states read answered from the full agent list, for a Dispatch with no states route. */
+export function statesOfList(
   agents: readonly Agent[],
   sessions: readonly string[],
   roles: readonly string[]

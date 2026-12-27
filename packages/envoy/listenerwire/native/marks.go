@@ -108,6 +108,12 @@ func (r MarkRecord) Visibility() Visibility {
 	return *r.StoredVisibility
 }
 
+// MarkedAtText is marked_at as the record holds it. DecodeMarkRecord takes only a time's canonical
+// text, so this is that text byte for byte, for a reader that shows or compares the stored time.
+func (r MarkRecord) MarkedAtText() string {
+	return canonicalTime(r.MarkedAt)
+}
+
 // MarkTombstone is a deleted record's copy, and a create's prior, with Case the end case of the
 // record it replaces, which a late mark of its binding at or below its N is answered ended by.
 type MarkTombstone struct {

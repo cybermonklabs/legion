@@ -66,7 +66,12 @@ import {
   sendMethod,
 } from "../conversation/send-request";
 import { AgentAvailabilityNote, AgentName, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
-import { listedAgentState, useAgentRows } from "../refs/agent-registry";
+import {
+  type AgentState,
+  type ListedAgentState,
+  listedAgentState,
+  useAgentRows,
+} from "../refs/agent-registry";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
@@ -277,14 +282,17 @@ function SentOutcomes({
   );
 }
 
-type RecipientState =
-  | "running"
-  | "suspended"
-  | "unresponsive"
-  | "unlisted"
-  | "unlisted alone"
-  | "unlisted on issue"
-  | "unknown";
+// A recipient the agent list does not name is this composer's own case; a listed recipient takes
+// the agent list's state, which AgentAvailabilityNote decides whether to show.
+type UnlistedRecipient = "unlisted" | "unlisted alone" | "unlisted on issue";
+
+type RecipientState = ListedAgentState | UnlistedRecipient | "unknown";
+
+function agentStateOf(state: RecipientState): AgentState {
+  return state === "unlisted" || state === "unlisted alone" || state === "unlisted on issue"
+    ? "unknown"
+    : state;
+}
 
 const STATE_WORDS: Record<RecipientState, string> = {
   running: "Running",
@@ -655,9 +663,7 @@ export function ComposeDialogBody({ onClose }: { onClose: () => void }): ReactNo
                         />{" "}
                         <AgentAvailabilityNote
                           lastSeen={listed.get(sessionId)?.last_seen}
-                          state={
-                            state === "unresponsive" || state === "suspended" ? state : "unknown"
-                          }
+                          state={agentStateOf(state)}
                         />
                         <span>
                           {" · "}

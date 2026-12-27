@@ -51,6 +51,7 @@ export {
   agentsQuery,
   chunkNames,
   EMPTY_AGENTS,
+  type ListedAgentState,
   listedAgentState,
   namesValues,
   type RegistryNames,

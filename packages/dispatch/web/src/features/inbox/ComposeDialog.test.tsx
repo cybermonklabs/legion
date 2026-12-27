@@ -538,6 +538,32 @@ test("an unlisted recipient's warning distinguishes issue comments from broadcas
   }
 });
 
+test("a suspended recipient reads Suspended and that a message can wake it, then Running once it runs", async () => {
+  const user = userEvent.setup();
+  const suspended = { ...reviewer, state: "suspended" } satisfies Agent;
+  const dialog = renderDialog([planner, suspended, builder]);
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    const states = within(screen.getByRole("list", { name: "Each recipient's state" }));
+    const row = states.getByText("Reviewer").closest("li") as HTMLElement;
+    const running = states.getByText("Planner").closest("li") as HTMLElement;
+    await waitFor(() => expect(row).toHaveTextContent("A message can wake this session"));
+    expect(within(row).getByTestId("agent-suspended")).toHaveTextContent("Suspended");
+    expect(row).not.toHaveTextContent("Running");
+    expect(running).toHaveTextContent("Running");
+    expect(running).not.toHaveTextContent("A message can wake this session");
+    expect(within(running).queryByTestId("agent-suspended")).not.toBeInTheDocument();
+    act(() => {
+      dialog.queryClient.setQueryData(agentsQuery().queryKey, [planner, reviewer, builder]);
+    });
+    await waitFor(() => expect(row).toHaveTextContent("Running"));
+    expect(row).not.toHaveTextContent("A message can wake this session");
+    expect(within(row).queryByTestId("agent-suspended")).not.toBeInTheDocument();
+  } finally {
+    dialog.restore();
+  }
+});
+
 test("the draft and issue stay as recipients change, and clearing the issue keeps the draft", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();

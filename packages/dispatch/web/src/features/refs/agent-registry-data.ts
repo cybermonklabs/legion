@@ -7,7 +7,10 @@ import { partyOfAddress, sessionOfAddress } from "./party-mention";
 
 export type AgentState = "running" | "unresponsive" | "suspended" | "not-running" | "unknown";
 
-export function listedAgentState(state: string): "running" | "unresponsive" | "suspended" {
+/** The state of a session the agent list names: a listed row is never not running or unknown. */
+export type ListedAgentState = Extract<AgentState, "running" | "unresponsive" | "suspended">;
+
+export function listedAgentState(state: string): ListedAgentState {
   return state === "unresponsive" || state === "suspended" ? state : "running";
 }
 

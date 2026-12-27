@@ -403,6 +403,28 @@ test("an unresponsive session in no pane says so in words", async () => {
   }
 });
 
+test("a suspended session in no pane says since when its mark stands, with no second state badge", async () => {
+  const markedAt = "2026-12-22T08:09:10.123456789Z";
+  const machine = renderMachine([
+    session(id("a"), undefined, {
+      last_seen: Date.now() - 2 * 60 * 60_000,
+      state: "suspended",
+      suspended_since: markedAt,
+    }),
+  ]);
+  try {
+    const row = await screen.findByTestId("machine-outside-session");
+    const state = within(row).getByTestId("machine-outside-session-state");
+    expect(state).toHaveAttribute("data-state", "suspended");
+    expect(state.textContent).toStartWith("Suspended since");
+    expect(state.querySelector("time")).toHaveAttribute("datetime", markedAt);
+    expect(within(row).queryByTestId("agent-suspended")).toBeNull();
+    expect(within(row).queryByTestId("agent-unresponsive")).toBeNull();
+  } finally {
+    machine.close();
+  }
+});
+
 test("a machine whose name is past the address's cap names itself and links to the Agents page for all of it", async () => {
   const host = "h".repeat(SEARCH_QUERY_MAX + 1);
   const machine = renderMachine([session(id("a"), undefined, { host, machine_id: host })], host);

@@ -112,8 +112,15 @@ export function ClaimChip({
   }
   const heard = currentClaimEvidence(claim.actor.id, registry, liveness);
   const holding = claimHolds(claim, registry.titles, heard);
+  // A suspended holder keeps the claim as a live one does, but is not running: the label says so.
   const holderState =
-    holding === "holds" ? "running" : holding === "lapsed" ? "not-running" : holding;
+    holding === "holds" && heard.holder_state === "suspended"
+      ? "suspended"
+      : holding === "holds"
+        ? "running"
+        : holding === "lapsed"
+          ? "not-running"
+          : holding;
   const lapsed = holding === "lapsed";
   const unresponsive = holding === "unresponsive";
   const lastSeen = registry.lastSeen(claim.actor.id);

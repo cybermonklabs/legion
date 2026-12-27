@@ -19,7 +19,6 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
-        "mark_display.go",
         "marks.go",
         "marks_generated.go",
         "position.go",

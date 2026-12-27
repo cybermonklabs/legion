@@ -25,8 +25,8 @@ import {
 import { AGENT_GROUPS, groupAgents } from "../agents/agent-groups";
 import { agentsAddress } from "../agents/agent-search";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
-import { AgentAvailabilityNote, AgentName } from "../refs/AgentName";
-import { listedAgentState, useAgentRows } from "../refs/agent-registry";
+import { AgentName } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { parseMachinePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -202,16 +202,11 @@ function OutsideTmuxPart({
               <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
               <SessionActivity
                 agent={agent}
+                availability
                 className={`text-xs ${textMutedOnCanvas}`}
                 group={group}
                 testId="machine-outside-session-state"
               />
-              {agent.suspended_since ? null : (
-                <AgentAvailabilityNote
-                  lastSeen={agent.last_seen}
-                  state={listedAgentState(agent.state)}
-                />
-              )}
             </li>
           ))
         )}
