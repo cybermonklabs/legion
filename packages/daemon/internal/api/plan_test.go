@@ -1156,6 +1156,30 @@ func TestRegisterPlanTakesADependentReviewerWithNoImplementer(t *testing.T) {
 	}
 }
 
+// A plan registered today, not one carried through an upgrade: its task b joins two inputs and
+// takes the issue's merge, and no step of it implements. Selection takes it, and the steps Legion
+// stores are the two the plan declares, so Legion adds no implementer of its own (INFRA-3570 R12,
+// R13).
+func TestRegisterPlanTakesANewPlanWhoseJoiningMergingTaskHasNoImplementer(t *testing.T) {
+	t.Parallel()
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a, c := taskBlock("a", "implementer reviewer"), taskBlock("c", "implementer reviewer")
+	needs := childRef("a") + " " + childRef("c")
+	w.h.handoffs.givePlan(childDoc, 1, roleBlock("auditor", plan.TypeReview), a, c, needing(taskBlock("b", "tester auditor"), needs))
+	if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, []string{"a", "c", "b"}) {
+		t.Fatalf("the first version of a plan whose merging task joins two inputs with no implementer added %v, want a, c and b", got)
+	}
+	var steps string
+	if err := w.h.store.Pool().QueryRow(t.Context(), `select string_agg(position || ' ' || role, ', ' order by position)
+		from plan_steps where issue = 'LEGION-209' and generation = 1 and task = 'b'`).Scan(&steps); err != nil {
+		t.Fatalf("read the stored steps of b: %v", err)
+	}
+	if steps != "1 tester, 2 auditor" {
+		t.Fatalf("the stored steps of b are %q, want %q: the first step prepares the branch and Legion adds no implementer", steps, "1 tester, 2 auditor")
+	}
+}
+
 func TestRegisterPlanRefusesAJoinWhenItsPreparerIsItsOnlyChecker(t *testing.T) {
 	t.Parallel()
 	for _, steps := range []string{"reviewer:prep", "reviewer:prep tester:prep", "tester:prep"} {
