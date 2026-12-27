@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -169,6 +170,39 @@ func TestTheVectorMigrationOnAVectorItsMigratingLoginOwns(t *testing.T) {
 			}
 			t.Logf("vector was %+v before %d and is %+v after it", staged, vectorUpdateVersion, after)
 		})
+	}
+}
+
+func TestABaselineMovesAnOlderVectorItsLoginOwns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	migrations, err := EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newest pgmigrate.Migration
+	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			newest = migration
+		}
+	}
+	s := openEmptyTestStore(t)
+	requireSuperuser(t, s)
+	requireVectorTarget(t, s)
+	if _, err := s.Pool.Exec(ctx, `create extension vector`); err != nil {
+		t.Fatalf("create vector: %v", err)
+	}
+	created := readVectorState(t, s)
+	if created.Version != vectorUpdateTarget || created.Commented == 0 {
+		t.Fatalf("the server created vector %+v; want %s, its objects commented", created, vectorUpdateTarget)
+	}
+	recordVectorAt(t, s, "0.8.5")
+	if err := s.MigrateThrough(ctx, newest.Version); err != nil {
+		t.Fatalf("migrate through %s: %v", newest.Name, err)
+	}
+	requireVectorRecorded(t, s)
+	if after := readVectorState(t, s); after != created {
+		t.Fatalf("an empty database that held vector 0.8.5 holds %+v after %s; want %+v, as the whole set leaves it", after, newest.Name, created)
 	}
 }
 
