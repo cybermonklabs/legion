@@ -101,7 +101,6 @@ async function fillNativesCache(root: string, binary: string): Promise<string> {
   return cache;
 }
 
-/** Exclusively owned outputs need neither a shared-cache lock nor a caller deadline. */
 export async function populatePrivateBuildNatives(root: string, binary: string): Promise<string> {
   const { digest, embedded } = await readBinary(binary);
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -189,17 +188,12 @@ async function validateNatives(
   return natives;
 }
 
-/** Ordinary cache stages must not publish after their caller's existing guard expires. */
 export function requireOmpCacheTime(stage: string): void {
   if (timeLeft() > 0) return;
   const { source } = deadlineFor(performance.now(), stage);
   throw new Error(`${stage} did not finish ${source}`);
 }
 
-/**
- * Inherited output descriptors may outlive the leader, so capture reads cannot wait for EOF.
- * endGroup signals before its own closed check; a second call could signal a reused PGID.
- */
 export async function runOmpCacheCommand(
   stage: string,
   argv: readonly string[],
@@ -343,7 +337,6 @@ export async function writeBuiltSize(cache: string, binary: string): Promise<voi
   await writeFile(`${cache}.size`, await binarySize(binary));
 }
 
-/** Ordinary metadata shares the native-cache lock; private build metadata remains lock-free. */
 export async function writeOrdinaryCacheSize(cache: string, binary: string): Promise<void> {
   requireOmpCacheTime("native size metadata setup");
   const release = await lockCache(path.dirname(cache), path.basename(cache));

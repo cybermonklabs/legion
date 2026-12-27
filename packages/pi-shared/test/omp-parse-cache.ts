@@ -18,7 +18,6 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
   await chmod(into, 0o644);
 }
 
-/** Only the fresh HOME may be ordered; a published shared database belongs to its lock holder. */
 export async function preparePrewarmParseCache(home: string): Promise<void> {
   requireOmpCacheTime("fresh plugin parse cache validation");
   const from = path.join(home, PARSE_CACHE);
@@ -57,7 +56,6 @@ export async function keepParseCache(kept: string, home: string): Promise<void> 
   );
 }
 
-/** Exclusively owned snapshots need neither a shared-cache lock nor a caller deadline. */
 export async function snapshotPrivateBuildParseCache(kept: string, home: string): Promise<void> {
   await snapshotParseCache(
     kept,
