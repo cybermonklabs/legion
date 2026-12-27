@@ -650,7 +650,8 @@ def _insert(url, token, table, data, size, compression):
                 raise SourceError('Passage writer did not confirm the insert'
                                   + (f' (ClickHouse error {code})' if code else ''))
     except HTTPError as exc:
-        _, code = _raised(exc.headers, exc.read(4096))
+        with exc:
+            _, code = _raised(exc.headers, exc.read(4096))
         raise SourceError(f'Passage writer refused the insert (HTTP {exc.code}'
                           + (f', ClickHouse error {code})' if code else ')')) from None
     except (URLError, TimeoutError, ValueError):

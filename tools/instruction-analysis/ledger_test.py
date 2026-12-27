@@ -1,4 +1,5 @@
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
+import gc
 import gzip
 import hashlib
 import io
@@ -13,6 +14,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
+import warnings
 
 
 PROMPT = '# Work\n- Read the actual result.\n'
@@ -366,6 +368,40 @@ class LoadedLedgerTest(unittest.TestCase):
                             ledger.load_passages(path, endpoint, token_file)
                         self.assertEqual(str(refused.exception), message)
                         self.assertEqual(plan, [])
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_a_refused_insert_closes_the_refusal_response(self):
+        ledger = module(self)
+
+        class Writer(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                body = b'Code: 497. DB::Exception: ACCESS_DENIED'
+                self.send_response(403)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                root = Path(tmp)
+                ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-job-token\n')
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter('always', ResourceWarning)
+                    with self.assertRaises(ledger.SourceError):
+                        ledger.load_passages(root / 'passages.jsonl', endpoint, token_file)
+                    gc.collect()
+                self.assertEqual([str(w.message) for w in caught if w.category is ResourceWarning], [])
             finally:
                 server.shutdown()
                 worker.join()
