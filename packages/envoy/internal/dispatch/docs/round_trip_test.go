@@ -284,37 +284,37 @@ func TestTheRenderersWritersRoundTripTheRulesLossesAtTheByteBound(t *testing.T) 
 	roundTripRows(t)
 }
 
-//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+//nolint:paralleltest // it lowers the item cap that every write of the package reads (lowerItemCap).
 func TestTheRenderersWritersRoundTripAnInsertPastTheCapWithNoRoomOpen(t *testing.T) {
 	roundTripRows(t)
 }
 
-//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+//nolint:paralleltest // it lowers the item cap that every write of the package reads (lowerItemCap).
 func TestTheRenderersWritersRoundTripAnInsertPastTheCapWithARoomOpen(t *testing.T) {
 	roundTripRows(t)
 }
 
-//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+//nolint:paralleltest // it lowers the item cap that every write of the package reads (lowerItemCap).
 func TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithNoRoomOpen(t *testing.T) {
 	roundTripRows(t)
 }
 
-//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+//nolint:paralleltest // it lowers the item cap that every write of the package reads (lowerItemCap).
 func TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithARoomOpen(t *testing.T) {
 	roundTripRows(t)
 }
 
-//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+//nolint:paralleltest // it lowers the item cap that every write of the package reads (lowerItemCap).
 func TestTheRenderersWritersRoundTripAnHTMLFallbackThenASnapshotAtTheCap(t *testing.T) {
 	roundTripRows(t)
 }
 
-//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+//nolint:paralleltest // it lowers the item cap that every write of the package reads (lowerItemCap).
 func TestTheRenderersWritersRoundTripAnHTMLFallbackThenANamedVersionAtTheCap(t *testing.T) {
 	roundTripRows(t)
 }
 
-//nolint:paralleltest // the decode-cap rows run alone (roundTripRows).
+//nolint:paralleltest // it lowers the item cap that every write of the package reads (lowerItemCap).
 func TestTheRenderersWritersRoundTripATitleOnlyFallbackPastTheCap(t *testing.T) {
 	roundTripRows(t)
 }
@@ -863,6 +863,7 @@ func roundTripRows(t *testing.T) {
 				name = "a room open"
 			}
 			rows.run(t, "an insert whose spelling would pass the cap, "+name, func(t *testing.T) {
+				lowerItemCap(t)
 				service, artifactID, logs := roundTripService(t)
 				inserted := parsed(t, "Inserted.\n").Children[0]
 				written := nearCapHistory(t, service, artifactID, insertRoom(t, inserted))
@@ -913,6 +914,7 @@ func roundTripRows(t *testing.T) {
 				name = "a room open"
 			}
 			rows.run(t, "an insert at the byte bound whose spelling would pass the cap, "+name, func(t *testing.T) {
+				lowerItemCap(t)
 				service, artifactID, logs := roundTripService(t)
 				const title = "a\n\nb"
 				written := nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph(title))
@@ -944,11 +946,12 @@ func roundTripRows(t *testing.T) {
 				}
 				requireNamedLossVersion(t, service, artifactID, title, true)
 				requireBothCauses(t, logs, "settlement")
-				requireHistoryKept(t, service, artifactID, head)
+				requireNotRebuilt(t, service, artifactID, head)
 			})
 		}
 		for _, version := range versionWrites {
 			rows.run(t, "an insert at the byte bound whose HTML value takes its fallback, then a "+version.path, func(t *testing.T) {
+				lowerItemCap(t)
 				service, artifactID, logs := roundTripService(t)
 				written := nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph("a\n\nb"), htmlAfterText())
 				inserted := paddedParagraph(t, written, "Inserted", pmdoc.MaxDocumentBytes-2, namedLossRendering)
@@ -970,6 +973,7 @@ func roundTripRows(t *testing.T) {
 			})
 		}
 		rows.run(t, "an insert at the byte bound whose only shape is a title, its fallback past the cap", func(t *testing.T) {
+			lowerItemCap(t)
 			service, artifactID, logs := roundTripService(t)
 			const title = "a\n\nb"
 			written := nearCapHistoryHolding(t, service, artifactID, 0, titleFallbackRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph(title))
@@ -990,7 +994,7 @@ func roundTripRows(t *testing.T) {
 			}
 			requireNamedLossVersion(t, service, artifactID, title, false)
 			requireLossCauses(t, logs, "settlement", titleLoss)
-			requireHistoryKept(t, service, artifactID, head)
+			requireNotRebuilt(t, service, artifactID, head)
 		})
 		rows.run(t, "a settlement at the cap", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)

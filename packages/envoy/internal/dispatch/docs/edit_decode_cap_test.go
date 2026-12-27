@@ -8,7 +8,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var editNearTheDecodeCapGroups = rowGroups{
@@ -27,8 +26,8 @@ func TestAnEditOfLinkedImagesNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testi
 	editNearTheDecodeCapRows(t)
 }
 
-//nolint:paralleltest // it holds a history of a million items (TestAnUploadPastTheDecodeCapRebuildsTheDocument measured what one costs).
 func TestAnEditBelowTheDecodeCapKeepsThisBuildsForm(t *testing.T) {
+	t.Parallel()
 	editNearTheDecodeCapRows(t)
 }
 
@@ -37,52 +36,11 @@ func editNearTheDecodeCapRows(t *testing.T) {
 	service, pictures := newTestService(t)
 	service.settle = time.Hour
 	editor := model.Actor{Kind: "user", ID: "alice"}
-	const margin = 1024
-	var stored []byte
-	var room, near int
-	build := func(t *testing.T) {
+	const room = 8192
+	const near = room / 5
+	storeNearTheCap := func(t *testing.T, artifactID string) {
 		t.Helper()
-		if stored != nil {
-			return
-		}
-		writer := crdt.New(crdt.WithClientID(7))
-		fragment := writer.GetXmlFragment(fragmentName)
-		var tree *pmdoc.Node
-		write := func(index int) {
-			t.Helper()
-			next, err := pmdoc.ParseForWrite(strings.Repeat(string(rune('a'+index%26))+"\n\n", 4096), tree)
-			if err != nil {
-				t.Fatalf("parse version %d: %v", index+1, err)
-			}
-			if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
-				t.Fatalf("write version %d: %v", index+1, err)
-			}
-			tree = next
-		}
-		items := func() uint64 {
-			t.Helper()
-			count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, nil))
-			if !ok {
-				t.Fatal("the history names more than one client")
-			}
-			return count
-		}
-		write(0)
-		first := items()
-		write(1)
-		added := items() - first
-		versions := 2 + int((maxUpdateItems-margin-first)/added) - 1
-		for index := 2; index < versions; index++ {
-			write(index)
-		}
-		stored = crdt.EncodeStateAsUpdateV1(writer, nil)
-		history, _ := updateItems(stored)
-		room = maxUpdateItems - int(history)
-		if room < margin || room > margin+int(added) {
-			t.Fatalf("%d versions left %d items, %d each, want between %d and %d items left under the cap of %d", versions, history, added, margin, margin+int(added), maxUpdateItems)
-		}
-		near = room / 5
-		t.Logf("%d versions left %d items, %d under the cap: the near edits insert %d pictures, the far one %d", versions, history, room, near, room/2)
+		appendUpdates(t, NewPgVersioned(service.store), artifactID, historyOf(t, parsed(t, "Stored.\n"), maxUpdateItems-room))
 	}
 
 	picturesOf := func(count int) string { return strings.Repeat("![](i)", count) }
@@ -111,8 +69,7 @@ func editNearTheDecodeCapRows(t *testing.T) {
 	}
 
 	rows.run(t, "pictures near the cap", func(t *testing.T) {
-		build(t)
-		appendUpdates(t, NewPgVersioned(service.store), pictures, stored)
+		storeNearTheCap(t, pictures)
 		if err := insert(pictures, picturesOf(near)); err != nil {
 			t.Errorf("an edit of %d pictures into a history %d items under the cap, within it in the base's form and past it in this build's: %v, want it taken as the base takes it", near, room, err)
 		}
@@ -127,9 +84,8 @@ func editNearTheDecodeCapRows(t *testing.T) {
 	})
 
 	rows.run(t, "linked images near the cap", func(t *testing.T) {
-		build(t)
 		linked := createIssueDocument(t, service.store, 1, "# First")
-		appendUpdates(t, NewPgVersioned(service.store), linked, stored)
+		storeNearTheCap(t, linked)
 		if err := insert(linked, linkedOf(near)); err != nil {
 			t.Errorf("an edit of %d linked images into a history %d items under the cap, within it in the base's form and past it in this build's: %v, want it taken as the base takes it", near, room, err)
 		}
@@ -137,7 +93,6 @@ func editNearTheDecodeCapRows(t *testing.T) {
 	})
 
 	rows.run(t, "pictures and linked images below the cap", func(t *testing.T) {
-		build(t)
 		below := createIssueDocument(t, service.store, 1, "# First")
 		seedServiceText(t, service, below, "Below the cap.\n")
 		if err := insert(below, picturesOf(near)); err != nil {

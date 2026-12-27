@@ -94,5 +94,8 @@ func TestAnEditRequestPastTheDecodeCapSpellsItsTreeOnce(t *testing.T) {
 			t.Fatalf("the edit ran %d tries and %d spellings of %v bytes, want one of each: the tree as written takes the spelling's rendering", tries, len(spelled), sizes)
 		}
 		requireLossLines(t, logs, "edit", "decode-cap", slices.Repeat([]string{"writer=html shape=not-one-construct"}, nearCapHTML)...)
+		if !holdsHTML(nearCapStoredTree(t, service, artifactID), "~~~") {
+			t.Fatal("the stored history lost the written HTML value")
+		}
 	})
 }

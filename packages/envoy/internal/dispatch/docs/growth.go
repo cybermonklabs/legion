@@ -243,13 +243,13 @@ func refuseUndecodable(fork *crdt.Doc) error {
 	for _, clock := range fork.StateVector() {
 		clocks += clock
 	}
-	if clocks <= maxUpdateItems {
+	if clocks <= uint64(updateItemCap) {
 		return nil
 	}
 	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
+	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil || pastLoweredCap(fork) {
 		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
-			ErrDocumentTooLarge, maxUpdateItems)
+			ErrDocumentTooLarge, updateItemCap)
 	}
 	return nil
 }

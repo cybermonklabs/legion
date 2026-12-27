@@ -9,106 +9,62 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const nearCapHTML = 20
 
-func nearCapHistory(t *testing.T, service *Service, artifactID string, room func(last *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
+func lowerItemCap(t *testing.T) {
+	t.Helper()
+	updateItemCap = 1 << 12
+	testcleanup.Add(t, func() { updateItemCap = maxUpdateItems })
+}
+
+func nearCapHistory(t *testing.T, service *Service, artifactID string, room func(tree *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return nearCapHistoryHolding(t, service, artifactID, nearCapHTML, room, extra...)
 }
 
-func nearCapHistoryHolding(t *testing.T, service *Service, artifactID string, html int, room func(last *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
+func nearCapHistoryHolding(t *testing.T, service *Service, artifactID string, html int, room func(tree *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
-	write := func(doc *crdt.Doc, tree *pmdoc.Node) { writeTreeInto(t, doc, tree) }
-	var fixed []*pmdoc.Node
+	tree := &pmdoc.Node{Type: "doc"}
 	for range html {
-		fixed = append(fixed, htmlAfterText())
+		tree.Children = append(tree.Children, htmlAfterText())
 	}
-	fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}})
-	fixed = append(fixed, extra...)
-	padding := []byte("p" + strings.Repeat("abcdefghij", 10))
-	kept := slices.Repeat([]bool{true}, len(padding))
-	paddingNode := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text"}}}
-	var fillers []*pmdoc.Node
-	last := func(fillerCount int) *pmdoc.Node {
-		var text strings.Builder
-		for index, char := range padding {
-			if kept[index] {
-				text.WriteByte(char)
-			}
-		}
-		paddingNode.Children[0].Text = text.String()
-		for len(fillers) < fillerCount {
-			fillers = append(fillers, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "f"}}})
-		}
-		tree := &pmdoc.Node{Type: "doc", Children: append(append(slices.Clone(fixed), paddingNode), fillers[:fillerCount]...)}
-		pmdoc.EnsureBlockIDs(tree)
-		return tree
-	}
-	target := maxUpdateItems
+	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}})
+	tree.Children = append(tree.Children, extra...)
+	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "p" + strings.Repeat("abcdefghij", 10)}}})
+	pmdoc.EnsureBlockIDs(tree)
+	target := updateItemCap
 	if room != nil {
-		target -= room(last(0))
+		target -= room(tree)
 	}
+	appendUpdates(t, NewPgVersioned(service.store), artifactID, historyOf(t, tree, target))
+	return tree
+}
 
+func historyOf(t *testing.T, tree *pmdoc.Node, structs int) []byte {
+	t.Helper()
 	writer := crdt.New(crdt.WithClientID(7))
-	version := func(index int) *pmdoc.Node {
-		return parsed(t, strings.Repeat(string(rune('a'+index%26))+"\n\n", 4096))
-	}
-	write(writer, version(0))
-	first := writer.StructCount()
-	write(writer, version(1))
-	added := writer.StructCount() - first
-	for index := 2; writer.StructCount()+2*added < target; index++ {
-		write(writer, version(index))
-	}
-	fillerCount := 0
-	write(writer, last(fillerCount))
-	for per := 0; ; {
-		gap := target - writer.StructCount()
-		if per > 0 && gap < 2*per+8 {
-			break
+	writeTreeInto(t, writer, tree)
+	blocks := writer.GetXmlFragment(fragmentName).Children()
+	text := blocks[len(blocks)-1].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+	typed := structs - writer.StructCount()
+	writer.Transact(func(txn *crdt.Transaction) {
+		for range typed {
+			text.Insert(txn, 0, "x", nil)
 		}
-		step := 1
-		if per > 0 {
-			step = (gap - per - 8) / per
-		}
-		before := writer.StructCount()
-		fillerCount += step
-		write(writer, last(fillerCount))
-		if per == 0 {
-			per = writer.StructCount() - before
-		}
-	}
-	interior := 1
-	for steps := 0; writer.StructCount() < target; steps++ {
-		if steps == 32 {
-			t.Fatalf("the history holds %d structs after %d deletions, want %d", writer.StructCount(), steps, target)
-		}
-		if target-writer.StructCount() >= 2 {
-			kept[interior] = false
-			interior += 2
-		} else {
-			kept[len(kept)-1] = false
-		}
-		write(writer, last(fillerCount))
-	}
-	if count := writer.StructCount(); count != target {
-		t.Fatalf("the history holds %d structs, want %d", count, target)
-	}
-	tree := last(fillerCount)
+		text.Delete(txn, 0, typed)
+	})
 	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
-	writer = nil
 	replay := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(replay, stored, nil); err != nil {
 		t.Fatalf("the history does not decode: %v", err)
 	}
-	if count := replay.StructCount(); count != target {
-		t.Fatalf("the history replays as %d structs, want the %d it was written with", count, target)
+	if written, replayed := writer.StructCount(), replay.StructCount(); written != structs || replayed != structs {
+		t.Fatalf("the history holds %d structs and replays as %d, want %d", written, replayed, structs)
 	}
-	replay = nil
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, stored)
-	return tree
+	return stored
 }
 
 func writeTreeInto(t *testing.T, doc *crdt.Doc, tree *pmdoc.Node) {
@@ -237,13 +193,9 @@ func paddedParagraph(t *testing.T, tree *pmdoc.Node, text string, want int, meas
 
 func nearCapStoredTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 	t.Helper()
-	loaded, err := NewPgVersioned(service.store).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load the stored history: %v", err)
-	}
-	doc := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("the stored history does not decode: %v", err)
+	doc := loadDocument(t, NewPgVersioned(service.store), artifactID).Doc
+	if structs := doc.StructCount(); structs > updateItemCap {
+		t.Fatalf("the stored history holds %d structs, past the cap of %d", structs, updateItemCap)
 	}
 	tree, err := treeOf(doc)
 	if err != nil {
@@ -266,11 +218,16 @@ func historyHeadOf(t *testing.T, service *Service, artifactID string) historyHea
 	return head
 }
 
-func requireHistoryKept(t *testing.T, service *Service, artifactID string, head historyHead) {
+func requireNotRebuilt(t *testing.T, service *Service, artifactID string, head historyHead) {
 	t.Helper()
 	if now := historyHeadOf(t, service, artifactID); now != head {
 		t.Fatalf("the stored history's head is %+v, was %+v: it was rebuilt", now, head)
 	}
+}
+
+func requireHistoryKept(t *testing.T, service *Service, artifactID string, head historyHead) {
+	t.Helper()
+	requireNotRebuilt(t, service, artifactID, head)
 	nearCapStoredTree(t, service, artifactID)
 }
 
