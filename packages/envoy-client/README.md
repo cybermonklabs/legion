@@ -62,7 +62,15 @@ So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms de
 For the whole local suite, run `bun run test`.
 
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
-API over HTTP and the command's subprocess cases outside config.
+API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
+`dispatch-delivery-rank.test.ts` and `dispatch-next-issue.test.ts`.
+Other targets start `bin/dispatch.ts` too: `:bun_test_dispatch_proxy`
+(`dispatch-job-result.test.ts`), `:bun_test_dispatch_subcommands`
+(`results-reading-one-line.test.ts`), the three `entry_` parts of
+`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, the two
+config targets below, and several live stack lanes. In `BUILD.bazel`, the
+`bin/dispatch.ts` entry of `_RUNTIME_READS` names each test file and test helper
+that starts it under Bazel.
 `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
 config subprocess file under its own 60-second limit, so neither file's process starts
 count against the other's deadline or against `:bun_test_dispatch_io`'s.

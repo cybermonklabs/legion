@@ -98,6 +98,7 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/nats-stall.test.ts",
     "src/__tests__/newer-subject-delivery.test.ts",
     "src/__tests__/standalone-nkey.test.ts",
+    "test/dispatch-stack-ready.test.ts",
 ]
 
 _DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]

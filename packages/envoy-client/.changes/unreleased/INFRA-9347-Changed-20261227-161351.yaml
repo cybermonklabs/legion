@@ -1,0 +1,5 @@
+kind: Changed
+body: '`test/dispatch-stack-ready.test.ts` runs only in `//packages/envoy-client:bun_test_dispatch_stack_ready`, which sets `LEGION_E2E_DISPATCH_STACK=1` and starts the Postgres its two rows need. The catch-all `:bun_test` no longer loads the file only to skip those rows.'
+time: 2026-12-27T16:13:51Z
+custom:
+    Issue: INFRA-9347
