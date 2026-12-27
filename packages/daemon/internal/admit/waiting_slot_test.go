@@ -218,6 +218,15 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 // in releaseSlotsForWaits, and it runs once for each slot the store gave back. A decrement for a slot the loop skips, a second
 // decrement, or a continue or nil-error return between a release and its decrement makes the count disagree with the slots that
 // left the table.
+//
+// What this test does not check:
+//   - The caller. promoteHolds adds the count to its released total (`released += waiting`). A caller that counts it twice breaks a
+//     different invariant in a different function.
+//   - The facts a pass reads. The test sets facts.Waits by hand after reread, where a pass gets them from blockers.JudgeLine.
+//   - The declared-wait mark. No declared wait is seeded, so MarkDeclaredWaitRelease writes no row for LEGION-52: the test runs that
+//     branch but does not show the mark is written. TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot covers the write:
+//     without the mark, its waiter cannot take its slot back unless a slot is spare.
+//     Checked: with MarkDeclaredWaitRelease forced to write no row, that test fails at its holders assertion and this one passes.
 func TestTheSlotsReleasedForWaitsAreTheSlotsTheStoreGaveBack(t *testing.T) {
 	t.Parallel()
 	const (
