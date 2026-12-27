@@ -171,9 +171,12 @@ func openDocsParseLogfmt(line string) map[string]string {
 }
 
 func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, bool, error) {
+	if !strings.Contains(line, accesslog.Message) {
+		return openDocsSocket{}, false, nil
+	}
 	fields, err := openDocsAccessFields(line)
 	if err != nil {
-		return openDocsSocket{}, false, err
+		return openDocsSocket{}, false, fmt.Errorf("a request line does not parse: %w", err)
 	}
 	if fields["msg"] != accesslog.Message || fields["route"] != openDocsDocRoute {
 		return openDocsSocket{}, false, nil
@@ -233,26 +236,14 @@ func openDocsAccessFields(line string) (map[string]string, error) {
 	if strings.HasPrefix(strings.TrimSpace(line), `"`) {
 		var text string
 		if err := json.Unmarshal([]byte(line), &text); err != nil {
-			return nil, openDocsCutLine(line, err)
+			return nil, err
 		}
 		line = text
 	}
 	if !isJSONLine(line) {
 		return openDocsParseLogfmt(line), nil
 	}
-	fields, err := jsonFields(line)
-	if err != nil {
-		return nil, openDocsCutLine(line, err)
-	}
-	return fields, nil
-}
-
-func openDocsCutLine(line string, err error) error {
-	unescaped := strings.ReplaceAll(line, `\"`, `"`)
-	if !strings.Contains(unescaped, jsonRequestLineMarker) {
-		return nil
-	}
-	return fmt.Errorf("a request line does not parse: %w", err)
+	return jsonFields(line)
 }
 
 func openDocsSocketToExtract(s openDocsSocket, rawTS string) openDocsExtractLine {

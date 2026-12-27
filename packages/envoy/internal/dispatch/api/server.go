@@ -353,11 +353,7 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// HorizonClock is what the server's events.Horizon reads each observation's moment and its
-	// lag on (events.Horizon.SetClock), and what the 5 s observation that keeps that lag current
-	// ticks on (observeHorizon). Nil is clock.Real(), as a deployment leaves it; a test hands a
-	// clocktest fake, on which every wait of the horizon's Await runs too.
-	HorizonClock clock.Clock
+	HorizonClock      clock.Clock
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -1238,14 +1234,6 @@ type Background struct {
 	WarmCommentLists func()
 }
 
-// waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, and for the comment lists' warm-up, then for every live socket and the
-// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's, the horizon's observer and the test hooks' listener. The
-// detached work comes first because lifetime does not stop a keyed handler or a delivery: a keyed
-// handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a receipt
-// timeout. Queued publishes also have the NATS exit deadline, if supplied; no such deadline
-// changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()

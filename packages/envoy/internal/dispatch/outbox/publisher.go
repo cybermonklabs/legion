@@ -84,13 +84,7 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store *store.Store
-	// UnsentReads is the pool the holder reads its oldest owed event through (OldestUnsentMetric),
-	// on a ticker of its own beside the publish loop (oldestUnsent.readEvery). It is not Store's
-	// pool: cmd/dispatch gives that one two connections, one for serve's statements and one for
-	// the publisher hold's renewal, and a third user beside them could hold a renewal back.
-	// cmd/dispatch passes the shared pool. Nil reads through Store's pool, as this package's tests
-	// run it.
+	Store       *store.Store
 	UnsentReads *store.Pool
 	Publisher   Publisher
 	// Broker wakes the outbox for every event this process commits.
@@ -151,10 +145,8 @@ type Deps struct {
 	// "holder".
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
-	// SendTimes times each send from its event's created_at to the moment the outbox reads the
-	// send's answer (observeSend), and EventsPublished counts each event a record closes (recordBatch).
-	SendTimes       *SendTimes
-	EventsPublished *metrics.Counter
+	SendTimes        *SendTimes
+	EventsPublished  *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry

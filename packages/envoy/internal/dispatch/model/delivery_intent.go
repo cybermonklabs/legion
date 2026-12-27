@@ -30,11 +30,9 @@ type DeliveryIntent struct {
 	// older build left whose event the relay found none of. EventOwner and EventSeq are that
 	// event's ordering key: the owner key events.Broker locks, and the event's seq in that owner
 	// (0 for an ownerless message's event, which its id orders).
-	EventID    *int64
-	EventOwner string
-	EventSeq   int64
-	// EventCreatedAt is that event's created_at, which can be earlier than the intent's own: an
-	// adoption writes the intent of an event long stored. It is nil where EventID is.
+	EventID        *int64
+	EventOwner     string
+	EventSeq       int64
 	EventCreatedAt *time.Time
 	// Addressee is who the intent is for: a session id, or a role's token for a role: target.
 	Addressee string
@@ -168,10 +166,8 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
 // attempt another sender finished. Nil does nothing, as in production.
 type Fence struct {
-	Hold       func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered func()
-	// OnDelivered is told of each send of the relay that its destination took, by the kind of the
-	// destination: session, role_forward or role_kept.
+	Hold        func(ctx context.Context, tx pgx.Tx) error
+	OnAnswered  func()
 	OnDelivered func(destination string)
 }
 

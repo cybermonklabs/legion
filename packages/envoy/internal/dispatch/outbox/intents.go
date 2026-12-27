@@ -73,8 +73,6 @@ func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 	return contracts.LegacyAgentSubject(intent.Addressee)
 }
 
-// intentSelectColumns are the columns scanIntent reads of the delivery_intents row named d, in
-// model.DeliveryIntent's order.
 const intentSelectColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
 	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
 	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,

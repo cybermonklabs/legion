@@ -58,6 +58,11 @@ func (u *oldestUnsent) readAt(ctx context.Context, pool *store.Pool, at time.Tim
 func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
 	ticks := clock.NewTicker(u.clock, oldestUnsentReadEvery, true)
 	defer ticks.Stop()
+	defer func() {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.read = time.Time{}
+	}()
 	for {
 		select {
 		case <-ctx.Done():

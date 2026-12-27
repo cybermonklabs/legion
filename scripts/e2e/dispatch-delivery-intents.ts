@@ -84,7 +84,6 @@ const copyWaitMs = 60_000;
 const repeatWaitMs = 4_000;
 /** How long a create waits for the relay before it answers pending. */
 const relayWaitMs = 1_000;
-/** How long the timing run waits for the request lines of the creates it made. */
 const accessLineWaitMs = 10_000;
 /** How long the server has to log that it holds a delivery write before its commit. */
 const holdLineWaitMs = 30_000;
@@ -736,8 +735,7 @@ if (mode === "timing") {
   }
   const wall = Date.now() - started;
   // The server's own time of each create, from the one line each served request writes after
-  // byte `from` of the log. The server writes a line after it answers, so the run waits for the
-  // `count` it expects, for up to `accessLineWaitMs`.
+  // byte `from` of the log.
   const serverTimes = async (from: number, count: number): Promise<number[]> => {
     const deadline = Date.now() + accessLineWaitMs;
     for (;;) {

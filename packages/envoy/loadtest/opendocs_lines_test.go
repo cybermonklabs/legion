@@ -133,8 +133,13 @@ func TestOpenDocsReadsBothFormsOfTheSocketLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	encodedText, err := json.Marshal(textLine)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, line := range map[string]string{
 		"text": textLine[:strings.Index(textLine, " status=")], "JSON": jsonLine[:len(jsonLine)-20], "encoded JSON": string(encoded[:len(encoded)-20]),
+		"encoded text": string(encodedText[:len(encodedText)-20]),
 	} {
 		t.Run("a cut request line, "+name, func(t *testing.T) {
 			if sock, ok, err := openDocsParseAccessLine("", "dispatch-pod-a", line); err == nil || ok {

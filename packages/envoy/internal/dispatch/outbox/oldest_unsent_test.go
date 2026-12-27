@@ -181,7 +181,8 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 
 // Every tick of the gauge's reader reads, whatever the time since the read before it. The reader
 // takes its tick at began+5 s 2 s late, an event is committed after that read, and the tick at
-// began+10 s, 3 s after the late read, must find it.
+// began+10 s, 3 s after the late read, must find it. Once the reader ends, its last reading is
+// gone, so a process that takes the publisher hold back serves none from before.
 func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -218,6 +219,9 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 	fake.Set(next)
 	fake.AwaitArmedAt(t, "the tick after the read taken on time", next.Add(oldestUnsentReadEvery))
 	requireOldestUnsent(t, unsent, int64(next.Sub(created)/time.Second), true, "the event committed after the late tick, read by the tick after it")
+	endReads()
+	reader.Wait()
+	requireOldestUnsent(t, unsent, 0, false, "the reader ended with the publisher hold")
 }
 
 type blockedWarning struct {
