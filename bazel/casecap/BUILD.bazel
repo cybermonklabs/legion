@@ -87,6 +87,7 @@ tool_harness_test(
         "casecap.bun_timeouts_test",
     ],
     data = [
+        "bun-table-timeout-inputs.json",
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "bun_timeouts_test.py",
@@ -98,5 +99,8 @@ tool_harness_test(
     env = {
         "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
     },
-    tools = ["node"],
+    tools = [
+        "git",
+        "node",
+    ],
 )
