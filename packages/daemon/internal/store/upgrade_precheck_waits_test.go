@@ -188,6 +188,63 @@ func TestTheLegacyWaitCheckAnswersAsItsMigrationRuns(t *testing.T) {
 	}
 }
 
+const besideMergeVersion = 20261201090000
+
+// A store that never ran 20261201090000_run_retro_beside_merge has no run_retros.retro_beside_merge,
+// and that migration adds the column false for every row it finds, so the check reads an absent
+// column as false. Its proof is the migration itself: run over the same store it adds the column,
+// and 20261218200127's own guard then answers as the check did.
+func TestTheLegacyWaitCheckReadsAnAbsentBesideMergeAsFalse(t *testing.T) {
+	t.Parallel()
+	stop := legacyWaitStop(t)
+	all, at := legacyWaitMigrations(t)
+	for name, tc := range map[string]struct {
+		needs   string
+		retro   bool
+		refuses bool
+	}{
+		"a retro at a task the plan's one sink is not":                         {needs: "{a}", refuses: true},
+		"a retro the run only walks beside its merge where the column says so": {needs: "{}", retro: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := storeBefore(t, int(versionLegacyAgentWaits)-1)
+			seed := []string{legacyWaitPlan, legacyWaitTasks("retro", tc.needs, "0"),
+				`alter table run_retros drop column retro_beside_merge`,
+				fmt.Sprintf(`delete from schema_version where version = %d`, besideMergeVersion)}
+			if tc.retro {
+				seed = append(seed, `delete from plan_tasks where task = 'b'`,
+					`insert into run_retros (issue, generation, tree, started_at)
+						values ('`+legacyWaitIssue+`', 1, '`+legacyWaitIssue+`', '2026-12-20T06:00:00Z')`)
+			}
+			execAll(t, st, seed...)
+
+			issues := []string{legacyWaitIssue}
+			status := UpgradeRefused
+			if !tc.refuses {
+				issues, status = nil, UpgradeClean
+			}
+			assertLegacyWaits(t, precheckRead(t, st, precheckProject), name, status, issues, stop)
+
+			applied, err := st.migrate(ctx, all[:at+1])
+			switch {
+			case tc.refuses && (err == nil || !strings.Contains(err.Error(), stop+": issue "+legacyWaitIssue)):
+				t.Fatalf("the migrations over the refusing arm applied %d: %v; want them stopped at %q naming %s",
+					applied, err, stop, legacyWaitIssue)
+			case !tc.refuses && err != nil:
+				t.Fatalf("the migrations over the passing arm applied %d: %v; want them applied", applied, err)
+			}
+			if tc.refuses {
+				return
+			}
+			if got := rowsAsText(t, st, `select retro_beside_merge::text from run_retros`); !slices.Equal(got, []string{"false"}) {
+				t.Fatalf("the column the migration added reads %v; want the false the check read while it was absent", got)
+			}
+		})
+	}
+}
+
 func TestTheLegacyWaitCheckSkipsARecordedMigration(t *testing.T) {
 	t.Parallel()
 	st := storeBefore(t, int(versionLegacyAgentWaits)-1)

@@ -188,6 +188,47 @@ func TestARefusingClassOnlyReportsAnIssueOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
+// A statement an earlier check or class cannot run leaves every later read its own answer: each
+// check, and each class query inside a check, reads in its own savepoint.
+func TestAReadThatFailsLeavesTheLaterReadsTheirOwnAnswer(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string][]string{
+		"a relation an earlier check reads": {`alter table core_subjects rename to core_subjects_renamed`},
+		"a relation an earlier class reads": {
+			fmt.Sprintf(`insert into project_pauses (id, project, began_at, by_kind, reason)
+				values (1, '%s', now(), 'operator', 'a fixture pause')`, precheckProject),
+			resumeSeed(classIssue, "1", ""),
+			`alter table pod_resumes rename to pod_resumes_kept`,
+			`create function refuse_to_read() returns boolean language plpgsql as $$ begin raise exception 'unreadable'; end $$`,
+			`create view pod_resumes as select * from pod_resumes_kept where refuse_to_read()`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := classStore(t)
+			execAll(t, st, append([]string{
+				issueRow(classIssue, "in_progress", "implementing", "", ""),
+				claimSeed(claimOf(classIssue), classIssue, "suspended", ", suspended_by", ", 'operator'"),
+			}, broken...)...)
+
+			precheck := precheckRead(t, st, precheckProject)
+
+			if check := checkStatus(t, precheck, CheckSuspensionPreservation); check.Status != UpgradeRefused {
+				t.Fatalf("with %s unreadable the preservation check is %q with code %q; want %q from its own read",
+					name, check.Status, check.Code(), UpgradeRefused)
+			}
+			findings := findingsOfClass(precheck, versionSuspensionRemoved, "claim.suspended.operator")
+			if len(findings) != 1 || findings[0].Rows != 1 || !slices.Equal(findings[0].Issues, []string{classIssue}) {
+				t.Fatalf("with %s unreadable the claim the operator stopped is %+v; want one finding of one row over %s",
+					name, findings, classIssue)
+			}
+			if notes := notesOfClass(precheck, versionUnownedReleaseRemoved, "release.history"); len(notes) != 2 {
+				t.Fatalf("with %s unreadable a class after it reports %+v; want its two notes", name, notes)
+			}
+		})
+	}
+}
+
 func upgradeClassCases() map[string]upgradeClassCase {
 	plain := func(rows ...func(issue string, n int) string) func(string, string, int) []string {
 		return func(issue, status string, n int) []string {
