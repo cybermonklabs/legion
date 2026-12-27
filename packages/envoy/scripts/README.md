@@ -452,6 +452,24 @@ Each producer that `dev-broker.sh` or `dev-airlock.sh` starts writes its own log
 A stack's script and its mirrors write to one log at once, so both print through `copy_lines` (`lib/await.sh`), a loop of the shell's own `read` and `printf`.
 `cat` must not take its place: it copies one file to another with `copy_file_range`, which moves the log's shared position without the lock of a plain write, and other writers' lines are then lost.
 
+## dev-stack.sh
+
+`dev-stack.sh --callout` starts a development issuer, two brokers, a NATS hub, a listener and Dispatch on one machine.
+Its database input is the last `--database-url VALUE` or `--database-url=VALUE` option when nonempty, then `LEGION_TEST_PG_DSN`, then `DATABASE_URL`.
+Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
+Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
+It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
+`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
+The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
+
+Dispatch's migrations need `vector` and `btree_gin`.
+`pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
+Where the database already holds the extension and the server does not preload it, Dispatch refuses to start.
+A new database copies `template1`, so it can already hold the extension.
+For `pg_textsearch` 1.5.1, set `pg_textsearch.compress_segments=off`: the compressed posting reader can read beyond a segment and fail reads or vacuum ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0).
+`dev-postgres.sh` supplies these development settings.
+The stack creates and drops its own broker and Dispatch databases and checks that each derived URL selects the intended database.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
@@ -930,11 +948,12 @@ answer `natsprobe` exits 4 for; the hub lists the listener's connection authoriz
 `listener/<its machine id>`; and with one broker killed, three new sessions are each
 admitted within 2 s, the first counted from the kill. A session opened before the hub has
 read the killed broker's close can be routed to the dead replica and refused at the hub's
-authorization timeout, so the check opens the first session once the hub lists one
-`envoy-broker-callout` connection fewer (both brokers' connections carry that name, with the
-broker's build after it when the binary names one), and says how long the drop took. The last
-line is `all 6 assertions passed` (exit 0) or `<k> of 6 assertions failed` (exit 1); a probe that
-reports nothing reads `UNKNOWN` and fails.
+authorization timeout, so the check opens the first session once the hub lists one auth service
+connection fewer (each broker's is named `envoy-auth <build>`, or `envoy-auth <build> hold-aware`
+when it reads the hold row, the name the NATS writer hold's report requires, with the broker's
+build after it when the binary names one; the dev stack's brokers read no hold row), and says
+how long the drop took. The last line is `all 6 assertions passed` (exit 0) or
+`<k> of 6 assertions failed` (exit 1); a probe that reports nothing reads `UNKNOWN` and fails.
 
 ```bash
 LEGION_TEST_PG_DSN=postgres://... bash scripts/callout-check.sh   # starts and stops its own stack
@@ -1064,6 +1083,7 @@ Every script and workflow that runs `go build` or `go test` outside Bazel on a p
 A `go test` run by hand needs them where a test reads an in-process server's `git_commit` (`internal/testnats`, `internal/bus`): without them that test fails naming this script.
 A missing value file, or one with no single `NATS_SERVER_GIT_COMMIT = "<hex commit>"` line, makes it exit 1 and print a flag that go refuses, so a build that takes its output as arguments stops rather than running unstamped.
 Hooked builds (`forced-order.sh`) link a patched copy and take no stamp.
+The writer hold's race build on nats-server 2.15.3 (`infra/writerhold/race2153/build.sh`) takes none either: the value names the commit of the server that `go.mod` links, and that build links another release.
 
 ## forced-order.sh
 
@@ -1106,8 +1126,11 @@ directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
-It reads go's JSON with `jq`. Nothing else of nats-server
-changes, the repository's own files are never written, and no other build sees a hook.
+It reads go's JSON with `jq`. The copy of 2.10.29 also exports
+`server.SubjectMatchesFilter` and `conf.ParseWithChecks`, which 2.15.4 exports and that release does
+not: `infra/core` and `natslayout/verify` call them, and the writer hold's tests build both. Nothing
+else of nats-server changes, the repository's own files are never written, and no other build sees
+a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
 `stream.apply`, `vote.request` (2.15.4: a vote request one copy of a Raft group is about to
@@ -1145,6 +1168,7 @@ that version reports is refused before anything is built, so a mistyped point ca
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
+With `-noskip` it also fails a package where any `TestForcedOrder` test or subtest skipped, and prints that package's `ok` as `FAIL`; only the writer hold's forced-order targets pass it, since other callers' tests skip by design where a nats-server version has no hook point they hold at.
 `-tests <prefix>` runs the tests whose names begin with that prefix in place of `TestForcedOrder…`,
 with the same checks; the prefix is `Test` and letters, digits or underscores.
 `-tests <test>/<subtest path>` runs only the subtests under that path of the one test so named, each
@@ -1250,8 +1274,15 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
+The linked and v2.10.29 targets each keep a 60-second `deadline.sh` budget across service startup, case listing, execution and cleanup.
+Their binaries link `testwait.Run`, which limits Go's alarm to `LEGION_DEADLINE_END` while preserving a shorter requested timeout; a zero timeout is bounded too.
+The shared `testwait` watchdog prints stacks for a TestMain that hangs during listing, setup or teardown, before the outer TERM.
+`forced-order-run.sh` streams each case's output as it arrives and keeps its JSONL in `TEST_UNDECLARED_OUTPUTS_DIR`, including partial output from a terminated case.
+Sibling cases keep running when another fails, and a failed process or a missing required passing case still fails the shard.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
-When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
+`forced_order_writer_hold_linked_test` and `forced_order_writer_hold_v2_10_29_test` run the script with `-C packages/envoy/infra -noskip` over `./writerhold/ ./streams/`, on the linked server and on v2.10.29: every row of the writer hold and the census barrier must run on both.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's, the infra module's and the daemon's, fail until the hooks are ported.
+The writer hold's two take a 15-minute Go timeout and a 1,200-second Bazel deadline.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.

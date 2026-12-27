@@ -29,8 +29,8 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 		t.Fatalf("discover: err = %v, want ErrIssuerUnavailable", err)
 	}
 	after := time.Now()
-	if !bounded || deadline.Before(before.Add(discoveryAttemptTimeout)) || deadline.After(after.Add(discoveryAttemptTimeout)) {
-		t.Fatalf("the product's read: deadline %v (bounded %t), want discoveryAttemptTimeout (%s) from the call, between %v and %v", deadline, bounded, discoveryAttemptTimeout, before.Add(discoveryAttemptTimeout), after.Add(discoveryAttemptTimeout))
+	if !bounded || deadline.Before(before.Add(DiscoveryAttemptTimeout)) || deadline.After(after.Add(DiscoveryAttemptTimeout)) {
+		t.Fatalf("the product's read: deadline %v (bounded %t), want DiscoveryAttemptTimeout (%s) from the call, between %v and %v", deadline, bounded, DiscoveryAttemptTimeout, before.Add(DiscoveryAttemptTimeout), after.Add(DiscoveryAttemptTimeout))
 	}
 }
 

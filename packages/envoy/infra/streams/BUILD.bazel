@@ -1,0 +1,78 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load(":test_parts.bzl", "PART_TESTS", "streams_test_parts")  # keep
+
+# gazelle:build_tags odatrace
+
+go_library(
+    name = "streams",
+    srcs = [
+        "census.go",
+        "command.go",
+        "jsapi.go",
+        "streams.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/streams",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/streamset",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/legiontasks",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "streams_test",
+    size = "small",  # keep
+    srcs = [
+        "census_pages_test.go",
+        "census_test.go",
+        "command_test.go",
+        "export_test.go",
+        "forcedorder_test.go",
+        "request_test.go",
+        "stop_test.go",
+        "streams_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(PART_TESTS),
+    ],  # keep
+    deadline = 60,  # keep
+    embed = [":streams"],
+    race = "on",  # keep
+    shared_inner = True,  # keep
+    # The writer hold's forced-order binaries build these tests on the hooked servers
+    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
+    visibility = ["//packages/envoy:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/streamset",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/legiontasks",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nuid//:nuid",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+streams_test_parts()

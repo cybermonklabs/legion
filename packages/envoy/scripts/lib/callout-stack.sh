@@ -18,19 +18,21 @@ callout_dir="$WORK_DIR/nats-callout"
 if [ "$CALLOUT" = true ]; then
   callout_issuer_args=(--token "$callout_audience=$LISTENER_ACCOUNT=$callout_listener_token"
     --token "$callout_audience=$API_ACCOUNT=$callout_dispatch_token")
-  callout_listener_env=(NATS_SERVICE_TOKEN_FILE="$callout_listener_token")
-  callout_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$callout_dispatch_token")
+  callout_listener_env=(NATS_SERVICE_TOKEN_FILE="$callout_listener_token" ENVOY_STREAMS_OPERATOR_MADE=1)
+  callout_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$callout_dispatch_token" ENVOY_STREAMS_OPERATOR_MADE=1)
   callout_natsd_args=(-callout-keys "$callout_dir" -m -1)
 fi
 
 callout_monitor_url=""
 nats_monitor_in() { sed -n 's/.*Starting http monitor on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1; }
+nats_streams_made_in() { grep -q '^natsd: made the declared streams as its admin user$' "$1" && echo made; }
 callout_after_natsd() {
   [ "$CALLOUT" = true ] || return 0
   await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its monitor address' nats_monitor_in
   # shellcheck disable=SC2154 # await sets awaited
   callout_monitor_url="http://$awaited"
   echo "dev-stack: natsd monitor $callout_monitor_url" >&2
+  await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'the declared streams it makes' nats_streams_made_in
   callout_broker_env=(
     BROKER_NATS_URLS="$NATS_URL"
     BROKER_NATS_SEED_FILE="$callout_dir/service.seed"
@@ -38,6 +40,7 @@ callout_after_natsd() {
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
     BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dev-stack-dispatch/*=$API_ACCOUNT"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience"
+    BROKER_NATS_STREAMS_OPERATOR_MADE=true
   )
 }
 

@@ -38,7 +38,8 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import {
   temporaryDirectories,
   temporaryDirectory,

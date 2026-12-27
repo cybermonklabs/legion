@@ -80,6 +80,8 @@ it under Bazel. Targets in other packages take the CLI through the public
 `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
 config subprocess file under its own 60-second limit, so neither file's process starts
 count against the other's deadline or against `:bun_test_dispatch_io`'s.
+The config-shapes target runs the declared `dispatch_cli_bundle` with the same Bun
+executable in each child; config CLI and binary tests still run the source entry.
 `:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
 and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.

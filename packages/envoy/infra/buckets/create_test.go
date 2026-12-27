@@ -1,15 +1,22 @@
 package buckets
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +24,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -25,37 +33,19 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const uncertainCreateSuffix = ", unless another client created it at the same moment\n"
 
-func noProof(t *testing.T) (Runner, *http.Client) {
-	t.Helper()
-	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
-		t.Errorf("the writer proof ran %s %s", name, strings.Join(args, " "))
-		return nil, errors.New("no proof may run")
-	}
-	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		t.Errorf("the writer proof read %s", request.URL)
-		return nil, errors.New("no proof may run")
-	})}
-	return run, client
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
 func runCreate(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	run, client := noProof(t)
-	var stdout, stderr strings.Builder
-	code := command(t.Context(), clock.Real(), args, &stdout, &stderr, run, client)
-	return code, stdout.String(), stderr.String()
+	return runCommand(t, noHold(t), args...)
 }
 
 func streamOf(t *testing.T, js natsgo.JetStreamContext, bucket string) *natsgo.StreamInfo {
@@ -89,6 +79,7 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 		t.Fatalf("KV_%s after create: %+v; want file storage, one copy, one value a key and max age %s", bus.KnownSessionBucket, info.Config, bus.KnownSessionBucketMaxAge)
 	}
 
+	const unknown = "envoy-infra buckets create: a flag this command does not take, or a malformed one (not echoed: a seed may have been pasted there)\n"
 	for _, flags := range [][]string{
 		{"--host", "box-1"},
 		{"--kube-context", "prod"},
@@ -98,8 +89,8 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 		{"--ssh", "ssm-ssh"},
 	} {
 		code, stdout, stderr := runCreate(t, append([]string{"create", "--nats", uri, "--bucket", bus.SessionBucket}, flags...)...)
-		if want := "create takes no writer proof, so " + flags[0] + " would check nothing"; code != 2 || !strings.Contains(stderr, want) {
-			t.Errorf("create with %s = %d, want the usage error %q\n%s%s", flags[0], code, want, stdout, stderr)
+		if code != 2 || !strings.HasPrefix(stderr, unknown) || stdout != "" {
+			t.Errorf("create with %s = %d, want the usage error %q\n%s%s", flags[0], code, unknown, stdout, stderr)
 		}
 	}
 	if _, err := js.StreamInfo("KV_" + bus.SessionBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
@@ -170,12 +161,12 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	run, client := noProof(t)
+	deps := noHold(t)
 	var stdout, stderr strings.Builder
 	done := make(chan int, 1)
 	go func() {
 		defer close(done)
-		done <- command(ctx, clock.Real(), []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
+		done <- Command(ctx, []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, deps)
 	}()
 	t.Cleanup(func() { <-done })
 	select {
@@ -478,7 +469,7 @@ type syncBuffer = logtest.Buffer
 func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, stdout, stderr *syncBuffer, args ...string) <-chan int {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
-	run, client := noProof(t)
+	deps := noHold(t)
 	done := make(chan int, 1)
 	exited := make(chan struct{})
 	t.Cleanup(func() {
@@ -487,26 +478,9 @@ func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, stdout, std
 	})
 	go func() {
 		defer close(exited)
-		done <- command(ctx, clk, args, stdout, stderr, run, client)
+		done <- command(ctx, productionWaits(clk), args, stdout, stderr, deps)
 	}()
 	return done
-}
-
-func runCreateWithRefusedInbox(t *testing.T, args ...string) (int, string, string) {
-	t.Helper()
-	logs := &logtest.Buffer{}
-	restore := logtest.Swap(t, slog.NewTextHandler(logs, nil))
-	defer restore()
-	fake := clocktest.New(time.Time{})
-	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, stdout, stderr, args...)
-	testwait.Next(t, "the broker to refuse the command's reply subscription", logs.Stream(), func(line string) bool {
-		return strings.Contains(line, `Permissions Violation for Subscription to \"`+InboxPrefix+`.`)
-	})
-	fake.AwaitArmedAt(t, "the read that cannot receive its reply", fake.Now().Add(bus.RequestTimeout))
-	fake.Advance(bus.RequestTimeout)
-	code := testwait.Receive(t, "the create with an unreadable reply inbox to fail", done)
-	return code, stdout.String(), stderr.String()
 }
 
 func gkeUsers(t *testing.T, public, watcher string, without ...string) string {
@@ -615,45 +589,69 @@ func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
 	})
 }
 
+// ownInbox is the reply prefix of a user that subscribes its own inboxes alone (ownInbox.>), and
+// not nats.go's _INBOX.>: a run as that user has its answers only with an --inbox-prefix naming it.
+const ownInbox = "_INBOX_buckets_test"
+
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	_, uri, seed := listenerUserServer(t)
-	_, js := jetStream(t, uri)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	stream := "KV_" + bus.KnownSessionBucket
-
-	code, stdout, stderr := runCreateWithRefusedInbox(t, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
-	if code != 1 || !strings.Contains(stderr, "read "+bus.KnownSessionBucket+": ") || stdout != "" {
-		t.Fatalf("control: create as gke on the default prefix = %d, want 1 failing its read\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	code, stdout, stderr := runCreate(t, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
+		t.Fatalf("create as gke with no --inbox-prefix = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
-	if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+	for _, prefix := range []string{"_INBOX.", "_INBOX"} {
+		code, stdout, stderr := runCreate(t, "create", "--inbox-prefix", prefix, "--bucket", bus.KnownSessionBucket, "--nats", uri)
+		if want := bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
+			t.Fatalf("create again as gke with --inbox-prefix %s = %d, want 0 and %q\nstdout: %s\nstderr: %s", prefix, code, want, stdout, stderr)
+		}
+	}
+
+	ownSeed, ownPublic := testnats.User(t)
+	_, ownURI := testnats.StartConfig(t, testnats.SubscribeGrantConfig(ownPublic, ownInbox+".>"), []string{"-js"}, false)
+	t.Setenv("NATS_NKEY_SEED", ownSeed)
+	own, err := testnats.ConnectSeed(t, ownURI, ownSeed, natsgo.CustomInboxPrefix(ownInbox))
+	if err != nil {
+		t.Fatalf("connect as the user of %s.> on its own prefix: %v", ownInbox, err)
+	}
+	t.Cleanup(own.Close)
+	ownJS, err := own.JetStream(natsgo.MaxWait(5 * time.Second))
+	if err != nil {
+		t.Fatalf("jetstream as the user of %s.>: %v", ownInbox, err)
+	}
+	stream := "KV_" + bus.RoleClaimBucket
+	// The read's bound, 10 s, is on the run's clock: the answer has 2 s of real time to come, and the
+	// clock then moves to the bound.
+	fake := clocktest.New(time.Time{})
+	ownOut, ownErr := &syncBuffer{}, &syncBuffer{}
+	done := startCreate(t, t.Context(), fake, ownOut, ownErr, "create", "--bucket", bus.RoleClaimBucket, "--nats", ownURI)
+	fake.AwaitArmedAt(t, "the bound of the bucket read", fake.Now().Add(10*time.Second))
+	testwait.Quiet(t, "the run whose user has no answer on nats.go's own inbox", done, 2*time.Second,
+		"the hub drops an answer to an inbox its user does not subscribe and says so to no one, so no state shows that none will come")
+	fake.Advance(10 * time.Second)
+	code, stdout, stderr = testwait.Receive(t, "the run once its read's bound has passed", done), ownOut.String(), ownErr.String()
+	if code != 1 || !strings.Contains(stderr, "read "+bus.RoleClaimBucket+": ") || stdout != "" {
+		t.Fatalf("control: create as the user of %s.> with no --inbox-prefix = %d, want 1 failing its read\nstdout: %s\nstderr: %s", ownInbox, code, stdout, stderr)
+	}
+	if _, err := ownJS.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("control: the failed run made %s: %v", stream, err)
 	}
-	t.Logf("control: create as gke on the default prefix = %d: %s", code, strings.TrimSpace(stderr))
-
-	code, stdout, stderr = runCreate(t, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
-	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
-		t.Fatalf("create as gke with --inbox-prefix _INBOX. = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
-	}
-	code, stdout, stderr = runCreate(t, "create", "--inbox-prefix", "_INBOX", "--bucket", bus.KnownSessionBucket, "--nats", uri)
-	if want := bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
-		t.Fatalf("create again as gke with --inbox-prefix _INBOX = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
-	}
-
-	for _, c := range []struct {
-		args []string
-		says string
-	}{
-		{[]string{"--break-glass", "--operator", "job", "--inbox-prefix", "_INBOX."}, "--break-glass takes its replies on _INBOX. already"},
-		{[]string{"--inbox-prefix", ""}, "--inbox-prefix is no inbox prefix"},
-		{[]string{"--inbox-prefix", "_INBOX.*"}, "--inbox-prefix is no inbox prefix"},
-		{[]string{"--inbox-prefix", "_INBOX.>"}, "--inbox-prefix is no inbox prefix"},
-		{[]string{"--inbox-prefix", "_INBOX..x"}, "--inbox-prefix is no inbox prefix"},
-		{[]string{"--inbox-prefix", "_INBOX x"}, "--inbox-prefix is no inbox prefix"},
+	t.Logf("control: create as the user of %s.> with no --inbox-prefix = %d: %s", ownInbox, code, strings.TrimSpace(stderr))
+	for _, c := range []struct{ prefix, want string }{
+		{ownInbox + ".", "created " + bus.RoleClaimBucket + " (1 copies)" + uncertainCreateSuffix},
+		{ownInbox, bus.RoleClaimBucket + " present at 1 copies with its own configuration: left as it is\n"},
 	} {
-		code, stdout, stderr := runCreate(t, append([]string{"create", "--bucket", bus.SessionBucket, "--nats", uri}, c.args...)...)
-		if code != 2 || !strings.Contains(stderr, c.says) || stdout != "" {
-			t.Errorf("create %q = %d, want the usage error %q\nstdout: %s\nstderr: %s", c.args, code, c.says, stdout, stderr)
+		code, stdout, stderr := runCreate(t, "create", "--inbox-prefix", c.prefix, "--bucket", bus.RoleClaimBucket, "--nats", ownURI)
+		if code != 0 || stdout != c.want {
+			t.Fatalf("create as the user of %s.> with --inbox-prefix %s = %d, want 0 and %q\nstdout: %s\nstderr: %s", ownInbox, c.prefix, code, c.want, stdout, stderr)
+		}
+	}
+
+	for _, prefix := range []string{"", "_INBOX.*", "_INBOX.>", "_INBOX..x", "_INBOX x"} {
+		code, stdout, stderr := runCreate(t, "create", "--bucket", bus.SessionBucket, "--nats", uri, "--inbox-prefix", prefix)
+		if says := "envoy-infra buckets create: --inbox-prefix is no inbox prefix"; code != 2 || !strings.Contains(stderr, says) || stdout != "" {
+			t.Errorf("create --inbox-prefix %q = %d, want the usage error %q\nstdout: %s\nstderr: %s", prefix, code, says, stdout, stderr)
 		}
 	}
 }
@@ -670,7 +668,7 @@ func TestTheInboxPrefixReachesNatsGo(t *testing.T) {
 	}{
 		{"_INBOX.", natsgo.InboxPrefix, 0},
 		{"_INBOX", natsgo.InboxPrefix, 0},
-		{InboxPrefix, InboxPrefix + ".", 1},
+		{ownInbox, ownInbox + ".", 1},
 	} {
 		options, ok := inboxOption(c.flag)
 		if !ok || len(options) != c.options {
@@ -707,8 +705,10 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	t.Setenv("NATS_NKEY_SEED", seed)
 	job := []string{"create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--replicas", "3", "--nats", uri}
 
-	if code, stdout, stderr := runCreateWithRefusedInbox(t, slices.Delete(slices.Clone(job), 1, 3)...); code != 1 || stdout != "" {
-		t.Fatalf("control: the command without --inbox-prefix = %d, want 1 with nothing made\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	control := slices.Clone(job)
+	control[2] = ownInbox + "."
+	if code, stdout, stderr := runCreate(t, control...); code != 1 || stdout != "" {
+		t.Fatalf("control: the command with --inbox-prefix %s. = %d, want 1 with nothing made\nstdout: %s\nstderr: %s", ownInbox, code, stdout, stderr)
 	}
 	code, stdout, stderr := runCreate(t, job...)
 	if want := "created " + bus.KnownSessionBucket + " (3 copies)\n"; code != 0 || stdout != want {
@@ -717,9 +717,14 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	if info := streamOf(t, js, bus.KnownSessionBucket); info.Config.Replicas != 3 || info.Config.MaxAge != bus.KnownSessionBucketMaxAge {
 		t.Fatalf("KV_%s after the Job's command: %+v; want three copies and max age %s", bus.KnownSessionBucket, info.Config, bus.KnownSessionBucketMaxAge)
 	}
+	present := bus.KnownSessionBucket + " present at 3 copies with its own configuration: left as it is\n"
 	code, stdout, stderr = runCreate(t, job...)
-	if want := bus.KnownSessionBucket + " present at 3 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
-		t.Fatalf("the Job's command again = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	if code != 0 || stdout != present {
+		t.Fatalf("the Job's command again = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, present, stdout, stderr)
+	}
+	code, stdout, stderr = runCreate(t, slices.Delete(slices.Clone(job), 1, 3)...)
+	if code != 0 || stdout != present {
+		t.Fatalf("the command with no --inbox-prefix = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, present, stdout, stderr)
 	}
 }
 
@@ -820,7 +825,7 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 		run.held.let()
 	})
 	go func() {
-		run.done <- createBuckets(ctx, clock.Real(), run.stdout, run.stderr, client.Conn, run.held, []string{bus.KnownSessionBucket}, 1, func(string) {})
+		run.done <- createBuckets(ctx, clock.Real(), run.stdout, run.stderr, client.Conn, run.held, []string{bus.KnownSessionBucket}, 1)
 	}()
 	select {
 	case <-run.held.reached:
@@ -940,7 +945,7 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 			}
 			requests := watchStreamRequests(t, hub, conn)
 			var stdout, stderr strings.Builder
-			code := createBuckets(t.Context(), clock.Real(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1, func(string) {})
+			code := createBuckets(t.Context(), clock.Real(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1)
 			if code != c.code || stdout.String() != c.stdout || stderr.String() != c.stderr {
 				t.Fatalf("the run = %d, want %d\nstdout: %q\nwant:   %q\nstderr: %q\nwant:   %q", code, c.code, stdout.String(), c.stdout, stderr.String(), c.stderr)
 			}
@@ -1041,7 +1046,7 @@ func reconnectingRun(t *testing.T, at string, drops bool, replicas int) (code in
 		reconnecting.dial = dial
 	}
 	var out, errOut strings.Builder
-	code = createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, reconnecting, []string{bus.KnownSessionBucket}, replicas, func(string) {})
+	code = createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, reconnecting, []string{bus.KnownSessionBucket}, replicas)
 	if version := reconnecting.version.Load(); version == nil || (*version == "") != drops {
 		t.Fatalf("the connection reported server version %v when its %s returned, want none: %t: this row holds nothing", version, at, drops)
 	}
@@ -1122,7 +1127,7 @@ func TestACreateWhoseStreamCreateIsRefusedSaysNothingMayHaveLanded(t *testing.T)
 		t.Fatalf("make the account's one stream: %v", err)
 	}
 	var out, errOut strings.Builder
-	code := createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, js, []string{bus.KnownSessionBucket}, 1, func(string) {})
+	code := createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, js, []string{bus.KnownSessionBucket}, 1)
 	stdout, stderr := out.String(), errOut.String()
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "maximum number of streams reached") {
 		t.Fatalf("the run = %d, want 1 naming the server's refusal\nstdout: %q\nstderr: %q", code, stdout, stderr)
@@ -1180,4 +1185,664 @@ func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 		t.Fatalf("control: the read without the option = %v, want %v", err, bus.ErrPublishDenied)
 	}
 	testwait.Next(t, "the control connection's publish refusal at WARN or ERROR", logs.Stream(), isRefusal)
+}
+
+// holdingRelay relays a create's connections to a hub, the run's side a protocol message at a
+// time, and holds the run between two of its requests: once it has passed on the run's first
+// publish on trigger, it reads nothing more from the run until the hold ends. That publish reaches
+// the hub, which answers it, and nothing the run sends after it reaches the hub before the hold
+// ends, however the scheduler orders the run and the racer.
+type holdingRelay struct {
+	trigger  string
+	url      string
+	listener net.Listener
+	once     sync.Once
+	reply    string        // the held publish's reply subject, set before held is closed
+	held     chan struct{} // closed once the publish on trigger has been passed on
+	release  chan struct{} // closed by end
+	end      func()        // ends the hold; the test's end ends it too
+}
+
+func startHoldingRelay(t *testing.T, target, trigger string) *holdingRelay {
+	t.Helper()
+	server, err := url.Parse(target)
+	if err != nil || server.Host == "" {
+		t.Fatalf("read the hub's URL %q: %v", target, err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the holding relay: %v", err)
+	}
+	r := &holdingRelay{trigger: trigger, url: "nats://" + listener.Addr().String(), listener: listener,
+		held: make(chan struct{}), release: make(chan struct{})}
+	r.end = sync.OnceFunc(func() { close(r.release) })
+	t.Cleanup(func() {
+		r.end()
+		_ = listener.Close()
+	})
+	go r.serve(server.Host)
+	return r
+}
+
+// serve joins each connection the relay accepts to the hub until the listener closes.
+func (r *holdingRelay) serve(target string) {
+	for {
+		client, err := r.listener.Accept()
+		if err != nil {
+			return
+		}
+		server, err := net.Dial("tcp", target)
+		if err != nil {
+			_ = client.Close()
+			continue
+		}
+		go func() {
+			_, _ = io.Copy(client, server)
+			_ = client.Close()
+			_ = server.Close()
+		}()
+		go r.pass(client, server)
+	}
+}
+
+// pass relays what the client sends to the hub, a protocol message at a time, and holds after the
+// first publish on trigger. A client sends CONNECT, SUB, UNSUB, PING, PONG and publishes, and a
+// publish (`PUB <subject> [reply] <bytes>`, `HPUB <subject> [reply] <header bytes> <bytes>`) is
+// followed by that many bytes and a CRLF.
+func (r *holdingRelay) pass(client, server net.Conn) {
+	defer func() {
+		_ = client.Close()
+		_ = server.Close()
+	}()
+	reader := bufio.NewReader(client)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if _, err := io.WriteString(server, line); err != nil {
+			return
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		publish, headed := strings.EqualFold(fields[0], "PUB"), strings.EqualFold(fields[0], "HPUB")
+		if !publish && !headed {
+			continue
+		}
+		size, err := strconv.Atoi(fields[len(fields)-1])
+		if err != nil {
+			return
+		}
+		if _, err := io.CopyN(server, reader, int64(size)+2); err != nil {
+			return
+		}
+		if fields[1] != r.trigger {
+			continue
+		}
+		reply := ""
+		if (publish && len(fields) == 4) || (headed && len(fields) == 5) {
+			reply = fields[2]
+		}
+		r.once.Do(func() {
+			r.reply = reply
+			close(r.held)
+			<-r.release
+		})
+	}
+}
+
+// racerInbox is the reply prefix of a racer's own requests, which the request watch leaves out.
+const racerInbox = "_RACER"
+
+// racer is another client of the hub, on the hub directly as the user a client presenting no
+// credential becomes (the watcher of listenerUsers, or the one user of a server with none), that
+// makes a bucket while a holdingRelay holds a create.
+type racer struct {
+	answer string             // the hub's answer to the run's held request
+	made   *natsgo.StreamInfo // the bucket's stream once the racer made it
+	err    error
+	done   chan struct{}
+}
+
+// race starts a racer on the hub at uri: once relay holds the run, it waits for the hub's answer to
+// the held request, makes the bucket whose stream is stream with makeBucket, waits until the hub
+// answers for that stream, and ends the hold. The run's replies arrive under nats.go's _INBOX.,
+// create's default prefix, whichever user it runs as.
+func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBucket func(natsgo.JetStreamContext) error) *racer {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, uri, "", natsgo.CustomInboxPrefix(racerInbox))
+	if err != nil {
+		t.Fatalf("connect the racer: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("the racer's jetstream: %v", err)
+	}
+	replies, err := conn.SubscribeSync(natsgo.InboxPrefix + ">")
+	if err != nil {
+		t.Fatalf("the racer's watch of the run's answers: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the racer's watch: %v", err)
+	}
+	r := &racer{done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		defer relay.end()
+		select {
+		case <-relay.held:
+		case <-time.After(30 * time.Second):
+			r.err = fmt.Errorf("the run sent nothing on %s within 30 s", relay.trigger)
+			return
+		}
+		if r.answer, r.err = answerTo(replies, relay.reply); r.err != nil {
+			return
+		}
+		if r.err = makeBucket(js); r.err != nil {
+			return
+		}
+		r.made, r.err = awaitStream(js, stream)
+	}()
+	return r
+}
+
+// answerTo is the payload of the first message on replies whose subject is reply.
+func answerTo(replies *natsgo.Subscription, reply string) (string, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		msg, err := replies.NextMsg(time.Until(deadline))
+		if err != nil {
+			return "", fmt.Errorf("no answer to %s: %w", reply, err)
+		}
+		if msg.Subject == reply {
+			return string(msg.Data), nil
+		}
+	}
+}
+
+// awaitStream reads stream until the hub answers for it. It runs on the racer's goroutine, which
+// may not end the test, so it waits through testwait.InHelper: that gives up where every wait of the
+// test binary does and returns the give-up as its error, with the last read's.
+func awaitStream(js natsgo.JetStreamContext, stream string) (*natsgo.StreamInfo, error) {
+	var info *natsgo.StreamInfo
+	var err error
+	if gaveUp := testwait.InHelper("awaitStream", "the hub's answer for "+stream, func() bool {
+		info, err = js.StreamInfo(stream)
+		return err == nil
+	}); gaveUp != nil {
+		return nil, fmt.Errorf("%w; the last read: %v", gaveUp, err)
+	}
+	return info, nil
+}
+
+// resentRequest is the line the bus logs each time it sends a stream request again because the
+// server left the send before it unanswered (sentAgain, internal/bus/start_wait.go), naming the
+// request "<stream> <request>". A lookup or a handle open waits 630 ms for its answer before it
+// is read again (firstReadLimit), so a hub slow under load, or a holdingRelay holding the run,
+// receives that read more often than the run made it. Were the line renamed, no resend would be
+// counted and distinctSends would compare as strictly as a bare count: never more leniently.
+const resentRequest = "envoy nats stream request unanswered; sending it again"
+
+// resentAs is the request of streamRequests.take that each request the bus names in
+// resentRequest sends: a lookup, a stream read and a handle open are each one STREAM.INFO, and a
+// create one STREAM.CREATE after the account $JS.API.INFO, which take does not see.
+var resentAs = map[string]string{"STREAM.INFO": "INFO", "handle open": "INFO", "create": "CREATE", "STREAM.CREATE": "CREATE"}
+
+// recordResends records the default logger until t ends, for distinctSends.
+func recordResends(t *testing.T) *logtest.Recorder {
+	t.Helper()
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	return recorder
+}
+
+// distinctSends is requests, as streamRequests.take returns them, with each send the bus logged as
+// sent again (resentRequest) taken out. The run makes one request at a time, so a resend reaches
+// the hub right after the send it repeats, and is taken out there. A logged resend of a request
+// this cannot name, or one the hub did not receive after a send of the same request, fails t, so
+// a resend it misreads is never counted as one it can read.
+func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []string {
+	t.Helper()
+	resent := map[string]int{}
+	for _, record := range logs.Records() {
+		if record.Message != resentRequest {
+			continue
+		}
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key != "request" {
+				return true
+			}
+			stream, request, _ := strings.Cut(attr.Value.String(), " ")
+			verb, named := resentAs[request]
+			switch {
+			case stream == bus.Stream:
+				// take leaves the notification stream's requests out, and so does this.
+			case !named:
+				t.Errorf("the bus sent %q again, a request this test cannot name", attr.Value.String())
+			default:
+				resent[verb+"."+stream]++
+			}
+			return false
+		})
+	}
+	var distinct []string
+	for _, request := range requests {
+		if n := len(distinct); n > 0 && distinct[n-1] == request && resent[request] > 0 {
+			resent[request]--
+			continue
+		}
+		distinct = append(distinct, request)
+	}
+	if taken := len(requests) - len(distinct); taken > 0 {
+		t.Logf("the hub received %v; %d of them the bus logged as sent again", requests, taken)
+	}
+	for request, left := range resent {
+		if left > 0 {
+			t.Errorf("the bus logged %d more resends of %s than the hub received after a send of it: %v", left, request, requests)
+		}
+	}
+	return distinct
+}
+
+// create runs as a listener's NATS user: here one holding exactly the grant the hub renders for the
+// in-cluster gke listener (core.ListenerHostPermissions), which receives its replies on nats.go's
+// default _INBOX. prefix, create's default. It makes the missing session bucket with the stream
+// configuration a create as the hub's credential-less user makes on a server of its own, sends the
+// bucket's stream its reads and one create and no update or delete, opens no hold (noHold), and
+// writes nothing on standard error: no line naming an operator, a user or break-glass, which an
+// earlier create logged. With the seed in a file (NATS_NKEY_SEED_FILE) it makes another bucket
+// alike.
+func TestCreateMakesAMissingBucketAsAListenersUser(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	stream := "KV_" + bus.SessionBucket
+	// The stream a create makes as the credential-less user, on a server of its own, before the
+	// listener user's seed is set.
+	referenceURI, referenceJS := server(t)
+	if code, stdout, stderr := runCreate(t, "create", "--nats", referenceURI, "--bucket", bus.SessionBucket); code != 0 {
+		t.Fatalf("the credential-less create = %d\n%s%s", code, stdout, stderr)
+	}
+	reference := streamOf(t, referenceJS, bus.SessionBucket)
+
+	hub, uri, seed := listenerUserServer(t)
+	t.Setenv("NATS_NKEY_SEED", seed)
+	watcher, js := jetStream(t, uri)
+	requests := watchStreamRequests(t, hub, watcher)
+	resends := recordResends(t)
+	code, stdout, stderr := runCreate(t, "create", "--bucket", bus.SessionBucket, "--nats", uri)
+	if want := "created " + bus.SessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("create as a listener's user = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	}
+	// The run's read, the create's own lookup (bus.CreateMissingCopiedBucket), the create, the
+	// lookup after it, which waits for the member to apply the create, and the handle open, each
+	// counted once however often the bus sent it (distinctSends).
+	if got, want := distinctSends(t, requests.take(t), resends), []string{"INFO." + stream, "INFO." + stream, "CREATE." + stream, "INFO." + stream, "INFO." + stream}; !slices.Equal(got, want) {
+		t.Fatalf("create as a listener's user sent %v to the bucket's stream, want %v", got, want)
+	}
+	if made := streamOf(t, js, bus.SessionBucket); !reflect.DeepEqual(made.Config, reference.Config) {
+		t.Fatalf("create as a listener's user made %+v\nthe credential-less create makes %+v", made.Config, reference.Config)
+	}
+
+	t.Run("NATS_NKEY_SEED_FILE", func(t *testing.T) {
+		seedFile := filepath.Join(t.TempDir(), "listener.seed")
+		if err := os.WriteFile(seedFile, []byte(seed+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fixtureenv.Unset(t, bus.NkeySeedEnvVar)
+		t.Setenv("NATS_NKEY_SEED_FILE", seedFile)
+		code, stdout, stderr := runCreate(t, "create", "--bucket", bus.InterestBucket, "--nats", uri)
+		if want := "created " + bus.InterestBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
+			t.Fatalf("create with NATS_NKEY_SEED_FILE = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+		}
+	})
+}
+
+// On a hub with another client connected (a running listener), create takes no writer proof and
+// opens no hold, makes each missing bucket, leaves each one there as it is, and exits 0.
+func TestCreateMakesAMissingBucketWithAnotherClientConnected(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	_, uri, seed := listenerUserServer(t)
+	listener, err := testnats.ConnectSeed(t, uri, seed, natsgo.Name("envoy-listener"))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(listener.Close)
+	_, js := jetStream(t, uri)
+	makeBuckets(t, js, bus.InterestBucket)
+	t.Setenv("NATS_NKEY_SEED", seed)
+
+	code, stdout, stderr := runCreate(t, "create", "--bucket", bus.InterestBucket, "--bucket", bus.SessionBucket, "--nats", uri)
+	want := bus.InterestBucket + " present at 1 copies with its own configuration: left as it is\n" +
+		"created " + bus.SessionBucket + " (1 copies)" + uncertainCreateSuffix
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("create with another client connected = %d, want 0 and\n%s\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	}
+	streamOf(t, js, bus.SessionBucket)
+}
+
+// create changes no bucket that is there. With the session bucket there at one copy, holding a key,
+// a create as a listener's user at one copy says it is present and exits 0; one at three copies,
+// with a missing bucket named beside it, is refused naming the copies and creates neither; and one
+// at one copy with the missing bucket beside it makes the missing one alone. Each sends the session
+// bucket's stream one read and nothing else, and leaves it as it was: the same stream,
+// configuration, messages and key.
+func TestCreateLeavesABucketThatIsThereAsItIs(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	hub, uri, seed := listenerUserServer(t)
+	watcher, js := jetStream(t, uri)
+	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+	kv, err := js.CreateKeyValue(&config)
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	if _, err := kv.Put("session-1", []byte("held")); err != nil {
+		t.Fatalf("write a key: %v", err)
+	}
+	stream, missing := "KV_"+bus.SessionBucket, "KV_"+bus.RoleClaimBucket
+	before := streamOf(t, js, bus.SessionBucket)
+	t.Setenv("NATS_NKEY_SEED", seed)
+	requests := watchStreamRequests(t, hub, watcher)
+	present := bus.SessionBucket + " present at 1 copies with its own configuration: left as it is\n"
+
+	for _, c := range []struct {
+		name    string
+		args    []string
+		code    int
+		says    string
+		created bool
+		sent    []string
+	}{
+		{"create of the bucket there at its copies", []string{"create", "--bucket", bus.SessionBucket},
+			0, present, false, []string{"INFO." + stream}},
+		{"create at other copies, a missing bucket beside it", []string{"create", "--replicas", "3", "--bucket", bus.RoleClaimBucket, "--bucket", bus.SessionBucket},
+			1, "differs: " + stream + ": replicas 1, want 3", false, []string{"INFO." + missing, "INFO." + stream}},
+		{"create of a missing bucket beside it", []string{"create", "--bucket", bus.RoleClaimBucket, "--bucket", bus.SessionBucket},
+			0, present + "created " + bus.RoleClaimBucket + " (1 copies)" + uncertainCreateSuffix, true,
+			[]string{"INFO." + missing, "INFO." + stream, "INFO." + missing, "CREATE." + missing, "INFO." + missing, "INFO." + missing}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			requests.take(t) // the test's own reads of the streams, after the run before
+			resends := recordResends(t)
+			code, stdout, stderr := runCreate(t, append(c.args, "--nats", uri)...)
+			if code != c.code || !strings.Contains(stdout+stderr, c.says) || strings.Contains(stdout, "created") != c.created {
+				t.Fatalf("%v = %d, want %d saying %q (created=%t)\n%s%s", c.args, code, c.code, c.says, c.created, stdout, stderr)
+			}
+			if got := distinctSends(t, requests.take(t), resends); !slices.Equal(got, c.sent) {
+				t.Fatalf("%v sent %v to the buckets' streams, want %v", c.args, got, c.sent)
+			}
+			after, err := js.StreamInfo(stream)
+			if err != nil || !after.Created.Equal(before.Created) || !reflect.DeepEqual(after.Config, before.Config) ||
+				after.State.Msgs != before.State.Msgs || after.State.LastSeq != before.State.LastSeq {
+				t.Fatalf("%s after the run: %v, %+v; want it as it was, %+v", stream, err, after, before)
+			}
+			if entry, err := kv.Get("session-1"); err != nil || string(entry.Value()) != "held" {
+				t.Fatalf("the key after the run: %v, %v", entry, err)
+			}
+			_, missingErr := js.StreamInfo(missing)
+			if c.created && missingErr != nil {
+				t.Fatalf("the run did not make %s: %v", missing, missingErr)
+			}
+			if !c.created && !errors.Is(missingErr, natsgo.ErrStreamNotFound) {
+				t.Fatalf("the run made %s: %v", missing, missingErr)
+			}
+		})
+	}
+}
+
+// createConnected reports whether server took a connection of a create since it started, open or
+// closed: one named connectionName (bus.WithName).
+func createConnected(t *testing.T, server *testnats.Server) bool {
+	t.Helper()
+	return slices.ContainsFunc(server.Connections(t), func(c *natsserver.ConnInfo) bool { return c.Name == connectionName })
+}
+
+// create refuses a platform token before it connects (createCommand): with NATS_SERVICE_TOKEN_FILE
+// or NATS_SERVICE_GOOGLE_AUDIENCE set (the variables through which bus.WithEnvironment takes one) it
+// exits 1 naming the variable, and with a --nats URL whose user info names a service's user,
+// service or stepdown, beside a password (which nats.go sends in its CONNECT, and the auth service
+// reads as that user and its token) it exits 1 saying so, naming the hub without the user info and
+// printing no part of the password; either way the hub takes no connection of the run, and no
+// bucket is made. The hub admits the token as user service and as user stepdown with every
+// subject, as a hub beside the auth service admits the operator's token under the held grant, which
+// holds the copied buckets' create; the Google identity token comes from the test's own metadata
+// server, which mints the same token. The controls are the same run with neither variable set and
+// no user info, which connects as the hub's credential-less user and creates the bucket, and a run
+// whose URL's user info names a user of the hub's that is no service's, which connects as that user
+// and creates another bucket, printing no part of its password.
+func TestCreateRefusesAPlatformToken(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	fixtureenv.Unset(t, "NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar)
+	const token = "createplatformtoken"
+	const operatorUser = "example-operator"
+	// The user's secret is made at run time: the hub configuration below and the URL read the same.
+	operatorSecret := strings.Repeat("o", 24)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		if r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/identity" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, token)
+	}))
+	t.Cleanup(metadata.Close)
+	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
+	_, watcher := testnats.User(t)
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: %q, password: %q },\n    { user: %q, password: %q },\n    { user: %q, password: %q },\n    { nkey: %q }\n  ]\n}\nno_auth_user: %q\n",
+		natscred.ServiceUser, token, natscred.StepDownUser, token, operatorUser, operatorSecret, watcher, watcher)
+	server, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
+	_, js := jetStream(t, uri)
+	stream := "KV_" + bus.SessionBucket
+	args := []string{"create", "--bucket", bus.SessionBucket, "--nats", uri}
+	withUser := func(user, password string) string {
+		parsed, err := url.Parse(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.User = url.UserPassword(user, password)
+		return parsed.String()
+	}
+
+	for _, c := range []struct{ variable, value string }{
+		{bus.ServiceTokenFileEnvVar, tokenFile},
+		{bus.ServiceGoogleAudienceEnvVar, "envoy-nats"},
+	} {
+		t.Run(c.variable, func(t *testing.T) {
+			t.Setenv(c.variable, c.value)
+			code, stdout, stderr := runCreate(t, args...)
+			if want := "envoy-infra buckets create: refused: the environment sets " + c.variable + ", through which the run would present a platform token"; code != 1 || !strings.Contains(stderr, want) {
+				t.Fatalf("create with %s set = %d, want 1 and %q\n%s%s", c.variable, code, want, stdout, stderr)
+			}
+			if createConnected(t, server) {
+				t.Fatalf("create with %s set connected to the hub\n%s%s", c.variable, stdout, stderr)
+			}
+			if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Fatalf("create with %s set made %s: %v", c.variable, stream, err)
+			}
+		})
+	}
+
+	for _, user := range []string{natscred.ServiceUser, natscred.StepDownUser} {
+		t.Run("a --nats URL whose user info names user "+user, func(t *testing.T) {
+			code, stdout, stderr := runCreate(t, "create", "--bucket", bus.SessionBucket, "--nats", withUser(user, token))
+			if want := "envoy-infra buckets create: refused: the user info of --nats " + uri + " names a service user, through which the run would present a platform token"; code != 1 || !strings.Contains(stderr, want) {
+				t.Fatalf("create with user info %s:<token> = %d, want 1 and %q\n%s%s", user, code, want, stdout, stderr)
+			}
+			if strings.Contains(stdout+stderr, token) {
+				t.Fatalf("create with user info %s:<token> printed the password\n%s%s", user, stdout, stderr)
+			}
+			if createConnected(t, server) {
+				t.Fatalf("create with user info %s:<token> connected to the hub\n%s%s", user, stdout, stderr)
+			}
+			if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Fatalf("create with user info %s:<token> made %s: %v", user, stream, err)
+			}
+		})
+	}
+
+	code, stdout, stderr := runCreate(t, args...)
+	if want := "created " + bus.SessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" || !createConnected(t, server) {
+		t.Fatalf("control: create with neither variable set and no user info = %d, want 0, %q, nothing on standard error and a connection of the run\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	}
+
+	code, stdout, stderr = runCreate(t, "create", "--bucket", bus.InterestBucket, "--nats", withUser(operatorUser, operatorSecret))
+	if want := "created " + bus.InterestBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
+		t.Fatalf("control: create with user info naming %s, no service's user = %d, want 0 and %q\nstdout: %s\nstderr: %s", operatorUser, code, want, stdout, stderr)
+	}
+	if strings.Contains(stdout+stderr, operatorSecret) {
+		t.Fatalf("control: create with user info naming %s printed the password\n%s%s", operatorUser, stdout, stderr)
+	}
+}
+
+// A bucket another client makes after a create's read is left as it is: the run reads it again and
+// applies create's rule to it, rather than raising, updating or deleting it. The other client is a
+// racer (race): the run reaches a three-member hub through a relay that holds it after its first
+// request on the trigger (holdingRelay), and in that hold the racer makes the bucket, then lets the
+// run go on.
+//
+//   - At the run's read of the session bucket, which the hub answers "stream not found", the racer
+//     makes the bucket at one copy where the run asks for three. The create's own lookup finds it,
+//     the run reads it again, and is refused naming the copies, having sent the bucket's stream its
+//     three reads alone.
+//   - Between the create's lookup and its create - at the account info the create asks for first,
+//     as nats.go does (bus, addBucketStream) - the racer makes the role-claim bucket with the
+//     discard policy and direct get of a KV made before nats-server 2.7.2 and 2.9. The hub answers
+//     the create "stream name already in use"; the create neither reads nor updates the stream
+//     after that answer (bus, createOnly), so no metadata of the hub's keeps an update unsent
+//     (bus, TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse); the run reads it
+//     again and is refused naming both.
+//   - At the run's read of the known-session bucket, the racer makes it at the three copies the run
+//     asks for, with its own configuration. The create's own lookup finds it, the run reads it again
+//     and says it is present, exit 0.
+//
+// Each case runs as two users, each on create's default _INBOX. prefix: the gke listener's user,
+// by its seed, and the hub's unrestricted watcher user, with no credential. Neither sends a
+// STREAM.UPDATE or anything else but reads and the one create.
+//
+// Each request is counted once however often the bus sent it (distinctSends): the hold keeps the
+// run's next request from the hub for as long as the racer takes, and a lookup held past its read
+// limit, 630 ms, is sent again by design, which a loaded machine reaches.
+func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
+	config, seed := listenerUsers(t)
+	cluster := testnats.StartClusterConfig(t, 3, config)
+	uri := cluster.Servers[0].URL()
+	t.Setenv("NATS_NKEY_SEED", seed)
+	t.Setenv(bus.ReplicasEnvVar, "3")
+	watcher, js := jetStream(t, uri)
+	requests := watchStreamRequests(t, cluster.Servers[0], watcher)
+	for _, c := range []struct {
+		name, bucket, trigger string
+		makeBucket            func(natsgo.JetStreamContext) error
+		answered              string // what the hub answered the run's request on trigger
+		code                  int
+		says                  []string
+		sent                  []string // the run's requests of the bucket's stream, by verb
+	}{
+		{
+			name:    "at fewer copies when the run's read arrives",
+			bucket:  bus.SessionBucket,
+			trigger: "$JS.API.STREAM.INFO.KV_" + bus.SessionBucket,
+			makeBucket: func(js natsgo.JetStreamContext) error {
+				config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+				_, err := js.CreateKeyValue(&config)
+				return err
+			},
+			answered: "stream not found",
+			code:     1,
+			says: []string{"refused: KV_" + bus.SessionBucket + " was made by another client after the read", "KV_" + bus.SessionBucket + " STREAM.INFO",
+				"differs: KV_" + bus.SessionBucket + ": replicas 1, want 3"},
+			sent: []string{"INFO", "INFO", "INFO"},
+		},
+		{
+			name:    "with another discard policy and direct get between the create's lookup and its create",
+			bucket:  bus.RoleClaimBucket,
+			trigger: "$JS.API.INFO",
+			makeBucket: func(js natsgo.JetStreamContext) error {
+				config, _ := bus.CopiedBucketConfig(bus.RoleClaimBucket, 3)
+				if _, err := js.CreateKeyValue(&config); err != nil {
+					return err
+				}
+				info, err := js.StreamInfo("KV_" + bus.RoleClaimBucket)
+				if err != nil {
+					return err
+				}
+				legacy := info.Config
+				legacy.Discard, legacy.AllowDirect = natsgo.DiscardOld, false
+				_, err = js.UpdateStream(&legacy)
+				return err
+			},
+			code: 1,
+			says: []string{"refused: KV_" + bus.RoleClaimBucket + " was made by another client after the read", "KV_" + bus.RoleClaimBucket + " create", "stream name already in use",
+				"discard policy DiscardOld, want DiscardNew", "direct get false, want true"},
+			// The run's read, the create's lookup, the create, and the run's read again: no read of
+			// the stream after the create's "already in use", and no update.
+			sent: []string{"INFO", "INFO", "CREATE", "INFO"},
+		},
+		{
+			name:    "at the copies asked for with its own configuration when the run's read arrives",
+			bucket:  bus.KnownSessionBucket,
+			trigger: "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket,
+			makeBucket: func(js natsgo.JetStreamContext) error {
+				config, _ := bus.CopiedBucketConfig(bus.KnownSessionBucket, 3)
+				_, err := js.CreateKeyValue(&config)
+				return err
+			},
+			answered: "stream not found",
+			code:     0,
+			says:     []string{bus.KnownSessionBucket + " present at 3 copies with its own configuration, made by another client after the read"},
+			sent:     []string{"INFO", "INFO", "INFO"},
+		},
+	} {
+		for _, user := range []string{"the listener's user", "no credential"} {
+			t.Run(c.name+", "+user, func(t *testing.T) {
+				if user == "no credential" {
+					// No seed: the run connects as the hub's no_auth_user, the watcher.
+					fixtureenv.Unset(t, "NATS_NKEY_SEED")
+				}
+				stream := "KV_" + c.bucket
+				t.Cleanup(func() {
+					if err := js.DeleteStream(stream); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+						t.Errorf("delete %s for the next run: %v", stream, err)
+					}
+				})
+				requests.take(t)
+				resends := recordResends(t)
+				relay := startHoldingRelay(t, uri, c.trigger)
+				r := race(t, uri, relay, stream, c.makeBucket)
+				code, stdout, stderr := runCreate(t, "create", "--bucket", c.bucket, "--nats", relay.url)
+				<-r.done
+				if r.err != nil || !strings.Contains(r.answer, c.answered) {
+					t.Fatalf("the racer: %v; the hub answered the run's request %q, want %q", r.err, r.answer, c.answered)
+				}
+				// The run's requests are taken before the read below, which is the test's own.
+				var sent []string
+				for _, request := range distinctSends(t, requests.take(t), resends) {
+					verb, _ := strings.CutSuffix(request, "."+stream)
+					if verb != "INFO" && verb != "CREATE" {
+						t.Errorf("the run sent %s, which changes a stream", request)
+					}
+					sent = append(sent, verb)
+				}
+				if after, err := js.StreamInfo(stream); err != nil || !after.Created.Equal(r.made.Created) || !reflect.DeepEqual(after.Config, r.made.Config) {
+					t.Errorf("%s after the run: %v, %+v; want it as the racer made it, %+v", stream, err, after, r.made)
+				}
+				if !slices.Equal(sent, c.sent) {
+					t.Errorf("the run sent %v to %s, want %v", sent, stream, c.sent)
+				}
+				if code != c.code || strings.Contains(stdout, "created") {
+					t.Errorf("the run = %d, want %d and no claim that the run created the bucket\n%s%s", code, c.code, stdout, stderr)
+				}
+				for _, says := range c.says {
+					if !strings.Contains(stdout+stderr, says) {
+						t.Errorf("the run does not name %q:\n%s%s", says, stdout, stderr)
+					}
+				}
+			})
+		}
+	}
 }

@@ -2,7 +2,7 @@
 
 [Envoy infrastructure](../README.md) · [NATS writer hold](writer-hold.md)
 
-Two read-only checks of one clustered hub stack, a `gcp:ClusteredNatsHub` and its auth service, that the writer hold's command runs before an apply: `barrier-read` just before an apply that captures a stream barrier subject, and `step-read` first in each layout step's apply.
+Two read-only checks of one clustered hub stack, a `gcp:ClusteredNatsHub` and its auth service, that an operator runs before an apply: `barrier-read` just before an apply that captures a stream barrier subject, and `step-read` first in each layout step's apply.
 Each judges what the hub renders and runs, and writes nothing: it makes no Kubernetes write and starts no restart.
 
 ```text
@@ -67,7 +67,7 @@ With `--role-lease-keys`, `barrier-read` also refuses each rendered static user,
 Every static user refuses the role-lease keys $KV.envoy_role_leases.dropped.rebuilt.>, $KV.envoy_role_leases.hold.barrier, $KV.envoy_role_leases.accounts.moved.
 ```
 
-Without the flag it holds no user to the keys and its output names none of them; the writer hold's command never passes it.
+Without the flag it holds no user to the keys and its output names none of them.
 The role-lease service's first-lease gate runs it with the flag, and with `--auth-floor` at the first commit of `main` that carries these denies.
 It proves rendered rules and the floor only.
 So a hand-written user that admits a key is fixed by an explicit deny of each key it admits, which changes the deny digest and rolls the hub's pods, never by a narrower allow alone, which only reloads.

@@ -23,7 +23,7 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 	}
 }
 
-var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
+var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, and needs no writer stopped: %w", nats.ErrBucketNotFound)
 
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
@@ -52,7 +52,8 @@ func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, mode)
+	owner := clientOwning(conn)
+	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {

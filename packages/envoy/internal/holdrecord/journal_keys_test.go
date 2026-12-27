@@ -86,12 +86,12 @@ func TestHoldJournalRetiredSigningKey(t *testing.T) {
 	t.Run("a journal signed by a key no longer listed is refused naming its hold and key id; listed verify-only, the released restore stores", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-old", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-old", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-old")
 		oldEnd := row(t, c).Gen
-		hold(t, c, "h-new", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-new", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-new")
 		retired, retiredKey := newKey(t)
 		signedBefore(t, r, retiredKey, "h-old", oldEnd)

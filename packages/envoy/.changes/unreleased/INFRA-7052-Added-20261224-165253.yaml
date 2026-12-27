@@ -17,6 +17,11 @@ body: |-
   release, and each planted control to the kind it states. The merge group runs every fault trial
   on build (2) too, in targets that check their inputs and their report, and each build's census
   holds every trial once and each case's controls to its named harm.
+  The clustered hub's image is published as
+  `ghcr.io/cybermonklabs/legion/ci:<nats-server release>-hub-sha-<commit>`, such as
+  `2.15.4-hub-sha-<commit>`, and no longer as `nats-hub-sha-<commit>`. Pin `natsImage` with that tag
+  and its digest: `envoy-infra hold` reads the server's release from the start of the tag, and stops
+  on a hub whose tag does not begin with one, as the tags published before do not.
 time: 2026-12-24T16:52:53Z
 custom:
   Issue: INFRA-7052

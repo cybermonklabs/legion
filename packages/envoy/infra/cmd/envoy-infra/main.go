@@ -9,13 +9,14 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/infra/barrierread"
-	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/roles"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/infra/writerhold/heldcmd"
 )
 
 var version = "0.0.0-dev"
@@ -30,14 +31,17 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
+	deps := writerhold.RealDeps()
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
 	}
 	if len(args) > 0 && args[0] == "render" {
 		return render.Command(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "buckets" {
-		return buckets.Command(ctx, args[1:], stdout, stderr)
+	if len(args) > 0 {
+		if code, held := heldcmd.Run(ctx, args[0], args[1:], stdout, stderr, deps); held {
+			return code
+		}
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
@@ -63,13 +67,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, fanout, barrier-read or step-read, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, streams, hold, fanout, barrier-read or step-read, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
-	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
+	heldcmd.Run(ctx, "buckets", []string{"--help"}, stdout, stderr, deps)
+	heldcmd.Run(ctx, "hold", []string{"--help"}, stdout, stderr, deps)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
+	heldcmd.Run(ctx, "streams", []string{"--help"}, stdout, stderr, deps)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)

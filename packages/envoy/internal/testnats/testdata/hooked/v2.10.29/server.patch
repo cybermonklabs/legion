@@ -1,3 +1,23 @@
+diff --git a/conf/parse.go b/conf/parse.go
+index 4e91c66..6a15146 100644
+--- a/conf/parse.go
++++ b/conf/parse.go
+@@ -69,6 +69,15 @@ func Parse(data string) (map[string]any, error) {
+ 	return p.mapping, nil
+ }
+ 
++// ParseWithChecks is equivalent to Parse but runs in pedantic mode.
++func ParseWithChecks(data string) (map[string]any, error) {
++	p, err := parse(data, "", true)
++	if err != nil {
++		return nil, err
++	}
++	return p.mapping, nil
++}
++
+ // ParseFile is a helper to open file, etc. and parse the contents.
+ func ParseFile(fp string) (map[string]any, error) {
+ 	data, err := os.ReadFile(fp)
 diff --git a/server/client.go b/server/client.go
 index 829f6f0..ef6a8e6 100644
 --- a/server/client.go

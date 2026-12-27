@@ -2321,10 +2321,10 @@ check "names the Listener write" "$(contains "$out" "^::error::$LISTENER:[0-9]*:
 echo "case: NATS publication runs before and independently of versioned infrastructure checks"
 root=$(fixture infra-nats-before-source)
 mutate "$root/$INFRA" $'      - id: source\n' \
-  $'      - name: Push the NATS image\n        if: inputs.nats_digest != \'\'\n        run: skopeo copy --all oci:nats "docker://$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"\n      - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1\n        if: inputs.nats_digest != \'\'\n        with:\n          subject-name: ${{ env.NATS_IMAGE }}\n          subject-digest: ${{ inputs.nats_digest }}\n      - id: source\n'
+  $'      - name: Push the NATS image\n        if: inputs.nats_digest != \'\'\n        run: skopeo copy --all oci:nats "docker://$NATS_IMAGE:$NATS_TAG"\n      - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1\n        if: inputs.nats_digest != \'\'\n        with:\n          subject-name: ${{ env.NATS_IMAGE }}\n          subject-digest: ${{ inputs.nats_digest }}\n      - id: source\n'
 run_check "$root"
 check "accepts independent NATS writes before the source guard" "$(is "$status" 0)"
-mutate "$root/$INFRA" 'run: skopeo copy --all oci:nats "docker://$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"' \
+mutate "$root/$INFRA" 'run: skopeo copy --all oci:nats "docker://$NATS_IMAGE:$NATS_TAG"' \
   'run: gh release create "envoy-infra-v$VERSION"'
 run_check "$root"
 check "refuses a versioned write disguised as an early NATS step" "$(is "$status" 1)"

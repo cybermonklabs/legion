@@ -515,8 +515,8 @@ func TestTheHoldJournalModel(t *testing.T) {
 				}
 			}
 			if p.Name == currentModel.Name+"-WayOut" {
-				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-create", "buckets-recreate",
-					"buckets-restore", "streams-update", "streams-census"} {
+				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-recreate", "buckets-restore",
+					"streams-update", "streams-census"} {
 					if got.classIn[classWayOut][w] == 0 {
 						t.Errorf("control %s found no %s in %s", p.Name, classWayOut, w)
 					}

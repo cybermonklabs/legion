@@ -29,15 +29,19 @@ list_tests() (
 )
 
 run_case() {
-  local path=$1 binary=$2 name=$3 events status=0
+  local path=$1 binary=$2 name=$3 events status=0 statuses=()
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
   (
     cd "$root/$module/$path" || exit
     "$test2json" -t -p "$import_prefix/$path" "$binary" \
       -test.paniconexit0 -test.v=test2json -test.count=1 \
       -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
-  ) >"$events" || status=$?
-  jq -j '.Output // empty' "$events"
+  ) | tee --output-error=exit "$events" | jq --unbuffered -j '.Output // empty' || {
+    statuses=("${PIPESTATUS[@]}")
+    for status in "${statuses[@]}"; do
+      (( status == 0 )) || break
+    done
+  }
   if (( status != 0 )); then
     echo "FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
@@ -52,7 +56,7 @@ run_case() {
   echo "ok $import_prefix/$path"
 }
 
-pids=() logs=()
+pids=()
 seen=0 ran=0 failed=0 matrix_found=0
 for package; do
   path=${package#./}
@@ -74,17 +78,14 @@ for package; do
       index=$seen
       seen=$((seen + 1))
       (( index % shards == shard )) || continue
-      log=$(mktemp "$TEST_TMPDIR/$name.XXXXXX.log")
-      run_case "$path" "$binary" "$name" >"$log" 2>&1 &
+      run_case "$path" "$binary" "$name" &
       pids+=("$!")
-      logs+=("$log")
     fi
     ran=$((ran + 1))
   done <<<"$listing"
 done
 for index in "${!pids[@]}"; do
   wait "${pids[$index]}" || failed=1
-  cat -- "${logs[$index]}"
 done
 if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
   echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2

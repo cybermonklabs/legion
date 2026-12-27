@@ -43,7 +43,7 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stopped() {
+	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})
@@ -203,7 +203,7 @@ func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error)
 
 func serverAnswered(err error) bool {
 	var apiErr *nats.APIError
-	return !unanswered(err) && errors.As(err, &apiErr)
+	return !Unanswered(err) && errors.As(err, &apiErr)
 }
 
 func grantRefused(err error) bool {

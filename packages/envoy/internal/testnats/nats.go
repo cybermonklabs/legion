@@ -33,7 +33,7 @@ import (
 
 const Image = "docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
-const HubImage = "ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-19b8b24d8406cd015eec9dcdcb704413f36a697a@sha256:7e3a276a9d3d997b5080f2e226230405fb3293441b00a768bb0b43cbdb3421eb"
+const HubImage = "ghcr.io/cybermonklabs/legion/ci:2.15.4-hub-sha-19b8b24d8406cd015eec9dcdcb704413f36a697a@sha256:7e3a276a9d3d997b5080f2e226230405fb3293441b00a768bb0b43cbdb3421eb"
 
 const LegacyImage = "docker.io/library/nats:2.10@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
@@ -426,6 +426,17 @@ func (s *Server) Terminate(t testing.TB) {
 func (s *Server) Freeze(t testing.TB) func() {
 	t.Helper()
 	return s.relay.freeze()
+}
+
+// Config is the server's configuration as its file holds it now, which a test changes and passes
+// to Reload: a reload takes a whole configuration.
+func (s *Server) Config(t testing.TB) string {
+	t.Helper()
+	data, err := os.ReadFile(s.configPath)
+	if err != nil {
+		t.Fatalf("read the server's configuration: %v", err)
+	}
+	return string(data)
 }
 
 func (s *Server) FreezeReplies(t testing.TB) func() {

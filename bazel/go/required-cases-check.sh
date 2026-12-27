@@ -6,16 +6,17 @@ set -euo pipefail
 name=required-cases-check
 say() { printf '%s: %s\n' "$name" "$*" >&2; }
 usage() {
-  say "usage: required-cases-check.sh --name <name> --cases <declaration> [--refuse-env <variable>]... -- <test log> <test arguments>..."
+  say "usage: required-cases-check.sh --name <name> --cases <declaration> [--refuse-env <variable>]... [--selected] -- <test log> <test arguments>..."
   exit 2
 }
 
-named='' declared='' refused=()
+named='' declared='' refused=() selected=''
 while [[ $# -gt 0 && $1 != -- ]]; do
   case $1 in
     --name) [[ $# -ge 2 ]] || usage; named=$2 ;;
     --cases) [[ $# -ge 2 ]] || usage; declared=$2 ;;
     --refuse-env) [[ $# -ge 2 && $2 =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || usage; refused+=("$2") ;;
+    --selected) selected=1; shift; continue ;;
     *) usage ;;
   esac
   shift 2
@@ -31,22 +32,24 @@ if [[ ${GO_TEST_WRAP_TESTV:-} != 1 ]]; then
   say "GO_TEST_WRAP_TESTV is not 1 outside CI, so the proof is not judged; run with --config=ci to judge it"
   exit 0
 fi
-whole_names='^\^\(([A-Za-z_][A-Za-z0-9_]*(\|[A-Za-z_][A-Za-z0-9_]*)*)\)\$$'
 skipped=''
-while [[ $# -gt 0 ]]; do
-  if [[ $1 == -test.skip && -z $skipped && ${2-} =~ $whole_names ]]; then
-    skipped=${BASH_REMATCH[1]}
-    shift 2
-    continue
-  fi
-  case $1 in
-    -test.run | -test.run=* | --test.run | --test.run=* | -test.skip | -test.skip=* | --test.skip | --test.skip=*)
-      say "the test ran with $1, a test-name filter, instead of the complete assertions"
-      exit 1
-      ;;
-  esac
-  shift
-done
+if [[ -z $selected ]]; then
+  whole_names='^\^\(([A-Za-z_][A-Za-z0-9_]*(\|[A-Za-z_][A-Za-z0-9_]*)*)\)\$$'
+  while [[ $# -gt 0 ]]; do
+    if [[ $1 == -test.skip && -z $skipped && ${2-} =~ $whole_names ]]; then
+      skipped=${BASH_REMATCH[1]}
+      shift 2
+      continue
+    fi
+    case $1 in
+      -test.run | -test.run=* | --test.run | --test.run=* | -test.skip | -test.skip=* | --test.skip | --test.skip=*)
+        say "the test ran with $1, a test-name filter, instead of the complete assertions"
+        exit 1
+        ;;
+    esac
+    shift
+  done
+fi
 if [[ -n ${TESTBRIDGE_TEST_ONLY:-} ]]; then
   say "the test ran with TESTBRIDGE_TEST_ONLY=$TESTBRIDGE_TEST_ONLY (--test_filter), a test-name filter, instead of the complete assertions"
   exit 1

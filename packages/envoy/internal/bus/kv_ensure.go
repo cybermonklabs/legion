@@ -24,15 +24,15 @@ func namedRequest(request string, err error) error {
 
 func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	owner := clientOwning(conn)
-	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), conn, js, config)
+	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, config)
 }
 
-func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
+func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	mode := openOnly
 	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {
 		mode = openOrCreate
 	}
-	return openKeyValue(ctx, logger, guard, conn, js, config, mode)
+	return openKeyValue(ctx, logger, guard, owner, conn, js, config, mode)
 }
 
 type bucketOpen int
@@ -43,28 +43,36 @@ const (
 	createOnly
 )
 
-func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
+func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	stream := "KV_" + config.Bucket
 	lookup := stream + " STREAM.INFO"
 	create := stream + " create"
-	js = readsRefusals(conn, namedJetStream(conn, js))
+	js = owner.readsOwnRefusals(conn, namedJetStream(conn, js))
 	lookUpBucket := func() (nats.KeyValue, error) {
 		kv, err := readAgain(ctx, logger, lookup, readLimitOf(ctx), func() (nats.KeyValue, error) { return js.KeyValue(config.Bucket) })
 		return kv, namedRequest(lookup, err)
 	}
 	kv, err := lookUpBucket()
 	created, createdElsewhere := false, false
+	// A start beside the auth service makes and raises no bucket: the operator made it, at the
+	// deployment's copies (StreamsOperatorMadeEnvVar). A missing copied bucket is ErrBucketMissing
+	// there as everywhere, read first: `envoy-infra buckets` makes it, never `envoy-infra streams
+	// update`, and a listener's start waits for it again on that error alone (cmd/listener's
+	// openExisting), holding at its gates.
+	operatorMade := owner != nil && owner.operatorMade
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
+	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
+		err = streamNotMade(stream, err)
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
-			if sent && (unanswered(err) || errors.Is(err, nats.ErrConnectionClosed) ||
+			if sent && (Unanswered(err) || errors.Is(err, nats.ErrConnectionClosed) ||
 				errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrDisconnected)) {
 				unread.Store(true)
 			}
@@ -93,7 +101,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		case err == nil || errors.Is(err, nats.ErrStreamNameAlreadyInUse):
 			createdElsewhere = err != nil
 			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, BucketMissing, lookUpBucket)
-		case unanswered(err) || ctx.Err() != nil || errors.Is(err, ErrNoServerVersion):
+		case Unanswered(err) || ctx.Err() != nil || errors.Is(err, ErrNoServerVersion):
 			err = namedRequest(create, err)
 		default:
 			err = namedRequest(create, refusedSettings(err, nil, &nats.StreamConfig{Replicas: config.Replicas}))
@@ -115,7 +123,10 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			err = fmt.Errorf("%s %s: %w", step, stream, namedRequest(lookup, err))
 			break
 		}
-		before, raiseErr := raiseStream(ctx, logger, js, info, config.Replicas)
+		before, raiseErr := 0, error(nil)
+		if !operatorMade {
+			before, raiseErr = raiseStream(ctx, logger, js, info, config.Replicas)
+		}
 		switch {
 		case raiseErr != nil:
 			err = raiseErr
@@ -216,10 +227,11 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 		return 0, nil
 	}
 	owner := clientOwning(conn)
+	operatorMade := owner != nil && owner.operatorMade
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
-	js = readsRefusals(conn, namedJetStream(conn, js))
+	js = owner.readsOwnRefusals(conn, namedJetStream(conn, js))
 	logger := owner.log()
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
@@ -227,8 +239,10 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}
-	if info.Config.MaxAge == maxAge {
-		return maxAge, nil
+	if info.Config.MaxAge == maxAge || operatorMade {
+		// Beside the auth service the bucket's age is the operator's, set at deploy time from the
+		// same setting (envoy-infra streams update), and this answers the age it carries.
+		return info.Config.MaxAge, nil
 	}
 	age := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 		aged := current.Config

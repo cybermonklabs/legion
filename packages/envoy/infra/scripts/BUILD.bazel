@@ -9,7 +9,6 @@ harness_test(
     src = "operator-token-minters.test.sh",
     data = [
         "operator-token-minters.sh",
-        "testdata/operator-token-minters-report.json",
     ] + glob([
         "operator-token-minters/**",
         "testdata/operator-token-minters-runs/**",
