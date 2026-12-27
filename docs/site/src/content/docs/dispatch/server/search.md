@@ -167,7 +167,7 @@ A PostgreSQL that does not offer the extension `pg_textsearch`, as Aurora Postgr
 Dispatch refuses to start on a database that holds the extension while its server does not load the library, because every read and write of `search_items` would fail there.
 The built-in read ranks every match with no cap, so a search with many matches can pass the statement's bound and answer `503 SEARCH_TIMEOUT`.
 Keep the access rule inside the built-in read, before its limit, so that a row the reader may not read changes nothing in the answer.
-PostgreSQL limits one vector to 1 MiB, so a document whose body leaves no room for its name is scored by its body alone; a name that holds every word of the question still puts it in the title list.
+PostgreSQL limits one vector to 1 MiB, so a document whose body leaves no room for its name is scored by its body alone.
 
 ### Moving a database to BM25
 
@@ -181,7 +181,7 @@ A database that ranks with the built-in text search moves to BM25 once its serve
    Where Dispatch's login may not create the extension, the boot logs the statement `CREATE EXTENSION pg_textsearch`: an administrator runs it in Dispatch's database, then restarts Dispatch once more.
 
 3. Wait for `dispatch: keyword search ranks with BM25`.
-   Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`, or the mark that its meaning half already set.
+   Until every search index is built, a search of the present answers from the built-in read and carries `degraded: indexes_building`, or the mark that its meaning half already set.
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
 
