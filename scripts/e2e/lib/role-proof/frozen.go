@@ -5,12 +5,76 @@ package main
 import (
 	"fmt"
 	"go/types"
-	"maps"
 	"math/bits"
 	"slices"
 )
 
 const smallSet = 16
+
+type cell struct {
+	n          *node
+	flowedInto bool
+	set        objectSet
+	held       []*object
+	shares     []*frozen
+	queued     bool
+	passed     int
+	unpassed   []*frozen
+	copies     []*node
+	sockFlows  []*node
+	sites      []*callSite
+	recvSites  []*callSite
+	escs       []escapeTo
+	quiets     []*quietEdge
+}
+
+func (c *cell) has(o *object) bool { return c.set.has(o) || inAny(c.shares, o) }
+
+func anyHolds(held []*cell, o *object) bool {
+	for _, c := range held {
+		if c.has(o) {
+			return true
+		}
+	}
+	return false
+}
+
+type cells []*[64]*cell
+
+func (cs cells) at(n *node) *cell {
+	if page := n.id >> 6; page < len(cs) && cs[page] != nil {
+		return cs[page][n.id&63]
+	}
+	return nil
+}
+
+func (cs *cells) of(n *node) *cell {
+	page := n.id >> 6
+	if page >= len(*cs) {
+		*cs = append(*cs, make(cells, page+1-len(*cs))...)
+	}
+	if (*cs)[page] == nil {
+		(*cs)[page] = &[64]*cell{}
+	}
+	at := &(*cs)[page][n.id&63]
+	if *at == nil {
+		*at = &cell{n: n}
+	}
+	return *at
+}
+
+func (cs cells) each(yield func(*cell) bool) {
+	for _, page := range cs {
+		if page == nil {
+			continue
+		}
+		for _, c := range page {
+			if c != nil && !yield(c) {
+				return
+			}
+		}
+	}
+}
 
 type part int
 
@@ -138,10 +202,12 @@ func (sets frozenSets) part(f *frozen, k part) *frozen {
 
 func (s *state) freeze() {
 	sets := frozenSets{}
-	for _, n := range slices.SortedFunc(maps.Keys(s.held), func(x, y *node) int { return x.id - y.id }) {
-		s.shares[n] = append(s.shares[n], sets.of(s.pts[n], s.held[n]))
+	for c := range s.cells.each {
+		if len(c.held) > 0 {
+			c.shares = append(c.shares, sets.of(&objectSet{pages: c.set.pages}, c.held))
+			c.set, c.held, c.passed = objectSet{}, nil, 0
+		}
 	}
-	s.pts, s.held = nil, nil
 }
 
 func (s *state) share(n *node, f *frozen) {
@@ -149,55 +215,75 @@ func (s *state) share(n *node, f *frozen) {
 		return
 	}
 	if len(f.objects) <= smallSet {
-		for _, o := range f.objects {
-			s.add(n, o)
-		}
+		s.add(n, f.objects...)
 		return
 	}
 	for l := s; l != nil; l = l.parent {
-		if slices.ContainsFunc(l.shares[n], func(g *frozen) bool { return g.covers(f) }) {
+		if c := l.cells.at(n); c != nil && slices.ContainsFunc(c.shares, func(g *frozen) bool { return g.covers(f) }) {
 			return
 		}
 	}
-	s.shares[n] = append(slices.DeleteFunc(s.shares[n], f.covers), f)
-	s.work = append(s.work, pending{n: n, f: f})
+	c := s.cells.of(n)
+	c.shares = append(slices.DeleteFunc(c.shares, f.covers), f)
+	c.unpassed = append(c.unpassed, f)
+	s.queue(c)
 }
 
 func (s *state) eachHeld(n *node, visit func(w pending)) {
 	for l := s; l != nil; l = l.parent {
-		for _, f := range slices.Clone(l.shares[n]) {
+		c := l.cells.at(n)
+		if c == nil {
+			continue
+		}
+		held := c.held
+		for _, f := range slices.Clone(c.shares) {
 			visit(pending{f: f})
 		}
-		for _, o := range slices.Clip(l.held[n]) {
-			visit(pending{o: [1]*object{o}})
+		if len(held) > 0 {
+			visit(pending{objects: held})
 		}
 	}
 }
 
 func (s *state) pour(from, to *node, k part) {
-	s.eachHeld(from, func(w pending) { s.move(w, to, k) })
+	s.eachHeld(from, func(w pending) { s.move(w.part(k), to) })
 }
 
-func (s *state) move(w pending, to *node, k part) {
-	if w.f == nil {
-		if k.holds(w.o[0]) {
-			s.add(to, w.o[0])
+func (s *state) move(w pending, to *node) {
+	if w.f != nil {
+		s.share(to, w.f)
+	}
+	if len(w.objects) > 0 {
+		s.add(to, w.objects...)
+	}
+}
+
+type pending struct {
+	f       *frozen
+	objects []*object
+}
+
+func (w pending) all() []*object {
+	if w.f != nil {
+		return w.f.objects
+	}
+	return w.objects
+}
+
+func (w pending) part(k part) pending {
+	if w.f != nil {
+		return pending{f: w.f.parts[k]}
+	}
+	if k == everything {
+		return w
+	}
+	var held []*object
+	for _, o := range w.objects {
+		if k.holds(o) {
+			held = append(held, o)
 		}
-		return
 	}
-	if f := w.f.parts[k]; f != nil {
-		s.share(to, f)
-	}
-}
-
-func (w *pending) only(k part) []*object {
-	switch {
-	case w.f != nil:
-		return w.f.only(k)
-	case k.holds(w.o[0]):
-		return w.o[:]
-	}
-	return nil
+	return pending{objects: held}
 }
 
 func (to escapeTo) part() part {
@@ -221,7 +307,11 @@ func (s *state) only(n *node, k part) []*object {
 	var out []*object
 	var seen []*frozen
 	for l := s; l != nil; l = l.parent {
-		for _, f := range l.shares[n] {
+		c := l.cells.at(n)
+		if c == nil {
+			continue
+		}
+		for _, f := range c.shares {
 			if f = f.parts[k]; f == nil {
 				continue
 			}
@@ -234,7 +324,11 @@ func (s *state) only(n *node, k part) []*object {
 		}
 	}
 	for l := s; l != nil; l = l.parent {
-		own := l.held[n]
+		c := l.cells.at(n)
+		if c == nil {
+			continue
+		}
+		own := c.held
 		if len(out) == 0 && k == everything {
 			out = slices.Clip(own)
 			continue
@@ -294,13 +388,15 @@ type socketTally struct {
 }
 
 func (s *state) tally(t *socketTally, w pending) {
-	switch {
-	case w.f == nil && w.o[0].kind == objSocket:
-		t.alone[w.o[0]] = true
-	case w.f != nil && !slices.Contains(t.sets, w.f):
+	if w.f != nil && !slices.Contains(t.sets, w.f) {
 		t.sets = append(t.sets, w.f)
 	}
-	for _, o := range w.only(conns) {
+	for _, o := range w.objects {
+		if o.kind == objSocket {
+			t.alone[o] = true
+		}
+	}
+	for _, o := range w.part(conns).all() {
 		if origin := s.socketOrigin(o); origin != "" {
 			t.origins[origin] = true
 		}

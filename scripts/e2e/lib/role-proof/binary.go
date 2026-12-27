@@ -1257,11 +1257,10 @@ func (b *binary) findZero() {
 	ws := b.candidateState()
 	z := &zeroLocations{written: map[*node]bool{}, escaped: map[*types.Var]bool{}}
 	for _, s := range []*state{b.state, ws} {
-		for n := range s.flowedInto {
-			z.written[n] = true
-		}
-		for n := range s.held {
-			z.written[n] = true
+		for c := range s.cells.each {
+			if c.flowedInto || len(c.held) > 0 {
+				z.written[c.n] = true
+			}
 		}
 	}
 	seen := map[types.Type]bool{}

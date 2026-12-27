@@ -14,18 +14,10 @@ type state struct {
 	parent     *state
 	candidates bool
 
-	shares     map[*node][]*frozen
-	pts        map[*node]*objectSet
-	held       map[*node][]*object
+	cells      cells
 	reach      map[*funcNode]bool
 	order      []*funcNode
 	edges      map[*funcNode]map[*funcNode]bool
-	copies     map[*node][]*node
-	sockFlows  map[*node][]*node
-	sites      map[*node][]*callSite
-	recvSites  map[*node][]*callSite
-	escs       map[*node][]escapeTo
-	quiets     map[*node][]*quietEdge
 	ifaceSites map[string][]*callSite
 	rtypes     map[types.Type]bool
 	byMethod   map[string][]types.Type
@@ -46,8 +38,7 @@ type state struct {
 	emptied    map[*callSite]string
 	unseenCbs  map[*callSite]string
 	placed     map[place][]*object
-	flowedInto map[*node]bool
-	work       []pending
+	work       []*cell
 	track      *consulted
 	writes     writeIndex
 }
@@ -102,7 +93,7 @@ func (c *consulted) holder(holder *funcNode) {
 
 func (c *consulted) addedIn(l *state) bool {
 	for n := range c.nodes {
-		if len(l.held[n]) > 0 || len(l.shares[n]) > 0 {
+		if c := l.cells.at(n); c != nil && (len(c.held) > 0 || len(c.shares) > 0) {
 			return true
 		}
 	}
@@ -153,12 +144,6 @@ type filing struct {
 	callback bool
 }
 
-type pending struct {
-	n *node
-	o [1]*object
-	f *frozen
-}
-
 type siteObject struct {
 	site *callSite
 	o    *object
@@ -189,17 +174,8 @@ func newState(b *binary, parent *state) *state {
 		p:          b.p,
 		bin:        b,
 		parent:     parent,
-		shares:     map[*node][]*frozen{},
-		pts:        map[*node]*objectSet{},
-		held:       map[*node][]*object{},
 		reach:      map[*funcNode]bool{},
 		edges:      map[*funcNode]map[*funcNode]bool{},
-		copies:     map[*node][]*node{},
-		sockFlows:  map[*node][]*node{},
-		sites:      map[*node][]*callSite{},
-		recvSites:  map[*node][]*callSite{},
-		escs:       map[*node][]escapeTo{},
-		quiets:     map[*node][]*quietEdge{},
 		ifaceSites: map[string][]*callSite{},
 		rtypes:     map[types.Type]bool{},
 		byMethod:   map[string][]types.Type{},
@@ -218,7 +194,6 @@ func newState(b *binary, parent *state) *state {
 		calleeless: map[*callSite]bool{},
 		emptied:    map[*callSite]string{},
 		unseenCbs:  map[*callSite]string{},
-		flowedInto: map[*node]bool{},
 	}
 	if parent == nil {
 		s.takenElements()
@@ -243,7 +218,7 @@ func (s *state) takenElements() {
 
 func (s *state) has(n *node, o *object) bool {
 	for l := s; l != nil; l = l.parent {
-		if l.pts[n].has(o) || inAny(l.shares[n], o) {
+		if c := l.cells.at(n); c != nil && c.has(o) {
 			return true
 		}
 	}
@@ -267,23 +242,43 @@ func (s *state) onlyOf(srcs []source, k part) []*object {
 	return out
 }
 
-func (s *state) add(n *node, o *object) {
-	if n == nil || (n.socketOnly && !o.socketLike()) || (o.kind == objType && !types.IsInterface(n.typ)) || s.has(n, o) {
+func (s *state) add(n *node, objects ...*object) {
+	if n == nil {
 		return
 	}
-	if s.pts[n] == nil {
-		s.pts[n] = &objectSet{}
+	above := make([]*cell, 0, 4)
+	for l := s.parent; l != nil; l = l.parent {
+		if c := l.cells.at(n); c != nil {
+			above = append(above, c)
+		}
 	}
-	s.pts[n].add(o)
-	s.held[n] = append(s.held[n], o)
-	s.work = append(s.work, pending{n: n, o: [1]*object{o}})
+	own := s.cells.at(n)
+	iface := types.IsInterface(n.typ)
+	for _, o := range objects {
+		if (n.socketOnly && !o.socketLike()) || (o.kind == objType && !iface) || (own != nil && own.has(o)) || anyHolds(above, o) {
+			continue
+		}
+		if own == nil {
+			own = s.cells.of(n)
+		}
+		own.set.add(o)
+		own.held = append(own.held, o)
+		s.queue(own)
+	}
+}
+
+func (s *state) queue(c *cell) {
+	if !c.queued {
+		c.queued = true
+		s.work = append(s.work, c)
+	}
 }
 
 func (s *state) addFlow(from source, to *node) {
 	if to == nil {
 		defect("a fixpoint of %s moved a value into no location", s.bin.id)
 	}
-	s.flowedInto[to] = true
+	s.cells.of(to).flowedInto = true
 	if to.socketOnly {
 		s.addSockFlow(from, to)
 		return
@@ -292,7 +287,8 @@ func (s *state) addFlow(from source, to *node) {
 		s.add(to, from.obj)
 		return
 	}
-	s.copies[from.node] = append(s.copies[from.node], to)
+	c := s.cells.of(from.node)
+	c.copies = append(c.copies, to)
 	s.pour(from.node, to, everything)
 }
 
@@ -300,14 +296,15 @@ func (s *state) addSockFlow(from source, to *node) {
 	if to == nil {
 		defect("a fixpoint of %s moved a value into no location", s.bin.id)
 	}
-	s.flowedInto[to] = true
+	s.cells.of(to).flowedInto = true
 	if from.obj != nil {
 		if from.obj.socketLike() {
 			s.add(to, from.obj)
 		}
 		return
 	}
-	s.sockFlows[from.node] = append(s.sockFlows[from.node], to)
+	c := s.cells.of(from.node)
+	c.sockFlows = append(c.sockFlows, to)
 	s.pour(from.node, to, sockets)
 }
 
@@ -708,7 +705,8 @@ func (s *state) addSite(site *callSite) {
 				}
 				continue
 			}
-			s.recvSites[src.node] = append(s.recvSites[src.node], site)
+			c := s.cells.of(src.node)
+			c.recvSites = append(c.recvSites, site)
 			for _, o := range s.only(src.node, typed) {
 				s.ifaceDispatch(site, o.typ)
 			}
@@ -724,7 +722,8 @@ func (s *state) addCallee(site *callSite, src source) {
 		s.dispatch(site, src.obj)
 		return
 	}
-	s.sites[src.node] = append(s.sites[src.node], site)
+	c := s.cells.of(src.node)
+	c.sites = append(c.sites, site)
 	for _, o := range s.objects(src.node) {
 		s.dispatch(site, o)
 	}
@@ -1015,7 +1014,8 @@ func (s *state) addQuiet(q *quietEdge) {
 			s.quietObject(src.obj, q)
 			continue
 		}
-		s.quiets[src.node] = append(s.quiets[src.node], q)
+		c := s.cells.of(src.node)
+		c.quiets = append(c.quiets, q)
 		for _, o := range s.objects(src.node) {
 			s.quietObject(o, q)
 		}
@@ -1047,7 +1047,8 @@ func (s *state) addEscape(src source, to escapeTo) {
 		s.escape(src.obj, to)
 		return
 	}
-	s.escs[src.node] = append(s.escs[src.node], to)
+	c := s.cells.of(src.node)
+	c.escs = append(c.escs, to)
 	for _, o := range s.only(src.node, to.part()) {
 		s.escape(o, to)
 	}
@@ -1126,37 +1127,53 @@ func (s *state) escape(o *object, to escapeTo) {
 
 func (s *state) solve() {
 	for len(s.work) > 0 {
-		w := s.work[len(s.work)-1]
+		c := s.work[len(s.work)-1]
 		s.work = s.work[:len(s.work)-1]
-		if w.f != nil && !slices.Contains(s.shares[w.n], w.f) {
+		c.queued = false
+		added, shares := c.held[c.passed:], c.unpassed
+		c.passed, c.unpassed = len(c.held), nil
+		if len(added) > 0 {
+			s.pass(c.n, pending{objects: added})
+		}
+		for _, f := range shares {
+			if slices.Contains(c.shares, f) {
+				s.pass(c.n, pending{f: f})
+			}
+		}
+	}
+}
+
+func (s *state) pass(n *node, w pending) {
+	parts := [typed + 1]pending{everything: w, sockets: w.part(sockets), funcs: w.part(funcs), typed: w.part(typed)}
+	for l := s; l != nil; l = l.parent {
+		c := l.cells.at(n)
+		if c == nil {
 			continue
 		}
-		for l := s; l != nil; l = l.parent {
-			for _, to := range l.copies[w.n] {
-				s.move(w, to, everything)
+		for _, to := range c.copies {
+			s.move(w, to)
+		}
+		for _, to := range c.sockFlows {
+			s.move(parts[sockets], to)
+		}
+		for _, site := range c.sites {
+			for _, o := range w.all() {
+				s.dispatch(site, o)
 			}
-			for _, to := range l.sockFlows[w.n] {
-				s.move(w, to, sockets)
+		}
+		for _, to := range c.escs {
+			for _, o := range parts[to.part()].all() {
+				s.escape(o, to)
 			}
-			for _, site := range l.sites[w.n] {
-				for _, o := range w.only(everything) {
-					s.dispatch(site, o)
-				}
+		}
+		for _, q := range c.quiets {
+			for _, o := range w.all() {
+				s.quietObject(o, q)
 			}
-			for _, to := range l.escs[w.n] {
-				for _, o := range w.only(to.part()) {
-					s.escape(o, to)
-				}
-			}
-			for _, q := range l.quiets[w.n] {
-				for _, o := range w.only(everything) {
-					s.quietObject(o, q)
-				}
-			}
-			for _, site := range l.recvSites[w.n] {
-				for _, o := range w.only(typed) {
-					s.ifaceDispatch(site, o.typ)
-				}
+		}
+		for _, site := range c.recvSites {
+			for _, o := range parts[typed].all() {
+				s.ifaceDispatch(site, o.typ)
 			}
 		}
 	}

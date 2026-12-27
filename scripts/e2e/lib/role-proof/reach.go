@@ -1199,7 +1199,7 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 		}
 		for _, src := range srcs {
 			if src.obj != nil {
-				take(pending{o: [1]*object{src.obj}})
+				take(pending{objects: []*object{src.obj}})
 				continue
 			}
 			s.track.node(src.node)
