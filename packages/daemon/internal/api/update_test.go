@@ -134,13 +134,13 @@ type movedClock struct {
 
 func (c *movedClock) Now() time.Time { return c.stillClock.Now().Add(time.Duration(c.moved.Load())) }
 
-type heldBody struct {
+type bodyInFlight struct {
 	io.Reader
 	once             sync.Once
 	reading, release chan struct{}
 }
 
-func (b *heldBody) Read(p []byte) (int, error) {
+func (b *bodyInFlight) Read(p []byte) (int, error) {
 	b.once.Do(func() {
 		close(b.reading)
 		<-b.release
@@ -178,7 +178,7 @@ func TestReadyForUpdateRefusesACallThatArrivedBeforeTheRoundOpenedAgain(t *testi
 		t.Fatal(err)
 	}
 
-	body := &heldBody{Reader: bytes.NewReader(encoded), reading: make(chan struct{}), release: make(chan struct{})}
+	body := &bodyInFlight{Reader: bytes.NewReader(encoded), reading: make(chan struct{}), release: make(chan struct{})}
 	recorder, done := httptest.NewRecorder(), make(chan struct{})
 	go func() {
 		defer close(done)
