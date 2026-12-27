@@ -163,11 +163,10 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 	if err != nil || c == nil {
 		return err
 	}
-	start := s.cfg.Clock.Now()
-	if !start.Before(c.until.Add(requestTimeout - claimLapse)) {
+	if !s.cfg.Clock.Now().Before(c.until.Add(requestTimeout - claimLapse)) {
 		return nil
 	}
-	bounded, cancel := s.cfg.Clock.WithDeadline(ctx, start.Add(requestTimeout))
+	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, requestTimeout)
 	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, c.body, c.authorization, c.topic)
 	cancel()
 	s.logDelivery(d, status)
