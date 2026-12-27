@@ -33,6 +33,10 @@ type renderedContainer struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	} `json:"environment"`
+	Secrets []struct {
+		Name      string `json:"name"`
+		ValueFrom string `json:"valueFrom"`
+	} `json:"secrets"`
 }
 
 func (c renderedContainer) env() map[string]string {

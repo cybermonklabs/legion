@@ -42,8 +42,9 @@ database's writer endpoint (`<name>.global-<id>.global.…`), which names no reg
 server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
 The service and the files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
 image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
-region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
-without certificate verification.
+region's roots before connecting. They read the secret's `database_url_without_password` and get its
+`password` as `PGPASSWORD`, so no client's arguments hold the password. `databaseTls: "require"`
+keeps their connections encrypted without certificate verification.
 An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
 `/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
 
