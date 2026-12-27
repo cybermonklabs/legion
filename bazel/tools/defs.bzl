@@ -48,6 +48,10 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
+    "actions_expressions": struct(
+        files = {"LEGION_ACTIONS_EXPRESSIONS": "@actions_expressions_test//:dist/index.js"},
+        data = ["@actions_expressions_test//:runtime"],
+    ),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
     "bun_checkout": struct(

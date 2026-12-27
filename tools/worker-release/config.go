@@ -165,14 +165,15 @@ func toolPins(data []byte, publishing bool) ([]byte, error) {
 	pins := map[string][]string{}
 	for _, row := range manifest.Tools {
 		tool := row["name"]
-		if tool != "bazel" && tool != "bazelisk" && tool != "bun-linux-x64" && !(publishing && tool == "changie") {
+		packageTool := tool == "changie" || tool == "bun-linux-x64-baseline"
+		if tool != "bazel" && tool != "bazelisk" && tool != "bun-linux-x64" && !(publishing && packageTool) {
 			continue
 		}
 		if pins[tool] != nil {
 			return nil, fmt.Errorf("duplicate %s", tool)
 		}
 		pins[tool] = []string{row["version"], row["digest"]}
-		if tool == "bun-linux-x64" {
+		if tool == "bun-linux-x64" || tool == "bun-linux-x64-baseline" {
 			pins[tool] = append(pins[tool], row["npm_package"], row["npm_member"])
 		}
 		if tool == "changie" {
@@ -180,7 +181,8 @@ func toolPins(data []byte, publishing bool) ([]byte, error) {
 		}
 	}
 	if pins["bazel"] == nil || pins["bazelisk"] == nil || pins["bun-linux-x64"] == nil ||
-		publishing && (len(pins["changie"]) == 0 || pins["changie"][0] == "" || pins["changie"][1] == "") {
+		publishing && (pins["bun-linux-x64-baseline"] == nil || len(pins["changie"]) == 0 ||
+			pins["changie"][0] == "" || pins["changie"][1] == "") {
 		return nil, fmt.Errorf("missing release tool pin")
 	}
 	return json.Marshal(pins)

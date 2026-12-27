@@ -1,6 +1,21 @@
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_archive(
+    name = "actions_expressions_test",
+    build_file_content = """
+exports_files(["dist/index.js"], visibility = ["//visibility:public"])
+filegroup(
+    name = "runtime",
+    srcs = glob(["dist/**/*.js"]) + ["package.json"],
+    visibility = ["//visibility:public"],
+)
+""",
+    integrity = "sha512-z3cIOc3phey4kAUZeVQaAlphewdR3UGp68wyC9KKypMGS4RYTi+jr/qxTzKGV+CI5HIb7WwJn/8yuORNyOuV2w==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@actions/expressions/-/expressions-0.3.62.tgz"],
+)
+
+http_archive(
     name = "clickhouse_linux_amd64",
     build_file_content = 'exports_files(["usr/bin/clickhouse"])',
     sha256 = "d64b69ce0a13a1e89960b5ffcc6f07ea471b314ae21348e457dd232c8fa5506e",

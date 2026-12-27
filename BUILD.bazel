@@ -484,6 +484,7 @@ tool_harness_test(
         ".github/scripts/release-push.sh",
         ".github/scripts/release-registry-image.sh",
         ".github/scripts/repo-paths.sh",
+        ".github/scripts/worker-bindings.mjs",
         ".github/scripts/worker-publication.test.sh",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
@@ -492,6 +493,8 @@ tool_harness_test(
         ".github/workflows/worker-image.yaml",
     ],
     tools = [
+        "actions_expressions",
+        "bun",
         "git",
         "jq",
         "pyyaml",

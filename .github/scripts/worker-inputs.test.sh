@@ -164,7 +164,6 @@ echo 'PASS: the ARM64-only pin edit retains the mandatory Legion release bump'
 cp -- "$root/.codex-pin" .
 commit 'restore the release pin'
 
-restored=$(git rev-parse HEAD)
 change_tool_digest() {
   local digest other
   digest=$(TOOL="$1" yq -er '.tools[] | select(.name == strenv(TOOL)) | .digest' .github/ci-tools.yaml)
@@ -175,10 +174,13 @@ change_tool_digest() {
 }
 change_tool_digest bun-linux-x64-baseline
 expect false 'a Bun variant not used for the worker notice install' HEAD^ HEAD
+expect_plan skip=true
+fallback=$(git rev-parse HEAD)
+test "$(source_key HEAD)" = "$fallback"
 change_tool_digest shellcheck
 expect false 'unrelated lint tool digest' HEAD^ HEAD
 expect_plan skip=true
-test "$(source_key HEAD)" = "$restored"
+test "$(source_key HEAD)" = "$fallback"
 change_tool_digest bun-linux-x64
 expect true 'Bun toolchain digest alone selects the worker' HEAD^ HEAD
 expect_plan version=2.0.1
@@ -311,6 +313,9 @@ policy_only() {
 change_tool_digest changie-aarch64
 expect false 'Changie on an unused platform' HEAD^ HEAD
 test "$(source_key HEAD)" = "$(git rev-parse HEAD^)"
+change_tool_digest bun-linux-x64-baseline
+policy_only 'non-AVX2 or unreadable CPU information on a package builder'
+test "$(current "$(git rev-parse HEAD)")" = current=true
 change_tool_digest changie
 policy_only 'the active Changie digest'
 write .github/actions/install-changie/action.yml 'runs: {using: composite, steps: []}'

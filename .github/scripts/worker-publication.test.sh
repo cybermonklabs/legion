@@ -58,18 +58,19 @@ for id in worker_pair legion_pair; do
   grep -q '9.9.9' stderr
   execute "$command" "${pair[@]}"
 done
-mkdir -p plugins/pi-envoy plugins/pi-legion
+mkdir -p plugins/packages/{pi-envoy,pi-legion} plugins/.github/scripts
+cp "$scripts"/release-{plan,bump}.sh plugins/.github/scripts/
 git -C plugins init -q -b main
 plugin_commit() {
   git -C plugins add -A
   git -C plugins -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "$1"
 }
-echo base > plugins/pi-envoy/index.ts
-echo base > plugins/pi-legion/index.ts
+echo base > plugins/packages/pi-envoy/index.ts
+echo base > plugins/packages/pi-legion/index.ts
 plugin_commit initial
 git -C plugins tag pi-envoy-v1.0.0
 git -C plugins tag pi-legion-v2.0.0
-echo changed > plugins/pi-envoy/index.ts
+echo changed > plugins/packages/pi-envoy/index.ts
 plugin_commit 'fix: change one embedded plugin'
 cat > bin/gh <<'SH'
 #!/bin/bash
@@ -82,21 +83,19 @@ cat > bin/npm <<'SH'
 echo '"1.0.0"'
 SH
 chmod +x bin/gh bin/npm
-plugin_version() {
-  (cd plugins && env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project \
-    bash "$scripts/release-plan.sh" "$1-v" "$1" /dev/null --npm "$1" -- "$1/")
+plan_step() {
+  local job=$1 id=$2 file=$3 command
+  command=$(jq -er --arg job "$job" --arg id "$id" '.[$job].steps[] | select(.id==$id) | .run' <<< "$ordered")
+  (cd plugins && execute "$command" GITHUB_OUTPUT="$work/$file" \
+    PI_ENVOY_VERSION_ARGS="$(yq -er '.env.PI_ENVOY_VERSION_ARGS' "$flows/release-ordered.yaml")" \
+    PI_LEGION_VERSION_ARGS="$(yq -er '.env.PI_LEGION_VERSION_ARGS' "$flows/release-ordered.yaml")")
 }
-envoy=$(plugin_version pi-envoy)
-legion=$(plugin_version pi-legion)
-grep -qx 'skip=false' <<< "$envoy"
-grep -qx 'skip=true' <<< "$legion"
-pi_envoy=$(awk -F= '$1=="resolved_version" {print $2}' <<< "$envoy")
-pi_legion=$(awk -F= '$1=="resolved_version" {print $2}' <<< "$legion")
-execute "$(step worker_pair)" ACCEPTED_PI_ENVOY="$pi_envoy" ACCEPTED_PI_LEGION="$pi_legion" \
-  WORKER_PI_ENVOY=1.0.1 WORKER_PI_LEGION=2.0.0
-execute "$(step legion_pair)" ACCEPTED_PI_ENVOY="$pi_envoy" ACCEPTED_PI_LEGION="$pi_legion" \
-  LEGION_PI_ENVOY=1.0.1 LEGION_PI_LEGION=2.0.0
-echo 'PASS: the worker and archive consume the built plugin version and previous skipped version'
+plan_step pi_envoy_build version pi_envoy
+plan_step pi_legion_build version pi_legion
+plan_step plan_legion plugins embedded
+grep -qx 'skip=false' pi_envoy
+grep -qx 'skip=true' pi_legion
+printf '%s\n' "$full" > full.json
 
 cat > .github/scripts/release-publish-npm.sh <<'SH'
 #!/bin/bash
@@ -225,11 +224,13 @@ for previous in "$digest" invalid "sha256:$(printf '6%.0s' {1..64})" unsigned; d
   grep -qxF 'omp_version=1.2.3' output
   grep -qxF 'label=1.2.4' output
   if [[ $previous == "$digest" && $signed == true ]]; then
-    grep -qxF "cache_from=type=registry,ref=$image@$digest" output
-  elif grep -q '^cache_from=' output; then exit 1; fi
+    cp output warm
+  else
+    cp output "cold-$previous-$signed"
+  fi
 done
 rm bin/git
-echo 'PASS: only an attested release feeds the cache; moved and forged images leave the build cold'
+GITHUB_REPOSITORY=example/project bun --no-install "$scripts/worker-bindings.mjs" "$flows" "$image@$digest"
 
 request=$(jq -er '.test_intent.steps[] | select(.id=="request") | .run' <<< "$listener")
 preflight=$(jq -er '.publish_test_images.steps[] | select(.id=="preflight") | .run' <<< "$listener")

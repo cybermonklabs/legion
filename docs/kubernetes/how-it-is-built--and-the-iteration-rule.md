@@ -28,6 +28,7 @@ For a local comparison from the repository root, install the same Go tool as the
 `worker-release changed BASE HEAD` prints `changed=true` or `changed=false` from committed inputs, ignoring worktree edits.
 `worker-release source REV` prints the most recent first-parent commit that changed worker or shared package inputs.
 `worker-release check` checks the release workflow graph. Run `.github/scripts/check-release-credentials.sh` to check the graph and the individual job permissions and commands together.
+`bazel test //:release_publish_test` supplies Bun and GitHub's pinned expression evaluator as test inputs. To run the shell harness directly, set `LEGION_ACTIONS_EXPRESSIONS` to the absolute path of the evaluator's `dist/index.js` from the `actions_expressions_test` archive in `bazel/archives.MODULE.bazel`.
 If a worker input changes without a package version bump, the planner assigns a patch version.
 The production worker build skips when the planner finds no release.
 The Dockerfile probes the image before the final browser payload scan.
@@ -63,6 +64,7 @@ Fetch `main` and run `bash .github/scripts/release-retry.sh <run-id>` for the fa
 The worker queue key follows the last first-parent change to worker inputs, release notes, version planners, the active Changie installer and pin, or package builds and their helpers.
 Archive planning also follows the `go.mod` and `go.sum` files of every module in `go.work`, even those excluded from the Docker build.
 The shared writer also checks the Claude and Codex version arguments. Changing those arguments alone does not rebuild the worker.
+The package builds can use baseline Bun when an x86 runner lacks AVX2 or cannot read `/proc/cpuinfo`. Its pin is a writer input, not a worker image input.
 Unrelated pushes share that queue, so a pending build can finish and the next run can skip it.
 Different worker revisions can build at the same time.
 The planner reads versions under `release-production` and releases the queue before the image and archives build.
