@@ -56,7 +56,7 @@ func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamCo
 			return err
 		}
 	}
-	info, err := readAgain(ctx, c.log(), RetentionDurable+" CONSUMER.CREATE", readLimitOf(ctx), func() (*nats.ConsumerInfo, error) {
+	info, err := readAgain(ctx, c.log(), RetentionDurable+" CONSUMER.CREATE", durableLimitOf(ctx), func() (*nats.ConsumerInfo, error) {
 		return r.createConsumer(ctx, Stream, RetentionDurableConfig())
 	})
 	var api *nats.APIError
