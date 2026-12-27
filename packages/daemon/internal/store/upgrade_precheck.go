@@ -16,17 +16,18 @@ import (
 )
 
 // UpgradePrecheckReader is what the four checks read: the CLI's one read-only transaction, or the
-// daemon's pool at its boot.
+// daemon's pool at its boot. Each check and each class reads inside its own savepoint, so Exec
+// takes those; the precheck writes nothing else.
 type UpgradePrecheckReader interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 // UpgradeRecheckTx is the migration transaction a recheck runs in. It also takes the table locks
 // that fence a writer between the precheck's read and the migration.
 type UpgradeRecheckTx interface {
 	UpgradePrecheckReader
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 const (
@@ -116,11 +117,31 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
 	return precheckOf([]upgradeCheckOutcome{
-		censusCheck(ctx, q, project, columns),
-		legacyWaitsCheck(ctx, q, applied, columns),
-		obsoleteHoldsCheck(ctx, q, applied),
-		suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), true),
+		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return censusCheck(ctx, q, project, columns) }),
+		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return legacyWaitsCheck(ctx, q, applied, columns) }),
+		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return obsoleteHoldsCheck(ctx, q, applied) }),
+		checkInSavepoint(ctx, q, func() upgradeCheckOutcome {
+			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), true)
+		}),
 	}, versions)
+}
+
+func inSavepoint(ctx context.Context, q UpgradePrecheckReader, name string, read func()) {
+	if _, err := q.Exec(ctx, "savepoint "+name); err != nil {
+		read()
+		return
+	}
+	read()
+	if _, err := q.Exec(ctx, "rollback to savepoint "+name); err != nil {
+		return
+	}
+	_, _ = q.Exec(ctx, "release savepoint "+name)
+}
+
+func checkInSavepoint(ctx context.Context, q UpgradePrecheckReader, read func() upgradeCheckOutcome) upgradeCheckOutcome {
+	var outcome upgradeCheckOutcome
+	inSavepoint(ctx, q, "upgrade_precheck_check", func() { outcome = read() })
+	return outcome
 }
 
 // RecheckUpgradeVersion runs inside the migration transaction that is about to apply version (a
@@ -154,8 +175,10 @@ func RecheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project str
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
 	}
 	return precheckOf([]upgradeCheckOutcome{
-		censusCheck(ctx, tx, project, columns),
-		suspensionCheck(ctx, tx, applied, columns, []int64{version}, false),
+		checkInSavepoint(ctx, tx, func() upgradeCheckOutcome { return censusCheck(ctx, tx, project, columns) }),
+		checkInSavepoint(ctx, tx, func() upgradeCheckOutcome {
+			return suspensionCheck(ctx, tx, applied, columns, []int64{version}, false)
+		}),
 	}, versions)
 }
 
@@ -525,8 +548,7 @@ const legacyWaitsQuery = `with running as (
 				where t.issue = r.issue and t.generation = r.generation
 					and not exists (select 1 from plan_tasks o
 						where o.issue = t.issue and o.generation = t.generation and t.task = any(o.needs))) s) as merges,
-			coalesce((select x.retro_beside_merge from run_retros x
-				where x.issue = r.issue and x.generation = r.generation), false) as beside
+			%s as beside
 		from running r)
 	select count(*)::bigint, coalesce(array_agg(distinct issue order by issue), '{}'::text[])
 	from judged where not merges or beside`
@@ -537,14 +559,19 @@ func legacyWaitsCheck(ctx context.Context, q UpgradePrecheckReader, applied map[
 	}
 	if !columns.holds("plan_tasks.issue", "plan_tasks.generation", "plan_tasks.task", "plan_tasks.state",
 		"plan_tasks.step_wait", "plan_tasks.running_kind", "plan_tasks.needs", "issues.key", "issues.generation",
-		"run_retros.issue", "run_retros.generation", "run_retros.retro_beside_merge") {
+		"run_retros.issue", "run_retros.generation") {
 		return uninitializedCheck(CheckLegacyAgentWaits)
 	}
 	effect := "true"
 	if columns.column("plan_tasks", "agent_wait_effect") {
 		effect = "p.agent_wait_effect = 0"
 	}
-	rows, issues, err := countCondition(ctx, q, fmt.Sprintf(legacyWaitsQuery, effect))
+	beside := "false"
+	if columns.column("run_retros", "retro_beside_merge") {
+		beside = `coalesce((select x.retro_beside_merge from run_retros x
+			where x.issue = r.issue and x.generation = r.generation), false)`
+	}
+	rows, issues, err := countCondition(ctx, q, fmt.Sprintf(legacyWaitsQuery, effect, beside))
 	if err != nil {
 		return unknownCheck(CheckLegacyAgentWaits, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
@@ -1001,7 +1028,9 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 			case !columns.holds(class.guarded...):
 				continue
 			}
-			counted, err := countUpgradeClass(ctx, q, class)
+			var counted upgradeClassRows
+			var err error
+			inSavepoint(ctx, q, "upgrade_precheck_class", func() { counted, err = countUpgradeClass(ctx, q, class) })
 			if err != nil {
 				if code == "" {
 					code = UpgradePrecheckErrorCode(err, PrecheckErrorQuery)
