@@ -130,9 +130,10 @@ func TestTheBoundIsReadRightBeforeTheAcceptThatTakesTheConnection(t *testing.T) 
 	}
 	defer a.Close()
 	var (
-		mu    sync.Mutex
-		calls []string
-		reads int64
+		mu      sync.Mutex
+		calls   []string
+		reads   int64
+		accepts int
 	)
 	waiting := make(chan struct{})
 	a.now = func() (unix.Timespec, error) {
@@ -147,9 +148,13 @@ func TestTheBoundIsReadRightBeforeTheAcceptThatTakesTheConnection(t *testing.T) 
 		nfd, err := inner(fd)
 		mu.Lock()
 		calls = append(calls, "accept")
-		first := len(calls) == 2
+		accepts++
+		first := accepts == 1
 		mu.Unlock()
-		if first && errors.Is(err, unix.EAGAIN) {
+		if first {
+			if !errors.Is(err, unix.EAGAIN) {
+				t.Errorf("the first accept4 returned %d, %v; want EAGAIN before any connection", nfd, err)
+			}
 			close(waiting)
 		}
 		return nfd, err
@@ -167,7 +172,7 @@ func TestTheBoundIsReadRightBeforeTheAcceptThatTakesTheConnection(t *testing.T) 
 	select {
 	case <-waiting:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the first accept found a connection before any was made")
+		t.Fatal("the acceptor never called accept4")
 	}
 	client, err := net.Dial("unix", path)
 	if err != nil {
