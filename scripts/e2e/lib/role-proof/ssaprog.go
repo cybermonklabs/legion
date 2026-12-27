@@ -51,7 +51,7 @@ func newProgram(l *listing) *program {
 		instances:   map[*ssa.Function]*funcNode{},
 		synth:       map[synthKey]*funcNode{},
 		methods:     map[methodKey]methodTarget{},
-		unnamedIn:   map[types.Type][]*typedPkg{},
+		unnamedIn:   map[methodKey][]*typedPkg{},
 		instVars:    map[instVarKey]*types.Var{},
 		roots:       map[*typedPkg][]*funcNode{},
 		specs:       map[*typedPkg][]*funcNode{},
@@ -398,11 +398,17 @@ type methodTarget struct {
 	fn   *types.Func
 }
 
-func (p *program) methodBody(t types.Type, m *types.Func, holder *typedPkg) methodTarget {
+func (p *program) keyOf(t types.Type, m *types.Func) methodKey {
 	key := methodKey{t: p.intern(t), name: m.Name()}
 	if !m.Exported() {
 		key.pkg = m.Pkg()
 	}
+	return key
+}
+
+func (p *program) methodBody(t types.Type, m *types.Func, holder *typedPkg) methodTarget {
+	method := p.keyOf(t, m)
+	key := method
 	if unnamed(t) {
 		key.holder = holder
 	}
@@ -424,8 +430,8 @@ func (p *program) methodBody(t types.Type, m *types.Func, holder *typedPkg) meth
 	p.memoMu.Lock()
 	defer p.memoMu.Unlock()
 	p.methods[key] = target
-	if key.holder != nil && !slices.Contains(p.unnamedIn[key.t], holder) {
-		p.unnamedIn[key.t] = append(p.unnamedIn[key.t], holder)
+	if key.holder != nil {
+		p.unnamedIn[method] = append(p.unnamedIn[method], holder)
 	}
 	return target
 }
@@ -438,9 +444,9 @@ func unnamed(t types.Type) bool {
 func (b *binary) methodBody(t types.Type, m *types.Func) methodTarget {
 	var holder *typedPkg
 	if unnamed(t) {
-		t = b.p.intern(t)
+		method := b.p.keyOf(t, m)
 		b.p.memoMu.RLock()
-		holders := b.p.unnamedIn[t]
+		holders := b.p.unnamedIn[method]
 		b.p.memoMu.RUnlock()
 		if i := slices.IndexFunc(holders, func(h *typedPkg) bool { return b.linked[h] }); i >= 0 {
 			holder = holders[i]

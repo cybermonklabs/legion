@@ -358,7 +358,7 @@ type program struct {
 	instances map[*ssa.Function]*funcNode
 	synth     map[synthKey]*funcNode
 	methods   map[methodKey]methodTarget
-	unnamedIn map[types.Type][]*typedPkg
+	unnamedIn map[methodKey][]*typedPkg
 	instVars  map[instVarKey]*types.Var
 	roots     map[*typedPkg][]*funcNode
 	specs     map[*typedPkg][]*funcNode
