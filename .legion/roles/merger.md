@@ -34,7 +34,7 @@
 - **While the rules hold a rule of type `merge_queue`, `main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
   Enqueue an approved pull request at the back of the queue, whatever its labels: never with GitHub's jump option (`jump: true` on `enqueuePullRequest`), and ask no one to jump it.
-  GitHub refuses to enqueue a head whose required check has not passed, and “Refusals” in the merger prompt says what to do then.
+  GitHub refuses to enqueue a head whose required check has not passed: wait for a pending check, and follow “Diagnosis” in the merger prompt for a failed one.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
