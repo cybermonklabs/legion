@@ -43,7 +43,7 @@ The three share one module, which pins their dependency versions, and one image;
   A proved no-new-overflow close adds no drop; its excluded discards must fit the README's five cases and its loss limits.
   The fifth case covers an independent current-connection miss of the same event under an accepted loss, never a replacement-caused miss or a longer unreported span.
   A failed terminal fence leaves each minute unproved through final event and drop accounting and connection close, including a minute entered while that work waits.
-  Its diagnostics name only minutes that intersect that connection's actual current interval.
+  Its diagnostics name only minutes for which that connection owed a proof; a replacement owes one from the moment that the retired connection's subscription stops, so no span between the two is left unproved.
   This fence establishes the connection's preceding message prefix, not global publication or route completeness, and does not assume synchronized server and reader clocks.
   Duplicate protection for a completed overlap ends only after each surviving connection accounts its own proved or closed prefix; it collects no later unique IDs.
   Only a live, settled event with a readable answer qualifies a connection for reading; its delivery ID still contributes to overlap comparison when its answer cannot be read.

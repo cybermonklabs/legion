@@ -3,6 +3,7 @@ package auditreader
 import (
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"time"
 
@@ -222,18 +223,25 @@ func (l *ledger) writeDisconnect(end time.Time) {
 }
 
 func (l *ledger) writeLosses(minute time.Time) (events int) {
-	losses := l.losses[minute.UnixNano()]
-	delete(l.losses, minute.UnixNano())
+	for _, gap := range l.takeLosses(minute.UnixNano()) {
+		l.write(gap)
+		events += gap.EventsDropped
+	}
+	return events
+}
+
+func (l *ledger) takeLosses(minute int64) (gaps []gapLine) {
+	losses := l.losses[minute]
+	delete(l.losses, minute)
 	if losses == nil {
-		return 0
+		return nil
 	}
 	for i, lost := range losses {
 		if lost.events > 0 {
-			l.write(gapLine{head: l.line(kindGap), Cause: lossCauses[i], Start: lost.from.UTC(), End: lost.to.UTC(), EventsDropped: lost.events})
-			events += lost.events
+			gaps = append(gaps, gapLine{head: l.line(kindGap), Cause: lossCauses[i], Start: lost.from.UTC(), End: lost.to.UTC(), EventsDropped: lost.events})
 		}
 	}
-	return events
+	return gaps
 }
 
 func (l *ledger) message(at time.Time, data []byte) (jsaudit.Event, bool) {
@@ -406,14 +414,21 @@ func (l *ledger) stopped(at time.Time) {
 		l.pendingReadings = slices.Delete(l.pendingReadings, 0, 1)
 		l.applyReading(interval)
 	}
-	minutes := make([]int64, 0, len(l.losses))
-	for minute := range l.losses {
-		minutes = append(minutes, minute)
+	var gaps []gapLine
+	for _, minute := range slices.Sorted(maps.Keys(l.losses)) {
+		gaps = append(gaps, l.takeLosses(minute)...)
 	}
-	slices.Sort(minutes)
-	for _, minute := range minutes {
-		l.writeLosses(time.Unix(0, minute))
+	slices.SortStableFunc(gaps, func(a, b gapLine) int { return a.Start.Compare(b.Start) })
+	for _, gap := range gaps {
+		if gap.Start.After(l.lostSince) {
+			l.endDisconnect(at)
+		}
+		l.write(gap)
 	}
+	l.endDisconnect(at)
+}
+
+func (l *ledger) endDisconnect(at time.Time) {
 	if !l.lostSince.IsZero() && l.lostSince.Before(at) {
 		l.reading(at)
 	}

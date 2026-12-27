@@ -1,8 +1,8 @@
 # The audit reader
 
 `envoy-audit-reader` records each write of a stream on the Envoy hub.
-nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, a success or an error, in the account that serves the request.
-It publishes none for a stored message that it hands out, by a get or a pull.
+nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for an answer of its JetStream API, a success or an error, in the account that serves the request.
+It publishes none for a pull, for a direct get, or for a stored message that a get hands out.
 The reader subscribes to that subject and writes one JSON object for each line of its standard output.
 A deployment's alert policies read those lines.
 The reader's own log goes to standard error, and none of its lines holds the `schema` key.
@@ -11,7 +11,7 @@ It runs as two replicas or more, each of which reads every event.
 A reader that is away misses what the hub publishes then, because the hub keeps no audit event.
 
 The reader reads one account, so it covers a hub whose clients and streams share one.
-It covers no step of [the account layout](../../infra/docs/nats-hub.md#the-account-layout): there every stream is outside the reader's account, and the reader hears no stream write.
+It covers no step of [the account layout](../../infra/docs/nats-hub.md#the-account-layout): there every stream is outside the reader's account, so the reader hears no stream write and is not ready.
 To cover a step, a reader needs the events of every account that holds a stream, with the requester's identity shared.
 
 ## Run it
@@ -46,6 +46,7 @@ envoy-audit-reader \
   The digest is `sha256:` and the SHA-256 of the makers, each once, sorted by their bytes, each followed by a line feed.
 
 `/readyz` answers 200 while the reader reads, has read an event in the last minute, and its latest heartbeat counts a whole minute since its start or its latest gap, and 503 with the reason otherwise.
+A minute whose proof failed does not count, as [the rule of the heartbeat](#heartbeat) says, so the reader answers 503 until it has read a later whole minute.
 A reader whose output takes no line answers 503 too.
 The readiness reply checks for a connection close again after writing any heartbeat, since output can block while the connection ends.
 
@@ -132,7 +133,8 @@ If the terminal proof fails, it closes local delivery and accounts the residual 
 A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
 When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
 A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
-A connection promoted after a minute ended has no proof obligation for that earlier minute; accounting still discovers any backdated losses it delivered.
+A replacement owes this proof from the moment that the reader stops the retired connection's subscription, also for a minute that ends before the replacement becomes the current connection.
+One that becomes current because the other connection closed on its own owes none for a minute that had ended by then: the gap line shows that loss, and accounting still discovers any backdated losses it delivered.
 
 The fence accounts for the connection's messages ordered before its matching PONG.
 It does not fence events still awaiting server publication or route delivery.
@@ -197,8 +199,10 @@ If the current connection closes during the read, the reader waits for that read
 After such a close, or once the server shuts down for an update, the token of that read need not be a later one.
 A reader that stops does not wait for the read, and a token that comes after the stop leaves no connection open.
 
-Shutdown takes its cutoff before accounting for closed connections.
-It applies no reading epoch after that cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.
+The reader takes the time of a stop once, when it has written every line that it is busy with: a stop asked for while a write waits is as late as the last of those lines.
+Shutdown takes that cutoff before accounting for closed connections.
+It applies no reading epoch after the cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.
+It writes the gaps that are left in the order of their starts.
 
 ### Losses that no line shows
 

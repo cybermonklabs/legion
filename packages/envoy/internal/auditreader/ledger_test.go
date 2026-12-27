@@ -347,6 +347,21 @@ func TestAReaderThatStopsWritesItsGapsAndNoHeartbeatForTheMinute(t *testing.T) {
 		require.Equal(t, []string{"disconnect 12:00:19 to 12:00:30"}, d.out.gaps(t))
 		require.Empty(t, d.out.heartbeats(t))
 	})
+	t.Run("a disconnect takes its place among the losses by its start", func(t *testing.T) {
+		l, out := newLedger(t)
+		l.reading(at("0s"))
+		l.event(at("65s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+		l.dropped(at("108s"), at("109s"), 1)
+		l.lost(at("110s"))
+		l.stopAt = at("119s")
+		l.dropped(at("118s"), at("121s"), 2)
+		l.undecoded(at("121s"))
+		l.stopped(at("121s"))
+		require.Equal(t, []string{
+			"undecoded 12:01:05 to 12:02:01 dropped 1", "drop 12:01:48 to 12:02:00 dropped 2",
+			"disconnect 12:01:50 to 12:01:59", "drop 12:02:00 to 12:02:01 dropped 1",
+		}, out.gaps(t))
+	})
 }
 
 func TestAWriteLineNamesTheAnswerAndTheRequesterAndNoBody(t *testing.T) {

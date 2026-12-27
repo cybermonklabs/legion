@@ -1777,6 +1777,96 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		assert.False(t, d.ledger.isReading())
 		assert.NotContains(t, log.String(), `"minute_end"`)
 	})
+	t.Run("a promoted connection owes its proof from the retired one's last coverage", func(t *testing.T) {
+		for _, row := range []struct {
+			name, promoted string
+			answers, stops bool
+		}{
+			{"promoted before the minute ends and proves nothing", "59s", false, false},
+			{"promoted after a held write and proves nothing", "61s", false, false},
+			{"promoted after a held write, proves nothing and is stopped", "61s", false, true},
+			{"promoted after a held write and answers", "61s", true, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, "1s", "INITIAL")
+				replacement, nextPeer := newFenceLink(t, 8)
+				replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
+				d.adopt(dialled{link: replacement})
+				d.at = at("57s")
+				nextPeer.send("SHARED")
+				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+				d.receives(t, peer, "57s", "SHARED")
+				old := d.current
+				peer.mu.Lock()
+				peer.terminal = []string{"OLD_FINAL"}
+				peer.mu.Unlock()
+				if !row.answers {
+					nextPeer.block()
+				}
+				d.ledger.out = advancingOutput{written: d.out, before: func() {
+					if d.current == old {
+						d.at = at(row.promoted)
+					}
+				}}
+				d.at = at("59s")
+				d.tend(t.Context())
+				d.ledger.out = d.out
+				require.Same(t, replacement, d.current)
+				require.Equal(t, at(row.promoted), replacement.currentSince)
+				require.Len(t, d.out.lines(t, "write"), 3)
+				d.at = at("61s")
+				d.ledger.roll(d.at)
+				var counted []string
+				if row.answers {
+					counted = []string{"12:00:00 to 12:01:00 read 3 dropped 0"}
+					require.NoError(t, d.ledger.ready(d.at))
+					requireFenceDiagnostic(t, log, replacement, nil, "minute", "timeout")
+				} else {
+					require.Error(t, d.ledger.ready(d.at))
+					requireFenceDiagnostic(t, log, replacement, []time.Time{at("60s")}, "minute", "timeout")
+				}
+				require.Equal(t, counted, d.out.heartbeats(t))
+				if row.stops {
+					d.at = at("65s")
+					require.NoError(t, d.stop())
+					require.Empty(t, d.out.heartbeats(t))
+					return
+				}
+				nextPeer.unblock()
+				d.receives(t, nextPeer, "70s", "NEW")
+				d.at = at("120s")
+				d.ledger.roll(d.at)
+				require.Equal(t, append(counted, "12:01:00 to 12:02:00 read 1 dropped 0"), d.out.heartbeats(t))
+				require.NoError(t, d.ledger.ready(d.at))
+				require.Empty(t, d.out.gaps(t))
+			})
+		}
+	})
+	t.Run("a reconnect after the minute ended owes no proof for it", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "10s", "EARLY")
+		peer.mu.Lock()
+		err := peer.conn.Close()
+		peer.mu.Unlock()
+		require.NoError(t, err)
+		d.at = at("55s")
+		d.lose(testwait.Receive(t, "the current connection's close", d.current.closed))
+		require.Nil(t, d.current)
+		reconnected, reconnectedPeer := newFenceLink(t, 8)
+		reconnected.started, reconnected.confirmed, reconnected.checked = at("56s"), at("56s"), at("56s")
+		reconnectedPeer.block()
+		d.at = at("61s")
+		d.adopt(dialled{link: reconnected})
+		d.ledger.roll(d.at)
+		require.Same(t, reconnected, d.current)
+		require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
+		require.Equal(t, []string{"disconnect 12:00:10 to 12:01:00"}, d.out.gaps(t))
+		require.NotContains(t, log.String(), `"minute_end"`)
+		require.Error(t, d.ledger.ready(d.at))
+	})
 	t.Run("stop accounts the tail delivered while failed terminal output blocks", func(t *testing.T) {
 		t.Parallel()
 		d, peer, log := fenceDriven(t)
@@ -2041,11 +2131,10 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				require.Equal(t, []any{"BEFORE", "NEXT", "UNREAD_ONE", "UNREAD_TWO"},
 					[]any{writes[0]["event_id"], writes[1]["event_id"], writes[2]["event_id"], writes[3]["event_id"]})
 				require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
-				gaps := []string{"disconnect 12:00:10 to 12:01:00"}
+				gaps := []string{"disconnect 12:00:10 to 12:01:00", "disconnect 12:01:00 to 12:01:10"}
 				if row.drops != 0 {
 					gaps = append(gaps, "drop 12:01:05 to 12:01:10 dropped 3")
 				}
-				gaps = append(gaps, "disconnect 12:01:00 to 12:01:10")
 				require.Equal(t, gaps, d.out.gaps(t))
 				require.Error(t, d.ledger.ready(d.at))
 				if row.blocked {

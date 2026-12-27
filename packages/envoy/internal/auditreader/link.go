@@ -34,6 +34,7 @@ type link struct {
 	qualified    time.Time
 	eligible     time.Time
 	currentSince time.Time
+	owesFrom     time.Time
 	earned       time.Time
 	ended        bool
 	prefixes     []*idPrefix

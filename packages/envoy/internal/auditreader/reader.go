@@ -384,6 +384,7 @@ func (r *Reader) adopt(made dialled) {
 	if r.current == nil {
 		r.current = made.link
 		r.current.currentSince = r.now()
+		r.current.owesFrom = r.current.currentSince
 		r.earnReading(r.current)
 		if r.dialOverlap {
 			r.endOverlap()
@@ -532,13 +533,13 @@ func (r *Reader) handOver() {
 		return
 	}
 	if !r.loseClosed() {
-		old := r.current
+		old, unsubscribed := r.current, r.now()
 		r.retire(old)
 		if !old.earned.IsZero() {
 			r.ledger.rememberReading(old.earned, time.Time{})
 		}
 		r.current, r.next = r.next, nil
-		r.current.currentSince = r.now()
+		r.current.currentSince, r.current.owesFrom = r.now(), unsubscribed
 		r.earnReading(r.current)
 		r.endOverlap()
 		r.renewLameDuck()
@@ -565,6 +566,7 @@ func (r *Reader) lose(closed closure) {
 		if closed.at.After(r.current.currentSince) {
 			r.current.currentSince = closed.at
 		}
+		r.current.owesFrom = r.current.currentSince
 		r.earnReading(r.current)
 		r.endOverlap()
 	} else if !r.dialling || !r.dialOverlap {
@@ -626,7 +628,7 @@ func (r *Reader) retire(l *link) {
 	if err != nil && l == r.current {
 		until := r.ledger.unfenced(r.now())
 		for end := r.ledger.counting.Add(r.ledger.minute); !end.After(until); end = end.Add(r.ledger.minute) {
-			if !l.currentSince.Before(end) {
+			if !l.owesFrom.Before(end) {
 				continue
 			}
 			r.unfenced(l, end, "terminal", err)
@@ -682,7 +684,7 @@ func (r *Reader) fence(end time.Time) bool {
 			if err != nil && r.loseClosed() {
 				continue
 			}
-			if err != nil && l.currentSince.Before(end) {
+			if err != nil && l.owesFrom.Before(end) {
 				r.unfenced(l, end, "minute", err)
 				fenced = false
 			}

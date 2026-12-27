@@ -1,43 +1,10 @@
 kind: Added
 body: |-
-  The Envoy image holds `envoy-audit-reader`, which reads the hub's JetStream audit events and writes a
-  line for each create, update, delete and restore of a stream, with who asked and whether the client is
-  one of the makers its arguments list. It also writes a heartbeat for each minute and a line for each
-  gap that it finds. The README names the short losses that no line shows (`cmd/audit-reader/README.md`).
-  Before claiming that a minute was read, the reader fences the preceding messages of its current
-  connection, and of each connection that it retires, and counts their drops. A failed fence omits
-  only an otherwise counting heartbeat and makes the reader not ready; zero-read and drop counts stay
-  truthful. A failed terminal fence remains unproved through final event and drop accounting and close,
-  including each minute entered while that work waits. A closed replacement keeps the healthy current
-  connection, and overlapping connections retain deduplication through delayed adoption and catch-up
-  until each surviving connection accounts its duplicate-bearing prefix, without retaining later unique
-  events indefinitely. An answer must be readable before its live, settled event can start reading or
-  make a replacement eligible for handover; unreadable answers still contribute delivery IDs and count
-  as drops. Reading intervals earned before a close or in a terminal drain remain accounted when output
-  blocks. Known backdated loss precedes its heartbeat, and shutdown applies no reading epoch after its
-  fixed cutoff while retaining terminal writes and drops. Text bounds use the output encoder's JSON
-  byte sizes.
-  Pending-adoption deliveries retain their consumption-time comparison window, and later promotions
-  cannot withhold an earlier connection's heartbeat. Readiness checks transport closure after output,
-  and a failed retirement accounts the final local tail after delivery stops. Pending subscriptions
-  contribute available events and drops from before confirmation through shutdown, including failed
-  confirmation; replacement confirmation does not block healthy-current readiness. Combined losses
-  retain their earliest and latest contributed bounds. Terminal diagnostics exclude minutes before
-  their connection became current.
-  With the unmodified NATS client, final accounting retains subscription overflow-status history and
-  samples before and after local close. A proved no-new-overflow close invents no drop; an uncertain
-  rising bound marks every undecided minute since the last successful sample, through actual observation.
-  Renewal schedules conservatively
-  from admission bounds and applies a limiting-token condition to the credential presented to CONNECT.
-  While the current connection stays open, a token file that does not answer stops neither reading,
-  heartbeats nor readiness. The reader makes one read at a time, uses its result under the policy of the
-  connection current at that moment, and stops without waiting for it.
-  When the current connection's server announces its shutdown, the reader starts to replace the
-  connection at once, unless an attempt is already open.
-  Account-move refusals keep the stream named in their subject.
-  Every audit answer requires a readable type; an unreadable answer counts as a drop even when its
-  subject names no stream write. Startup refuses empty or hostless server URLs, URL credentials and
-  replica names over 512 bytes of JSON.
+  The Envoy image holds `envoy-audit-reader`, which reads the hub's JetStream audit events. It writes a
+  JSON line for each create, update, delete and restore of a stream, with who asked and whether that
+  client is one of the makers that its arguments list. It also writes a heartbeat for each minute and a
+  line for each gap that it finds, and `GET /readyz` says whether it reads. `cmd/audit-reader/README.md`
+  describes the arguments, the lines and the short losses that no line shows.
   The NATS auth service takes three more kinds in `BROKER_NATS_SERVICES`: `audit-read` for the reader,
   and `audit-drill` and `audit-drill-control`, whose one request deletes a stream that cannot exist, to
   test an alert on the reader's lines. Deploy a broker that knows them before you add an entry: an older
