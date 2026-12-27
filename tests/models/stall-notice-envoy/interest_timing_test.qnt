@@ -6,6 +6,6 @@ module interest_timing_test {
   action start=initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)
   run readNow=readStart("A").then(applyAnswer("A"))
   run departureBeforeFirstScanStopsUnknownRetriesTest=start.then(applyHeadEvent("A"))
-    .then(leave("A")).then(readNow).then(tick).then(readNow).then(tick).then(readNow).then(tick)
+    .then(leave("A"))
     .expect(rec.get("A").interest == 0 and not(due(rec.get("A"))))
 }

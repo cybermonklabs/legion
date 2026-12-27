@@ -60,8 +60,8 @@ module review_regressions_test {
     .then(tick).then(readNow).then(tick).then(readNow)
     .expect(rec.get("A").owed and rec.get("A").ladder)
 
-  run noSubscribersStopRetriesAfterLeaseTest = start.then(scan("A")).then(readNow)
-    .then(leave("A")).then(tick).then(tick).then(tick)
+  run noSubscribersStopRetriesAtDepartureTest = start.then(scan("A")).then(readNow)
+    .then(leave("A"))
     .expect(rec.get("A").interest == 0 and not(due(rec.get("A"))))
 
 

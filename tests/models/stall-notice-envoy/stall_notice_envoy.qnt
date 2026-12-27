@@ -414,7 +414,8 @@ module stall_notice_envoy {
   }
 
   /// The subscription ends: the session unsubscribes, or it is gone and the reaper removes its row
-  /// with its consumer.
+  /// with its consumer. The listener's next scan finds no subscription for a kept record and ends
+  /// its lease (mergestate.Listener.endInterest); the model ends it with the departure.
   action leave(i: str): bool = all {
     subs.get(i),
     env.spent.leave < env.limits.leave,
@@ -423,7 +424,8 @@ module stall_notice_envoy {
     live' = live.set(i, false),
     inbox' = inbox.set(i, Set()),
     env' = { ...env, spent: { ...env.spent, leave: env.spent.leave + 1 } },
-    gh' = gh, net' = net, rec' = rec, inflight' = inflight, stream' = stream, watch' = watch,
+    rec' = if (rec.get(i).kept) rec.set(i, { ...rec.get(i), interest: 0 }) else rec,
+    gh' = gh, net' = net, inflight' = inflight, stream' = stream, watch' = watch,
   }
 
   /// A session subscribes to the pull request's topics (a new session, or the owner's session
@@ -512,17 +514,6 @@ module stall_notice_envoy {
       inflight' = if (fresh) inflight.set(i, inflight.get(i).foldl(List(), (answers,a) => answers.append({ ...a, stale: true }))) else inflight,
     },
     gh' = gh, net' = net, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
-  }
-
-  /// The same scan finds a record with live interest that no subscription targets
-  /// (mergestate.Listener.endInterest): it ends the lease at once, so the record's reads stop.
-  action endInterest(i: str): bool = all {
-    env.reads,
-    not(subs.get(i)),
-    rec.get(i).kept,
-    rec.get(i).interest > 0,
-    rec' = rec.set(i, { ...rec.get(i), interest: 0 }),
-    gh' = gh, net' = net, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
 
   /// The listener publishes the record's pending event (mergestate.Listener.publish): the stream
@@ -811,7 +802,7 @@ module stall_notice_envoy {
   action crashOnPublish(i: str): bool = publishWith(i, true)
 
   action envoy = any {
-    nondet i = PRS.oneOf() any { applyHeadEvent(i), scan(i), endInterest(i), copyToLateSubscriber(i), publish(i), crashOnPublish(i), readStart(i), applyAnswer(i), prune(i) },
+    nondet i = PRS.oneOf() any { applyHeadEvent(i), scan(i), copyToLateSubscriber(i), publish(i), crashOnPublish(i), readStart(i), applyAnswer(i), prune(i) },
     applyBaseEvent, tick,
     requestNamespace,discoverNamespace,
   }

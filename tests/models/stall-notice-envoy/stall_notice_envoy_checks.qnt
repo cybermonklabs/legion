@@ -171,7 +171,7 @@ module stall_notice_envoy_conformance {
     nondet i = Set("A", "B").oneOf() any {
       M::pushHead(i), M::returnHead(i), M::compute(i), M::sameHeadEvent(i), M::close(i), M::reopen(i),
       M::offline(i), M::online(i), M::leave(i), M::subscribe(i), M::deliver(i),
-      M::applyHeadEvent(i), M::scan(i), M::endInterest(i), M::copyToLateSubscriber(i), M::publish(i), M::crashOnPublish(i),
+      M::applyHeadEvent(i), M::scan(i), M::copyToLateSubscriber(i), M::publish(i), M::crashOnPublish(i),
     },
     M::pushBase, M::stutter, M::applyBaseEvent, M::tick, M::readPass, M::applyPass,
   }
@@ -295,13 +295,12 @@ module stall_notice_envoy_departure_replay {
   var phase: int
   action init = all {phase'=0,M::initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)}
   action step = all {
-    phase<5,phase'=phase+1,
+    phase<4,phase'=phase+1,
     nondet i=Set("A").oneOf() any {
       all {phase==0,M::compute(i)},
       all {phase==1,M::applyHeadEvent(i)},
       all {phase==2,M::tick},
       all {phase==3,M::leave(i)},
-      all {phase==4,M::endInterest(i)},
     },
   }
 }
