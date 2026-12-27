@@ -61,8 +61,10 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 // 20261221224053_comment_list_scope_marks): reserving the quoted ask marks the quoting comment,
 // whose own evidence stays. The issue's comment list's watermark moves exactly at the steps that
 // move such evidence of one of its comments, and the steps below that move none move it not at
-// all. Four steps more move rows rather than visibility: the anchor of a thread's root, which
-// every reply under it reads, and the block of an ask, which its reply reads.
+// all. Six steps more move rows rather than visibility: the anchor of a thread's root, which
+// every reply under it reads, the block of an ask, which its reply reads, and a block placed on
+// the spec for an ask its author keeps that held none, whose reply on the ask's own issue then
+// reads no document for another reader though the ask still selects the same spec.
 //
 // The evidence is read for every source in one statement, by kind, and once more beside the rows
 // of each kind's own table under the alias the evidence's own read of that kind uses, and each
@@ -105,6 +107,8 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	blockAsk := insertScopeBlockAsk(t, tx, issue, notes, "q1")
 	blockAskReply := askReplyOf(t, tx, blockAsk)
 	issueAsk := insertScopeAsk(t, tx, issue, "", nil)
+	reservedAsk := insertScopeAsk(t, tx, issue, "", nil)
+	reservedAskReply := askReplyOf(t, tx, reservedAsk)
 	quoting := insertScopeRow(t, tx, "comment quoting a block of the issue ask", `
 		insert into comments (issue_key, author, body, replies_to_block)
 		values ('ACME-1', '{"kind":"user","id":"alice"}', 'quote', 'ask/' || $1::text || '#q9')
@@ -126,6 +130,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	} {
 		writeNodeVisibility(t, tx, node.kind, node.id, graphstore.VisibilityProject)
 	}
+	writeNodeVisibility(t, tx, "ask", reservedAsk, graphstore.VisibilityAuthor)
 
 	sources := []struct {
 		name string
@@ -140,6 +145,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"a reply to the block ask", Target{"comment", blockAskReply}},
 		{"an issue ask", Target{"ask", issueAsk}},
 		{"a comment quoting a block of the issue ask", Target{"comment", quoting}},
+		{"a reply to an issue ask reserved for its author", Target{"comment", reservedAskReply}},
 		{"an issue message", Target{"message", message}},
 		{"a comment of an issue that holds no spec yet", Target{"comment", bareComment}},
 		{"a document's version", Target{"artifact", notes}},
@@ -295,9 +301,17 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			}
 		}
 	}
+	placeBlock := func(id, document string) func(t *testing.T) {
+		return func(t *testing.T) {
+			if _, err := tx.Exec(ctx, `update asks set block_artifact_id = nullif($2, '')::uuid, block_id = case when $2 <> '' then 'q8' end
+				where id = $1`, id, document); err != nil {
+				t.Fatalf("place the block of ask %s on %q: %v", id, document, err)
+			}
+		}
+	}
 	threadSpec := []Target{{"comment", root}, {"comment", reply}, {"comment", nested}}
 	readsSpec := append(append([]Target{}, threadSpec...),
-		Target{"ask", issueAsk}, Target{"message", message}, Target{"comment", quoting})
+		Target{"ask", issueAsk}, Target{"message", message}, Target{"comment", quoting}, Target{"comment", reservedAskReply})
 	readsNotes := []Target{{"comment", anchored}, {"ask", blockAsk}, {"comment", blockAskReply}}
 	middle := []Target{{"comment", reply}, {"comment", nested}}
 	steps := []evidenceStep{
@@ -345,6 +359,10 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(notes, notes), scopes(elsewhere, elsewhere)), true, -1},
 		{"move it back", blockOn(blockAsk, notes),
 			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(elsewhere, elsewhere), scopes(notes, notes)), true, -1},
+		{"place the reserved issue ask's block on its issue's spec", placeBlock(reservedAsk, spec),
+			[]change{{Target{"comment", reservedAskReply}, scopes(spec, spec), scopes(spec, "")}}, true, -1},
+		{"take that block away again", placeBlock(reservedAsk, ""),
+			[]change{{Target{"comment", reservedAskReply}, scopes(spec, ""), scopes(spec, spec)}}, true, -1},
 	}
 
 	history := make([]state, 0, len(steps)+1)
