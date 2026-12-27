@@ -191,7 +191,7 @@ func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 // first listener, A, with the setting on, relays two sessions whose events interleave: a relay
 // start, a run replaced by a new epoch, a pause that forgets frames and keeps its probe, a
 // reconnect within the new run, a registration of the same epoch that adds a topic, whose probe
-// finds the filter changed and starts the run's new pass at once, which recreates the consumer,
+// finds the filter changed and starts the run's new pass at once, which keeps the consumer,
 // and a relay end by a move to the second listener, B, with the setting off, while a receipt is
 // open. A marker stored for the first session then reaches it through B, and a registration
 // through A takes the session back from B: A's new relay start names a machine move, which A's

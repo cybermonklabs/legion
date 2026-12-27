@@ -259,13 +259,12 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 	p.a.Control.Release(t, hold.ID)
 	for _, text := range []string{"O1 f", "O1 g"} {
 		if frame := nextOf(t, stand, text); frame.Msg.Header.Get(bus.RelayHeaderDelivered) != "1" {
-			t.Errorf("the copy of %s after recreation has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
+			t.Errorf("the copy of %s after the restart has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
 		}
 	}
 	p.settled(t, id, g)
-	recreated := awaitLogRecords(t, p.a, relayEventConsumerRecreated, map[string]any{"session_id": id}, 1)[0]
-	if h := recordNumber(t, recreated, "boundary"); h < g {
-		t.Errorf("A's recreation reports H %d below g at %d", h, g)
+	if recreated := listenerRecords(p.a, relayEventConsumerRecreated, map[string]any{"session_id": id}); len(recreated) != 0 {
+		t.Errorf("A's restart after the pause made the consumer again: %v", recreated)
 	}
 	requireLiveRewinds(t, p.a, id, relayRewindReply.String())
 	p.delta(t, p.a, before, outcomeCounts{
@@ -313,8 +312,8 @@ func (p *outcomesProof) replacement(t *testing.T) {
 	}
 	p.a.Control.Release(t, hold.ID)
 	started := p.a.Control.AwaitReached(t, mark, newStart)
-	if started.RunID != replacement.RunID || started.Boundary == nil || !started.Boundary.Created {
-		t.Fatalf("the new run did not recreate its consumer: %+v", started)
+	if started.RunID != replacement.RunID || started.Boundary == nil || started.Boundary.Created {
+		t.Fatalf("the new run did not keep the consumer: %+v", started)
 	}
 	reconnect := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id, RunID: replacement.RunID})
 	p.a.Control.Release(t, newStart.ID)
@@ -336,8 +335,8 @@ func (p *outcomesProof) replacement(t *testing.T) {
 	p.settled(t, id, g)
 	requireLiveRewinds(t, p.a, id, relayRewindWakeFilterChanged.String())
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeReceived): 1,
-		handoverReceiptsMetric: 1, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeReceived): 2,
+		outcomeSeries(outcomeDone):        2,
 		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
 	})
 	if ends := listenerRecords(p.a, relayEventEnd, map[string]any{"session_id": id}); len(ends) != 0 {
@@ -908,8 +907,8 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	mark = p.a.Control.Seq(t)
 	p.registerAt(t, p.b, first, "epoch-2")
 	started := p.b.Control.AwaitReached(t, 0, bStart)
-	if started.Boundary == nil || !started.Boundary.Created || started.Boundary.LastSeq < f2 {
-		t.Fatalf("UNKNOWN: B's start reported %+v, want a recreation that read H at or above f2 at %d", started.Boundary, f2)
+	if started.Boundary == nil || started.Boundary.Created || started.Boundary.LastSeq < f2 {
+		t.Fatalf("UNKNOWN: B's start reported %+v, want the consumer kept and H read at or above f2 at %d", started.Boundary, f2)
 	}
 	p.b.Control.Release(t, bStart.ID)
 	completeFirst := []listenertest.Frame{
@@ -933,8 +932,8 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	mark = p.a.Control.Seq(t)
 	registerAnswer(t, p.a.Port, consumerRegistration(second, "epoch-2"))
 	replaced := p.a.Control.AwaitReached(t, mark, newRun)
-	if replaced.Boundary == nil || !replaced.Boundary.Created {
-		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer recreated", second, replaced.Boundary)
+	if replaced.Boundary == nil || replaced.Boundary.Created {
+		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer kept", second, replaced.Boundary)
 	}
 	if records := listenerRecords(p.a, relayEventRunReplaced, map[string]any{"session_id": second}); len(records) != 1 {
 		t.Fatalf("UNKNOWN: A's records of %s's new epoch: %v, want one run_replaced", second, records)
@@ -1213,6 +1212,7 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	p.registerAt(t, p.d, older, "epoch-1")
 	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(recreated), "recreated by C")
 	nextOf(t, recreatedStand, "recreated by C")
+	leavePullWaiting(t, p.publisher.Connection(), recreated)
 	nextOf(t, recreatedStand, "recreated by C")
 	nextOf(t, recreatedStand, "recreated by C")
 	p.settled(t, recreated, seq)
