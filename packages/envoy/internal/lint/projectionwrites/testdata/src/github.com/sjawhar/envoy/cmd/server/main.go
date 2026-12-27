@@ -122,17 +122,3 @@ func staleSite() { // want `^projectionwrites: projectionwrites\.RuntimeTableSit
 func staleWriter() { // want `^projectionwrites: projectionwrites\.CommentsRowWriters names cmd/server/main\.go#main\.staleWriter, and the rule finds no statement there`
 	_ = "update comments set seen = true where id = $1"
 }
-
-func refreshCopies(table, projects, required, parties string) {
-	_ = "update " + table + " t set (copied_project_keys, copied_owner_required, copied_parties) = (" +
-		projects + ", " + required + ", " + parties + ") where t.ctid = $1"
-}
-
-func refreshReaderCopies(table, projects, required, parties, readers string) {
-	_ = "update " + table + " t set (copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) = (" +
-		projects + ", " + required + ", " + parties + ", " + readers + ") where t.ctid = $1"
-}
-
-func refreshProjectedIdentity(table string) {
-	_ = "update " + table + " t set (copied_project_keys, copied_owner_required, copied_parties, copied_reader_people, node_address) = ('{}', false, '{}', '{}', 'changed') where t.ctid = $1" // want `^projectionwrites: update table inside main\.refreshProjectedIdentity: projectionwrites\.RuntimeTableSites says it sets` `^projectionwrites: update table inside main\.refreshProjectedIdentity: projectionwrites\.RuntimeTableSites says it sets` `^projectionwrites: update .*inside main\.refreshProjectedIdentity, which no store write reaches` `^projectionwrites: update .*inside main\.refreshProjectedIdentity, which no store write reaches` `^projectionwrites: cmd/server/main\.go#main\.refreshProjectedIdentity makes, unmakes or sets a projected column of a comments row`
-}

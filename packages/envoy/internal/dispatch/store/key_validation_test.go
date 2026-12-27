@@ -62,9 +62,9 @@ func TestKeyCatalogExcludesOnlyExtensionMembers(t *testing.T) {
 	database := openEmptyTestStore(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
-		create extension vector;
+		create extension btree_gin;
 		create table public.extension_owned (id text);
-		alter extension vector add table public.extension_owned;
+		alter extension btree_gin add table public.extension_owned;
 		create table public.application_owned (id text);
 	`); err != nil {
 		t.Fatal(err)
@@ -512,7 +512,8 @@ func TestKeyValidationCommitsAddsBeforeValidation(t *testing.T) {
 func TestKeyCatalogRequiresCompletedCanonicalFills(t *testing.T) {
 	database := openEmptyTestStore(t)
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `create table public.key_fills (table_name text primary key, done_at timestamptz)`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `create table public.key_fills (table_name text primary key, done_at timestamptz);
+		create table public.live_undelivered_marks_owed (message_id uuid)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, sql := range []string{"", `insert into public.key_fills values ('child', null)`} {
@@ -530,6 +531,26 @@ func TestKeyCatalogRequiresCompletedCanonicalFills(t *testing.T) {
 	}
 	if err := checkRequiredKeyFills(ctx, database.Pool, []string{"child"}); err != nil {
 		t.Fatal(err)
+	}
+	for _, mark := range []struct {
+		sql  string
+		want string
+	}{
+		{`insert into public.live_undelivered_marks_owed select gen_random_uuid() from generate_series(1, 2)`,
+			"public.live_undelivered_marks_owed: 2 open marks"},
+		{`delete from public.live_undelivered_marks_owed`, ""},
+		{`drop table public.live_undelivered_marks_owed`, "read open key marks"},
+	} {
+		if _, err := database.Pool.Exec(ctx, mark.sql); err != nil {
+			t.Fatal(err)
+		}
+		err := checkRequiredKeyFills(ctx, database.Pool, []string{"child"})
+		if mark.want == "" && err != nil {
+			t.Fatalf("after %s the filled keys return %v, want nil", mark.sql, err)
+		}
+		if mark.want != "" && (!errors.Is(err, ErrKeysNotHeld) || !strings.Contains(err.Error(), mark.want)) {
+			t.Fatalf("after %s the filled keys return %v, want ErrKeysNotHeld with %q", mark.sql, err, mark.want)
+		}
 	}
 }
 

@@ -79,6 +79,7 @@ func TestRowSecurityCatalogCaptureFillsRequireInstalledSourcesAndKeyedCoverage(t
 	}
 	database := openEmptyTestStore(t)
 	if _, err := database.Pool.Exec(t.Context(), `create table public.key_fills (table_name text primary key, done_at timestamptz);
+		create table public.live_undelivered_marks_owed (message_id uuid);
 		insert into public.key_fills values ('comments', now())`); err != nil {
 		t.Fatal(err)
 	}
