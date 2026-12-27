@@ -55,4 +55,31 @@ expect 'packages/envoy, a tested tree whose table holds a line in no form: the c
 expect 'packages/envoy, a tested tree whose table holds a line in no form: the error log names the line' \
   "$(grep -cF 'a reason: example.test/mod [chromium] a pause asks once' "$scratch/unread-dest/step-1.stderr.log" 2>/dev/null || true)" 1
 
+# A row can name a subtest of a test that only another binary of the package holds, as the
+# `/rollback-floor` rows of the two-build tests do. The binaries list the tests above it alone.
+mkdir -p "$scratch/rows/pkg"
+touch "$scratch/rows/pkg/BUILD.bazel"
+rows=$(cd "$scratch/rows" && python3 - "$tools" <<'PY'
+import importlib.util
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+tools = Path(sys.argv[1])
+sys.path[:0] = [str(tools / part) for part in ("scripts/e2e/lib", "bazel", "bazel/go")]
+spec = importlib.util.spec_from_file_location("envoy", tools / "scripts/e2e/lib/daemon-go-job-envoy.py")
+envoy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(envoy)
+target = SimpleNamespace(package="pkg", build=("//pkg:other",), race=False, tag="twobuild", args=[])
+envoy.RuleGraph = SimpleNamespace(load=lambda **_: SimpleNamespace(values=lambda *_: []))
+envoy.go_name_lists = SimpleNamespace(
+    problems=[], go_tests=lambda graph: {"//pkg:other": target},
+    built_tests=lambda builds: {build: {"TestOther"} for build in builds})
+allowed = {"TestOther", "TestOther/case", "TestHere/case", "TestGone", "TestGone/case"}
+print(*sorted(envoy.target_selection(Path("pkg"), {"TestHere"}, allowed, True)[1]))
+PY
+)
+expect "packages/envoy, rows of another binary's tests and subtests: those alone are left out of the check" \
+  "$rows" 'TestOther TestOther/case'
+
 exit "$failed"
