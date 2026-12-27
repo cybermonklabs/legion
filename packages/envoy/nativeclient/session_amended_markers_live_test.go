@@ -551,14 +551,14 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 	r.positionOf(r.ctx, "initial own page handled", func(p native.NativePosition) bool { return p.MailboxSeq == seq2 })
 	r.awaitView(s, "initial read settled", func(v nativeclient.ContextView) bool { return v.Activated && !v.Reading && v.MailboxSeq == seq2 })
 	beforeCopies := len(host.copies.all())
-	fromZero := func() int {
-		n := 0
+	readsFrom := func() map[uint64]int {
+		reads := map[uint64]int{}
 		for _, req := range tap.requestsSent(t, serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)) {
-			if req.ReadSeq != nil && *req.ReadSeq == 0 {
-				n++
+			if req.ReadSeq != nil {
+				reads[*req.ReadSeq]++
 			}
 		}
-		return n
+		return reads
 	}
 
 	sibling := contextOf(t, "DOCS", "INFRA")
@@ -600,8 +600,11 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 		if v.RegistrationSeq == newReg && v.ReadSeq >= olderSeq && !slices.ContainsFunc(host.copies.all(), func(c nativeclient.Copy) bool { return c.MailboxSeq == olderSeq }) {
 			t.Fatalf("the restarted view passed the older copy %d at read_seq %d with no Handle call", olderSeq, v.ReadSeq)
 		}
-		if n := fromZero(); n > 1 {
-			t.Fatalf("merged reads from 0 = %d, want 1 (must not loop on first page of finished own items)", n)
+		// The real service refuses a read now and then, and the session asks again from the same place.
+		for seq, n := range readsFrom() {
+			if n > 5 {
+				t.Fatalf("the restarted view read from %d %d times: it reads a page of finished items again and again", seq, n)
+			}
 		}
 		return v.Activated && v.RegistrationSeq == newReg && v.MailboxSeq >= afterSeq && !v.Reading
 	})
@@ -633,7 +636,7 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 		t.Fatalf("activation (%d, %t), want pair marker %d", point, known, pairMarkerSeq)
 	}
 	durable.shownOnce(t, p1, p2, older, afterCopy)
-	if n := fromZero(); n != 1 {
+	if n := readsFrom()[0]; n != 1 {
 		t.Fatalf("merged reads from 0 = %d, want 1 (must not loop on first page of finished own items)", n)
 	}
 }
