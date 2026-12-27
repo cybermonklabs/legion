@@ -110,7 +110,6 @@ var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault
 		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {Harms: []string{"two_holders", "lost"}},
 		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
 			None:       "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
-			EveryBuild: true,
 		},
 	},
 	lastseqfault.BeforeLanding: {
