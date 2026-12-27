@@ -1,18 +1,24 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
+import contextlib
+import hashlib
+import io
 import json
 import re
 import subprocess
 import unittest
+import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
 from bazel_patterns import RuleGraph
-from casecap.go_census import go_request
 from casecap import stale
+from casecap.go_census import go_request
 from casecap.graph import (
+    HEADER,
     cap_inputs_changed,
+    check,
     compare,
     declarations,
     read_rows,
@@ -77,17 +83,130 @@ def test_rule(
 
 
 def commit_base(root, files):
+    """Write files below root and commit them as root's one commit, returning its id.
+
+    The objects are written here, as git writes them, so no git process starts: the check under
+    test reads them with git, and starting git several times per fixture was most of this test's
+    time.
+    """
+    def put(kind, body):
+        data = f"{kind} {len(body)}\0".encode() + body
+        oid = hashlib.sha1(data).hexdigest()
+        path = root / ".git/objects" / oid[:2] / oid[2:]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(zlib.compress(data))
+        return oid
+
+    def tree(entries):
+        body = b""
+        # Git orders a tree's entries by name, a directory's name as if it ended in "/".
+        for name in sorted(entries, key=lambda name: name + "/" if isinstance(entries[name], dict) else name):
+            entry = entries[name]
+            mode, oid = ("40000", tree(entry)) if isinstance(entry, dict) else ("100644", put("blob", entry))
+            body += f"{mode} {name}\0".encode() + bytes.fromhex(oid)
+        return put("tree", body)
+
+    nested = {}
     for path, text in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(text)
-    subprocess.run(["git", "init", "-q", root], check=True)
-    subprocess.run(["git", "-C", root, "add", *files], check=True)
-    subprocess.run(
-        ["git", "-C", root, "-c", "user.name=Fixture", "-c",
-         "user.email=fixture@example.invalid", "commit", "-qm", "base"],
-        check=True,
-    )
-    return subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+        *directories, name = path.split("/")
+        node = nested
+        for directory in directories:
+            node = node.setdefault(directory, {})
+        node[name] = text.encode()
+    signature = "Fixture <fixture@example.invalid> 0 +0000"
+    commit = put("commit", f"tree {tree(nested)}\nauthor {signature}\ncommitter {signature}\n\nbase\n".encode())
+    (root / ".git/refs/heads").mkdir(parents=True, exist_ok=True)
+    (root / ".git/refs/heads/main").write_text(commit + "\n")
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    return commit
+
+
+def wrapped(label, srcs, *, shards=1, args=(), gotags=(), fragment=False):
+    """A capped Go test as Bazel's query prints it: its public test and each shard run the case cap
+    wrapper over one inner Go test, which compiles srcs. With fragment, each declares the target's
+    cap fragment, as the go_test macro does."""
+    inner = label + "_inner"
+    data = [inner]
+    env = []
+    if fragment:
+        package, _, target = label[2:].partition(":")
+        cap = f"//bazel/casecap/fragments:{package}/{target}.tsv"
+        data += ["//bazel/casecap:check", cap]
+        env = [
+            {"key": "LEGION_CASE_CAP_TARGET", "value": label},
+            {"key": "LEGION_CASE_CAPS", "value": f"$(rlocationpath {cap})"},
+        ]
+    lines = [
+        json.dumps({"type": "RULE", "rule": {
+            "name": name,
+            "ruleClass": "sh_test",
+            "ruleInput": ["//bazel/go:wrapper.sh", *data],
+            "attribute": [
+                {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
+                {"name": "data", "stringListValue": data},
+                {"name": "tags", "stringListValue": ["go-case-cap"]},
+                {"name": "args", "stringListValue": [f"$(rootpath {inner})", *args]},
+                {"name": "env", "stringDictValue": env},
+            ],
+        }})
+        for name in (label, *(f"{label}_shard_{index}" for index in range(2, shards + 1)))
+    ]
+    lines.append(json.dumps({"type": "RULE", "rule": {
+        "name": inner,
+        "ruleClass": "go_test",
+        "ruleInput": list(srcs),
+        "attribute": [
+            {"name": "srcs", "stringListValue": list(srcs)},
+            {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
+            {"name": "gotags", "stringListValue": list(gotags)},
+        ],
+    }}))
+    return lines
+
+
+def case_ratchet(temp, base_files, head_files):
+    """A head tree whose list gives //a:test's TestKept a cap of 300 seconds, with the target's
+    fragment; the base commit it changes; and the base files the size ratchet stages."""
+    text = HEADER + "\n" + row(case='["TestKept"]', limit=300)
+    root, files = Path(temp) / "head", Path(temp) / "base"
+    base = commit_base(root, {
+        **base_files,
+        "bazel/test-case-exceptions.tsv": text,
+        "bazel/casecap/fragments/a/test.tsv": '["TestKept"]\t300\n',
+    })
+    for path, content in head_files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(content)
+    for path, content in (("bazel/casecap/graph.py", ""), ("bazel/test-case-exceptions.tsv", text)):
+        (files / path).parent.mkdir(parents=True, exist_ok=True)
+        (files / path).write_text(content)
+    return root, files, base
+
+
+def go_file(*names, tag=None):
+    constraint = f"//go:build {tag}\n\n" if tag else ""
+    return constraint + "package a\n" + "".join(f"func {name}(t *testing.T) {{}}\n" for name in names)
+
+
+def census(argv, *, input, cwd, **kwargs):
+    """A stand-in for bazel/casecap/census: each request's top-level tests in its files below cwd,
+    after its build tag and its -test.run and -test.skip."""
+    answers = []
+    for line in input.splitlines():
+        req = json.loads(line)
+        names = []
+        for file in req["Files"]:
+            text = (Path(cwd) / file).read_text()
+            tag = re.match(r"//go:build (\w+)\n", text)
+            if tag is None or tag[1] in req["Tags"]:
+                names += re.findall(r"^func (Test\w*)\(", text, re.MULTILINE)
+        answers.append(json.dumps([
+            name for name in names
+            if re.search(req["Run"], name) and not (req["Skip"] and re.search(req["Skip"], name))
+        ]))
+    return "".join(answer + "\n" for answer in answers)
 
 
 class CaseGraphTests(unittest.TestCase):
@@ -278,11 +397,10 @@ class CaseGraphTests(unittest.TestCase):
     def test_go_deletions_warn_and_a_reused_stale_case_cannot_keep_its_cap(self):
         removed = [f"TestRemoved{i:02}" for i in range(18)]
         retained = rows(*(row(case=json.dumps([case])) for case in [*removed, "TestKept", "TestReused"]))
+        graph = RuleGraph(wrapped(A, ["//a:a_test.go"]))
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            base = commit_base(root, {"a/a_test.go": "package a\n" + "".join(
-                f"func {name}(t *testing.T) {{}}\n" for name in [*removed, "TestKept"]
-            )})
+            base = commit_base(root, {"a/a_test.go": go_file(*removed, "TestKept")})
             for names, reuse, expected_warnings in (
                 (["TestKept"], False, 18),
                 (["TestKept", "TestReused"], True, 18),
@@ -292,16 +410,15 @@ class CaseGraphTests(unittest.TestCase):
                     key: entry for key, entry in retained.items()
                     if key[2] != '["TestReused"]'
                 }
+                (root / "a/a_test.go").write_text(go_file(*names))
                 with (
                     self.subTest(names=names),
-                    mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(names) + "\n") * 2),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census),
                 ):
                     problems, warnings = [], []
                     stale.check_go(
-                        RuleGraph([test_rule(A)]), root, head,
-                        {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
-                        base=base, before=retained,
+                        graph, root, head, {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                        base=base, before=retained, base_graph=graph,
                     )
                     self.assertEqual(len(warnings), expected_warnings, warnings)
                     self.assertEqual(len(problems), int(reuse), problems)
@@ -310,6 +427,7 @@ class CaseGraphTests(unittest.TestCase):
 
     def test_a_capped_case_in_another_packages_test_file_is_found_at_the_base(self):
         retained = rows(row(case='["TestKept"]', limit=300))
+        graph = RuleGraph(wrapped(A, ["//b:b_test.go"]))
         for name, base_files, want in (
             ("the case is at the base", {"b/b_test.go": ["TestKept"]}, 0),
             ("the case is not at the base", {"b/b_test.go": ["TestOther"]}, 1),
@@ -321,19 +439,13 @@ class CaseGraphTests(unittest.TestCase):
         ):
             with self.subTest(name), TemporaryDirectory() as temp:
                 root = Path(temp)
-                base = commit_base(root, {
-                    path: "package b\n" + "".join(f"func {test}(t *testing.T) {{}}\n" for test in names)
-                    for path, names in base_files.items()
-                })
+                base = commit_base(root, {path: go_file(*names) for path, names in base_files.items()})
+                (root / "b/b_test.go").write_text(go_file("TestKept"))
                 problems, warnings = [], []
-                with (
-                    mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value='["TestKept"]\n' * 2),
-                ):
+                with mock.patch.object(stale.subprocess, "check_output", side_effect=census):
                     stale.check_go(
-                        RuleGraph([test_rule(A)]), root, retained,
-                        {"b/b_test.go": "M"}, {A}, {}, problems, warnings,
-                        base=base, before=retained,
+                        graph, root, retained, {"b/b_test.go": "M"}, {A}, {}, problems, warnings,
+                        base=base, before=retained, base_graph=graph,
                     )
                 self.assertEqual(warnings, [])
                 self.assertEqual(len(problems), want, problems)
@@ -344,7 +456,7 @@ class CaseGraphTests(unittest.TestCase):
         owners = {f"{A}_shard_{i}": A for i in range(2, 20_000)}
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            base = commit_base(root, {exported: "package b\nfunc TestKept(t *testing.T) {}\n"})
+            base = commit_base(root, {exported: go_file("TestKept")})
             problems, warnings = [], []
             with (
                 mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": [exported]}),
@@ -352,13 +464,321 @@ class CaseGraphTests(unittest.TestCase):
                     stale.subprocess, "check_output",
                     lambda argv, *, input, **kwargs: '["TestKept"]\n' * len(input.splitlines()),
                 ),
+                mock.patch.object(stale, "write_base_files", wraps=stale.write_base_files) as write,
             ):
                 stale.check_go(
                     RuleGraph([test_rule(A)]), root, retained,
                     {exported: "M"}, {A}, owners, problems, warnings,
                     base=base, before=retained,
+                    # Each of the base's shards names the file; git is asked for it once.
+                    base_graph=RuleGraph(wrapped(A, ["//" + exported.replace("/", ":", 1)], shards=200)),
                 )
         self.assertEqual((problems, warnings), ([], []))
+        self.assertEqual([call.args[2] for call in write.call_args_list], [[exported]])
+
+    def test_a_case_counts_at_the_base_only_in_a_file_the_base_target_compiled(self):
+        # Each old file holds the same case at the base and the head; the base's rule graph alone
+        # says whether the label compiled it (INFRA-9882's pair, and #13680's own case).
+        retained = rows(row(case='["TestKept"]', limit=300))
+        refused = f'{A} go ["TestKept"]: no case at the change base for cap 300; use at most 60 seconds'
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {
+                "a/a_test.go": go_file("TestA"),
+                "a/old_test.go": go_file("TestKept"),
+                "b/old_test.go": go_file("TestKept"),
+            })
+            for name, old, base_rules, want in (
+                ("not compiled, same package", "//a:old_test.go", wrapped(A, ["//a:a_test.go"]), refused),
+                ("compiled, same package", "//a:old_test.go", wrapped(A, ["//a:a_test.go", "//a:old_test.go"]), None),
+                ("not compiled, exported", "//b:old_test.go", wrapped(A, ["//a:a_test.go"]), refused),
+                ("compiled, exported", "//b:old_test.go", wrapped(A, ["//a:a_test.go", "//b:old_test.go"]), None),
+                (
+                    "another target beside it compiled it",
+                    "//a:old_test.go",
+                    wrapped(A, ["//a:a_test.go"]) + wrapped("//a:other", ["//a:old_test.go"]),
+                    refused,
+                ),
+            ):
+                problems, warnings = [], []
+                with (
+                    self.subTest(name),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census),
+                ):
+                    stale.check_go(
+                        RuleGraph(wrapped(A, ["//a:a_test.go", old])), root, retained, {"a/BUILD.bazel": "M"},
+                        {A}, {}, problems, warnings, base=base, before=retained, base_graph=RuleGraph(base_rules),
+                    )
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(problems, [want] if want else [])
+
+    def test_a_case_counts_at_the_base_only_where_the_base_target_ran_it(self):
+        # The file and its case are the same at the base and the head; the base target's build tags
+        # or -test.skip alone decide whether it ran there.
+        retained = rows(row(case='["TestKept"]', limit=300))
+        refused = f'{A} go ["TestKept"]: no case at the change base for cap 300; use at most 60 seconds'
+        files = ["//a:a_test.go", "//a:farm_test.go"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {"a/a_test.go": go_file("TestA"), "a/farm_test.go": go_file("TestKept", tag="farm")})
+            for name, base_rules, want in (
+                ("the base target lacked the build tag", wrapped(A, files), refused),
+                ("the base target skipped it", wrapped(A, files, gotags=["farm"], args=["-test.skip", "^TestKept$$"]), refused),
+                ("the base target ran it", wrapped(A, files, gotags=["farm"]), None),
+            ):
+                problems, warnings = [], []
+                with (
+                    self.subTest(name),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census),
+                ):
+                    stale.check_go(
+                        RuleGraph(wrapped(A, files, gotags=["farm"])), root, retained, {"a/BUILD.bazel": "M"},
+                        {A}, {}, problems, warnings, base=base, before=retained, base_graph=RuleGraph(base_rules),
+                    )
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(problems, [want] if want else [])
+
+    def test_a_target_that_another_packages_build_file_or_macro_changes_is_checked(self):
+        # Neither change is in package a, so only the census request that differs from the base's
+        # selects //a:test: its files, its build tags or its -test.skip.
+        retained = rows(row(case='["TestKept"]', limit=300))
+        refused = f'{A} go ["TestKept"]: no case at the change base for cap 300; use at most 60 seconds'
+        exported = ["//a:a_test.go", "//b:old_test.go"]
+        tagged = ["//a:a_test.go", "//a:farm_test.go"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {
+                "a/a_test.go": go_file("TestA"),
+                "b/old_test.go": go_file("TestKept"),
+                "a/farm_test.go": go_file("TestKept", tag="farm"),
+            })
+            for name, head_rules, base_rules, want, censuses in (
+                ("the base target did not compile its file", wrapped(A, exported), wrapped(A, exported[:1]), [refused], 2),
+                ("the base target compiled it", wrapped(A, exported), wrapped(A, exported), [], 0),
+                ("only its build tags changed", wrapped(A, tagged, gotags=["farm"]), wrapped(A, tagged), [refused], 2),
+                (
+                    "only its -test.skip changed",
+                    wrapped(A, exported),
+                    wrapped(A, exported, args=["-test.skip", "^TestKept$$"]),
+                    [refused],
+                    2,
+                ),
+            ):
+                problems, warnings = [], []
+                with (
+                    self.subTest(name),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census) as run,
+                ):
+                    stale.check_go(
+                        RuleGraph(head_rules), root, retained, {"b/BUILD.bazel": "M", "tools/macro.bzl": "M"},
+                        set(), {}, problems, warnings, base=base, before=retained, base_graph=RuleGraph(base_rules),
+                    )
+                    self.assertEqual((problems, warnings), (want, []))
+                    self.assertEqual(run.call_count, censuses)
+
+    def test_a_moved_case_is_found_in_the_files_its_source_compiled_at_the_base(self):
+        before = rows(row(B, '["TestKept"]', limit=300))
+        head = rows(row(A, '["TestKept"]', limit=300, origin=f'[{json.dumps(B)},"go",["TestKept"]]'))
+        rig = json.dumps({"type": "RULE", "rule": {
+            "name": B, "ruleClass": "sh_test", "ruleInput": ["//b:rig.sh"],
+            "attribute": [{"name": "srcs", "stringListValue": ["//b:rig.sh"]}],
+        }})
+        problem = f'{A} go ["TestKept"]: '
+        refused = problem + "no case at the change base for cap 300; use at most 60 seconds"
+        cases = (
+            ("the source compiled it", wrapped(B, ["//b:one_test.go"]), None),
+            (
+                "a shard of the source compiled it",
+                wrapped(B, ["//b:two_test.go"]) + wrapped(B + "_shard_2", ["//b:one_test.go"]),
+                None,
+            ),
+            ("only another target compiled it", wrapped("//b:other", ["//b:one_test.go"]), refused),
+            (
+                "only the row's own target ran it at the base",
+                wrapped(B, ["//b:two_test.go"]) + wrapped(A, ["//a:a_test.go"]),
+                refused,
+            ),
+            (
+                "no base rule graph",
+                None,
+                problem + "comparison UNKNOWN: no rule graph at the change base names its Go test files",
+            ),
+            (
+                "the source ran no static census",
+                [rig],
+                problem + f"comparison UNKNOWN: {B} has no static Go census at the change base",
+            ),
+            (
+                "the source compiled a generated file",
+                wrapped(B, ["//b:one_test.go", "//b:generated_test.go"]),
+                problem + f"comparison UNKNOWN: {B} compiled b/generated_test.go, which is not a file at the change base",
+            ),
+        )
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {
+                "a/a_test.go": go_file("TestKept"),
+                "b/one_test.go": go_file("TestKept"),
+                "b/two_test.go": go_file("TestOther"),
+            })
+            for name, base_rules, want in cases:
+                problems, warnings = [], []
+                with (
+                    self.subTest(name),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census),
+                ):
+                    stale.check_go(
+                        RuleGraph(wrapped(A, ["//a:a_test.go"])), root, head, {"a/a_test.go": "M"}, {A}, {},
+                        problems, warnings, base=base, before=before,
+                        base_graph=None if base_rules is None else RuleGraph(base_rules),
+                    )
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(problems, [want] if want else [])
+
+    def test_a_census_that_fails_at_the_base_is_unknown_and_names_its_reason(self):
+        retained = rows(row(case='["TestKept"]', limit=300))
+        graph = RuleGraph(wrapped(A, ["//a:a_test.go"]))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {"a/a_test.go": go_file("TestKept")})
+
+            def failing_at_the_base(argv, *, input, cwd, **kwargs):
+                if Path(cwd) == root:
+                    return census(argv, input=input, cwd=cwd)
+                # The census names its reason on stderr, which the caller sees only if it took it.
+                reason = "//a:test: ambiguous Go case TestKept" if kwargs.get("stderr") == subprocess.PIPE else None
+                raise subprocess.CalledProcessError(1, argv, "", reason)
+
+            problems, warnings = [], []
+            with mock.patch.object(stale.subprocess, "check_output", side_effect=failing_at_the_base):
+                stale.check_go(
+                    graph, root, retained, {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                    base=base, before=retained, base_graph=graph,
+                )
+        self.assertEqual(warnings, [])
+        unknown = (
+            f'{A} go ["TestKept"]: comparison UNKNOWN: no census of the change base: '
+            "the case census exited 1: //a:test: ambiguous Go case TestKept"
+        )
+        self.assertEqual(problems, [unknown])
+
+    def test_a_malformed_answer_from_git_is_unknown_not_a_crash(self):
+        retained = rows(row(case='["TestKept"]', limit=300))
+        graph = RuleGraph(wrapped(A, ["//a:a_test.go"]))
+        malformed = subprocess.CompletedProcess([], 0, b"\n", b"")
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {"a/a_test.go": go_file("TestKept")})
+            problems, warnings = [], []
+            with (
+                mock.patch.object(stale.subprocess, "check_output", side_effect=census),
+                mock.patch.object(stale.subprocess, "run", return_value=malformed),
+            ):
+                stale.check_go(
+                    graph, root, retained, {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                    base=base, before=retained, base_graph=graph,
+                )
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith(
+            f'{A} go ["TestKept"]: comparison UNKNOWN: no census of the change base: '
+            f"cannot parse git cat-file's answer for the change base {base}:"
+        ), problems)
+
+    def test_an_unreadable_change_base_is_unknown_not_a_refusal(self):
+        retained = rows(row(case='["TestKept"]', limit=300))
+        graph = RuleGraph(wrapped(A, ["//a:a_test.go"]))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            commit_base(root, {"a/a_test.go": go_file("TestKept")})
+            problems, warnings = [], []
+            with mock.patch.object(stale.subprocess, "check_output", side_effect=census):
+                stale.check_go(
+                    graph, root, retained, {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                    base="0" * 40, before=retained, base_graph=graph,
+                )
+        self.assertEqual(warnings, [])
+        unknown = (
+            f'{A} go ["TestKept"]: comparison UNKNOWN: no census of the change base: '
+            f"the change base {'0' * 40} is not a commit in this repository"
+        )
+        self.assertEqual(problems, [unknown])
+
+    def test_the_case_ratchet_hands_its_base_rule_graph_to_the_go_check(self):
+        graph = RuleGraph(wrapped(A, ["//a:a_test.go"]))
+        problem = f'{A} go ["TestKept"]: '
+        with TemporaryDirectory() as temp:
+            root, files, base = case_ratchet(
+                temp, {"a/a_test.go": go_file("TestA")}, {"a/a_test.go": go_file("TestA", "TestKept")},
+            )
+            for name, base_graph, want in (
+                ("with the base graph", graph, problem + "no case at the change base for cap 300; use at most 60 seconds"),
+                ("without it", None, problem + "comparison UNKNOWN: no rule graph at the change base names its Go test files"),
+            ):
+                problems, warnings = [], []
+                with (
+                    self.subTest(name),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    check(
+                        graph, root, {A: 300}, base, files, problems, warnings,
+                        changes={"a/a_test.go": "M"}, base_graph=base_graph,
+                    )
+                    self.assertEqual((problems, warnings), ([want], []))
+
+    def test_the_case_ratchet_checks_a_target_when_only_another_packages_build_file_changes(self):
+        # A BUILD file is a cap input, so the case ratchet runs the Go check though no Go action of
+        # the changed package holds a row; the check then finds //a:test by its census request.
+        refused = f'{A} go ["TestKept"]: no case at the change base for cap 300; use at most 60 seconds'
+        head = RuleGraph(wrapped(A, ["//a:a_test.go", "//b:old_test.go"], fragment=True))
+        with TemporaryDirectory() as temp:
+            root, files, base = case_ratchet(
+                temp, {"a/a_test.go": go_file("TestA"), "b/old_test.go": go_file("TestKept")}, {},
+            )
+            for name, base_srcs, want in (
+                ("the base target did not compile b's file", ["//a:a_test.go"], [refused]),
+                ("the base target compiled it", ["//a:a_test.go", "//b:old_test.go"], []),
+            ):
+                problems, warnings = [], []
+                with (
+                    self.subTest(name),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    check(
+                        head, root, {A: 300}, base, files, problems, warnings,
+                        changes={"b/BUILD.bazel": "M"}, base_graph=RuleGraph(wrapped(A, base_srcs, fragment=True)),
+                    )
+                    self.assertEqual((problems, warnings), (want, []))
+
+    def test_a_case_added_to_a_compiled_go_file_that_is_no_test_file_is_checked(self):
+        # helper.go is in //a:test's srcs at both commits; a modified .go file is no cap input.
+        refused = f'{A} go ["TestKept"]: no case at the change base for cap 300; use at most 60 seconds'
+        graph = RuleGraph(wrapped(A, ["//a:a_test.go", "//a:helper.go"]))
+        for name, base_helper, changes, want, censuses in (
+            ("the head adds the case to helper.go", go_file(), {"a/helper.go": "M"}, [refused], 2),
+            ("helper.go held the case at the base", go_file("TestKept"), {"a/helper.go": "M"}, [], 2),
+            ("only a Go file the target does not compile changes", go_file(), {"a/other.go": "M"}, [], 0),
+        ):
+            with TemporaryDirectory() as temp:
+                root, files, base = case_ratchet(
+                    temp,
+                    {"a/a_test.go": go_file("TestA"), "a/helper.go": base_helper, "a/other.go": go_file()},
+                    {"a/helper.go": go_file("TestKept")},
+                )
+                problems, warnings = [], []
+                with (
+                    self.subTest(name),
+                    mock.patch.object(stale.subprocess, "check_output", side_effect=census) as run,
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    check(
+                        graph, root, {A: 300}, base, files, problems, warnings,
+                        changes=changes, base_graph=graph,
+                    )
+                    self.assertEqual((problems, warnings), (want, []))
+                    self.assertEqual(run.call_count, censuses)
 
     def test_bun_row_for_deleted_target_warns_but_cannot_grant_a_new_target_a_cap(self):
         case = '["a/test.test.ts","example"]'

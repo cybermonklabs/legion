@@ -122,6 +122,12 @@ A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
 For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
+For a Go test that the case cap wrapper runs and whose cases the census can read from its source files, a row above 60 seconds keeps its cap only for a case that its target ran at the change base; for a moved row, the target that its `from` names.
+The check runs the case census over that target's own files at the base, as the base's rule graph declares them, with the target's build tags, `-test.run`, `-test.skip` and shards there.
+A case of the same name in a file beside it, or in a file that only another target compiled, does not count.
+The check reads a target again when a change edits a Go file that the target compiles, test file or not, or changes its files, build tags or arguments through a BUILD file or a macro in any package.
+When the base target has no cases the census can read, as for a custom test rig or a generated source, the check fails as UNKNOWN: lower the cap to 60 seconds or less.
+When the check cannot read the base itself, because the change base has no rule graph or commit here or the census does not run, it also fails as UNKNOWN: fetch the change base, or fix what stops the census, and run the check again.
 
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.

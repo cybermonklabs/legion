@@ -129,13 +129,16 @@ class SizeRatchetTest(unittest.TestCase):
         self.base_graph = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
     def check(
-        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None
+        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None,
+        check_cases=None,
     ):
         self.head_list.write_text(rows)
         self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            result = size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules)
+            result = size_ratchet.check(
+                RuleGraph(rules), self.work, base_rules=base_rules, check_cases=check_cases,
+            )
         actual = result.errors
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
@@ -487,6 +490,20 @@ class SizeRatchetTest(unittest.TestCase):
                 base_rules=base_rules,
             )
         self.base_graph.assert_not_called()
+
+    def test_the_case_check_reads_the_base_rule_graph_the_size_check_read(self):
+        # The case check names the test files of a capped case at the change base from this graph.
+        observed = []
+
+        def check_cases(graph, root, ceilings, base, files, problems, warnings, *, base_tests, base_graph):
+            observed.append((base, base_graph.values(LABEL, "tags")))
+
+        saved = self.work / "case-base.jsonl"
+        saved.write_text("\n".join((rule(deadline=120), BASE_RULES[1])) + "\n")
+        for base_rules in (None, saved):
+            with self.subTest(saved=base_rules is not None):
+                self.check([rule(deadline=120)], row(deadline=120), base_rules=base_rules, check_cases=check_cases)
+        self.assertEqual(observed, [(BASE, ("deadline:180",)), (BASE, ("deadline:120",))])
 
     def test_unusable_saved_base_graph_is_unknown_without_fallback(self):
         for case, content in (

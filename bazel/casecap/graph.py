@@ -458,7 +458,8 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None):
+def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None,
+          base_graph=None):
     try:
         adopted = bool(base and (files / CHECK_PATH).is_file())
         if adopted and not (root / EXCEPTIONS).is_file():
@@ -482,11 +483,13 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
         before, source = trusted_rows(base, files)
         if check_declarations:
             compare(head, before, defaults, problems, base_tests=base_tests)
-        if adopted and (go_actions or central_changed):
+        # A cap input such as a BUILD file or a macro can change what a target compiles from any
+        # package; the Go check compares each capped target's census request with the base's.
+        if adopted and (go_actions or central_changed or check_declarations):
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(
                 graph, root, head, changes, touched | go_actions, case_owners(graph),
-                problems, warnings, base=base, before=before,
+                problems, warnings, base=base, before=before, base_graph=base_graph,
             )
         print(f"test case ratchet: compared {len(head)} exceptions with {source}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
