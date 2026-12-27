@@ -7,12 +7,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var resetStatements = []string{
-	`delete from events;` + storetest.ClearEventHistory,
+	`delete from events`,
 	`delete from session_titles`,
 	`delete from issue_sessions`,
 	`delete from legion_observations`,

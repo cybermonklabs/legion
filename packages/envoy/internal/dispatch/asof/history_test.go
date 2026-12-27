@@ -202,6 +202,60 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 	}
 }
 
+// A history keeps no row of an event that has left the log. A reset gives the events' ids out again
+// from 1, and each history keys its rows by the event's id, so a row left behind would refuse the
+// next write of its entity. The log is reset both ways that Dispatch meets: a truncate, and a delete
+// of every event with a restart of the ids.
+func TestAHistoryKeepsNoRowOfAnEventThatLeftTheLog(t *testing.T) {
+	t.Parallel()
+	for _, entity := range registeredHistory() {
+		t.Run(entity.table, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			entity.seed(w)
+			listed := readTriggerSelection(t, w.database.Pool, entity).listed()
+			if len(listed) == 0 {
+				t.Fatalf("%s: the trigger %s is missing or selects no type, so no write can commit a history row", entity.table, entity.trigger())
+			}
+			at := historyCommitAt
+			write := func() int64 {
+				at = at.Add(time.Second)
+				id := commitHistoryWrite(t, w, entity.eventOf(listed[0]), at)
+				requireRecorded(t, w, entity, id, listed[0])
+				return id
+			}
+
+			kept, deleted := write(), write()
+			w.exec(`delete from events where id = $1`, deleted)
+			if row := historyRow(t, w.database.Pool, entity, deleted); row != nil {
+				t.Errorf("%s: event %d is deleted and left its history row %v", entity.table, deleted, row)
+			}
+			if row := historyRow(t, w.database.Pool, entity, kept); row == nil {
+				t.Errorf("%s: the delete of event %d took the history row of event %d too", entity.table, deleted, kept)
+			}
+
+			for _, reset := range [][]string{
+				{`truncate events restart identity cascade`},
+				{`delete from events`, `alter sequence events_id_seq restart`},
+			} {
+				for _, statement := range reset {
+					w.exec(statement)
+				}
+				var left int
+				if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from `+entity.history()).Scan(&left); err != nil {
+					t.Fatalf("count the rows of %s: %v", entity.history(), err)
+				}
+				if left != 0 {
+					t.Fatalf("%s holds %d rows after the reset by %q, want none", entity.history(), left, reset)
+				}
+				if id := write(); id != 1 {
+					t.Fatalf("%s: the first event after the reset by %q has the id %d, want 1", entity.table, reset, id)
+				}
+			}
+		})
+	}
+}
+
 func requireColumns(t *testing.T, entity *historyEntity, id int64, row historyCommitRow, what string, got map[string]any) {
 	t.Helper()
 	for _, column := range slices.Sorted(maps.Keys(row.columns)) {

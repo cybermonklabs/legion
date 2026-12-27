@@ -76,7 +76,7 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 	if opened == 0 || answeredEvent == 0 {
 		t.Fatalf("missing fallback events: opened=%d answered=%d", opened, answeredEvent)
 	}
-	if _, err := storetest.DeleteEvents(context.Background(), database.Pool, `delete from events where id = $1 returning id`, opened); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `delete from events where id = $1`, opened); err != nil {
 		t.Fatalf("delete legacy opened event: %v", err)
 	}
 

@@ -12,7 +12,8 @@ body: |-
   followers, comments, messages, their delivery attempts and documents gain a typed history of
   their entity (`issues_history` and eleven more tables), which a trigger on the event log writes
   in each event's own transaction. The migration that creates each of those triggers holds back new
-  events for at most 500 ms while it waits for its lock, and is then tried again. A background
+  events for at most 500 ms while it waits for its lock, and is then tried again. An event that
+  leaves the log, by a truncate or a delete, takes its history rows with it. A background
   fill, which the server starts at boot and waits
   for none of, with `DISPATCH_MIGRATE_STEP` on as with it off, and which neither
   `envoy-dispatch migrate` nor `/readyz` waits for, writes the rows of the events before the

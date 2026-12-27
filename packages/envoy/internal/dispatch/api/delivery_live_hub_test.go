@@ -1558,7 +1558,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	rig.settlePastQuiet(t)
 
 	firstReset := rig.mark()
-	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
 		t.Fatalf("truncate events: %v", err)
 	}
 	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
@@ -1580,7 +1580,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 
 	reset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		truncate events restart identity cascade;`+storetest.ClearEventHistory+`
+		truncate events restart identity cascade;
 		update issues set title = 'Ship every widget' where key = '`+key+`';
 		insert into events (project_key, seq, type, actor, payload, notify, created_at)
 		select 'HUB', n, 'user_state.updated', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '1 hour'

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
@@ -67,9 +66,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					versionEvent := latestArtifactEventID(t, database, holder.Key, versionType, document.ID, version)
 					cause := versionEvent
 					if kind == "unrecorded version" {
-						if _, err := storetest.DeleteEvents(ctx, database.Pool, `delete from events where id = $1 returning id`, versionEvent); err != nil {
-							t.Fatalf("remove the unrecorded version's event: %v", err)
-						}
+						legionExec(t, database, `delete from events where id = $1`, versionEvent)
 						cause = graphstore.NoEvent
 					}
 					if got := blockIndexVersion(t, database, document.ID); got != nil {

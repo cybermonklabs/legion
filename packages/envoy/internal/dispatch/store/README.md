@@ -454,6 +454,8 @@ Each trigger's migration sets a `lock_timeout` of 500 ms and a `statement_timeou
 The trigger fires `AFTER INSERT … FOR EACH ROW` and is not deferred, so the function writes the row in the transaction that appends the event, from the event as it is inserted, and the row commits or rolls back with the event.
 So the release before, which writes no history itself, has its events recorded too while the release rolls.
 Each function writes its own history table alone and sets no lock timeout.
+A history also follows an event out of the log: `20261227153205_event_history_removals` creates, for each history, the function `<table>_history_remove`, which writes that table alone, and two statement triggers on `events` that call it, so a truncate empties the history and a delete takes the rows of the deleted events (`asof.TestAHistoryKeepsNoRowOfAnEventThatLeftTheLog`).
+A reset of the log gives the events' ids out again from 1, and a row left behind would refuse the new event of its `event_id`.
 Each trigger but three fires only for the types of its `when` clause, its type list, and each function's first statement returns with no row for an event that the owner predicate does not select.
 The triggers of `issues_history`, `projects_history` and `artifacts_history`, whose shadows read every type, have no type list: their `when` clause is the owner predicate alone, so an event of another owner calls no function, and a type added later to `contracts.DispatchEventTypes` is recorded with no change here; `asof.TestAHistoryRowCommitsWithItsWrite` holds that predicate to the function's.
 The fill selects by the same owner predicate, and by the same type list where the trigger has one, and keeps each row the trigger already wrote (`on conflict (event_id) do nothing`), so each selected event has one row whichever of the two wrote it.
@@ -492,8 +494,6 @@ The history readers keep every rule of the payload derivations, so a read at a p
 
 `post_body_history` and its writers stay as they are: the comments' and the messages' fills read it, and so do their payload derivations and the API's read of one post's history, which `asof.CutReadTables` holds to the cut.
 The payload derivations, the shadows of no typed history and the cut statements that other packages send beside the shadows read `events`, through the indexes below.
-A test that empties `events` and restarts its ids clears every history in the same request or transaction, after its own statement (`storetest.ClearEventHistory`): otherwise the trigger's row for the new event 1 meets the old row's `event_id`.
-`storetest.DeleteEvents` deletes some events with their history rows in one transaction, so a read at a cut after it finds no deleted event's row in a history.
 The browser tests' reset (`packages/dispatch/e2e/reset.ts`) empties each history it finds and keeps each fill's progress row, and their seed dates the history rows of the events it dates (`packages/dispatch/e2e/seed.ts`).
 
 **Each history's fill writes the rows of the events stored before its trigger in the background, and the boot waits for none of it.**

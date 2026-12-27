@@ -28,6 +28,7 @@ import (
 const (
 	historyTablesBlock   = 20261214100000
 	historyTriggersBlock = 20261214100100
+	historyRemovals      = "event_history_removals"
 )
 
 type historyEntity struct {
@@ -200,7 +201,7 @@ func (e *historyEntity) keyOf(row map[string]any) string {
 func (w world) on(t *testing.T) world { return world{t: t, database: w.database} }
 
 type historyVersions struct {
-	throughTriggers, throughProgress int
+	throughTriggers, throughRemovals int
 	progress                         map[string]int
 }
 
@@ -225,7 +226,9 @@ var embeddedHistoryVersions = sync.OnceValues(func() (historyVersions, error) {
 		}
 		if entity, isProgress := strings.CutSuffix(rest, "_history_fill"); isProgress && store.HistoryIndex(entity) >= 0 {
 			versions.progress[entity] = version
-			versions.throughProgress = max(versions.throughProgress, version)
+		}
+		if rest == historyRemovals {
+			versions.throughRemovals = version
 		}
 	}
 	return versions, nil
@@ -250,12 +253,12 @@ const (
 
 var (
 	releaseBeforeTheHistory = storetest.Built{
-		Key:   "every embedded migration but the history tables, their triggers and the fills' progress rows (asof's history tests)",
+		Key:   "every embedded migration but the history tables, their triggers, the fills' progress rows and the removals (asof's history tests)",
 		From:  storetest.Template1,
 		Build: migrateTheReleaseBeforeTheHistory,
 	}
 	releaseBeforeThroughTheTriggers = storetest.Built{
-		Key:   "every embedded migration but the history fills' progress rows (asof's history tests)",
+		Key:   "every embedded migration but the history fills' progress rows and the removals (asof's history tests)",
 		From:  &releaseBeforeTheHistory,
 		Build: migrateThroughTheTriggers,
 	}
@@ -273,7 +276,8 @@ func (s historyStart) open(t *testing.T) *store.Store {
 }
 
 func isHistoryMigration(versions historyVersions, version int) bool {
-	if version > historyTablesBlock && version <= historyTablesBlock+len(store.HistoryEntities) ||
+	if version == versions.throughRemovals ||
+		version > historyTablesBlock && version <= historyTablesBlock+len(store.HistoryEntities) ||
 		version > historyTriggersBlock && version <= historyTriggersBlock+len(store.HistoryEntities) {
 		return true
 	}
@@ -421,8 +425,8 @@ func (r *historyRun) applyFill() {
 func (r *historyRun) applyProgressRows() {
 	r.t.Helper()
 	ctx := context.Background()
-	if err := r.w.database.MigrateThrough(ctx, r.versions.throughProgress); err != nil {
-		r.t.Fatalf("migrate through the history fills' progress rows (%d): %v", r.versions.throughProgress, err)
+	if err := r.w.database.MigrateThrough(ctx, r.versions.throughRemovals); err != nil {
+		r.t.Fatalf("migrate through the history fills' progress rows and the removals (%d): %v", r.versions.throughRemovals, err)
 	}
 	if _, err := r.w.database.Pool.Exec(ctx, `update public.`+r.entity.table+`_history_fill set migration_xid = '0'::xid8`); err != nil {
 		r.t.Fatalf("let the %s history fill wait for no transaction: %v", r.entity.table, err)
