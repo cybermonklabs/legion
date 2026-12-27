@@ -26,9 +26,63 @@ index 1353a68..4aee329 100644
  			}
  			o.ackMsgs.recycle(&acks)
 diff --git a/server/filestore.go b/server/filestore.go
-index c563581..774239f 100644
+index c563581..e18f2d1 100644
 --- a/server/filestore.go
 +++ b/server/filestore.go
+@@ -1832,7 +1832,7 @@ func (mb *msgBlock) rebuildStateFromBufLocked(buf []byte, allowTruncate bool) (*
+ 			}
+ 			copy(mb.lchk[0:], lchk[:])
+ 		}
+-		if err = fd.Sync(); err != nil {
++		if err = measureSync(fd).Sync(); err != nil {
+ 			return err
+ 		}
+ 		return nil
+@@ -7202,7 +7202,7 @@ func (mb *msgBlock) truncate(tseq uint64, ts int64) (nmsgs, nbytes uint64, err e
+ 		if err = mb.mfd.Truncate(eof); err != nil {
+ 			return 0, 0, err
+ 		}
+-		if err = mb.mfd.Sync(); err != nil {
++		if err = measureSync(mb.mfd).Sync(); err != nil {
+ 			return 0, 0, err
+ 		}
+ 		// Update our checksum.
+@@ -8363,7 +8363,7 @@ func (mb *msgBlock) atomicOverwriteFile(buf []byte, allowCompress bool) error {
+ 	} else if n != len(buf) {
+ 		return errorCleanup(fmt.Errorf("short write to temporary file (%d != %d)", n, len(buf)))
+ 	}
+-	if err := tmpFD.Sync(); err != nil {
++	if err := measureSync(tmpFD).Sync(); err != nil {
+ 		return errorCleanup(fmt.Errorf("failed to sync temporary file: %w", err))
+ 	}
+ 	if err := tmpFD.Close(); err != nil {
+@@ -8476,7 +8476,7 @@ func (mb *msgBlock) syncFile() error {
+ 		}
+ 		didOpen = true
+ 	}
+-	if err := fd.Sync(); err != nil {
++	if err := measureSync(fd).Sync(); err != nil {
+ 		// Close fd if we opened it, but ignore its error since sync takes precedence.
+ 		if didOpen {
+ 			_ = fd.Close()
+@@ -8674,7 +8674,7 @@ func (fs *fileStore) syncBlocks() {
+ 			return
+ 		}
+ 		if fd != nil {
+-			if err = fd.Sync(); err != nil {
++			if err = measureSync(fd).Sync(); err != nil {
+ 				// Close fd, but ignore its error since sync takes precedence.
+ 				_ = fd.Close()
+ 				fs.setWriteErr(err)
+@@ -9095,7 +9095,7 @@ func (mb *msgBlock) flushPendingMsgsLocked() (*LostStreamData, error) {
+ 
+ 	// Check if we are in sync always mode.
+ 	if mb.fs.syncAlways.Load() {
+-		if err = mb.mfd.Sync(); err != nil {
++		if err = measureSync(mb.mfd).Sync(); err != nil {
+ 			mb.werr = err
+ 			assert.Unreachable("Filestore msg block encountered sync error", map[string]any{
+ 				"name":     mb.fs.cfg.Name,
 @@ -9784,7 +9784,7 @@ func (fs *fileStore) loadLast(subj string, sm *StoreMsg) (lsm *StoreMsg, err err
  
  // Lock should be held.
@@ -47,6 +101,15 @@ index c563581..774239f 100644
  	fs.mu.RUnlock()
  	if seq == 0 {
  		return 0, ErrStoreMsgNotFound
+@@ -12517,7 +12517,7 @@ func (mb *msgBlock) close(sync bool) {
+ 	}
+ 	if mb.mfd != nil {
+ 		if sync {
+-			mb.mfd.Sync()
++			measureSync(mb.mfd).Sync()
+ 		}
+ 		mb.mfd.Close()
+ 	}
 @@ -13858,6 +13858,7 @@ type consumerFileStore struct {
  	writing bool
  	dirty   bool
@@ -162,6 +225,33 @@ index c563581..774239f 100644
  	return nil
  }
  
+@@ -15188,7 +15204,7 @@ func writeAtomicallyWithTemp(dios *diskIOSemaphore, tmp, name string, data []byt
+ 	if err != nil {
+ 		return err
+ 	}
+-	if _, err := f.Write(data); err != nil {
++	if _, err := measureSyncIf(f, sync).Write(data); err != nil {
+ 		// Close fd, but ignore its error since write takes precedence.
+ 		_ = f.Close()
+ 		_ = os.Remove(tmp)
+@@ -15222,7 +15238,7 @@ func (fs *fileStore) syncFileAndDir(name string) error {
+ 		}
+ 		return err
+ 	}
+-	if err = f.Sync(); err != nil {
++	if err = measureSync(f).Sync(); err != nil {
+ 		// Close fd, but ignore its error since sync takes precedence.
+ 		_ = f.Close()
+ 		return err
+@@ -15281,7 +15297,7 @@ func syncDir(path string) error {
+ 	if d, err = os.Open(path); err != nil {
+ 		return err
+ 	}
+-	if err = d.Sync(); err != nil {
++	if err = measureSync(d).Sync(); err != nil {
+ 		// Close fd, but ignore its error since sync takes precedence.
+ 		_ = d.Close()
+ 		return err
 diff --git a/server/jetstream_api.go b/server/jetstream_api.go
 index e62fc05..43bb08b 100644
 --- a/server/jetstream_api.go
@@ -210,10 +300,32 @@ index 25ceed6..03b7e27 100644
  	// Process the actual message here.
  	err = mset.processJetStreamMsg(subject, reply, hdr, msg, lseq, ts, mt, sourced, needIsolation)
  
+diff --git a/server/ocsp_responsecache.go b/server/ocsp_responsecache.go
+index c384812..142577b 100644
+--- a/server/ocsp_responsecache.go
++++ b/server/ocsp_responsecache.go
+@@ -454,7 +454,7 @@ func (c *LocalCache) saveCache(s *Server) {
+ 		s.Errorf(certidp.ErrSaveCacheFail, err)
+ 		return
+ 	}
+-	err = tmp.Sync()
++	err = measureSync(tmp).Sync()
+ 	if err != nil {
+ 		s.Errorf(certidp.ErrSaveCacheFail, err)
+ 		return
 diff --git a/server/raft.go b/server/raft.go
-index 07813a7..2581241 100644
+index 07813a7..d9b0044 100644
 --- a/server/raft.go
 +++ b/server/raft.go
+@@ -6127,7 +6127,7 @@ func (n *raft) writeCommitIndexLocked(index uint64) {
+ 	n.hh.Sum(buf[:8])
+ 	_, err := n.cf.WriteAt(buf[:], 0)
+ 	if err == nil && n.csync {
+-		err = n.cf.Sync()
++		err = measureSync(n.cf).Sync()
+ 	}
+ 	if err != nil {
+ 		if !n.isClosed() {
 @@ -6330,6 +6330,7 @@ func (n *raft) processVoteRequest(vr *voteRequest) error {
  	if vr == nil {
  		return nil

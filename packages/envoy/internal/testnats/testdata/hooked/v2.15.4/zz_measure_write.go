@@ -14,7 +14,8 @@
 // Modified: measureWriteFile is nats-server v2.15.4's writeFileWithOptionalSync and
 // writeAtomicallyWithTemp (server/filestore.go), with calls to the forced-order hooks added
 // between their steps; measureLastSeqLocked is its lastSeqLocked (server/filestore.go), with a
-// call to the hooks added after each block's per-subject load.
+// call to the hooks added after each block's per-subject load; server.patch routes each
+// synchronous write of the server through measureSync.
 
 // The forced-order state writer of nats-server v2.15.4, which server.patch calls in place of the
 // server's own, the hooks of its duplicate-id window, which read fields of its own (stream.ddwin,
@@ -31,11 +32,135 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server/ats"
 )
+
+// measureSyncDelay is a control's forcing (flake rules, section 4): with TESTNATS_SYNC_DELAY set to
+// a Go duration, each synchronous write of the server waits that long before it is made, where the
+// file it writes lies on a disk. A synchronous write is an fsync of a file or a directory, or a
+// write to a file opened with O_SYNC; server.patch sends each of them through measureSync. Unset,
+// empty or not a positive duration, nothing waits and nothing is counted.
+var measureSyncDelay = func() time.Duration {
+	d, err := time.ParseDuration(os.Getenv("TESTNATS_SYNC_DELAY"))
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
+}()
+
+// The file system types that hold a file in memory, as fstatfs reports them: every other type is
+// a disk's. The type of the open file decides, never its path.
+const (
+	measureTmpfsMagic = 0x01021994
+	measureRamfsMagic = 0x858458f6
+)
+
+var measureSyncs struct {
+	once    sync.Once
+	mu      sync.Mutex
+	delayed map[int64]uint64
+	kept    map[int64]uint64
+	failed  uint64
+}
+
+// measureSync waits measureSyncDelay before the synchronous write the caller makes to f, where
+// fstatfs on f names a disk's file system, and counts the write by its file system's type. A file
+// whose type fstatfs cannot read is counted apart and does not wait.
+func measureSync(f *os.File) *os.File {
+	if measureSyncDelay == 0 || f == nil {
+		return f
+	}
+	var st syscall.Statfs_t
+	err := errors.ErrUnsupported
+	if rc, rerr := f.SyscallConn(); rerr == nil {
+		if cerr := rc.Control(func(fd uintptr) { err = syscall.Fstatfs(int(fd), &st) }); cerr != nil {
+			err = cerr
+		}
+	}
+	measureSyncs.once.Do(measureSyncReport)
+	kind := int64(st.Type)
+	onDisk := err == nil && kind != measureTmpfsMagic && kind != measureRamfsMagic
+	measureSyncs.mu.Lock()
+	switch {
+	case err != nil:
+		measureSyncs.failed++
+	case onDisk:
+		measureSyncs.delayed[kind]++
+	default:
+		measureSyncs.kept[kind]++
+	}
+	measureSyncs.mu.Unlock()
+	if onDisk {
+		time.Sleep(measureSyncDelay)
+	}
+	return f
+}
+
+// measureSyncIf is measureSync for a write that is synchronous only when sync is set, as a write
+// to a file opened with O_SYNC is.
+func measureSyncIf(f *os.File, sync bool) *os.File {
+	if !sync {
+		return f
+	}
+	return measureSync(f)
+}
+
+// measureSyncReport starts the counts and, with TESTNATS_STREAM_DIR set, writes them once a second,
+// when they changed, to a file of this process in that directory, named as testnats names the
+// process's stream file, with .sync in place of .log. A count of the last second before the
+// process ends is not written.
+func measureSyncReport() {
+	measureSyncs.delayed = map[int64]uint64{}
+	measureSyncs.kept = map[int64]uint64{}
+	dir := os.Getenv("TESTNATS_STREAM_DIR")
+	if dir == "" {
+		return
+	}
+	name := strings.NewReplacer("/", "_", ":", "_").Replace(os.Getenv("TEST_TARGET"))
+	path := filepath.Join(dir, fmt.Sprintf("%s-shard%s-%d.sync", name, os.Getenv("TEST_SHARD_INDEX"), os.Getpid()))
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return
+	}
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		last := ""
+		for range tick.C {
+			measureSyncs.mu.Lock()
+			line := fmt.Sprintf("delay %s: delayed %s; not delayed %s; fstatfs failed %d",
+				measureSyncDelay, measureSyncCounts(measureSyncs.delayed), measureSyncCounts(measureSyncs.kept), measureSyncs.failed)
+			measureSyncs.mu.Unlock()
+			if line != last {
+				_, _ = fmt.Fprintf(out, "%s %s\n", time.Now().UTC().Format(time.RFC3339Nano), line)
+				last = line
+			}
+		}
+	}()
+}
+
+// measureSyncCounts lists counts by file system type, in hexadecimal, smallest type first.
+func measureSyncCounts(counts map[int64]uint64) string {
+	kinds := make([]int64, 0, len(counts))
+	for kind := range counts {
+		kinds = append(kinds, kind)
+	}
+	slices.Sort(kinds)
+	parts := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		parts = append(parts, fmt.Sprintf("%#x=%d", kind, counts[kind]))
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, " ")
+}
 
 // measureWriteFile is v2.15.4's writeFileWithOptionalSync followed by writeAtomicallyWithTemp,
 // unchanged except for the measure calls between their steps.
@@ -54,7 +179,7 @@ func (o *consumerFileStore) measureWriteFile(name string, data []byte, perm fs.F
 		measure(o.mev("write.openErr", data, 0, err))
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := measureSyncIf(f, sync).Write(data); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err
