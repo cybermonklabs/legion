@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -78,7 +79,7 @@ func (rig *relayScopeRig) store(t *testing.T, subject string, item contracts.Env
 func (rig *relayScopeRig) handOver(t *testing.T, previous, successor, subject string, item contracts.Envelope) {
 	t.Helper()
 	message := rig.store(t, subject, item, nil)
-	frame, err := readRoleFrame(message.Data)
+	frame, err := roleframe.Read(message.Data)
 	if err != nil {
 		t.Fatalf("read the message's frame: %v", err)
 	}

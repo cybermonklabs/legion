@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -27,7 +28,7 @@ func handOverOne(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Cl
 	if err != nil {
 		t.Fatalf("read the message at %d: %v", ack.Sequence, err)
 	}
-	frame, err := readRoleFrame(message.Data)
+	frame, err := roleframe.Read(message.Data)
 	if err != nil {
 		t.Fatalf("read the message's frame: %v", err)
 	}
@@ -142,7 +143,7 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 				map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""))
 			item.Topic = contracts.AgentSubject(relaySocketProject, previous)
 			stored := rig.store(t, scope, item, nil)
-			frame, err := readRoleFrame(stored.Data)
+			frame, err := roleframe.Read(stored.Data)
 			if err != nil {
 				t.Fatalf("read the message's frame: %v", err)
 			}

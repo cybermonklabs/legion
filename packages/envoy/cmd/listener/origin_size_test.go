@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -718,7 +719,7 @@ func TestAHandedMergeStateCopyOfNoRepositoryNeverLosesItsOrigin(t *testing.T) {
 		item := listenerTestEnvelope(form, "merge-state."+id.New())
 		item.Source, item.Payload = "github", `{"kind":"merge_state","repo":"acme/secret","note":"`+sizedPayload(length)+`"}`
 		stored := rig.store(t, form, item, item.DedupeKey, "")
-		frame, err := readRoleFrame(stored.Data)
+		frame, err := roleframe.Read(stored.Data)
 		if err != nil {
 			t.Fatalf("read the message's frame: %v", err)
 		}
@@ -835,7 +836,7 @@ func TestAHandOverLogsEachPublishersAndNoticesCopyFirstPublishedOnAnAgentSubject
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := readRoleFrame(message.Data)
+	read, err := roleframe.Read(message.Data)
 	if err != nil {
 		t.Fatal(err)
 	}

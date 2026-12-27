@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -113,7 +114,7 @@ func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFa
 }
 
 func frameRole(frame contracts.Envelope, fallback string) string {
-	if role, ok := roleOfLaneTopic(frame.Topic); ok {
+	if role, ok := roleframe.RoleOfTopic(frame.Topic); ok {
 		return role
 	}
 	return fallback

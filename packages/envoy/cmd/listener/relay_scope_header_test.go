@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -63,7 +64,7 @@ func TestTheRelayWritesTheScopeSubjectOnlyForAFormOrATrustedOrigin(t *testing.T)
 		item := listenerTestEnvelope(subject, contracts.AgentSendDedupeKey(previous, id.New()))
 		item.SourceSession = "ses_scope_header_sender"
 		message := store(subject, item, nil)
-		frame, err := readRoleFrame(message.Data)
+		frame, err := roleframe.Read(message.Data)
 		if err != nil {
 			t.Fatalf("read the message's frame: %v", err)
 		}

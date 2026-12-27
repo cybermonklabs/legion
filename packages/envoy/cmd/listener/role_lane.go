@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -150,7 +151,7 @@ func (f *roleForwarder) finish(forward roleForward, err error) {
 
 func (f *roleForwarder) endTooLarge(forward roleForward, err error) {
 	f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
-	role, _ := roleOfLaneTopic(forward.item.Topic)
+	role, _ := roleframe.RoleOfTopic(forward.item.Topic)
 	endLaneMessage(f.cfg, role, forward.origin, forward.item, err)
 	f.release()
 }

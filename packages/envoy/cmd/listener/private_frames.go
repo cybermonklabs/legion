@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -124,15 +125,15 @@ func privateFrameProjects(scope copyScope) (named []string, unread string, issue
 		if scope.frameErr != nil {
 			return nil, withheldFrameUnread, issue
 		}
-		topic, topicErr := fieldText("topic", scope.frame.topic)
-		mark, markErr := fieldText("role", scope.frame.mark)
+		topic, topicErr := roleframe.FieldText("topic", scope.frame.Topic)
+		mark, markErr := roleframe.FieldText("role", scope.frame.Mark)
 		if topicErr != nil || markErr != nil {
 			return nil, withheldFrameUnread, issue
 		}
 		if scope.isForm || !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			named = append(named, contracts.SubjectProjects(topic)...)
 		}
-		roles := []string{scope.frame.role}
+		roles := []string{scope.frame.Role}
 		if mark != "" {
 			roles = append(roles, store.RoleClaimKeyOf(mark))
 		}

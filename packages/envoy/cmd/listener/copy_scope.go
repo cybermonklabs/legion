@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 type copyScope struct {
@@ -24,7 +25,7 @@ type copyScope struct {
 	topicErr   error
 	roleMark   string
 	roleErr    error
-	frame      roleFrame
+	frame      roleframe.Frame
 	frameErr   error
 	source     string
 	sourceErr  error
@@ -45,7 +46,7 @@ func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
 	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
 	scope.topic, scope.topicNamed, scope.topicErr = exactFrameTopic(data)
 	scope.roleMark, _, scope.roleErr = exactFrameField(data, "role")
-	scope.frame, scope.frameErr = readRoleFrame(data)
+	scope.frame, scope.frameErr = roleframe.Read(data)
 	scope.source, _, scope.sourceErr = exactFrameField(data, "source")
 	if scope.sourceErr != nil || scope.source != "dispatch" {
 		return scope

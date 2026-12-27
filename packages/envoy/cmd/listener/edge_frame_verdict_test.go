@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -440,12 +441,12 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 	)
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			frame, err := readRoleFrame(tc.data)
+			frame, err := roleframe.Read(tc.data)
 			switch {
-			case tc.role == "" && !errors.Is(err, errRoleFrameUnreadable):
-				t.Fatalf("readRoleFrame = {role %q}, %v; want errRoleFrameUnreadable", frame.role, err)
-			case tc.role != "" && (err != nil || frame.role != tc.role):
-				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q", frame.role, err, tc.role)
+			case tc.role == "" && !errors.Is(err, roleframe.ErrUnreadable):
+				t.Fatalf("roleframe.Read = {role %q}, %v; want roleframe.ErrUnreadable", frame.Role, err)
+			case tc.role != "" && (err != nil || frame.Role != tc.role):
+				t.Fatalf("roleframe.Read = {role %q}, %v; want role %q", frame.Role, err, tc.role)
 			}
 			verdict := edgeFrameVerdict(nil, projects, storedScope(session, own, tc.data))
 			if verdict != tc.want {
@@ -536,8 +537,8 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 			frame(topic(ownIssue), role(privRole)), privKey, framePasses()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := readRoleFrame(tc.data); err != nil || got.role != tc.role {
-				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q: the frame is not the role message the row says", got.role, err, tc.role)
+			if got, err := roleframe.Read(tc.data); err != nil || got.Role != tc.role {
+				t.Fatalf("roleframe.Read = {role %q}, %v; want role %q: the frame is not the role message the row says", got.Role, err, tc.role)
 			}
 			verdict := edgeFrameVerdict(nil, projects, storedScope(session, own, tc.data))
 			if verdict != tc.want {
