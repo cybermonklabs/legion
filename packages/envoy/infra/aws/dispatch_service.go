@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
@@ -14,15 +13,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
-	"github.com/sjawhar/envoy/infra/core"
-)
-
-const (
-	brokerCallerContainer = "broker-caller"
-	tailnetStateVolume    = "tsnet-state"
-	tailnetStateDir       = "/var/lib/tailscale"
-	brokerCallerTokenDir  = "/run/dispatch-broker-caller"
-	brokerCallerTokenFile = brokerCallerTokenDir + "/token"
 )
 
 type dispatchTargetGroup struct {
@@ -38,7 +28,7 @@ func (b *dispatchBuild) newService() error {
 	if err != nil {
 		return err
 	}
-	if b.roles.task, err = b.newTaskRole(dispatchTaskRole, ""); err != nil {
+	if err := b.resolveTaskRole(); err != nil {
 		return err
 	}
 	attachment, err := b.attachExecutionPolicy("execution-policy", b.roles.execution)
@@ -74,22 +64,22 @@ func (b *dispatchBuild) newService() error {
 	}
 	var exec pulumi.Resource
 	if args.EcsExec {
-		exec, err = b.inlinePolicy("task-ecs-exec-session", b.roles.task, pulumi.String(ecsExecPolicy))
+		exec, err = b.taskPolicy("task-ecs-exec-session", pulumi.String(ecsExecPolicy))
 		if err != nil {
 			return err
 		}
 	}
-	assetRead, err := b.inlinePolicy("task-asset-read", b.roles.task, b.assets.Arn.ApplyT(func(arn string) string {
+	assetRead, err := b.taskPolicy("task-asset-read", b.assets.Arn.ApplyT(func(arn string) string {
 		return policyDocument(allow("s3:ListBucket", arn), allow("s3:GetObject", arn+"/assets/*"))
 	}).(pulumi.StringOutput))
 	if err != nil {
 		return err
 	}
-	filesAccess, err := b.inlinePolicy("task-files-access", b.roles.task, b.filesPolicy())
+	filesAccess, err := b.taskPolicy("task-files-access", b.filesPolicy())
 	if err != nil {
 		return err
 	}
-	bedrock, err := b.inlinePolicy("task-bedrock-embed-access", b.roles.task, pulumi.All(b.account, b.region).ApplyT(func(v []any) string {
+	bedrock, err := b.taskPolicy("task-bedrock-embed-access", pulumi.All(b.account, b.region).ApplyT(func(v []any) string {
 		account, region := v[0].(string), v[1].(string)
 		resources := []string{"arn:aws:bedrock:" + region + ":" + account + ":inference-profile/us.cohere.embed-v4:0"}
 		for _, r := range []string{"us-east-1", "us-east-2", "us-west-2"} {
@@ -111,26 +101,34 @@ func (b *dispatchBuild) newService() error {
 	definitions := b.containerDefinitions(logs)
 	volumes := ecs.TaskDefinitionVolumeArray{}
 	if args.Broker != nil {
-		volumes = append(volumes, scratchVolumes(brokerCallerContainer)...)
+		volumes = append(volumes, scratchVolumes(rendering.BrokerCallerContainerName)...)
 	}
 	waits := []pulumi.Resource{attachment, read}
 	if exec != nil {
 		waits = append(waits, exec)
 	}
 	waits = append(waits, assetRead, filesAccess, bedrock)
+	if args.NatsAudience != "" {
+		identity, err := b.taskPolicy("task-sts-identity-token", pulumi.String(identityTokenPolicy(args.NatsAudience)))
+		if err != nil {
+			return err
+		}
+		waits = append(waits, identity)
+		volumes = append(volumes, scratchVolumes(rendering.NatsTokenVolume)...)
+	}
 	waits = append(waits, b.secretPolicies...)
 	var tailnetState *tailnetNodeState
 	if args.Tailnet != nil {
 		if tailnetState, err = newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
 			vpcId: b.vpcId, subnets: b.network.subnets, taskGroup: b.taskGroup,
-		}, b.roles.task, b.child); err != nil {
+		}, b.task.name, b.child); err != nil {
 			return err
 		}
 		waits = append(waits, tailnetState.write)
 		volumes = append(volumes, tailnetState.volume())
 	}
 	task, err := b.fargateDefinition("task", fargateTask{
-		family: s.physical(""), cpu: "1024", memory: "4096", executionRoleArn: b.roles.execution.Arn, taskRoleArn: b.roles.task.Arn,
+		family: s.physical(""), cpu: "1024", memory: "4096", executionRoleArn: b.roles.execution.Arn, taskRoleArn: b.task.arn,
 		containerDefinitions: definitions, tags: b.tags(""),
 	}, volumes, waits, b.keptPolicies())
 	if err != nil {
@@ -162,11 +160,15 @@ func (b *dispatchBuild) newService() error {
 	}
 	serviceWaits = append(serviceWaits, b.network.egress()...)
 	serviceWaits = append(serviceWaits, b.groupRules...)
-	b.service, err = ecs.NewService(b.ctx, s.logical("service"), serviceArgs, withOpts(b.child,
+	serviceOpts := withOpts(b.child,
 		pulumi.DependsOn(serviceWaits),
 		pulumi.IgnoreChanges([]string{"desiredCount"}),
 		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}),
-	)...)
+	)
+	if args.NatsProvisioned != nil {
+		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsProvisioned))
+	}
+	b.service, err = ecs.NewService(b.ctx, s.logical("service"), serviceArgs, serviceOpts...)
 	if err != nil {
 		return err
 	}
@@ -256,156 +258,44 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			}
 			return value
 		}
-		group, region := str("logGroup"), str("region")
-		env := []core.Object{
-			environment("HOME", "/home/envoy"),
-			environment("DISPATCH_LISTEN_HOST", "0.0.0.0"),
-			environment("DISPATCH_PORT", strconv.Itoa(dispatchPort)),
-			environment("DISPATCH_IDENTITY", "cookie"),
+		c := rendering.DispatchContainers{
+			Name: s.name, Image: args.Image, PublicURL: s.publicURL, WebDist: args.WebDist,
+			NatsURL: str("natsUrl"), EnvoyURL: str("envoyUrl"), FilesBucket: str("filesBucket"),
+			LogGroup: str("logGroup"), Region: str("region"), EcsExec: args.EcsExec, NatsAudience: args.NatsAudience,
+			CredentialsArn: str("credentials"), SigningKeyArn: str("signingKey"), AgentTokenArn: str("agentToken"),
+			EnvoyTokenArn: str("envoyToken"),
 		}
-		if args.SignIn != nil {
-			env = append(env,
-				environment("DISPATCH_SIGNIN_ISSUER", str("issuer")),
-				environment("DISPATCH_SIGNIN_CLIENT_ID", str("clientId")),
-				environment("DISPATCH_SIGNIN_GROUP", args.SignIn.Group))
+		if si := args.SignIn; si != nil {
+			c.SignIn = &rendering.DispatchSignIn{Issuer: str("issuer"), ClientID: str("clientId"), Group: si.Group, ClientSecretArn: str("clientSecret")}
 		}
 		if args.GithubAppPemSecretArn != nil {
-			env = append(env, environment("DISPATCH_APP_CLIENT_ID", args.GithubAppClientId))
+			c.GithubApp = &rendering.DispatchGithubApp{ClientID: args.GithubAppClientId, PemArn: str("appPem")}
 		}
-		if args.WebDist != "" {
-			env = append(env, environment("DISPATCH_WEB_DIST", args.WebDist))
-		}
-		config := core.PyJSON(core.Object{
-			{Key: "dispatch", Value: core.Object{{Key: "enabled", Value: true}, {Key: "serverUrl", Value: s.publicURL}}},
-			{Key: "envoy", Value: core.Object{{Key: "enabled", Value: true}, {Key: "natsUrls", Value: []string{str("natsUrl")}}}},
-		}, core.PyJSONOptions{EnsureASCII: true})
-		env = append(env,
-			environment("DISPATCH_FILE_STORE_BUCKET", str("filesBucket")),
-			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
-			environment("ENVOY_URL", str("envoyUrl")),
-			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
-		reads := args.EventStore != nil && args.EventStore.ReadUser != nil
-		if args.EventStore != nil {
-			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
+		if es := args.EventStore; es != nil {
+			c.EventStore = &rendering.DispatchEventStore{URL: str("eventStoreUrl"), User: str("eventStoreUser"), PasswordArn: str("eventStorePassword")}
 			var readUser *string
-			if reads {
-				user := str("eventStoreReadUser")
-				readUser = &user
+			if es.ReadUser != nil {
+				c.EventStore.Read = &rendering.DispatchEventStoreRead{User: str("eventStoreReadUser"), PasswordArn: str("eventStoreReadPassword")}
+				readUser = &c.EventStore.Read.User
 			}
-			if err := refuseEventStoreValues(storeURL, storeUser, readUser); err != nil {
+			if err := refuseEventStoreValues(c.EventStore.URL, c.EventStore.User, readUser); err != nil {
 				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
 			}
-			env = append(env,
-				environment("DISPATCH_CLICKHOUSE_URL", storeURL),
-				environment("DISPATCH_CLICKHOUSE_SCHEMA_USER", storeUser))
-			if reads {
-				env = append(env, environment("DISPATCH_CLICKHOUSE_READ_USER", *readUser))
+		}
+		if br := args.Broker; br != nil {
+			c.Broker = &rendering.DispatchBroker{
+				URL: br.Url, Namespace: br.Namespace, ServiceAccount: br.ServiceAccount, Audience: br.Audience,
+				EksName: str("eksName"), EksEndpoint: str("eksEndpoint"), EksCaData: str("eksCa"),
 			}
 		}
-		mounts := []core.Object{}
-		if br := args.Broker; br != nil {
-			env = append(env,
-				environment("DISPATCH_AGENT_SECRETS_URL", br.Url),
-				environment("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", brokerCallerTokenFile))
-			mounts = append(mounts, mountAt(brokerCallerContainer, brokerCallerTokenDir, true))
-		}
-		secrets := []core.Object{
-			secretFrom("DATABASE_URL", str("credentials")+":database_url::"),
-			secretFrom("DISPATCH_SIGNING_KEY", str("signingKey")),
-		}
-		if args.SignIn != nil {
-			secrets = append(secrets, secretFrom("DISPATCH_SIGNIN_CLIENT_SECRET", str("clientSecret")))
-		}
-		secrets = append(secrets, secretFrom("DISPATCH_AGENT_TOKEN", str("agentToken")), secretFrom("ENVOY_TOKEN", str("envoyToken")))
-		if args.GithubAppPemSecretArn != nil {
-			secrets = append(secrets, secretFrom("DISPATCH_APP_PEM_B64", str("appPem")))
-		}
-		if args.EventStore != nil {
-			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", str("eventStorePassword")))
-		}
-		if reads {
-			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_READ_PASSWORD", str("eventStoreReadPassword")))
-		}
-		containers := []core.Object{{
-			{Key: "name", Value: s.name},
-			{Key: "image", Value: args.Image},
-			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{dispatchConfigBootstrap}},
-			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: dispatchPort}, {Key: "protocol", Value: "tcp"}}}},
-			{Key: "environment", Value: env},
-			{Key: "mountPoints", Value: mounts},
-			{Key: "secrets", Value: secrets},
-			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/healthz || exit 1"}},
-				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 30},
-			}},
-			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
-		}}
-		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
-		if br := args.Broker; br != nil {
-			containers = append(containers, core.Object{
-				{Key: "name", Value: brokerCallerContainer},
-				{Key: "image", Value: awsCliImage},
-				{Key: "essential", Value: false},
-				{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
-				{Key: "command", Value: []string{brokerCallerTokenLoop}},
-				{Key: "memory", Value: 256},
-				{Key: "environment", Value: []core.Object{
-					environment("AWS_REGION", region),
-					environment("EKS_CLUSTER_NAME", str("eksName")),
-					environment("EKS_CLUSTER_ENDPOINT", str("eksEndpoint")),
-					environment("EKS_CLUSTER_CA_DATA", str("eksCa")),
-					environment("TOKEN_NAMESPACE", br.Namespace),
-					environment("TOKEN_SERVICE_ACCOUNT", br.ServiceAccount),
-					environment("TOKEN_AUDIENCE", br.Audience),
-					environment("TOKEN_SECONDS", "3600"),
-					environment("TOKEN_DIR", brokerCallerTokenDir),
-					environment("REFRESH_SECONDS", "600"),
-					environment("RETRY_SECONDS", "30"),
-				}},
-				{Key: "mountPoints", Value: []core.Object{mountAt(brokerCallerContainer, brokerCallerTokenDir, false)}},
-				{Key: "logConfiguration", Value: awslogs(group, region, brokerCallerContainer)},
-			})
-		}
 		if t := args.Tailnet; t != nil {
-			containers = append(containers, tailnetSidecar(t.Image, t.Tags, t.Hostname, str("tailnetSecret"), group, region, dispatchPort))
+			c.Tailnet = &rendering.Tailnet{Image: t.Image, Tags: t.Tags, Hostname: t.Hostname, SecretArn: str("tailnetSecret")}
 		}
 		if len(missing) > 0 {
 			return "", fmt.Errorf("%s: Dispatch's containers read %v, which the component resolved none of", dispatchType, missing)
 		}
-		return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true}), nil
+		return rendering.DispatchContainerDefinitions(c), nil
 	}).(pulumi.StringOutput)
-}
-
-func tailnetSidecar(image string, tags []string, hostname, secretArn, group, region string, port int) core.Object {
-	serve := `{"TCP":{"443":{"HTTPS":true}},"Web":{"${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:` + strconv.Itoa(port) + `"}}}}}`
-	script := strings.Join([]string{
-		"set -eu;",
-		"mkdir -p /tmp/ts;",
-		"echo '" + serve + "' > /tmp/ts/serve.json;",
-		`export TS_AUTHKEY="${TS_OAUTH_SECRET}?ephemeral=false&preauthorized=true";`,
-		"unset TS_OAUTH_SECRET;",
-		"exec /usr/local/bin/containerboot",
-	}, " ")
-	return core.Object{
-		{Key: "name", Value: "tailscale-sidecar"},
-		{Key: "image", Value: image},
-		{Key: "essential", Value: true},
-		{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
-		{Key: "command", Value: []string{script}},
-		{Key: "environment", Value: []core.Object{
-			environment("TS_HOSTNAME", hostname),
-			environment("TS_USERSPACE", "true"),
-			environment("TS_STATE_DIR", tailnetStateDir),
-			environment("TS_SERVE_CONFIG", "/tmp/ts/serve.json"),
-			environment("TS_EXTRA_ARGS", "--advertise-tags="+strings.Join(tags, ",")),
-			environment("TS_AUTH_ONCE", "true"),
-		}},
-		{Key: "secrets", Value: []core.Object{secretFrom("TS_OAUTH_SECRET", secretArn)}},
-		{Key: "mountPoints", Value: []core.Object{mountAt(tailnetStateVolume, tailnetStateDir, false)}},
-		{Key: "logConfiguration", Value: awslogs(group, region, "tailscale-sidecar")},
-	}
 }
 
 func (b *dispatchBuild) newPrivateDns() error {
@@ -465,6 +355,13 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 		})
 	}
 	filters := rendering.DispatchMetricFilters(s.name, s.metricNamespace, b.args.Broker != nil)
+	if b.args.NatsAudience != "" {
+		alarms = append(alarms, logAlarm{
+			alarm: "nats-token-stale", description: rendering.NatsTokenStaleDescription("Dispatch", logGroup),
+			period: 900, evaluations: 2, datapoints: 2, operator: "LessThanThreshold", missing: "breaching",
+		})
+		filters = append(filters, rendering.NatsTokenMetricFilter(s.name, s.metricNamespace))
+	}
 	for i, a := range alarms {
 		f := filters[i]
 		if err := newMetricFilter(b.ctx, f, logs.Name, b.child); err != nil {

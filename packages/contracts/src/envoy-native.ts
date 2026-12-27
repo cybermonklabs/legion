@@ -9,4 +9,5 @@ export * from "./envoy-native-records";
 export * from "./envoy-native-role-calls";
 export * from "./envoy-native-role-chain";
 export * from "./envoy-native-roles";
+export * from "./envoy-native-role-service";
 export * from "./envoy-native-subjects";

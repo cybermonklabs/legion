@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -134,18 +136,18 @@ func credentialKind(req Request) string {
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
+		return withServiceSends(withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite()), natsgrant.RoleDispatch, entry.MachineID)
 	case config.NATSListener:
-		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
+		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID))
 	case config.NATSWebhookListener:
-		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
+		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID))
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
 	case config.NATSDaemon:
-		return natsgrant.Daemon()
+		return withServiceSends(natsgrant.Daemon(), natsgrant.RoleDaemon, entry.MachineID)
 	case config.NATSMeasure:
 		return natsgrant.Measure()
 	case config.NATSJSRead:
@@ -170,10 +172,37 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
+	case config.NATSRoleService:
+		return natsgrant.RoleService()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
 	return natsgrant.Permissions{}
+}
+
+func withServiceSends(grant natsgrant.Permissions, sendsOf func(string) (natsgrant.Permissions, error), identity string) natsgrant.Permissions {
+	sends, err := sendsOf(identity)
+	if err != nil {
+		return grant
+	}
+	return joined(grant, sends)
+}
+
+func publishListenerGrant(entry config.NATSService, static natsgrant.Permissions) natsgrant.Permissions {
+	grant := withPublish(static, natsgrant.PrivateProjectsRead())
+	if entry.AllProjects {
+		grant = joined(grant, natsgrant.RolePassListener())
+	}
+	return grant
+}
+
+func joined(grant, added natsgrant.Permissions) natsgrant.Permissions {
+	return natsgrant.Permissions{
+		Publish:       slices.Concat(grant.Publish, added.Publish),
+		Subscribe:     slices.Concat(grant.Subscribe, added.Subscribe),
+		PublishDeny:   slices.Concat(grant.PublishDeny, added.PublishDeny),
+		SubscribeDeny: slices.Concat(grant.SubscribeDeny, added.SubscribeDeny),
+	}
 }
 
 const operatorLife = 10 * time.Minute
@@ -236,12 +265,12 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 }
 
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
-// is answered with natsgrant.Session of the session its live token names, once its proof verifies
-// over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
-// service with its kind's grant, held to its projects (scopeGrant), once its platform token
-// verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
-// its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
-// for a stepdown entry and natscred.ServiceUser for every other, that names the token's issuer
+// is answered with natsgrant.Session of the session its live token names, and its role sends
+// (withRoleSends), once its proof verifies over req's nonce and while Dispatch does not hold the
+// person its token names (decideSession); a service with its kind's grant, held to its projects
+// (scopeGrant), once its platform token verifies and lives no longer than a token login may (an
+// hour, beside the proof clock skew) and its account is listed in services in an entry of the
+// CONNECT user it sent (config.NATSService.HasUser) that names the token's issuer
 // (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
 // every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold); either reads the row once, after the credential verified, so a client refused
@@ -333,6 +362,32 @@ const sessionNamePrefix = "session/"
 
 const sessionLife = 10 * time.Minute
 
+func withRoleSends(grant natsgrant.Permissions, caller ciphertoken.Caller, answer oauthwire.Introspection) (natsgrant.Permissions, error) {
+	if !native.ValidNativeSessionID(caller.Session) {
+		return grant, nil
+	}
+	scope := native.CanonicalScope{
+		Scope:             caller.ProjectScope,
+		ReadOnly:          caller.ReadOnly,
+		ApproveOnly:       caller.ApproveOnly,
+		Projects:          caller.Projects,
+		Owner:             answer.Owner,
+		BindingGeneration: uint64(answer.BindingGeneration),
+	}
+	if _, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &scope}); err != nil {
+		return natsgrant.Permissions{}, err
+	}
+	contextID, err := native.ContextID(caller.Session, scope.Scope, scope.ReadOnly, scope.Projects, scope.Owner, scope.BindingGeneration)
+	if err != nil {
+		return natsgrant.Permissions{}, err
+	}
+	sends, err := natsgrant.RoleSession(caller.Session, contextID)
+	if err != nil {
+		return natsgrant.Permissions{}, err
+	}
+	return joined(grant, sends), nil
+}
+
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
 	sent := deps.clock().Now()
 	answer, err := deps.Introspect(ctx, req.Token)
@@ -373,6 +428,10 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	grant, err := natsgrant.Session(caller.Session)
 	if err != nil {
 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+	}
+	grant, err = withRoleSends(grant, caller, answer)
+	if err != nil {
+		return Decision{}, refuse(labelNotASession, "token names no authority that a role send can state").because(err)
 	}
 	if caller.Held {
 		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")

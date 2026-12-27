@@ -189,9 +189,7 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				deps := Deps{Introspect: introspector(a), Now: func() time.Time { return now }}
 				decision, err := Decide(t.Context(), deps, nil, a.request(t, "nonce-of-this-connection"))
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_a")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswer(t, a), decision.Grant)
 				require.Equal(t, "session/ses_a", decision.Name)
 				require.Equal(t, lived.want(now, a), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 				require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
@@ -218,9 +216,7 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 				deps := Deps{Introspect: introspector(job), Now: func() time.Time { return now }}
 				decision, err := Decide(t.Context(), deps, nil, job.request(t, "nonce-of-this-connection"))
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_job")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswer(t, job), decision.Grant)
 				require.Equal(t, "session/ses_job", decision.Name)
 				require.Equal(t, lived.want(now, job), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 			})
@@ -631,6 +627,8 @@ func TestRefusals(t *testing.T) {
 	}}
 	publicForPerson := newJobSession(t, "ses_public_person", 15*time.Minute, ciphertoken.ProjectScopePublic, "PRIVA")
 	publicForPerson.answer.Person = "person@example.com"
+	approveOnly := newSession(t, "ses_approver", 15*time.Minute)
+	approveOnly.answer.Scope = ciphertoken.ScopeApprove
 	kinds := slices.Sorted(maps.Keys(ciphertokentest.NarrowedAnswers(t, "", "", 0)))
 	narrowed := make([]*session, 0, len(kinds))
 	for _, kind := range kinds {
@@ -643,7 +641,7 @@ func TestRefusals(t *testing.T) {
 		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	}
-	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed,
+	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, approveOnly, publicForPerson, held, lapsed,
 		noValidity, negative, excessive, expiring, unboundedZero, heldNoValidity}, narrowed...)
 	deps := Deps{Introspect: introspector(introspected...), ServiceToken: serviceTokens(tokens)}
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
@@ -682,6 +680,7 @@ func TestRefusals(t *testing.T) {
 		{"a proof of another key", deps, nil, otherKey.request(t, "nonce"), labelKeyMismatch, "key mismatch"},
 		{"a live token that is no session's credential", deps, nil, foreign.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a read-only token", deps, nil, readOnly.request(t, "nonce"), labelNotASession, "token is no session's credential"},
+		{"an approve-only token, whose context id is its person's", deps, nil, approveOnly.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a public token beside a person", deps, nil, publicForPerson.request(t, "nonce"), labelNotASession, "token is no session's credential"},
 		{"a proof that is no base64url", deps, nil, badSig, labelProofInvalid, "proof invalid: jws"},
 		{"a token that names no expiry", deps, nil, unbounded.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
@@ -999,7 +998,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				req  Request
 				want Decision
 			}{
-				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
+				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: sessionAnswer(t, a), Expires: now.Add(10 * time.Minute)}},
 				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
@@ -1030,11 +1029,4 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 			require.Equal(t, labelServiceNotListed, refused.Label)
 		})
 	}
-}
-
-func must[T any](value T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return value
 }

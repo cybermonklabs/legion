@@ -15,9 +15,11 @@ import (
 	"github.com/pulumi/pulumi-command/sdk/go/command/local"
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 )
 
-const dispatchPort = 8766
+const dispatchPort = rendering.DispatchPort
 
 type dispatchBuild struct {
 	ctx    *pulumi.Context
@@ -33,20 +35,24 @@ type dispatchBuild struct {
 	vpcId                                           pulumi.StringOutput
 	subnetIds                                       pulumi.StringArrayOutput
 	db                                              databaseServer
-	roles                                           struct{ execution, task, bootstrap, backup, restore, backfill *iam.Role }
-	credentials                                     *secretsmanager.Secret
-	credentialsVersion                              *secretsmanager.SecretVersion
-	secretPolicies                                  []pulumi.Resource
-	secrets                                         dispatchSecretArns
-	signInClient                                    *cognito.UserPoolClient
-	files, assets, migration, backupBucket          *s3.Bucket
-	backupKey                                       *kms.Key
-	bootstrap, assetCopy                            *local.Command
-	targetGroup                                     *dispatchTargetGroup
-	service                                         *ecs.Service
-	backfillTask, restoreTask, backupTask           *ecs.TaskDefinition
-	backfillLogs, restoreLogs, backupLogs           *cloudwatch.LogGroup
-	backupAlarm                                     *cloudwatch.MetricAlarm
+	roles                                           struct{ execution, bootstrap, backup, restore, backfill *iam.Role }
+	task                                            struct {
+		arn  pulumi.StringOutput
+		name pulumi.StringInput
+	}
+	credentials                            *secretsmanager.Secret
+	credentialsVersion                     *secretsmanager.SecretVersion
+	secretPolicies                         []pulumi.Resource
+	secrets                                dispatchSecretArns
+	signInClient                           *cognito.UserPoolClient
+	files, assets, migration, backupBucket *s3.Bucket
+	backupKey                              *kms.Key
+	bootstrap, assetCopy                   *local.Command
+	targetGroup                            *dispatchTargetGroup
+	service                                *ecs.Service
+	backfillTask, restoreTask, backupTask  *ecs.TaskDefinition
+	backfillLogs, restoreLogs, backupLogs  *cloudwatch.LogGroup
+	backupAlarm                            *cloudwatch.MetricAlarm
 }
 
 type dispatchSecretArns struct {

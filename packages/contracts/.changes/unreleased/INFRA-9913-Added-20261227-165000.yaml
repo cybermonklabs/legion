@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `@legion/contracts/envoy-native` has the wire of a role send to the role service:
+  `encodeRoleSendRequest` and `decodeRoleSendRequest`, `encodeRoleSendAnswer` and
+  `decodeRoleSendAnswer`, the authority a request states (`validateRoleAuthority`,
+  `listenerContextId`), a caller's send subject and reply prefix (`roleSendSubject`,
+  `roleServiceReplyPrefix`) and the words and bounds they share with Go.
+time: 2026-12-27T16:50:00Z
+custom:
+  Issue: INFRA-9913

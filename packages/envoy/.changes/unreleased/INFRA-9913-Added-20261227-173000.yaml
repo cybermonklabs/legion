@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-infra buckets create --bucket envoy_private_projects` makes the bucket in which Dispatch lists the private projects, as the topology declares it, at `--replicas` copies, so a hub that runs no `envoy-infra topology apply` has it too. A run that names no bucket makes the copied buckets alone. The hub's static user `buckets` (`buckets.Grant`) may read and create that bucket's stream.
+time: 2026-12-27T17:30:00Z
+custom:
+    Issue: INFRA-9913

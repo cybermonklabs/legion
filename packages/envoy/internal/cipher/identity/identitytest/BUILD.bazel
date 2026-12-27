@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "identitytest",
@@ -10,5 +10,17 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
+    ],
+)
+
+go_test(
+    name = "identitytest_test",
+    size = "small",
+    srcs = ["contract_test.go"],
+    deps = [
+        ":identitytest",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/oidc",
     ],
 )

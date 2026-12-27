@@ -1659,157 +1659,168 @@ deliveries in progress finish, then exits with a non-zero code so a restart poli
 
 ## Running Envoy on one machine
 
-`packages/envoy/deploy/compose/single-node.compose.yml` runs a NATS server with JetStream of its
-own and the listener in front of it, both on `127.0.0.1` only, and between them a one-shot
-`buckets` service that makes the key-value buckets the listener copies before it starts. The agent
-sessions on that machine register, subscribe, claim roles and send each other messages through
-it. Nothing on another machine reaches it, and no GitHub or Slack webhook arrives, so no pull
-request or check events reach the sessions. NATS takes no credential, so every user on the
-machine can read and send messages through it: run it on a machine whose users you trust.
+`packages/envoy/deploy/compose/single-node.compose.yml` runs Envoy on one machine as production runs it, behind the NATS auth callout.
+It runs the auth service (`envoy-broker`) on a Postgres of its own, the machine's token issuer (`envoy-identity issuer`), one NATS server with JetStream, the listener, the role service (`envoy-role-service`), and three one-shot jobs: `init`, which writes the setup's keys and passwords, the database job and the provisioning job.
+The services talk over a Docker network of the setup's own.
+Only what a session on the machine needs is published, on `127.0.0.1` alone: the hub's client port (`NATS_PORT`, `422`), the auth service's port (`ENVOY_BROKER_PORT`, `930`), where a session trades its token, and the listener's port (`ENVOY_LISTENER_PORT`, `920`).
+Each is below 1024, where only root binds a port on Linux, so no local user can take one while its service is down and read the tokens a client sends it.
+That closes the window with no key to manage and no edit to Dispatch's compose file, so the setup serves plain HTTP and NATS on loopback and no TLS; TLS stays the route if the setup ever runs on macOS or serves other hosts.
+The hub admits no connection that the auth service does not admit, and the listener serves no request that carries neither a session's broker token nor Dispatch's identity token.
+No GitHub or Slack webhook arrives, so no pull request or check events reach the sessions.
+The setup stores no agent secrets: its auth service runs with no secret store (`BROKER_SECRETS_STORE=none`), so it answers each read or write of a secret with a refusal, and a session that needs a secret gets it some other way.
 
-You need Linux with Docker Engine and the Compose plugin (`docker compose version` answers), and a
-checkout of this repository. The NATS and listener images are public. The `buckets` service runs
-`envoy-infra`, which the Envoy image carries only from the release that added it, and the tag you
-set may name an older one, so `up` builds its image from the checkout, on the pinned Go image from
-`ghcr.io` with the Go modules from `proxy.golang.org`. The services listen on `4222` (NATS),
-`8222` (NATS monitoring) and `9020` (the listener). When something else on the machine uses one,
-move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
-wherever a command or the `envoy.json` below names the default.
+You need Linux with a rootful Docker Engine (one that runs as root, with no user-namespace remap) and its Compose plugin (`docker compose version` answers), `sudo`, and a checkout of this repository, for the compose directory.
+Every image the setup runs is pinned and public.
+The hub's store uses what traffic writes into it, so watch the free space of the disk that holds Docker's volumes.
+A full disk stops JetStream's writes, and every message send then fails until there is room.
+A machine that runs the earlier setup, whose hub took no credential, moves as [Moving from the setup with no authentication](#moving-from-the-setup-with-no-authentication) says.
 
-The file pins nats-server 2.15.4 by digest: the release Envoy's own tests run their embedded server
-on and the clustered hub runs, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
-because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
-stream that sets no cap is capped by the server at its own default of 1000, where an older server
-leaves such a stream with no limit at all and the listener leaves it as it is. What an older server
-does refuse is a change of a cap the stream already holds: before v2.12.5 that update is answered
-`nats: stream configuration update can not change MaxConsumers`, which stops the listener's
-start; a server that creates the stream takes the cap at any version. A machine that ran an
-earlier version of this file has an older server and a stream in its `envoy-single-node_nats-data`
-volume: update your checkout, then
-`docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait`,
-which starts 2.15.4 on the same volume, and the listener's next start sets the cap. A store
-written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
-intact.
-
-**The listener and the Legion daemon need nats-server v2.11.12, v2.12.4, or v2.14.0 and later**,
-and refuse to start against any other, naming its version and those releases. From v2.10.26, and
-in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a consumer that
-filters on a wildcard and a literal at the same token, and a session's consumer does (its inbox in
-both forms of its name), so on such a server a session would lose messages with no error. No 2.10
-release has the fix, so every 2.10 is refused, and so are the first fixed releases' own
-candidates. The 2.15.4 this file pins is past all of them; a machine still on an earlier file's
-2.10 moves to it as above.
-
-1. Write the machine's settings:
+1. Copy the release's compose directory into a directory only root can write, and write the machine's settings there:
 
    ```sh
-   cd packages/envoy/deploy/compose
-   cp -n single-node.env.example .env
+   git -C <checkout> checkout <release>
+   sudo install -d -m 0755 /opt/envoy-single-node
+   sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/
+   cd /opt/envoy-single-node
+   sudo cp -n single-node.env.example .env
+   sudoedit .env
    ```
 
-   Set `ENVOY_MACHINE_ID` in `.env` to what `hostname -s` prints; the file says
-   what its other settings do. The other compose files here read the same `.env`, so `cp -n` leaves
-   one that already exists alone (it may print `not replacing`): add to it the template's settings
-   it lacks.
+   Set `ENVOY_IMAGE_TAG` to the release you checked out, a release version or a full commit, and `ENVOY_MACHINE_ID` to what `hostname -s` prints.
+   `ENVOY_IMAGE_TAG` is the one release of every Envoy program of the setup.
+   Where a Dispatch beside the setup has private projects, set `ENVOY_PRIVATE_PROJECTS` to the keys of those that the sessions may reach, separated by commas, at most 16.
+   Every session of the setup reaches the public projects and these.
+   A session's message to a role of any other private project is refused, and so is its claim of such a role.
+   The compose files and the image must come from the same release: the compose file runs commands and flags of its own release's image, such as `envoy-identity` and `init`'s `--buckets-seed`, which an image of another release lacks or takes otherwise.
+   The copy is root's because the install script refuses a compose directory or `.env` that a user other than root, the setup's user and the user who starts Dispatch can write, who could then choose the next image or move Dispatch's token directories; a checkout your user owns is such a directory.
+   The user who starts Dispatch may write them.
+   Run the install script and every `docker compose` command below from `/opt/envoy-single-node`.
+   The glob copies no dotfile, so a `.env` in the checkout stays there; the other compose files here read the same `.env`, so `cp -n` leaves one that already exists alone (it may print `not replacing`): add to it the template's settings it lacks.
 
-2. Start it:
+2. Prepare the machine, once, as root, naming the OS user your sessions run as and the user who starts Dispatch:
+
+   ```sh
+   sudo ./single-node-install.sh --sessions-user <user> --dispatch-user <user>
+   ```
+
+   It reserves the setup's own uid, the system user `envoy-single-node`, which every service of the setup but `init` runs as, and which is never the uid of the image's user `envoy`, which Dispatch's container runs as.
+   It makes the group `envoy-sessions`, whose one member is the sessions' user, the group `envoy-dispatch`, whose one member is the user who starts Dispatch, and the state directory, `/var/lib/envoy-single-node` unless `--state-dir` names another, owned by root with mode 0711, so that both users can pass through it and neither can list or write it.
+   In it go the issuer's socket directory, which only the setup's user and `envoy-sessions` can enter, and `private/`, which only the setup's user and `envoy-dispatch` can enter and which holds Dispatch's two token directories: `dispatch-nats/` for its NATS token and `dispatch-account/` for its identity at the listener.
+   It writes their paths and the setup's uid into `.env`, as `ENVOY_STATE_DIR`, `ENVOY_SOCKET_DIR`, `DISPATCH_NATS_TOKEN_DIR`, `ENVOY_ACCOUNT_TOKEN_DIR`, `ENVOY_UID` and `ENVOY_GID`.
+   It refuses a rootless Docker Engine or one with a user-namespace remap; an `ENVOY_IMAGE_TAG` that can move to another release, such as `latest`; a published port at or above `net.ipv4.ip_unprivileged_port_start`, naming the setting; the sessions' user as the user who starts Dispatch; either group with another member; `ENVOY_ACCOUNT_TOKEN_DIR` and `DISPATCH_NATS_TOKEN_DIR` as one directory; a state directory on a tmpfs or under `/run`, `/dev/shm`, `/tmp` or `/var/tmp`, which a reboot or a logout empties; any of its directories that a user other than root and the setup's user can write; and a compose directory or `.env` that a user other than root, the setup's user and the user who starts Dispatch can write, naming that writer.
+   It warns where the sessions' user is root or in the group `docker`.
+   Run it again after you change the machine's users or the ports; it checks every owner and mode and never makes a directory again.
+   Each user takes its new group at its next login.
+
+3. Start it:
 
    ```sh
    docker compose -f single-node.compose.yml up -d --wait
-   curl http://127.0.0.1:9020/healthz
    ```
 
-   The first `up` builds the `buckets` image from the checkout, which takes a minute or so; each
-   later `up` rebuilds it from cached layers in seconds. `up` starts NATS, then runs `buckets`,
-   which makes the buckets and exits, then starts the listener. `--wait` returns once `buckets`
-   has exited 0 and NATS and the listener pass their health checks. The answer's `status` is then
-   `healthy`, or `starting` for a few seconds ([Health and readiness](#health-and-readiness)). NATS
-   and the listener restart with Docker unless you stop them. `up` refuses an empty
-   `ENVOY_MACHINE_ID` and an `ENVOY_IMAGE_TAG` that was never published; when `buckets` fails or a
-   container stays unhealthy instead (a port already in use, say),
-   `docker compose -f single-node.compose.yml logs --tail 50` says why.
+   `init` writes each key and password that is not there and renders the hub's configuration, which sets JetStream's `sync_interval: always`, so a write the hub acknowledged survives a power loss.
+   Postgres starts, and the database job makes the auth service's database and its user, and sets the user's password from its file.
+   The issuer writes each service's token, then the auth service starts, and the role service with it.
+   The provisioning job runs `envoy-infra buckets create` as the hub's static user `buckets`, whose seed `init` wrote onto the job's own volume and whose grant is only what that command needs.
+   It makes the four buckets that the listener copies (`envoy_interests`, `envoy_roles`, `envoy_sessions` and `envoy_known_sessions`) and `envoy_private_projects`, in which a Dispatch beside the setup writes which projects are private.
+   With no Dispatch, the listener takes no project as private.
+   A bucket that is there with its own configuration is left as it is, and one with another configuration fails the job, which changes nothing and names each difference.
+   Then the listener starts, and makes the event stream and its other buckets itself.
+   `--wait` returns once each one-shot job has exited 0 and each service passes its health check.
+   When something else on the machine uses one of the three ports, set another port below 1024 in `.env`, run the install script again, and use that port wherever a command or a setting below names the default.
 
-3. Point the sessions at it in `~/.config/legion/envoy.json` (`mkdir -p ~/.config/legion` first):
+4. Give each session one environment file, such as `~/.config/legion/envoy-single-node.env`:
+
+   ```sh
+   NATS_AUTH=broker
+   AGENT_SECRETS_MACHINE_IDENTITY=issuer-socket
+   AGENT_SECRETS_ISSUER_SOCKET=/var/lib/envoy-single-node/sessions/issuer.sock
+   AGENT_SECRETS_URL=http://127.0.0.1:930
+   AGENT_SECRETS_KEY_DIR=/home/<user>/.local/state/envoy-single-node
+   ```
+
+   and point the sessions at the setup in `~/.config/legion/envoy.json`:
 
    ```json
    {
      "dispatch": { "enabled": false },
      "envoy": {
        "enabled": true,
-       "url": "http://127.0.0.1:9020",
-       "natsUrls": ["nats://127.0.0.1:4222"]
+       "url": "http://127.0.0.1:920",
+       "natsUrls": ["nats://127.0.0.1:422"]
      }
    }
    ```
 
-   `"dispatch": { "enabled": false }` is for a machine with no Dispatch server; one that has a
-   server keeps its `dispatch` section. When `.env` sets `ENVOY_API_TOKEN`, put the same value in
-   `envoy.token`. A session under its own Oh My Pi profile, or with `ENVOY_CONFIG_FILE` set, reads
-   another file; [Connecting an agent](/legion/dispatch/for-agents/#connecting-an-agent) says which.
+   At each trade, the session's client sends the issuer's socket its current session id and the thumbprint of its key, which it keeps in `AGENT_SECRETS_KEY_DIR` (mode 0700).
+   The issuer registers that id for a pod of its own at the auth service and answers a pod token, which the client trades for its broker token at once and keeps only in memory.
+   A session needs a release of its plugin whose client has the `issuer-socket` identity; an earlier release gets no credential on this setup.
+   Run the sessions as the user you named to the install script, with the environment file's settings in their environment, and with no Docker access.
 
-4. Start an Oh My Pi session with `@sjawhar/pi-envoy` 10.0.0 or later
-   (`omp plugin install @sjawhar/pi-envoy`), then `omp`. A session reads `envoy.json` when it
-   starts, so restart any session that was already running; `/reload-plugins` does not reload it.
-   Check that it registered:
+The setup separates its principals only from processes that can neither run Docker nor run as root.
+A process that can do either can read every volume, and so every service's token, key and password.
+Sessions of one OS user can read each other's key directory, and any process of that user can reach the issuer's socket and get a token for any session id.
+So run sessions as an OS user with no Docker access, and run nothing else as that user.
+Two more ways get past the separation: a process that holds `CAP_NET_BIND_SERVICE`, and any process once `net.ipv4.ip_unprivileged_port_start` is lowered after the install.
+Either can take a published port while its service is down, and read what a client then sends there.
 
-   ```sh
-   curl http://127.0.0.1:9020/v1/sessions
-   ```
+A Dispatch beside the setup runs from `dispatch.compose.yml`, started by the user you named with `--dispatch-user`, with `DISPATCH_NATS_TOKEN_DIR` and `ENVOY_ACCOUNT_TOKEN_DIR` as the install script wrote them and `NATS_URLS=nats://127.0.0.1:422`.
+The issuer writes Dispatch two tokens for its one account, `system:serviceaccount:envoy:dispatch`: one in each directory, each `token` with mode 0644.
+The first carries the callout's audience and connects Dispatch to the hub; the second carries the audience the listener trusts from the setup's issuer (`envoy-listener`), which the hub refuses, and is Dispatch's identity at the listener (`ENVOY_DISPATCH_PRINCIPAL`).
+Dispatch uses the host's network, so its tokens cross the published ports.
+At the hub it is `dispatch/single-node`, whatever `ENVOY_MACHINE_ID` says, and under that name it may ask the role service on `envoy.roles.v1.send.dispatch.single-node`, for a role of any project.
 
-   When `.env` sets `ENVOY_API_TOKEN`, send that token as the bearer on standard input, so it is in
-   no command line. This reads it from `envoy.json` with `jq`, which must be installed: without it
-   the header goes out as `Authorization: Bearer ` and the listener refuses it.
+### Role messages through the role service
 
-   ```sh
-   printf 'Authorization: Bearer %s' "$(jq -r .envoy.token ~/.config/legion/envoy.json)" |
-     curl -H @- http://127.0.0.1:9020/v1/sessions
-   ```
+The role service takes a role message from a client that asks it on the hub, checks who asks, and hands the message to the listener, which serves it as it serves its own publish route: the same id, the same kept copy, the same limit on a sender, and the same refusal for a private project that the sender's token does not name.
+It stores nothing, and publishes no port.
+A session asks on `envoy.roles.v1.send.session.<session>.<context>`, which the hub lets only that session publish on, and the answer says `delivered`, `stored`, `refused` or `unavailable`.
+While no listener runs, the answer is `unavailable` at once, and nothing is stored; the sender repeats the message under the same id.
+The same id through the listener's route, as its `idempotency_key`, is the same message, so a repeat through either stores nothing more.
+The sessions' plugins send role messages through the listener's route.
 
-   The answer lists each live session with its `session_id`. Start a second session, and the two
-   can message each other with `envoy_send`.
+### Restarts and upgrades
 
-No listener creates a key-value bucket it keeps a copy of: a bucket deleted and created again
-under a running listener loses every write the deleted one acknowledged. Only
-`envoy-infra buckets create` makes one, and it makes only a bucket that is absent, which holds no
-write to lose, so it needs no listener stopped. A listener that starts with one missing waits,
-answering `/healthz` `503` `waiting` and every route `503`
-([Health and readiness](#health-and-readiness)), but for `envoy_known_sessions`, which it serves
-without. The `buckets` service runs that command for the
-four buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
-`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`).
+After a reboot, Docker starts each long-running service by itself, in no order, and runs no one-shot job again: each service waits until what it needs answers, its token among them, and each job's output is on a volume, which a restart keeps.
 
-Every `up` runs `buckets` again, an upgrade's included. A bucket that is there at one copy with its
-own configuration is left as it is, and its log (`docker compose -f single-node.compose.yml logs
-buckets`) says `envoy_sessions present at 1 copies with its own configuration: left as it is`. A
-missing bucket, such as one deleted by hand under the running listener, is made while the listener
-runs. On this standalone server the log says
-`created envoy_sessions (1 copies), unless another client created it at the same moment`.
-The server answers two equal creates the same, so the log cannot say which run made the bucket.
-The listener serves its writes again once it reads the bucket back. Either way `up -d --wait`
-goes on. A bucket there at other copies or with another configuration fails `buckets`, changing
-nothing, and `up` fails with
-`service "buckets" didn't complete successfully: exit 1`. Its log names each difference:
+An upgrade checks out the new release, copies its compose directory over the old one (`sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/`, which leaves `.env` alone), sets `ENVOY_IMAGE_TAG` in `.env` to that release, runs the install script again and runs `docker compose -f single-node.compose.yml up -d --wait`, which runs the jobs again: each changes nothing that is in place.
+After a change of `ENVOY_PRIVATE_PROJECTS`, the same `up` starts the auth service again with it, and each session has the new projects from its next trade on.
+A release can change the hub's configuration, and a hub that runs keeps the one it started with.
+The provisioning job then stops the upgrade, saying that the hub runs an older configuration: run `docker compose -f single-node.compose.yml restart nats`, then the `up` command again.
 
-```text
-envoy-infra buckets create: refused: a bucket named is there with other copies or another configuration than its own at 1 copies, and is left as it is; nothing is created
-  differs: KV_envoy_sessions: history 2, want 1
-```
+NATS keeps the event stream and Envoy's buckets in the `envoy-single-node_nats-data` volume, and Postgres keeps the auth service's state in `envoy-single-node_postgres-data`.
+A restart and an upgrade keep the messages that wait, the subscriptions, and the role claims of each session that registers again within an hour ([Live, unresponsive, gone](#live-unresponsive-gone)).
+`docker compose -f single-node.compose.yml down -v` deletes every volume: the next `up` is a new installation, with new keys, passwords and stores, and every message that waited is lost.
 
-`down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
+### Moving from the setup with no authentication
 
-NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
-volume. A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
-session still running; once NATS is back, each session shows what was sent to it, or published on
-a topic it follows that the stream keeps, while NATS was down
-([Messages a session missed](#messages-a-session-missed)). A running session renews its
-registration every 90 seconds; once it stops, Envoy drops its role claims within minutes, and
-keeps the topics it subscribed to itself for 30 days after its last registration. An Oh My Pi or
-Claude Code session remembers the topics it follows, so when it is resumed it follows them again
-and recovers what the stream kept for them.
+An earlier release's `single-node.compose.yml` ran a hub and a listener on the host's network, with no credential.
+The project and the volume keep their names, so its messages, subscriptions and role claims move with the volume.
 
-| Task | Command, from `packages/envoy/deploy/compose` |
+1. Stop the earlier setup from the directory it ran in, and keep its data: `docker compose -f single-node.compose.yml down`, never `down -v`.
+
+2. Follow the steps [above](#running-envoy-on-one-machine) from the first.
+   Leave out of the new `.env` the earlier ports, `NATS_MONITOR_PORT` and `ENVOY_API_TOKEN`: the install script refuses a published port at or above 1024, and the setup reads neither of the other two.
+   From then on the listener refuses a caller that used `ENVOY_API_TOKEN` or a token of another issuer.
+   Name the private projects in `ENVOY_PRIVATE_PROJECTS` now: without them no session can take their roles, nor the messages that wait there.
+   The earlier hub ran as root, and this one runs as the setup's user, so `init` gives everything in the `nats-data` volume to that user before the hub starts.
+   It follows no link, and at each later run changes only what is not that user's yet.
+
+3. Give each session its environment file and the new addresses, and restart it.
+   The hub moves from port 4222 to 422 and the listener from 9020 to 920, and the auth service is at 930.
+   Under the same session id it finds the messages that waited for it, and it keeps its role claims if it registers again within an hour of its last registration.
+
+4. Start a Dispatch beside the setup again with its two token directories and the new addresses (`NATS_URLS=nats://127.0.0.1:422`, `ENVOY_URL=http://127.0.0.1:920`).
+
+To go back, stop this setup with `docker compose -f single-node.compose.yml down`, start the earlier release's compose file from its own directory with `docker compose -f single-node.compose.yml up -d --wait`, and give the sessions their earlier settings again.
+The earlier hub runs as root in its container, so it reads and writes the files that `init` gave to the setup's user, and a message kept meanwhile reaches the next holder.
+A second move forward is the same as the first.
+
+The earlier compose file also runs with this release's image: an operator who changes `ENVOY_IMAGE_TAG` alone has the listener of this release on a hub with no credential and no role service, and role messages go on through the listener's route.
+
+| Task | Command, from `/opt/envoy-single-node` |
 | --- | --- |
-| Upgrade to the newest published image | `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait` (`pull` skips `buckets`, whose image `up` builds from the checkout, so update the checkout first) |
+| Upgrade | `git -C <checkout> checkout <release>`, `sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/`, set `ENVOY_IMAGE_TAG` to that release in `.env` (`sudoedit .env`), `sudo ./single-node-install.sh --sessions-user <user> --dispatch-user <user>`, then `docker compose -f single-node.compose.yml up -d --wait` |
 | Read the logs | `docker compose -f single-node.compose.yml logs -f` |
 | Stop it, keeping its data | `docker compose -f single-node.compose.yml down` |
-| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets again) |
+| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (a new installation, above) |

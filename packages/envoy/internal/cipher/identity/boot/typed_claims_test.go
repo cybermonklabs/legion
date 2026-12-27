@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -18,6 +20,8 @@ import (
 const githubCorpus = "../../../cipherclient/testdata/github-actions-token.json"
 
 var theConsumedShapes = []string{"kubernetes-pod", "google-compute", "google-noncompute", "google-person", "github-workflow"}
+
+var theDerivedShapes = []string{"aws-sts (derived)"}
 
 type typedClaimsRow struct {
 	shape    string
@@ -62,6 +66,9 @@ func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 	delete(withoutSubject, "sub")
 	numericSubject := maps.Clone(fixture.Shapes["kubernetes-pod"])
 	numericSubject["sub"] = 7.0
+	assumedRole := maps.Clone(fixture.Shapes["aws-sts (derived)"])
+	assumedRole["https://sts.amazonaws.com/"] = maps.Clone(assumedRole["https://sts.amazonaws.com/"].(map[string]any))
+	assumedRole["https://sts.amazonaws.com/"].(map[string]any)["principal_id"] = "arn:aws:sts::111122223333:assumed-role/example-role/example-session"
 	rows := []typedClaimsRow{
 		{shape: "kubernetes-pod", observed: true, claims: fixture.Shapes["kubernetes-pod"], check: func(t *testing.T, claims map[string]any) {
 			pod, err := kubernetes.ReadPodToken(claims)
@@ -134,9 +141,21 @@ func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 				t.Errorf("a result token whose check run is a number reads with %v, want it refused, exchange.ErrClaimMissing", err)
 			}
 		}},
+		{shape: "aws-sts (derived)", claims: fixture.Shapes["aws-sts (derived)"], check: func(t *testing.T, claims map[string]any) {
+			if role, err := aws.ReadRole(claims); err != nil || role != "arn:aws:iam::111122223333:role/example-path/example-role" {
+				t.Errorf("the STS token reads as the role %q, %v; want its principal_id's role", role, err)
+			}
+		}},
+		{shape: "aws-sts with an assumed-role principal_id (derived)", claims: assumedRole, check: func(t *testing.T, claims map[string]any) {
+			var none *identity.NoAccountError
+			if role, err := aws.ReadRole(claims); !errors.As(err, &none) {
+				t.Errorf("an STS token whose principal_id is an assumed-role session reads as the role %q, %v; want it refused, identity.NoAccountError", role, err)
+			}
+		}},
 	}
-	observed := map[string]bool{}
+	observed, rowed := map[string]bool{}, map[string]bool{}
 	for _, row := range rows {
+		rowed[row.shape] = true
 		if row.observed {
 			observed[row.shape] = true
 		}
@@ -150,7 +169,12 @@ func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 			t.Errorf("the consumed shape %s has no observed fixture row", shape)
 		}
 	}
-	if len(fixture.Shapes) != len(theConsumedShapes)-1 {
-		t.Errorf("the fixture holds %d shapes, want the %d captured outside the GitHub corpus", len(fixture.Shapes), len(theConsumedShapes)-1)
+	for _, shape := range theDerivedShapes {
+		if !rowed[shape] {
+			t.Errorf("the derived shape %s has no fixture row", shape)
+		}
+	}
+	if want := len(theConsumedShapes) - 1 + len(theDerivedShapes); len(fixture.Shapes) != want {
+		t.Errorf("the fixture holds %d shapes, want the %d captured outside the GitHub corpus and the %d derived", len(fixture.Shapes), len(theConsumedShapes)-1, len(theDerivedShapes))
 	}
 }

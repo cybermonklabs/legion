@@ -98,7 +98,7 @@ func (s gcpTypeStore) restores() bool    { return true }
 func (s memoryTypeStore) restores() bool { return true }
 
 func onEachStoreRig(t *testing.T, test func(t *testing.T, rig storeRig)) {
-	for _, b := range backends.All() {
+	for _, b := range backends.Holding() {
 		open, ok := storeRigs[b.ID()]
 		if !ok {
 			t.Fatalf("the registry holds the store %s, which storeRigs has no rig for", b.ID())

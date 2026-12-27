@@ -405,6 +405,34 @@ func WithPublishDeny(publish *Rules, deny []string) *Rules {
 	return &rules
 }
 
+// ServerConfig is the whole configuration of a hub of one server: the authorization Render writes; then, with a
+// callout, JetStream's sync_interval set to always, since that one server holds the only copy of each store and a write
+// it acknowledged must survive a power loss; and, with PrivateProjects, monitoring on loopback alone.
+func (a Authorization) ServerConfig(header []string) (string, error) {
+	granted, err := a.validated()
+	if err != nil {
+		return "", InputErrorf("authorization", "authorization: %w", err)
+	}
+	if err := checkHeader(header); err != nil {
+		return "", InputErrorf("configHeader", "configHeader: %w", err)
+	}
+	return granted.serverConfig(header), nil
+}
+
+func (a Authorization) serverConfig(header []string) string {
+	config := a.render(header)
+	if a.Callout != nil {
+		config += jetStreamLines
+	}
+	if a.PrivateProjects {
+		config += privateMonitorLines
+	}
+	return config
+}
+
+const jetStreamLines = "# one server holds the only copy of each store: a write is on disk before the server acknowledges it\n" +
+	"jetstream {\n  sync_interval: always\n}\n"
+
 func checkHeader(header []string) error {
 	for i, line := range header {
 		if bus.HoldsSeed(line) {
@@ -501,10 +529,7 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 	if err := checkHeader(configHeader); err != nil {
 		return "", InputErrorf("configHeader", "configHeader: %w", err)
 	}
-	config := granted.render(configHeader)
-	if a.PrivateProjects {
-		config += privateMonitorLines
-	}
+	config := granted.serverConfig(configHeader)
 	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
 	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil
 }

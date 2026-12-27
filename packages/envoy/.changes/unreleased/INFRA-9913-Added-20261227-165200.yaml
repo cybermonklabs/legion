@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  The NATS auth service admits the role service: a `BROKER_NATS_SERVICES` entry of the new kind
+  `role-service` (`role-service/-/*=<account>`), asked for by the CONNECT user `role-service`
+  (`natscred.RoleService`), is answered with `natsgrant.RoleService`. It takes every role send in its
+  queue, hands one to a listener on `envoy.roles.v1.pass.send` and answers its caller; it holds no
+  JetStream call and no notification topic. A broker older than this release refuses to start on such
+  an entry, so the broker takes this release before the deployment lists one.
+  A session's token also gives it its own role send subject and reply prefix,
+  `envoy.roles.v1.send.session.<id>.<context id>` and `_INBOX_envoy.session.<id>.<context id>.roles.>`,
+  where the context id hashes the scope, projects, owner and binding of the token. A session whose id
+  holds a character outside `-/_=A-Za-z0-9` keeps the grant that it had.
+  A `dispatch` entry also gets its own, under its machine id:
+  `envoy.roles.v1.send.dispatch.<machine id>` and `_INBOX_envoy.dispatch.<machine id>.roles.>`. A
+  machine id that holds a dot keeps the grant that it had.
+  A `daemon` entry may name an identity in place of `-`, `daemon/<identity>/*=<account>`, and then gets
+  `envoy.roles.v1.send.daemon.<identity>` and `_INBOX_envoy.daemon.<identity>.roles.>` too. A
+  `daemon/-/*=<account>` entry keeps the grant that it had. The broker now refuses to start on two
+  `dispatch` entries with one machine id, or two `daemon` entries with one identity, because each
+  account would send as the other: give each its own.
+  A `listener` or `webhook-listener` entry of scope `*` also takes the hand-overs, in the queue
+  `envoy-role-pass` alone, and answers them. No other identity gets either, and no static user gets any
+  of these subjects.
+time: 2026-12-27T16:52:00Z
+custom:
+  Issue: INFRA-9913

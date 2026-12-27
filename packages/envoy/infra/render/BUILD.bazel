@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "render",
-    srcs = ["render.go"],
+    srcs = [
+        "containers.go",
+        "render.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/render",
     visibility = ["//visibility:public"],
     deps = [
@@ -16,7 +19,11 @@ go_library(
 go_test(
     name = "render_test",
     size = "small",  # keep
-    srcs = ["render_test.go"],
+    srcs = [
+        "containers_test.go",
+        "render_test.go",
+        "role_service_test.go",
+    ],
     deadline = 60,  # keep
     deps = [
         ":render",
@@ -25,6 +32,8 @@ go_test(
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
+        "@com_github_pulumi_pulumi_command_sdk//go/command",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
     ],

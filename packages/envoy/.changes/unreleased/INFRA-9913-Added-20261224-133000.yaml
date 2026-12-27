@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-infra render nats-config` prints the one-server hub's configuration, and that configuration and `aws:NatsService`'s start script set JetStream's `sync_interval` to `always` where the hub has an auth callout.
+time: 2026-12-24T13:30:00Z
+custom:
+    Issue: INFRA-9913

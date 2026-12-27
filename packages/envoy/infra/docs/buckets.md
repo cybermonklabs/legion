@@ -43,19 +43,26 @@ what the command and the restore after `check` send, and nothing more (`buckets.
   again), and for each copied bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
   `$JS.API.STREAM.CREATE.KV_<B>`, and for the restore after `check`, run as the same user
   (`nats stream restore --inbox-prefix=_INBOX_envoy_buckets`), `$JS.API.STREAM.RESTORE.KV_<B>`
-  and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
+  and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`; and the info and create of `KV_envoy_private_projects`. No
+  stream update and no stream delete: `create` raises and
   changes no bucket, and `recreate` refuses before it connects;
 - subscribe `_INBOX_envoy_buckets.>` alone, the prefix its replies take: a user that subscribes
   `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
+The one-machine setup (`deploy/compose/single-node.compose.yml`) and the AWS components keep it on
+their hubs, beside the callout: each runs `buckets create` as its hub's static user `buckets`
+(`buckets.HubUser`, with exactly `buckets.Grant()` as its rules). Its key is one of the callout's
+`auth_users`, so the auth service never judges it.
 
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
 configuration the listeners' bus declares for it - file storage, one value a key, and the session
-bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It reads each
-named bucket first, and changes no bucket that is there, so it can run again:
+bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It also makes
+`envoy_private_projects`, as the [topology](topology.md) declares it, when `--bucket` names it: no
+listener copies that bucket, so a run that names no bucket leaves it out, and `check` refuses it.
+It reads each named bucket first, and changes no bucket that is there, so it can run again:
 
 - a bucket there at those copies with that configuration is present: the run prints
   `<bucket> present at <n> copies with its own configuration: left as it is` and exits 0;
@@ -102,9 +109,9 @@ creates the same, so there the run prints
 The create never raises or changes a bucket. It sends no stream update even when the server
 answers "stream name already in use", where nats.go's own create updates a stream that differs
 only in its discard policy and direct get. That is what lets a provisioning step that runs on
-every start, such as the single-node compose file's `buckets` service, and a Job that runs on
-every apply run beside the listeners they provision. `create` takes none of the proof's flags
-below, and refuses each with exit 2: it would check nothing with them.
+every start, such as the provisioning job of the one-machine setup and of the AWS components, and
+a Job that runs on every apply run beside the listeners they provision. `create` takes none of the
+proof's flags below, and refuses each with exit 2: it would check nothing with them.
 
 A read or a create the server refuses under the run's grant (`Permissions Violation for Publish`)
 is sent again every 5 seconds, for up to 180 seconds from the run's start, and only then fails the

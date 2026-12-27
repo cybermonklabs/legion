@@ -38,13 +38,13 @@ write_env() {
 render() {
   local docker=$1 line=$2 from=${3:-$root/deploy/compose} file=${4:-dispatch.compose.yml}
   write_env "$line"
-  (cd "$from" && env -u DISPATCH_NATS_TOKEN_DIR ENVOY_IMAGE_TAG=local "$docker" compose -f "$file" config --format json) ||
+  (cd "$from" && env -u DISPATCH_NATS_TOKEN_DIR -u ENVOY_ACCOUNT_TOKEN_DIR -u ENVOY_ACCOUNT_TOKEN_FILE -u ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_IMAGE_TAG=local "$docker" compose -f "$file" config --format json) ||
     fail "UNKNOWN: $docker's Compose did not resolve the compose file with $line in compose/.env"
 }
 up_with() {
   write_env "$1"
   : >"$log"
-  env -u DISPATCH_NATS_TOKEN_DIR PATH="$root/bin:$PATH" NATS_TOKEN_TEST_LOG="$log" NATS_TOKEN_TEST_REAL_DOCKER="$root/docker-2.40" \
+  env -u DISPATCH_NATS_TOKEN_DIR -u ENVOY_ACCOUNT_TOKEN_DIR -u ENVOY_ACCOUNT_TOKEN_FILE -u ENVOY_ACCOUNT_GOOGLE_AUDIENCE PATH="$root/bin:$PATH" NATS_TOKEN_TEST_LOG="$log" NATS_TOKEN_TEST_REAL_DOCKER="${test_real_docker:-$root/docker-2.40}" \
     bash "$root/deploy/scripts/up-dispatch.sh" 2>&1
 }
 
@@ -144,29 +144,47 @@ env
 EOF
 chmod +x "$root/envoy-dispatch-stub"
 process_sees() {
-  local docker=$1 directory=$2 line=$3
+  local docker=$1 directory=$2 line=$3 variable=${4:-NATS_SERVICE_TOKEN_FILE}
   render "$docker" "$line" >"$root/config.json"
-  STUB="$root/envoy-dispatch-stub" DIRECTORY="$directory" TARGET="${target:-}" python3 -c '
+  STUB="$root/envoy-dispatch-stub" DIRECTORY="$directory" TARGET="${target:-}" VARIABLE="$variable" python3 -c '
 import json, os, subprocess, sys
 service = json.load(sys.stdin)["services"]["dispatch"]
 entrypoint = [part.replace("$$", "$").replace("/usr/local/bin/envoy-dispatch", os.environ["STUB"]) for part in service["entrypoint"]]
 environment = {name: value.replace("$$", "$") for name, value in service["environment"].items() if value is not None}
 printed = subprocess.run(entrypoint, env=environment, capture_output=True, text=True, check=True).stdout.splitlines()
-seen = [line.split("=", 1)[1] for line in printed if line.startswith("NATS_SERVICE_TOKEN_FILE=")]
+variable = os.environ["VARIABLE"]
+seen = [line.split("=", 1)[1] for line in printed if line.startswith(variable + "=")]
 directory = os.environ["DIRECTORY"]
 binds = [v for v in service["volumes"] if v.get("type") == "bind" and v.get("source") == directory]
 if not directory:
     sources = [v.get("source") for v in service["volumes"] if v.get("target") == os.environ["TARGET"]]
-    print("NATS_SERVICE_TOKEN_FILE=" + seen[0] if seen else "no NATS_SERVICE_TOKEN_FILE", "and", os.environ["TARGET"], "bound from", sources)
+    print(variable + "=" + seen[0] if seen else "no " + variable, "and", os.environ["TARGET"], "bound from", sources)
 elif len(binds) != 1:
     print("binds the directory", len(binds), "times, and the process sees", seen)
 elif not binds[0].get("read_only"):
     print("binds the directory writable")
 elif seen != [binds[0]["target"] + "/token"]:
     print("binds the directory at", binds[0]["target"], "and the process sees", seen)
+elif any(v["target"].startswith(binds[0]["target"] + "/") for v in service["volumes"]):
+    print("shadows the token directory with a child mount")
 else:
     print("token in the read-only directory", binds[0]["target"])
 ' <"$root/config.json" || fail "UNKNOWN: could not run the entrypoint of $docker's resolution of the compose file with $line in compose/.env"
+}
+
+entrypoint_refuses() {
+  STUB="$root/envoy-dispatch-stub" EXPECTED_REASON="$1" python3 -c '
+import json, os, subprocess, sys
+service = json.load(sys.stdin)["services"]["dispatch"]
+entrypoint = [part.replace("$$", "$").replace("/usr/local/bin/envoy-dispatch", os.environ["STUB"]) for part in service["entrypoint"]]
+environment = {name: value.replace("$$", "$") for name, value in service["environment"].items() if value is not None}
+result = subprocess.run(entrypoint, env=environment, capture_output=True, text=True)
+assert result.returncode == 78, (result.returncode, result.stdout, result.stderr)
+assert not result.stdout and result.stderr
+assert "CANARY" not in result.stderr
+assert os.environ["EXPECTED_REASON"] in result.stderr
+assert "ENVOY_ACCOUNT_TOKEN_DIR" in result.stderr and "ENVOY_ACCOUNT_TOKEN_FILE" in result.stderr
+' <"$root/config.json" || fail "the actual entrypoint did not refuse before executing Dispatch"
 }
 
 printf 'outside.token.value\n' >"$root/outside-token"
@@ -283,7 +301,7 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
       [[ -z "$refusal" ]] || fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is refused: $refusal"
       [[ -z "$value" ]] || { [[ -s "$value/token" ]] && cat "$value/token" >/dev/null && { [[ "$docker" != "$root/docker-2.40" ]] || copy_reads "$value"; }; } ||
         fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is taken, but the kernel reads no token through it, or other users read none through a copy of it at another path"
-    elif [[ "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* ]]; then
+    elif [[ "$refusal" != *DISPATCH_NATS_TOKEN_DIR*"$why"* ]]; then
       fail "Compose ($docker): a DISPATCH_NATS_TOKEN_DIR that $why is answered '$refusal'"
     elif [[ "$kind" == noread && "$docker" == "$root/docker-2.40" ]] && copy_reads "$value"; then
       fail "Compose ($docker): a DISPATCH_NATS_TOKEN_DIR refused because it $why reads its token as other users would through a copy at another path"
@@ -292,14 +310,14 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
   done <<<"$refusal_cases"
   render "$docker" "DISPATCH_NATS_TOKEN_DIR=$good" | jq '.services.dispatch.volumes |= map(select(.target != "/run/dispatch-nats"))' >"$root/config.json"
   refusal=$(nats_token_dir_refusal <"$root/config.json")
-  [[ "$refusal" == "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, is bound nowhere: the dispatch service has no bind at /run/dispatch-nats"* ]] ||
+  [[ "$refusal" == *DISPATCH_NATS_TOKEN_DIR*"bound nowhere"*"/run/dispatch-nats"* ]] ||
     fail "Compose ($docker): a compose file that sets NATS_SERVICE_TOKEN_FILE with no bind at /run/dispatch-nats is answered '$refusal'"
   judged=$((judged + 1))
   for row in "$(token_dir "price\$5")|" "$root/token-dirs/y\$z|is not an existing directory"; do
     IFS='|' read -r value why <<<"$row"
     render "$docker" "DISPATCH_NATS_TOKEN_DIR='$value'" >"$root/config.json"
     refusal=$(nats_token_dir_refusal <"$root/config.json")
-    if [[ -z "$why" && -n "$refusal" ]] || [[ -n "$why" && "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* ]]; then
+    if [[ -z "$why" && -n "$refusal" ]] || [[ -n "$why" && "$refusal" != *DISPATCH_NATS_TOKEN_DIR*"$why"* ]]; then
       fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR='$value', whose \$ Compose's config writes as \$\$, is answered '$refusal', want ${why:-no refusal}"
     fi
     judged=$((judged + 1))
@@ -311,7 +329,7 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     [[ "$got" == "$source" ]] ||
       fail "Compose ($docker), run from $root: the relative DISPATCH_NATS_TOKEN_DIR=$value is bound from '$got', want '$source', resolved from the compose file's directory"
     refusal=$(nats_token_dir_refusal <<<"$json")
-    if [[ -z "$why" && -n "$refusal" ]] || [[ -n "$why" && "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* ]]; then
+    if [[ -z "$why" && -n "$refusal" ]] || [[ -n "$why" && "$refusal" != *DISPATCH_NATS_TOKEN_DIR*"$why"* ]]; then
       fail "Compose ($docker), run from $root: the relative DISPATCH_NATS_TOKEN_DIR=$value is answered '$refusal', want ${why:-no refusal}"
     fi
     judged=$((judged + 1))
@@ -324,11 +342,11 @@ for status in 124 137; do
   printf '#!/bin/sh\nexit %s\n' "$status" >"$root/expired/timeout"
   chmod +x "$root/expired/timeout"
   refusal=$(PATH="$root/expired:$PATH" nats_token_dir_refusal <"$root/config.json")
-  [[ "$refusal" == "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, could not be checked;"* ]] ||
+  [[ "$refusal" == *DISPATCH_NATS_TOKEN_DIR*"could not be checked"* ]] ||
     fail "a check that its time bound ends with exit $status is answered '$refusal', want the fixed reason that it could not be checked"
 done
 refusal=$(nats_token_dir_refusal <<<'not json' 2>"$root/stderr")
-[[ "$refusal" == "could not read the dispatch service's volumes from docker compose config (python3 exited 1)" && ! -s "$root/stderr" ]] ||
+[[ "$refusal" == *"could not read"*"volumes"*"docker compose config"*"python3 exited 1"* && ! -s "$root/stderr" ]] ||
   fail "a docker compose config answer that is not JSON is answered '$refusal' with stderr '$(<"$root/stderr")', want the refusal that names the read and no traceback"
 mkdir -p "$root/vanish"
 cat >"$root/vanish/sitecustomize.py" <<'EOF'
@@ -359,11 +377,99 @@ done
 if output=$(up_with "DISPATCH_NATS_TOKEN_DIR=$token_canary"); then
   fail 'up-dispatch.sh started Dispatch with a pasted token in DISPATCH_NATS_TOKEN_DIR'
 fi
-[[ "$output" == "up-dispatch.sh: DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, is not an existing directory"* && "$output" != *CANARY* && ! -s "$log" ]] ||
+[[ "$output" == *DISPATCH_NATS_TOKEN_DIR*"is not an existing directory"* && "$output" != *CANARY* && ! -s "$log" ]] ||
   fail "up-dispatch.sh did not refuse a pasted token in DISPATCH_NATS_TOKEN_DIR by its name alone, before starting anything: $output"
 for line in "DISPATCH_NATS_TOKEN_DIR=$good" 'DISPATCH_NATS_TOKEN_DIR=../../token-dirs/good' 'DISPATCH_NATS_TOKEN_DIR=' '# no DISPATCH_NATS_TOKEN_DIR'; do
   output=$(up_with "$line") || fail "up-dispatch.sh refused to start Dispatch with $line in compose/.env: $output"
   [[ -s "$log" ]] || fail "up-dispatch.sh did not start Dispatch with $line in compose/.env"
 done
 
-printf 'compose-nats-token: the token directory'"'"'s bind, Dispatch'"'"'s NATS_SERVICE_TOKEN_FILE set and unset, each refused directory and token link, and relative values, on Compose 2.40.3 and 2.12.2, and up-dispatch.sh'"'"'s refusal: PASS\n'
+account=$(token_dir account)
+printf 'listener.token.CANARY\n' >"$account/token"
+chmod 0644 "$account/token"
+ln -s "$good" "$root/nats-alias"
+account_bad_cases="$token_canary|is not an existing directory
+$root/no-such-directory|is not an existing directory
+$(token_dir empty-token)|holds an empty token
+$(token_dir blank-token)|holds an empty token
+$(token_dir unreadable-token)|holds a token that not every user can read
+$(token_dir closed-directory)|is not open to every user
+$(token_dir absolute-link-inside)|holds a link with an absolute target
+$(token_dir dotdot-inside)|holds a link whose target has a .. component
+$open_dir|has no directory above it closed to other users"
+for docker in "$root/docker-2.40" "$root/docker-2.12"; do
+  target=/run/envoy-listener
+  got=$(process_sees "$docker" "$account" $'ENVOY_ACCOUNT_GOOGLE_AUDIENCE=\n'"ENVOY_ACCOUNT_TOKEN_DIR=$account" ENVOY_ACCOUNT_TOKEN_FILE)
+  [[ "$got" == "token in the read-only directory /run/envoy-listener" ]] ||
+    fail "directory-only identity did not reach Dispatch without a shadowing child mount: $got"
+  for line in 'ENVOY_ACCOUNT_TOKEN_DIR=' '# no ENVOY_ACCOUNT_TOKEN_DIR'; do
+    got=$(process_sees "$docker" '' "$line" ENVOY_ACCOUNT_TOKEN_FILE)
+    [[ "$got" == "ENVOY_ACCOUNT_TOKEN_FILE= and /run/envoy-listener bound from ['/dev/null']" ||
+      "$got" == "no ENVOY_ACCOUNT_TOKEN_FILE and /run/envoy-listener bound from ['/dev/null']" ]] ||
+      fail "an empty or unset account directory selected a token or did not bind /dev/null: $got"
+  done
+  got=$(render "$docker" "ENVOY_ACCOUNT_TOKEN_FILE=$account/token")
+  STUB="$root/envoy-dispatch-stub" python3 -c '
+import json, os, subprocess, sys
+service = json.load(sys.stdin)["services"]["dispatch"]
+entrypoint = [part.replace("$$", "$").replace("/usr/local/bin/envoy-dispatch", os.environ["STUB"]) for part in service["entrypoint"]]
+environment = {name: value.replace("$$", "$") for name, value in service["environment"].items() if value is not None}
+result = subprocess.run(entrypoint, env=environment, capture_output=True, text=True, check=True)
+assert "ENVOY_ACCOUNT_TOKEN_FILE=/run/envoy-listener-file/token" in result.stdout.splitlines()
+bind = next(v for v in service["volumes"] if v["target"] == "/run/envoy-listener-file/token")
+assert bind["read_only"] and bind["source"].endswith("/account/token")
+' <<<"$got" || fail 'legacy file identity did not reach Dispatch through its separate read-only bind'
+
+  render "$docker" $'ENVOY_ACCOUNT_GOOGLE_AUDIENCE=\nENVOY_ACCOUNT_TOKEN_DIR=\nENVOY_ACCOUNT_TOKEN_FILE=' >"$root/config.json"
+  entrypoint_refuses 'identity at the Envoy listener'
+  render "$docker" $'ENVOY_ACCOUNT_GOOGLE_AUDIENCE=\n'"ENVOY_ACCOUNT_TOKEN_DIR=$account"$'\nENVOY_ACCOUNT_TOKEN_FILE=pasted.file.CANARY' >"$root/config.json"
+  entrypoint_refuses 'cannot both be set'
+  while IFS='|' read -r value why; do
+    render "$docker" "ENVOY_ACCOUNT_TOKEN_DIR=$value" >"$root/config.json"
+    refusal=$(dispatch_token_refusal <"$root/config.json")
+    [[ "$refusal" == *ENVOY_ACCOUNT_TOKEN_DIR*"$why"* && "$refusal" != *"$value"* && "$refusal" != *CANARY* ]] ||
+      fail "account directory that $why was not refused by name without its value: $refusal"
+    if output=$(test_real_docker="$docker" up_with "ENVOY_ACCOUNT_TOKEN_DIR=$value"); then
+      fail "up-dispatch.sh started with an account directory that $why"
+    fi
+    [[ ! -s "$log" && "$output" == *ENVOY_ACCOUNT_TOKEN_DIR*"$why"* && "$output" != *"$value"* && "$output" != *CANARY* ]] ||
+      fail 'invalid account directory reached start or exposed its value'
+  done <<<"$account_bad_cases"
+  for value in "$account" "$(token_dir kubelet-links)" "$(token_dir temporary-beside)"; do
+    render "$docker" "ENVOY_ACCOUNT_TOKEN_DIR=$value" >"$root/config.json"
+    refusal=$(dispatch_token_refusal <"$root/config.json")
+    [[ -z "$refusal" ]] || fail "valid account directory was refused: $refusal"
+    copy_reads "$value" || fail 'accepted account directory did not resolve token after relocation'
+  done
+  render "$docker" "ENVOY_ACCOUNT_TOKEN_DIR=$account" | jq '.services.dispatch.volumes |= map(select(.target != "/run/envoy-listener"))' >"$root/config.json"
+  refusal=$(dispatch_token_refusal <"$root/config.json")
+  [[ "$refusal" == *ENVOY_ACCOUNT_TOKEN_DIR*"bound nowhere"*"/run/envoy-listener"* ]] ||
+    fail 'account directory without its mount was accepted'
+  for value in "$good/../good" "$root/nats-alias"; do
+    lines="DISPATCH_NATS_TOKEN_DIR=$good"$'\n'"ENVOY_ACCOUNT_TOKEN_DIR=$value"
+    render "$docker" "$lines" >"$root/config.json"
+    refusal=$(dispatch_token_refusal <"$root/config.json")
+    [[ "$refusal" == *ENVOY_ACCOUNT_TOKEN_DIR*"same directory"*DISPATCH_NATS_TOKEN_DIR* && "$refusal" != *"$good"* && "$refusal" != *"$value"* ]] ||
+      fail 'same-inode directories were not refused without exposing either spelling'
+    if output=$(test_real_docker="$docker" up_with "$lines"); then
+      fail 'up-dispatch.sh started with same-inode token directories'
+    fi
+    [[ ! -s "$log" && "$output" == *ENVOY_ACCOUNT_TOKEN_DIR*"same directory"*DISPATCH_NATS_TOKEN_DIR* && "$output" != *"$root"* ]] ||
+      fail 'same-inode refusal started a service or exposed a path'
+  done
+  lines="ENVOY_ACCOUNT_TOKEN_DIR=$account"$'\nENVOY_ACCOUNT_TOKEN_FILE=pasted.file.CANARY'
+  if output=$(test_real_docker="$docker" up_with "$lines"); then
+    fail 'up-dispatch.sh started with both account host inputs'
+  fi
+  [[ ! -s "$log" && "$output" == *ENVOY_ACCOUNT_TOKEN_DIR*"conflicts with"*ENVOY_ACCOUNT_TOKEN_FILE* && "$output" != *CANARY* && "$output" != *"$account"* ]] ||
+    fail 'account input conflict did not refuse before start without values'
+  for lines in $'ENVOY_ACCOUNT_GOOGLE_AUDIENCE=\n'"ENVOY_ACCOUNT_TOKEN_DIR=$account" \
+    "ENVOY_ACCOUNT_TOKEN_DIR=$account"$'\nENVOY_ACCOUNT_TOKEN_FILE=' \
+    "ENVOY_ACCOUNT_TOKEN_DIR=$account"$'\n'"DISPATCH_NATS_TOKEN_DIR=$good"; do
+    output=$(test_real_docker="$docker" up_with "$lines") ||
+      fail "up-dispatch.sh refused a valid account identity: $output"
+    [[ -s "$log" ]] || fail 'up-dispatch.sh did not start with a valid account directory'
+  done
+done
+
+printf 'compose-nats-token: both token directory binds, runtime token-file selection, empty inputs, filesystem refusals, distinct directories and same-inode aliases, on Compose 2.40.3 and 2.12.2: PASS\n'

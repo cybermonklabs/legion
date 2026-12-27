@@ -75,6 +75,14 @@ type SecretsBrokerArgs struct {
 	PodTokenAudience string             `pulumi:"podTokenAudience,optional"`
 	MachineLoginUrl  string             `pulumi:"machineLoginUrl,optional"`
 
+	NatsUrls                pulumi.StringArrayInput        `pulumi:"natsUrls,optional"`
+	NatsSeedSecretArn       pulumi.StringInput             `pulumi:"natsSeedSecretArn,optional"`
+	NatsIssuerSeedSecretArn pulumi.StringInput             `pulumi:"natsIssuerSeedSecretArn,optional"`
+	NatsXkeySeedSecretArn   pulumi.StringInput             `pulumi:"natsXkeySeedSecretArn,optional"`
+	StsIssuer               string                         `pulumi:"stsIssuer,optional"`
+	NatsAudience            string                         `pulumi:"natsAudience,optional"`
+	NatsServices            []SecretsBrokerNatsServiceArgs `pulumi:"natsServices,optional"`
+
 	SignInClientId        string             `pulumi:"signInClientId,optional"`
 	SignInClientSecretArn pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`
 	SignInDomain          string             `pulumi:"signInDomain,optional"`
@@ -93,6 +101,16 @@ type SecretsBrokerAccessTagArgs struct {
 
 func (a *SecretsBrokerAccessTagArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerAccessTag")
+}
+
+type SecretsBrokerNatsServiceArgs struct {
+	Kind      string             `pulumi:"kind"`
+	MachineId string             `pulumi:"machineId,optional"`
+	RoleArn   pulumi.StringInput `pulumi:"roleArn"`
+}
+
+func (a *SecretsBrokerNatsServiceArgs) Annotate(an infer.Annotator) {
+	an.SetToken("aws", "SecretsBrokerNatsService")
 }
 
 type SecretsBrokerDatabaseArgs struct {
@@ -152,6 +170,8 @@ type SecretsBroker struct {
 	ListenerRuleArn    pulumi.StringOutput `pulumi:"listenerRuleArn"`
 	CertificateArn     pulumi.StringOutput `pulumi:"certificateArn"`
 	CloudmapServiceArn pulumi.StringOutput `pulumi:"cloudmapServiceArn"`
+
+	NatsServiceNames pulumi.StringArrayOutput `pulumi:"natsServiceNames"`
 }
 
 type brokerSettings struct {
@@ -169,6 +189,8 @@ type brokerSettings struct {
 	maxCapacity                                      float64
 	protect, scheduleBoundary, disposable, retain    bool
 	accessTag                                        SecretsBrokerAccessTagArgs
+	nats                                             bool
+	natsServiceNames                                 []string
 }
 
 func (s brokerSettings) physical(part string) string {
@@ -419,6 +441,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		s.hostname = args.Hostname
 	}
 	s.publicURL = "https://" + s.hostname
+	if err := s.resolveNats(args); err != nil {
+		return brokerSettings{}, err
+	}
 	return s, nil
 }
 
@@ -466,5 +491,6 @@ func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs,
 	if b.cloudmap != nil {
 		comp.CloudmapServiceArn = b.cloudmap.Arn
 	}
+	comp.NatsServiceNames = pulumi.ToStringArray(b.s.natsServiceNames).ToStringArrayOutput()
 	return comp, nil
 }

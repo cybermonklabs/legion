@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A session on Envoy's one machine trades with `AGENT_SECRETS_MACHINE_IDENTITY=issuer-socket`, `AGENT_SECRETS_ISSUER_SOCKET` naming the identity issuer's socket and `AGENT_SECRETS_KEY_DIR` naming the directory of its key, beside `AGENT_SECRETS_URL` and `NATS_AUTH=broker`. At each trade the client asks the socket for a pod token for the session id it trades under now and its key, and trades that token at once; the token is held in memory alone, and a new session id, as `/clear` makes, asks for a token of its own. The key is the `key.pem` in that directory, made once, mode 0600 in a directory of mode 0700, where none is there. The identity always trades as the session, never as a person signed in on the machine. A setting missing is refused naming it, and a socket that answers no token is refused with what it said, naming `AGENT_SECRETS_ISSUER_SOCKET` and never its path.
+time: 2026-12-24T14:34:15Z
+custom:
+    Issue: INFRA-9913

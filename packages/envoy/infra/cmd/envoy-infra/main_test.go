@@ -77,7 +77,6 @@ func (brokenStdout) Write([]byte) (int, error) {
 	return 0, errors.New("write /dev/stdout: bad file descriptor")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t), noStack(t)); code != 1 {
@@ -97,7 +96,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles, fanout, barrier-read or step-read, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles, single-node, fanout, barrier-read or step-read, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -162,7 +161,6 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
@@ -198,7 +196,6 @@ authorization {
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
-// If this test fails because it is brittle, delete it.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
@@ -229,12 +226,14 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			`# a replica of the auth service that answers nothing is dropped from the callout'"'"'s queue group within 80 s`+"\n"+
 			`ping_interval: "20s"`+"\n"+
 			"ping_max: 2\n"+
+			"# one server holds the only copy of each store: a write is on disk before the server acknowledges it\n"+
+			"jetstream {\n  sync_interval: always\n}\n"+
 			"' > /tmp/n.conf", 1)
 		if stdout != want {
 			t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
 		}
 	})
-	t.Run("without a callout, the script printed before callouts existed", func(t *testing.T) {
+	t.Run("without a callout", func(t *testing.T) {
 		stdout, stderr, code := render(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions"}`)
 		if code != 0 || stderr != "" {
 			t.Fatalf("exit %d, stderr %q; want 0 and no stderr", code, stderr)

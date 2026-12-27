@@ -14,6 +14,10 @@ const (
 	natsMonitorPort = 8222
 )
 
+// DefaultNatsImage is aws:NatsService's default image: the hub's nats-server at the digest testnats.HubImage
+// names, the digest single-node.compose.yml pins too.
+const DefaultNatsImage = "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+
 const tailnetLocalAddrPort = "127.0.0.1:41234"
 
 type NatsContainers struct {

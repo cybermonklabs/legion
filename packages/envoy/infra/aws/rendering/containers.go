@@ -7,11 +7,11 @@ func portMapping(port int) core.Object {
 }
 
 func mountPoint(volume, path string) core.Object {
-	return core.Object{
-		{Key: "sourceVolume", Value: volume},
-		{Key: "containerPath", Value: path},
-		{Key: "readOnly", Value: false},
-	}
+	return mountAt(volume, path, false)
+}
+
+func mountAt(volume, path string, readOnly bool) core.Object {
+	return core.Object{{Key: "sourceVolume", Value: volume}, {Key: "containerPath", Value: path}, {Key: "readOnly", Value: readOnly}}
 }
 
 func healthCheck(command string, startPeriod int) core.Object {

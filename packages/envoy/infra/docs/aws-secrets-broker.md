@@ -60,6 +60,8 @@ this package can show.
 | `apiAccounts`, `services`, `serviceLogins`, `eksOidcIssuerUrl`, `podTokenAudience` | none, `agent-secrets` | `BROKER_API_ACCOUNTS` (caller → subject), `BROKER_SERVICES` (service → subject), `BROKER_SERVICE_LOGINS` (subject → service), and the issuer of their tokens. |
 | `machineLoginUrl` | none | `BROKER_MACHINE_LOGIN_URL`. |
 | `signInClientId`, `signInClientSecretArn`, `signInDomain`, `signInIssuer` | sign-in off; Google | The OAuth client people approve requests through, all three or none. |
+| `natsUrls`, `natsSeedSecretArn`, `natsIssuerSeedSecretArn`, `natsXkeySeedSecretArn`, `stsIssuer`, `natsAudience` | none: no NATS auth service | All six or none. The NATS auth service: the hub, the secrets holding the seeds of its user, its account (the callout's `issuer`) and its curve key (the callout's `xkey`), the issuer of the account's outbound identity federation (`BROKER_AWS_STS_ISSUER`), and the audience each service's STS token carries (`BROKER_NATS_AWS_AUDIENCE`). The start writes each seed ECS injects to a file only the broker's user reads. See [The auth callout and the role service on AWS](aws-roles.md#the-auth-service). |
+| `natsServices` | none | `{kind, machineId, roleArn}`: each AWS service the auth service admits, as `BROKER_NATS_SERVICES`. `listener`, `webhook-listener` and `dispatch` name the machine id each serves; `role-service` names none. A listener that takes GitHub's webhooks is a `webhook-listener`, and one with no webhook a `listener`. |
 | `backupSchedule` | `cron(30 0 * * ? *)` | |
 | `databaseClientImage` | `postgres:17.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap runs. A tag is taken too; `postgres:17.11-alpine` keeps the image earlier versions ran. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
 | `alarmTopicEncryption` | `key` | Without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, which `administrators` administer, protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
@@ -70,7 +72,9 @@ this package can show.
 `brokerUrl`, `secretsPrefix`, `kmsKeyArn` (encrypt a secret the broker serves under it),
 `executionRoleArn`, `taskRoleArn`, `logGroupName`, `serviceName`, `clusterArn`, and, behind the load
 balancer, `albArn`, `albListenerArn`, `targetGroupArn`, `listenerRuleArn`, `certificateArn` and,
-with `privateDns`, `cloudmapServiceArn` (each empty otherwise).
+with `privateDns`, `cloudmapServiceArn` (each empty otherwise). `natsServiceNames` lists each entry
+of `natsServices` as `<kind>/<machineId>`, with `-` for no machine id, for the inputs of that name of
+`aws:WebhookListener` and `aws:RoleService`.
 
 ### Role names
 
@@ -97,8 +101,16 @@ beside `existingDatabase`, `backupScheduleBoundaryDescription` with `scheduleRol
 and `kmsMetadataReadsSid` without `metadataReaders`, each of which describes a piece the component
 would not make; a name too long for a target group, a load balancer or a role, or, with no
 `namePrefix`, for the dump bucket once its `-<account id>-<region>` suffix is added (24 characters
-fit); an `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; and every
-input the other AWS components refuse for roles, tags and seeds.
+fit); an `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a NATS
+input without the other five, or `natsServices` without them; a `stsIssuer` that is not an https URL
+with no user, query or fragment; a `natsAudience` that is empty or holds a space or a control
+character; a `natsServices` entry of a kind other than `listener`, `webhook-listener`, `dispatch` or
+`role-service`, a machine id where the kind takes none or a missing one where it takes one, a
+second listener on one machine id, a `dispatch` machine id that a role send's subject cannot hold
+(one with a `.`), or no `roleArn`; and
+every input the other AWS components refuse for roles, tags and seeds. Once the roles' ARNs
+resolve, the broker's task definition fails on a `roleArn` that is not
+`arn:aws:iam::<account>:role/<path/name>`, or on a role another entry names.
 
 ### Moving an existing deployment onto it
 

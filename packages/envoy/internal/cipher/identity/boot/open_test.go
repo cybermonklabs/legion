@@ -55,6 +55,10 @@ func everyIssuer(i issuers) map[string]string {
 	}
 }
 
+func stsEnv(i issuers) map[string]string {
+	return map[string]string{"BROKER_AWS_STS_ISSUER": i.sts.URL(), "BROKER_NATS_AWS_AUDIENCE": "nats-aws"}
+}
+
 func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
 	reads := newCountingKeys(t)
 	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
@@ -165,19 +169,19 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 		"BROKER_NATS_K8S_AUDIENCE": "nats-cluster", "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
 		"BROKER_POD_REGISTRATION_AUDIENCE": "broker-registration",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, withEnv(env, stsEnv(i))), newCountingKeys(t).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	var issuersOf []string
 	for _, caller := range b.Registry.Callers(identity.UseNATS) {
-		for _, url := range []string{i.cluster.URL(), i.google.URL()} {
+		for _, url := range []string{i.cluster.URL(), i.google.URL(), i.sts.URL()} {
 			if caller.TakesIssuer(url) {
 				issuersOf = append(issuersOf, string(caller.Kind())+"="+url)
 			}
 		}
 	}
-	if want := []string{"kubernetes=" + i.cluster.URL(), "google=" + i.google.URL()}; !slices.Equal(issuersOf, want) {
+	if want := []string{"kubernetes=" + i.cluster.URL(), "google=" + i.google.URL(), "aws=" + i.sts.URL()}; !slices.Equal(issuersOf, want) {
 		t.Errorf("Callers(UseNATS) = %v, want %v", issuersOf, want)
 	}
 	if b.PodRegistration == nil {

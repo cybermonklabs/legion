@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
-# gazelle:build_tags natslive
+# gazelle:build_tags natslive,aws_scenario
 
 go_library(
     name = "aws",
@@ -27,8 +27,10 @@ go_library(
         "oncetask.go",
         "providerversion.go",
         "role.go",
+        "roleservice.go",
         "secretsbroker.go",
         "secretsbroker_iam.go",
+        "secretsbroker_nats.go",
         "secretsbroker_service.go",
         "secretsbroker_storage.go",
         "securitygroup.go",
@@ -49,12 +51,14 @@ go_library(
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "@com_github_distribution_reference//:reference",
+        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cloudwatch",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cognito",
@@ -86,6 +90,7 @@ go_test(
     name = "aws_test",
     size = "small",  # keep
     srcs = [
+        "aws_unchanged_test.go",
         "defaults_wired_test.go",
         "dispatch_defaults_test.go",
         "dispatch_eventstore_test.go",
@@ -95,6 +100,7 @@ go_test(
         "dispatch_scripts_live_test.go",
         "dispatch_scripts_test.go",
         "dispatch_seeds_test.go",
+        "dispatch_settings_test.go",
         "dispatch_tls_test.go",
         "ecsexec_test.go",
         "eventstore_test.go",
@@ -109,7 +115,12 @@ go_test(
         "oncetask_test.go",
         "providerversion_test.go",
         "rdsbundle_test.go",
+        "rendered_role_send_test.go",
+        "rendered_scenario_test.go",
+        "rendered_session_test.go",
+        "roleservice_test.go",
         "secretsbroker_defaults_test.go",
+        "secretsbroker_nats_test.go",
         "secretsbroker_oracle_test.go",
         "seeds_test.go",
         "taskalarm_test.go",
@@ -118,6 +129,7 @@ go_test(
         "webhooklistener_alarms_test.go",
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",
+        "webhooklistener_token_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -128,19 +140,36 @@ go_test(
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/render",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/testexec",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_nats_io_nuid//:nuid",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
@@ -152,6 +181,10 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_stretchr_testify//require",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//network",
+        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
 

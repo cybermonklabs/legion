@@ -251,3 +251,12 @@ func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
 	}
 	return filters
 }
+
+// NatsTokenMetricFilter is the filter a component named name registers, where its natsAudience is set, on the line
+// its token writer logs at each token it writes (NatsTokenWrittenLine), which its stale-token alarm counts.
+func NatsTokenMetricFilter(name, namespace string) MetricFilter {
+	return MetricFilter{
+		LogicalName: name + "-nats-token-written-filter", Pattern: `"` + NatsTokenWrittenLine + `"`,
+		MetricName: "NatsTokenWritten", MetricNamespace: namespace,
+	}
+}

@@ -23,6 +23,7 @@ var storeEnvs = map[string]storeEnv{
 	"aws":    {policytest.Prefix, map[string]string{"BROKER_SECRETS_KMS_KEY_ARN": awsKeyARN}, "kms_key_arn", awsKeyARN},
 	"gcp":    {"projects/000000000000/secrets/agent-secrets-", map[string]string{"BROKER_SECRETS_KMS_KEY_NAME": gcpKeyName}, "kms_key_name", gcpKeyName},
 	"memory": {policytest.Prefix, map[string]string{"BROKER_MEMORY_SECRETS_FILE": "memory-secrets.json"}, "memory_secrets_file", "memory-secrets.json"},
+	"none":   {"none/", nil, "", ""},
 	"onepassword": {"cipher-", map[string]string{
 		"BROKER_ONEPASSWORD_VAULT":          onePasswordVault,
 		"BROKER_ONEPASSWORD_TOKEN_FILE":     "/run/agent-secrets/onepassword-token",

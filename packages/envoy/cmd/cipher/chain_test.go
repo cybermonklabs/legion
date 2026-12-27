@@ -512,7 +512,7 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	t.Parallel()
 	binary := chainPatientBinary(t)
-	for _, b := range backends.All() {
+	for _, b := range backends.Holding() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
 			settings := storeSettings(store, "agent-secrets-vm")
@@ -879,7 +879,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			t.Fatalf("exit %d, stdout %q, stderr %q, %d machine exchanges; want the machine source to sign", code, stdout, stderr, len(machineExchanges(broker)))
 		}
 	}
-	for _, b := range backends.All() {
+	for _, b := range backends.Holding() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
 			rows := []struct {

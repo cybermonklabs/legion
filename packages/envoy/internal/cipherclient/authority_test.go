@@ -1,0 +1,87 @@
+package cipherclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func authorityClient(t *testing.T, authorities ...any) *Client {
+	t.Helper()
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		body := map[string]any{"acc" + "ess_token": "token-" + string(rune('a'+n)), "token_type": "DPoP", "expires_in": 3600}
+		if authority := authorities[min(n, len(authorities)-1)]; authority != nil {
+			body["authority"] = authority
+		}
+		return http.StatusOK, body
+	})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return client
+}
+
+func statedAuthority(project string, generation int) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{
+		"scope": "named", "read_only": false, "approve_only": false, "projects": []string{project}, "owner": "legion-infra", "binding_generation": generation,
+	})
+	return raw
+}
+
+func TestARenewedTokenBringsItsOwnAuthority(t *testing.T) {
+	t.Parallel()
+	client := authorityClient(t, statedAuthority("INFRA", 1), statedAuthority("LEGION", 2))
+	want := map[string]native.TokenAnswer{
+		"token-a": {Scope: "named", Projects: []string{"INFRA"}, Owner: "legion-infra", BindingGeneration: 1},
+		"token-b": {Scope: "named", Projects: []string{"LEGION"}, Owner: "legion-infra", BindingGeneration: 2},
+	}
+	first, err := client.Token(context.Background())
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	client.held.Load().renewsAt = time.Now()
+	second, err := client.Token(context.Background())
+	if err != nil {
+		t.Fatalf("Token at its renewal: %v", err)
+	}
+	if first.AccessToken != "token-a" || second.AccessToken != "token-b" {
+		t.Fatalf("the client held %s and then %s, want token-a and then token-b", first.AccessToken, second.AccessToken)
+	}
+	for _, token := range []*Token{first, second} {
+		if authority, err := token.Authority(); err != nil || !reflect.DeepEqual(authority, want[token.AccessToken]) {
+			t.Errorf("%s has the authority %+v, %v, want %+v", token.AccessToken, authority, err, want[token.AccessToken])
+		}
+	}
+}
+
+func TestOnlyAUseOfTheAuthorityRefusesAnAnswerWithoutOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		authority any
+		none      bool
+	}{
+		{"an auth service of an earlier release", nil, true},
+		{"an authority without its generation", map[string]any{"scope": "named", "read_only": false, "approve_only": false, "projects": []string{}}, false},
+		{"an authority that is no object", "named", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			token, err := authorityClient(t, row.authority).Token(context.Background())
+			if err != nil || token.AccessToken != "token-a" {
+				t.Fatalf("Token = %+v, %v, want the token: a client that needs no authority goes on", token, err)
+			}
+			authority, err := token.Authority()
+			if err == nil || errors.Is(err, ErrNoAuthority) != row.none {
+				t.Errorf("Authority = %+v, %v, want an error that is ErrNoAuthority: %t", authority, err, row.none)
+			}
+		})
+	}
+}

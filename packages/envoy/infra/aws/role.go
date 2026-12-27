@@ -16,6 +16,7 @@ type roleSettings struct {
 	boundary   pulumi.StringInput
 	path       string
 	namePrefix string
+	trust      pulumi.StringInput
 }
 
 var iamRoleNamePrefix = regexp.MustCompile(`^[\w+=,.@-]{1,38}$`)
@@ -86,6 +87,9 @@ func newTaskRole(ctx *pulumi.Context, logicalName string, s roleSettings, manage
 		Path:             pulumi.String(cmp.Or(s.path, "/")),
 		Tags:             tags,
 	}
+	if s.trust != nil {
+		args.AssumeRolePolicy = s.trust
+	}
 	if s.boundary != nil {
 		args.PermissionsBoundary = s.boundary
 	}
@@ -137,5 +141,30 @@ var ecsExecPolicy = core.PyJSON(core.Object{
 		{Key: "Resource", Value: "*"},
 	}}},
 }, core.PyJSONOptions{EnsureASCII: true})
+
+func identityTokenPolicy(audience string) string {
+	return policyDocument(core.Object{
+		{Key: "Effect", Value: "Allow"},
+		{Key: "Action", Value: "sts:GetWebIdentityToken"},
+		{Key: "Resource", Value: "*"},
+		{Key: "Condition", Value: core.Object{
+			{Key: "ForAllValues:StringEquals", Value: core.Object{{Key: "sts:IdentityTokenAudience", Value: audience}}},
+			{Key: "Null", Value: core.Object{{Key: "sts:IdentityTokenAudience", Value: "false"}}},
+			{Key: "StringEquals", Value: core.Object{{Key: "sts:SigningAlgorithm", Value: "RS256"}}},
+			{Key: "NumericLessThanEquals", Value: core.Object{{Key: "sts:DurationSeconds", Value: "3600"}}},
+		}},
+	})
+}
+
+func ecsTasksTrustPolicyOf(account string) string {
+	return policyDocument(core.Object{
+		{Key: "Effect", Value: "Allow"},
+		{Key: "Principal", Value: core.Object{{Key: "Service", Value: "ecs-tasks.amazonaws.com"}}},
+		{Key: "Action", Value: "sts:AssumeRole"},
+		{Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: core.Object{{Key: "aws:SourceAccount", Value: account}}}}},
+	})
+}
+
+func roleNameOf(arn string) string { return arn[strings.LastIndex(arn, "/")+1:] }
 
 const ecsTaskExecutionPolicy = string(iam.ManagedPolicyAmazonECSTaskExecutionRolePolicy)

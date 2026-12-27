@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Envoy image holds `/usr/local/bin/envoy-identity`, which runs `envoy-identity issuer`, the one machine's token issuer, and `envoy-identity sts`, an AWS task's token writer; `envoy-identity --version` prints its release. A session asks the issuer's socket for its token with `POST /v1/session-token` and the body `{"session": <the id its client trades under now>, "thumbprint": <the RFC 7638 thumbprint of its key>}`, and nothing else. The issuer keeps one random pod uid for each session id and key while it runs, registers the session id for that pod and key at the auth service (`POST /v1/oauth/exchange/pod-sessions`, with a pod token of the registration audience) at every request, so the registration does not lapse, and answers `{"token", "pod_uid", "expires_at"}`: a pod token of the exchange audience for that pod, living the issuer's `--lifetime`. A refusal of the auth service is answered with its status and its words.
+time: 2026-12-24T14:34:15Z
+custom:
+    Issue: INFRA-9913

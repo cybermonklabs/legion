@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type world struct {
@@ -646,6 +647,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 		}
 		step("check", "--first-deployment")
 		step("create")
+		step("create", "--bucket", topology.PrivateProjectsBucket)
 		step("check")
 		operatorJS, err := watcher.JetStream()
 		if err != nil {
@@ -706,6 +708,8 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 	}{
 		{"$JS.API.STREAM.CREATE.KV_" + bus.SessionBucket, []string{"create", "--bucket", bus.SessionBucket}},
 		{"$JS.API.STREAM.INFO.KV_" + bus.SessionBucket, []string{"create", "--bucket", bus.SessionBucket}},
+		{"$JS.API.STREAM.CREATE.KV_" + topology.PrivateProjectsBucket, []string{"create", "--bucket", topology.PrivateProjectsBucket}},
+		{"$JS.API.STREAM.INFO.KV_" + topology.PrivateProjectsBucket, []string{"create", "--bucket", topology.PrivateProjectsBucket}},
 		{"$JS.API.STREAM.INFO." + bus.Stream, []string{"check", "--first-deployment", "--bucket", bus.SessionBucket}},
 	} {
 		t.Run("control without "+c.subject, func(t *testing.T) {

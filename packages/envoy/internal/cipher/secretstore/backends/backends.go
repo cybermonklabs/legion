@@ -31,6 +31,14 @@ func All() []secretstore.Backend {
 	return all
 }
 
+// Holding is All without each store that holds no secret (secretstore.Empty).
+func Holding() []secretstore.Backend {
+	return slices.DeleteFunc(All(), func(b secretstore.Backend) bool {
+		_, empty := b.(secretstore.Empty)
+		return empty
+	})
+}
+
 func Lookup(name string) (secretstore.Backend, error) {
 	if b, ok := registry[name]; ok {
 		return b, nil
