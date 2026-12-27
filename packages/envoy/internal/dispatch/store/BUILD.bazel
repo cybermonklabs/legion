@@ -196,14 +196,17 @@ go_test(
         "class_agreement_test.go",
         "class_corpus_test.go",
     ],
-    data = ["testdata/classof_sent.tsv.gz"],
+    data = ["testdata/classof_sent.tsv.zst"],
     deadline = 60,
     embed = [":store"],
     env = {"GOMAXPROCS": "3"},
     package_test_files = False,
     race = "off",
     tags = ["cpu:3"],
-    deps = ["//packages/envoy/internal/dispatch/store/internal/sqlparse"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/internal/sqlparse",
+        "@com_github_klauspost_compress//zstd",
+    ],
 )
 
 # keep

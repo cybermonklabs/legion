@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestDiffMatchesNormalizedTextAndRequiresWriteForUtility(t *testing.T) {
@@ -86,14 +88,23 @@ func TestTheCensusIsReadFromTheWholeTreeAndAnEmptyOneIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shard, "api.txt"), []byte("\"select 2 from things\"\n\"select id from things\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
-	err := run([]string{"diff", "--texts", census, "--tsv", tsv}, &stdout, &stderr)
-	var missing missingTextsError
-	if !errors.As(err, &missing) || missing != 1 || stdout.String() != "\"select id from things\"\n" {
-		t.Errorf("diff of a census in a subdirectory = %v, %q; want the one unlabelled text", err, stdout.String())
+	encoder, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := "read 2 SQL texts from 1 census text files under " + census + "\n"; !strings.HasPrefix(stderr.String(), want) {
-		t.Errorf("diff stderr = %q, want it to start %q", stderr.String(), want)
+	if err := os.WriteFile(tsv+".zst", encoder.EncodeAll([]byte(labeled), nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, labels := range []string{tsv, tsv + ".zst"} {
+		var stdout, stderr bytes.Buffer
+		err := run([]string{"diff", "--texts", census, "--tsv", labels}, &stdout, &stderr)
+		var missing missingTextsError
+		if !errors.As(err, &missing) || missing != 1 || stdout.String() != "\"select id from things\"\n" {
+			t.Errorf("diff of a census in a subdirectory with %s = %v, %q; want the one unlabelled text", filepath.Base(labels), err, stdout.String())
+		}
+		if want := "read 2 SQL texts from 1 census text files under " + census + "\n"; !strings.HasPrefix(stderr.String(), want) {
+			t.Errorf("diff stderr = %q, want it to start %q", stderr.String(), want)
+		}
 	}
 }
 

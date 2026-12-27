@@ -1,16 +1,17 @@
 package store
 
 import (
-	"compress/gzip"
 	"encoding/csv"
 	"errors"
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
-	const corpus = "testdata/classof_sent.tsv.gz"
+	const corpus = "testdata/classof_sent.tsv.zst"
 	file, err := os.Open(corpus)
 	if errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("%s is missing; the statement census writes it", corpus)
@@ -19,12 +20,12 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	gz, err := gzip.NewReader(file)
+	sent, err := zstd.NewReader(file)
 	if err != nil {
-		t.Fatalf("%s gzip header: %v", corpus, err)
+		t.Fatalf("%s: %v", corpus, err)
 	}
-	defer gz.Close()
-	r := csv.NewReader(gz)
+	defer sent.Close()
+	r := csv.NewReader(sent)
 	r.Comma, r.Comment = '\t', '#'
 	header, err := r.Read()
 	if err != nil {

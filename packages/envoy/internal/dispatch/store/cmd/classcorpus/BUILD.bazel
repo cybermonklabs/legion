@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/internal/sqlparse",
         "//packages/envoy/internal/dispatch/store/internal/txrecord",
+        "@com_github_klauspost_compress//zstd",
     ],
 )
 
@@ -25,4 +26,5 @@ go_test(
     timeout = "short",
     srcs = ["main_test.go"],
     embed = [":classcorpus_lib"],
+    deps = ["@com_github_klauspost_compress//zstd"],
 )
