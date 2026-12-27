@@ -477,11 +477,13 @@ export const REFERENCE_TARGETS_MAX = 256;
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
- * /api/v1/artifacts/{id}/comments` resume any delivery still owed and answer `201` with
+ * /api/v1/artifacts/{id}/comments` answer `201` with
  * `IDEMPOTENCY_REPLAYED_HEADER` and the resource read afresh in the first answer's shape (a
  * broadcast with the first answer's `excluded`), so a recipient whose attempt a live sender holds
  * can still read `pending`, and a repeat after a lost answer is that replay, never
- * `409 IDEMPOTENCY_KEY_COMMITTED`. `POST /api/v1/issues/{key}/status-change` keeps a recovery
+ * `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's route (`POST` to `/artifacts` of a session, an issue
+ * or a project) does the same where the first answer was lost, from the file it stored.
+ * `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
  * only the steps the point does not hold. Where a first answer was a comment or an issue message,

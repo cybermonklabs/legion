@@ -12,7 +12,7 @@ Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
+- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
 
 - with `--statuses-only` after a recorded lane gap whose loss the repair could name:
   it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.
@@ -39,7 +39,7 @@ It exits 2 and names the time after which it starts.
 The Job takes nothing else of the app.
 Its `backoffLimit: 0` and `restartPolicy: Never` keep Kubernetes from starting it again.
 
-Run the commands below from a checkout of the release that is deployed, with a login that may read the Deployment and create Jobs in Dispatch's namespace.
+Run the commands below from a checkout of the release that is deployed, with a login that may read the Deployment, create Jobs and read their logs in Dispatch's namespace.
 Where a deployment gives that only through a cluster-admin entitlement, take the entitlement first, as the deployment's own runbook says; the one-off pod of the infra README's [The pods](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-pods) needs the same login.
 
 ```sh
@@ -55,7 +55,7 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only` after a recorded lane gap.
+- `--statuses-only` after a recorded lane gap whose loss the repair could name.
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.
@@ -73,8 +73,8 @@ Choose the hours in which the installations' own steady use is lowest, so the re
 ## The readings and the allowance
 
 `--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
-Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the last 7 days on which no backfill ran.
-Read those readings in Cloud Logging, over the last 7 days, with this query:
+Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
+Read those readings in Cloud Logging, over those days, with this query:
 
 ```
 jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true

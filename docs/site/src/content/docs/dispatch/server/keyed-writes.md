@@ -35,14 +35,14 @@ It runs no unfixed newer build as a negative control.
 
 Drain an early answer's unread body within the route's body limit because browsers such as WebKit and Firefox can send the whole upload before reading the answer and otherwise see a connection reset.
 The drain does not wrap the outer service-token refusal.
-A client that sends `Expect: 100-continue` can wait for permission before sending its body, so an early answer must leave that body unread.
+A client that sends `Expect: 100-continue` can wait for permission before sending its body, so an early answer must leave a body unread that no layer has begun to read.
 
 `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored because it writes nothing and the missing issue-create grant can change while the key is retained.
 Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from another of the person's credentials, and its answer must name the expiry of the personal token that sent it.
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
-A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and is never sent until an operator deletes its rows or restores its document; it is sent only if restored within `model.IntentMaxRetryAge` of the write.
+A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, for 72 hours at most and for at most 100 such attempts a pass, and the attempt stays pending and is never sent until an operator deletes its rows or restores its document; it is sent only if restored within `model.IntentMaxRetryAge` of the write, or within 72 hours for an attempt of a build without delivery intents.
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 

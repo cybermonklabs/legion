@@ -328,6 +328,7 @@ Unlinked project documents and project settings keep their own subjects.
 
 To print one document event, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.
 Set `ENVOY_ALLOW_REMOTE_NATS=1` where `envoy.json` names a server on another machine.
+Where that server requires a user, also set `NATS_NKEY_SEED_FILE` or `NATS_SERVICE_TOKEN_FILE`: `natstail` never uses `envoy.natsSeed`.
 
 A Legion run's records go out on a family of their own:
 

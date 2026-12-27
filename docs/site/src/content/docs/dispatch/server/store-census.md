@@ -15,7 +15,7 @@ Projected node kinds are compared by their current facts, not raw tuple totals: 
 The dangling-citation count excludes citations unrelated to the restore or a recorded move: prose `#b-` links are unvalidated and deleted blocks can remain unresolved on a healthy store.
 Neither `dangling_citations` nor `collisions` refuses the census, and `returning=` can be above 0 before the restore by design.
 Do not widen that count and continue to require the moved set to be zero.
-For a project finding, run the cure printed on its line rather than assuming the backfill repairs every class.
+For a project finding, run the cure printed on its line, except for a `missing` block of a retired document, which the backfill leaves as it is.
 An `orphaned` line prints none: the block-index tick clears a document's where its issue still stands, and nothing clears another kind's.
 A `differs` finding needs a person to compare the row and node: a node's project cannot move.
 A row with an empty or whitespace-containing party has no command cure because the store refuses that party.

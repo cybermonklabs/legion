@@ -5822,8 +5822,7 @@ writes:
 - `stored-order.txt`: the command's standard output and standard error. That is one line for each
   document, one line for each mismatch, and the summary line `stored-order: documents=N clean=N
   mismatched=N refused=N failed=N`, which INFRA-707's checker from eb0fe0be on ends with
-  ` unchecked=N`: a document it compared no update and no version of, which it never counts as
-  clean, and for which it exits 1.
+  ` unchecked=N`: a document it compared no update and no version of, which it never counts as clean, and for which it exits 1 only where `--artifact` names it or no document was compared.
 - `stored-order.json`: the checker's fields from `state.json` (`dispatch_commit`, `built_from`,
   `overlay_source`, `overlay_files`, `registration`, `renderer_matches` and `sha256`), `exit`,
   `since`, and `documents`, `clean`, `mismatched`, `refused`, `failed` and `unchecked`, from the
@@ -5838,7 +5837,7 @@ writes:
   only for a step that typed.
 
 `cluster.sh` prints one line with the checker (its commits and `renderer_matches`) and the counts.
-Exit 0 means that every document replays. Exit 1 (a mismatch, a refused document, or a read that
+Exit 0 means that every document it compared replays. Exit 1 (a mismatch, a refused document, or a read that
 failed) is a correctness finding, not a failed step: the step goes on, and it writes no
 `step-failed.json` reason. `collect` writes `<run>/STORED-ORDER.md`, which names the checker (the
 dispatch commit, its own tree or the overlay's source commit and files or the escape's commit,

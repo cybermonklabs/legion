@@ -230,14 +230,14 @@ To undo the `text_trees` partitioning, run the down files in order `202612210813
 A release that reverts the partitioning keeps the three up files, since the edit check refuses a head that drops a landed version.
 It ships one forward migration, above every other, whose text is the three down files in that order, not one migration per file, which could stop part-way or run out of order.
 When boot or `envoy-dispatch migrate` refuses a plain `text_trees` with partitioning versions recorded, use its printed `store.TextTreesRecoveryCommand` to run the three files and delete those versions in one transaction before migrating again.
-The recovery, with its delete, is only for when a build that holds the three migrations is the deployment's target, though pods of the revert may still serve while it rolls out; a printed command is no proof of that.
-Never run it while a revert build is the target: that build keeps the three up files, so after the delete its next migrations run them again and partition the table under a build that cannot make a partition for a new version.
-A later redeploy of the revert runs the three down files in that order without the delete, by hand or as a forward migration of the revert under a new version.
+The recovery, with its delete, is only for when a build that stores `text_trees` in partitions is the deployment's target, though pods of the revert may still serve while it rolls out; a printed command is no proof of that.
+Never run it while a revert build is the target: that build keeps the three up files, so after the delete its next migrations can run them again and partition the table under a build that cannot make a partition for a new version.
+Once the table is partitioned again, a later redeploy of the revert runs the three down files in that order without the delete, by hand or as a forward migration of the revert under a new version.
 
 A store on the request path may make a missing partition, because `ATTACH PARTITION` takes only SHARE UPDATE EXCLUSIVE on the parent, which blocks no read or write.
 It sends the create and the attach in one batch, so that the transaction holds its transaction id only briefly.
 Keep request-path stores from repairing detach-pending partitions because `FINALIZE` can wait for older snapshots across the database while holding a shared-pool connection.
-`FINALIZE` leaves a bound-matching CHECK, allowing the off-request repair to attach the table again without scanning its rows.
+Up to PostgreSQL 18, `FINALIZE` leaves a bound-matching CHECK, allowing the off-request repair to attach the table again without scanning its rows.
 Finish a pending detach before another `DETACH … CONCURRENTLY`: PostgreSQL refuses the latter with SQLSTATE `55000`.
 Keep `pg_get_expr(relpartbound, 0)` in the partition catalog read: passing the partition OID opens it and can queue behind `FINALIZE`'s ACCESS EXCLUSIVE lock.
 Keep the detach lock bound separate from its longer statement bound, so ordinary lock waits remain retryable as `55P03` rather than becoming non-retried `57014` statement timeouts.
@@ -248,8 +248,8 @@ The standalone-drop lock bound must outlast `deadlock_timeout` to let PostgreSQL
 Allow time for unlinking a detached table's files at commit: a 136 GB partition took 20.9 seconds in the measured copy.
 
 A kept-count unit must reach an ask's links through an index on the target, because a scan of a counted table at production's size cannot end within the unit's bounds, and then no count is ever stored.
-A migration that changes a counting trigger or a function that it or the count calls sets the new `refs.keptCountManifest` in the same pull request, because the worker stores nothing while they differ.
-Its worker sets its transaction and statement bounds with `SET` before its first read, because a `select set_config(…)` would take a snapshot before any bound could end it.
+A migration that changes a counting trigger or a function that it or the count calls sets the new `refs.keptCountManifest` in the same pull request, because the worker stores no count while they differ.
+Its worker sets its transaction and statement bounds with `SET` before its first read, because a `select set_config(…)` would take a snapshot before those bounds apply.
 
 A data-only restore with `--disable-triggers` leaves the marking triggers and guards of an ask's kept inbound count (migrations `20261221015400` to `20261221015412`) in mode O, which empties the storage identity (`store.StorageIdentity`): every read counts live until each `alter table ... enable always trigger` statement of those migrations runs again, and the workers (`refs.KeptCounts`) then count every ask.
 After logical replication applies INSERT, UPDATE or DELETE changes to counted tables other than `graph_nodes` and `graph_tuples`, run `insert into public.backlink_pending (kind, key) values ('everything', '')`, because replica apply does not fire their statement-level marking triggers.
@@ -262,7 +262,7 @@ A file that an agent session owns has no row there, because search is meant to r
 **Build the search indexes outside schema migrations** because their measured builds over 3.84 GB of text in 696,000 rows took 18 min 22 s, which would hold startup.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
 `searchIndexSyncLimit` is a size that a boot can wait for: the builds over 63 MB took 6.3 s.
-`searchIndexes` lists the cheapest index first and the bm25 index over every kind last, because a search of the present on a database that already ranks with BM25 gets the indexes back in that order.
+`searchIndexes` lists the cheapest index first and the bm25 index over every kind last, because a search of the present on a database that already ranks with BM25 gets the indexes back in that order, in a process that has not yet found them all built.
 pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so `pg_cancel_backend` and `pg_terminate_backend` can wait for that scan to finish before aborting the build and leaving an INVALID index.
 A stop, restart or failover of the server, a lock wait past the build's bound and the build's own error can also leave an INVALID index, which the next try drops and builds again.
 Once a search index CREATE has been sent, process shutdown leaves its backend to finish rather than cancelling it.
@@ -281,7 +281,7 @@ The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a sta
 **Search word counts.**
 The three facts that these counts rest on are in [`packages/envoy/ARCHITECTURE.md`](../../../ARCHITECTURE.md).
 `search_word_counts_add` changes them with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
-A statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
+A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
 
 The `public.issues` fillfactor reserves space for same-page updates: measured 336–352 B heap tuples leave room for about four more versions in the page's target free space.
@@ -294,7 +294,7 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 
 ## Statement bounds
 
-The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock.
+The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.
 Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band, 16.8 to 67 s.
 Some statements that production measured past 30 s have no such bound, because no Query Insights row names them: twelve rows of `pg_stat_statements` at 30 to 64 s, and one whose longest call took 141 s at a mean of 8 ms over 4,809,105 calls.
 They run under the default.
@@ -436,6 +436,7 @@ A row hidden from a reader must change no count and no rank that reader sees.
 Continue past rejected stale or hidden candidates, with the live-row checks inside the scan, and test that placing those entries nearest the query leaves results unchanged.
 Obtain a person's ruling before shipping an arm that cannot meet that rule.
 
+No search reads `meaning_vectors` yet.
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 

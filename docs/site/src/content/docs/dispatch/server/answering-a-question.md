@@ -12,8 +12,8 @@ Stored actors omit credentials, so an answer's searches retain the asking reques
 
 Markdown escapes do not prevent automatic links: a renderer can decode them before linking text.
 The answer filter therefore removes link-like words rather than only escaping their punctuation.
-A time link (`dispatch-time:`) names no place to go, so it alone passes on in a text frame with its markup.
-Ordinary answer text escapes punctuation to keep model prose from becoming Markdown constructs.
+A time link (`dispatch-time:`) names no place to go, so only such a link can keep its markup in a text frame.
+Ordinary answer text escapes punctuation to keep the punctuation of model prose from becoming Markdown constructs.
 
 To stop your answer, send `PUT /api/v2/going-requests/{id}/cancellation`, omitting `reason` or setting it to `stopped`.
 Use `reason: superseded` when another question replaces it.
@@ -22,8 +22,7 @@ Send the cancellation even when another server runs the answer.
 An answer's prose can name an item the model was given before citing it, or without citing it at all.
 Withdrawing an answer from its stream after its reader loses access therefore covers every item given to the model, not only its citations, and withholds both prose and links ([source-access check](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/going_card_sources.go)).
 
-The settlement of a document's room carries no run, even when a run's close of the issue triggers it, because it saves what the room's writers left and must not credit their work to that run.
-The block-index tick, which indexes a version of more than 2,000 blocks, names no run either.
+The room's own settlement of a document (`settleRoomWithin`) carries no run, even when a run's close of the issue triggers it, because it saves what the room's writers left and must not credit their work to that run.
 The answer worker, readers and maintenance can finish one run concurrently, so its stored terminal frame must be unique.
 Read run-attribution code and API references from the same build, since a deployed page can describe a different build from the checkout.
 

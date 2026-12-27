@@ -769,7 +769,8 @@ a restart counts its first replacement; the file counter has no series before it
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first two log the artifact and the document or
-file, not the caller: match the line's time with the access log, which names the caller.
+file, not the caller: match the upload's path and the line's time with the access
+log, which names the caller.
 
 The other three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
@@ -1444,7 +1445,7 @@ Each transactional migration waits for each lock up to the [default migration lo
 A shorter bound applies to the lock that Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold; a migration's own `SET LOCAL lock_timeout` does not change it.
 That first lock, SHARE UPDATE EXCLUSIVE, keeps routine autovacuum off the table while the migration waits for its stronger lock, and holds up no plain read or write.
 Where the first lock's bound (`pgmigrate.FirstLockTimeout`) exceeds `deadlock_timeout`, PostgreSQL cancels a routine autovacuum that holds the table, but not one that prevents wraparound, so the first lock can time out behind that one.
-If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
+If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish, or end it, and try again.
 A holder that is a prepared transaction goes unnamed, because `pg_stat_activity` lists none.
 The runner cancels a statement whose wait holds up readers past its bounds.
 After that cut, a slow connection dial can delay the cancellation until it connects, fails or the watch stops.

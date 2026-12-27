@@ -23,7 +23,7 @@ A priority change of an existing issue must take the dependency lock as well as 
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next `envoy-dispatch migrate` run or step-off start repairs them; a step-on server repairs them once, after readiness opens ([The parent status repair](#parent-status-repair)).
 
-A model or thinking switch is the live view's one-line `/model <value>` or `/effort <value>` message.
+A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
@@ -36,7 +36,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An owner's topic send must precede its later session sends, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch.
   Concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  While every Dispatch process has lost NATS, a message's create and a Retry answer `pending`; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  While every Dispatch process has lost NATS, a message's create answers `pending`; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -59,9 +59,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
 
 - Use `server_build_announcements` rather than a retained bus message to establish an announced build's event support, because the bus message can expire.
-  No step or plan record names the build that wrote it, so a reader can place the window of a build only by its `announced_at`.
+  No step or plan record names the build that wrote it; a build's `announced_at`, and its last start in `text_tree_builds`, place its window.
   That time does not identify every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
-  A roll that is stopped before every process serves the build is never announced, so no row shows the writes that its processes made.
+  An announcement does not show that the roll finished, and a build that is never announced can have written too: look for it in `text_tree_builds`.
   With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
 - If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
@@ -80,8 +80,8 @@ Split large test-hook calls across notifications because PostgreSQL's `NOTIFY` p
 Use a document socket upgrade's `X-Dispatch-Process` header to check which host a load-balanced connection reached.
 
 `maxAwarenessClientsPerSocket` leaves room for echoes because Hocuspocus sends every client touched by an awareness update, including other readers whose presence the tab just received.
-Discarding an echo loses no new presence state, while bounding the clients a socket introduces prevents an unbounded cursor and notification fan-out.
-A room's limits on awareness clients and bytes are a last resort: they stand above what real readers put in a room, so that they refuse none of them.
+Discarding an echo loses no new presence state, while bounding the clients that a socket holds at once bounds the cursors that it shows, but not how often it can notify.
+A room's limits on awareness clients and bytes are a last resort: at the default `DISPATCH_MAX_DOC_CONNECTIONS` they stand above what real readers put in a room, so that they refuse none of them.
 A room asks the other processes for their readers' states when a reader joins it, so that a reader who opens second sees the first reader's cursor at once.
 `awarenessExpiry` removes a cursor relayed from a process that stopped without a word.
 Free a departed client's entry at once (`reclaimAwarenessSlots`): ygo keeps it for two expiries, and until then it counts against the room's limit on clients.
@@ -89,7 +89,7 @@ Relay a client's removal at the last clock recorded for that client, because a p
 
 Settlement resumption can share one lease because each settlement reads the current document under its lock, whichever process runs it.
 Persist each settlement try so the next lease holder keeps the same order instead of starting again with the first documents.
-A leased fill that keeps a progress row follows that row rather than a recurring period, because the cursor says when its finite job is complete; the display tree fill alone runs on a period.
+A leased fill that keeps a progress row follows that row rather than a recurring period, because the cursor says when its finite job is complete.
 A standby of a fill with an end retries so a dead holder does not leave the job unfinished until another boot.
 Keep display-tree fill concurrency within the work its pool can serve: the next batch waits for the preceding store, and at most two text readings run together.
 That fill picks its batches by primary key, because no time index covers the rows that it reads.
@@ -146,6 +146,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
+  Only its top-level members are checked: an older build drops a new member of `revs` and resumes from the rest.
   An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects: make the page keep that subscription and send it again after the reconnect.
 
 - **Response members.**
@@ -156,7 +157,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Stored documents.**
 
   - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it.
-    The manifest's `since` and `creatable_since` define that boundary.
+    The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
     Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation past an unrelated schema raise so that raise alone cannot enable the writer.
     In particular, creating `workspace` before every consuming daemon uses it would let an older daemon put the task in a working copy it chose itself.
 
@@ -165,13 +166,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     Rolling the image back does not require that down file: an older manifest filters out elements it cannot read, but a document holding one still needs a compatible build.
 
   - Keep an element readable while stored documents may hold it.
-    Do not repair, replace or rebuild a document refused as `DOC_NEWER_CONTENT`, because doing so would delete content that this build cannot read; serve it with a compatible build.
+    A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
     A document socket admitted read-only does not become writable on that connection; reload to obtain a new admission after the incompatible build leaves.
 
 - **Stored documents: renderings.**
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
 
-- The document socket's creation bound keeps a newer page read-only after a rollback where the page can create an element with a higher `since` than any that a live process creates.
+- The document socket's creation bound makes a newer page read-only soon after a rollback where the page can create an element with a higher `since` than any that a live process creates.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
 
@@ -186,14 +187,14 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - Once any build has written a version as a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it.
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
-  Keep compatibility registrations, including version forms and rank lock order, in separate tables without foreign keys to `server_processes`, because a new column or such a key would lock the registry and wait for heartbeats.
+  Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks unless the subject captures role lanes or overlaps one of its own.
-  A durable configuration change needs a new `consumerConfigGeneration`, so an older intake preserves the newer deployed configuration instead of reverting it during a takeover.
+  A durable configuration change needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
   The Legion state intake's durable carries no generation, so there an older intake does revert it.
-  A takeover must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
+  A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.
   Reset a connection that carries an unconfirmed hand-back whenever it closes, at a shutdown and at a reconnect as well as when its hold is lost: an ordinary close can still send kernel-buffered bytes to the next holder's durable, which would hand the message out twice.
@@ -217,6 +218,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
+  A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
 
 - **Board moves between equal neighbours.**
@@ -226,7 +228,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and boot again after the time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
+  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
   A stop can start a new window, so a second refusal can give a later time.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
   The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
@@ -246,13 +248,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 Use the commit pin rather than a movable release tag for the first-rollout compatibility build.
 In a same-source comparison, keep the control server unstamped: if both servers register the same commit, neither exercises paths that distinguish builds.
 For native two-build evidence, join each ordinary current consumption record to its build receipt by run, component, path and SHA-256, compare the receipt's commit with the commit checked out for the run, and reject a receipt with nonempty tree status.
-A receipt with `declared` set carries no tree status: only the Bazel targets that name their current build in advance write one, and Bazel's key for such a target holds the sources that the build was made from.
+A receipt with `declared` set carries no tree status: trust it only from a Bazel target, whose key holds the sources that the build was made from.
 Matching hashes bind the consumed bytes but do not prove their source commit or which sources the compiler read.
 Bazel's fixed test stamp preserves build caching; reading the checkout's real commit into that stamp would give each commit a different cache key.
 The stamp is a commit that no release has, so every row still tells this tree from each release.
 [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
 
-A protection starts working only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces the protection.
+A protection in the server's code works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces the protection.
 
 ## Native GitHub cost receipts
 

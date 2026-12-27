@@ -18,6 +18,7 @@ A failed rate reading in a counter's last minute schedules no further reading fo
 Every server with the App's private key takes its own rate readings without a lease, because each reading also reports the calls of that one process.
 
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
+The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
@@ -85,6 +86,7 @@ A missing row of the delivery change log is no proof of a lost change, because r
 A log whose newest row is below the cursor is a loss too, because the log was reset.
 
 While two builds serve, a process leaves a project's whole-read record to a live build that wrote it after the process started, because taking the record back would make the older build rewrite the rows of the newer one.
+It stamps that project's stale rows and filings with its own build instead of deleting them, so that the recorded build computes them again.
 
 ## The Legion state intake
 

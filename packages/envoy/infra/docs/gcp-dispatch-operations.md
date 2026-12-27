@@ -309,7 +309,8 @@ deleting the Cloud SQL instance deletes its backups. A teardown therefore takes 
 The `migrateStep` Job is part of `pulumi up`; the command below is a separate, read-only check.
 Before an image update, you can run `envoy-dispatch versions` against the database, which writes
 nothing: it says what the image's migration runner would do with each recorded version and exits 1
-where a version would be refused or has no file in that image. Dispatch has no pre-deploy
+where a version would be refused or has no file in that image, or where the table records no
+version or is not on the connection's search_path (`NOTHING CHECKED`). Dispatch has no pre-deploy
 migration census: `envoy-dispatch census` with no flag exits 2. The command reaches the database
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
 its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the

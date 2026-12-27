@@ -20,7 +20,7 @@ In both cases the pass lets its claim lapse instead of releasing the event.
 After a release the next claim is no takeover, and only a takeover marks `unknown` a row that an earlier pass left `attempting`.
 `RecordAttempt` locks the event's row and a claim skips a locked row, so the takeover's mark finds every attempt that committed.
 
-`cancel.Retention` is the span in which GitHub can redeliver a webhook.
+`cancel.Retention` is the span in which GitHub.com can redeliver a webhook.
 Only a worker's pass purges, so while `DISPATCH_MERGE_GROUP_CANCELS` is unset the rows stay.
 
 The hourly projections of `TestCancelCallBudgetBoundaries` multiply 170 new groups an hour by the costliest `checks_requested` event plus the costliest `destroyed` one.
@@ -38,7 +38,7 @@ To turn the cancel on:
 2. Set the three `DISPATCH_CANCEL_APP_*` settings and `DISPATCH_MERGE_GROUP_CANCELS`.
 
 3. Read `dispatch: merge group cancel on` at each process's boot, then a `recorded` intake line and an outcome line for each event.
-   While a release rolls, an event that a process without the setting takes is not recorded, and its group's runs are left to CI.
+   While a release rolls, an event that a process without the setting takes is not recorded, and its group's runs go on unless another event's pass cancels them.
 
 A force-cancel ends the tests a run is running and skips the steps that would keep their results, so those results are lost.
 

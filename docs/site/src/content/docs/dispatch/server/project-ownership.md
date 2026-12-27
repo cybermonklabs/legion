@@ -29,6 +29,7 @@ Key imported events by issue and `seq`, hand-offs and runs by `id`, so a second 
 
 Dispatch's own derived facts (`issue_facts`) and what it observed of Legion (`legion_observations`) are not among the records, so the reader's derivation can differ from its own.
 Each event carries its stored payload, marked where its comment or message was edited, and marked and without its text where it was deleted, so an ask event can lack the `revision`, the part ids and the counts that the events route adds.
+The text leaves only the deleted post's own events: its words can still stand in the `reply_body` of a reply to it, and in the name of the version that accepted a suggestion (`artifact.version`), so look for them there before the file leaves the operators.
 An `ask.answered`'s `null` or absent `selected`, which that route answers as `[]`, is printed as stored.
 With `--project`, the command reads the named projects alone; without it, every public project.
 

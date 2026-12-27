@@ -32,9 +32,6 @@ its newest attempt is stored completed, and a stored run names the suite while t
 A hole below a suite's lowest attempt is no gap where the record holds those attempts of the same workflow run under another suite.
 A completed suite is short when the record holds fewer check runs of its newest attempt than the suite's `latest_check_runs_count`.
 For attempt 1 every run of the suite counts; for a later attempt only the runs a `workflow_job` row or a `filter=latest` listing places in it.
-A later attempt's completion counts only when it is the newest attempt's:
-its `updated_at` is after that attempt's `run_started_at`, or, at the same second or with no start stored, the record stored it after that attempt and no run of that attempt started or ended after it.
-Otherwise the suite reads as running, or as `suite_missing` where its newest attempt is stored completed.
 A held suite that has not completed is a gap only where it is GitHub Actions' suite, names no App, or a stored run names it:
 GitHub queues a suite on every push for each other App that may write checks, and such a suite with no run is no CI result of the head.
 A gap of a suite touches that suite's check names and every name the record does not hold at the head.

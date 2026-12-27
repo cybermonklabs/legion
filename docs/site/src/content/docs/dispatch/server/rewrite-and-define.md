@@ -12,7 +12,7 @@ where started_at >= current_date and started_at < current_date + interval '1 day
 order by started_at;
 ```
 
-A row that still reads `rewriting` with a `heartbeat_at` that is old, but no older than `started_at`, is a run that stopped or whose heartbeat writes fail.
+A row that still reads `rewriting` is a run that stopped, or whose heartbeat writes fail, if its `heartbeat_at` is not before `started_at` and is more than 15 s old.
 
 ### Define completion and recovery
 
