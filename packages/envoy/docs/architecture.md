@@ -1213,7 +1213,11 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 The first successful subscription for a receive term sets relay ownership (`sessionRelays.setOwned(true)`).
 Ending the receive term clears ownership (`sessionRelays.setOwned(false)`).
 A health probe or a rebind within a live receive term does not change relay ownership; a rebind updates the binding evidence.
-When the durable is push-bound without a lease record carrying `stale_binding`, or carries another build's consumer policy, the pod does not start relays beside that binding: it waits for the binding to end (leaving its active durable binding first if it was already receiving), and once an unbound durable carries another build's policy it proves a subscription on a new deliver subject and moves the durable to it while correcting the policy so the older build cannot return onto the durable (see [two builds of the listener](../cmd/listener/README.md#two-builds-of-the-listener)).
+Before receiving, the pod waits out a push binding unless the lease record carries `stale_binding` and the durable has this build's policy.
+After a reconnect or connection replacement, another policy or another deliver subject ends the pod's subscription and relay ownership; it waits again under the same lease.
+Without a reconnect, the active holder can correct another build's policy without ending its subscription.
+For an unbound durable under another build's policy, the holder proves a subscription on a new deliver subject before moving the durable to it while correcting the policy.
+The [two-build rules](../cmd/listener/README.md#two-builds-of-the-listener) describe the wait for outstanding messages and the fallback when the grant refuses that move.
 
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
