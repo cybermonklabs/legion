@@ -42,7 +42,7 @@ import {
 
 const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
 setDefaultTimeout(60_000);
-beforeEach(() => useRowGuard(ROW_LIMIT_MS), 185_000);
+beforeEach(() => useRowGuard(ROW_LIMIT_MS));
 
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),

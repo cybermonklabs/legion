@@ -78,6 +78,8 @@ _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world.test.ts"]
+
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
 _CONTROLLER_P0_INPUTS_TESTS = ["scripts/skill-scenarios/controller-p0-inputs.test.ts"]
@@ -89,7 +91,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -353,10 +355,9 @@ bun_test(
     tags = [
         "cpu:4",
         "go-case-cap",
-        "requires-userns",
         "x86_64",
     ],
-    tools = _GO_TOOLS + ["bwrap"],
+    tools = _GO_TOOLS,
 )
 
 [
@@ -435,6 +436,26 @@ bun_test(
         "block-network",
         "cpu:4",
         "x86_64",
+    ],
+)
+
+bun_test(
+    name = "bun_test_visible_world",
+    size = "small",
+    srcs = _VISIBLE_WORLD_TESTS,
+    bun_args = _VISIBLE_WORLD_TESTS,
+    data = _RIG_DATA,
+    deadline = 60,
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "bwrap",
+        "git",
     ],
 )
 
