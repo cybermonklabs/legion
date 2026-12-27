@@ -67,7 +67,7 @@ func TestADuplicateReadThatAnswersNoMessageRepublishesUnderAPersistedNonce(t *te
 	a, _, proxy := w.acquire(t, 0, config(p, holderA))
 	cw := writerOf(t, a, 0)
 	src := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, src.Seq-1)
+	w.advanceTo(t, a, cw, src.Seq-1)
 	write := copyTo(src, sid(p), ctxN(1))
 	stored := storeOne(t, cw, write, src)
 	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.SeqRead(stored), 1)

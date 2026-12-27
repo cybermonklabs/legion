@@ -79,7 +79,7 @@ func TestAWriterHoldDuringADueCommitStopsTheOwnerOnlyWhereItsKeyMoved(t *testing
 			})
 
 			s1, s2, s3 := w.operatorSource(t, p), w.operatorSource(t, p), w.operatorSource(t, p)
-			if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+			if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1), nil); err != nil {
 				t.Fatalf("A's progress through %d: %v", s1, err)
 			}
 			hold(s1)
@@ -89,7 +89,7 @@ func TestAWriterHoldDuringADueCommitStopsTheOwnerOnlyWhereItsKeyMoved(t *testing
 			testwait.Until(t, "A's acknowledgement of s1", func() (int32, bool) { return acked.Load(), acked.Load() == 1 })
 
 			key := contextKey(t, p)
-			if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s2), map[string][]byte{key: stateValue(t, s2)}); err != nil {
+			if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s2), map[string][]byte{key: stateValue(t, s2)}); err != nil {
 				t.Fatalf("A's progress through %d: %v", s2, err)
 			}
 			if _, err := w.copyUnder(t, js, p, s2, a.MailboxFence().Seq); err != nil {

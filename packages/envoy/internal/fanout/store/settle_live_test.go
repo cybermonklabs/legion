@@ -37,13 +37,13 @@ func TestABackfillCopyStoredAgainUnderANonceSettlesWithItsRegistration(t *testin
 	mailbox := mailboxOf(t, sid(p), ctx)
 	id := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(notifications, b), backfillTopic), mailbox)
 	w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+id)
-	w.advanceTo(t, a, s-1)
+	w.advanceTo(t, a, aw, s-1)
 
 	backfill(t, a, coreOf(t), aw, registration)
 	if _, ok := w.nonceKeys(t, p)[id]; !ok {
 		t.Fatalf("A stored R's backfill copy of b again with no nonce key for copy %s", id)
 	}
-	w.advanceTo(t, a, s)
+	w.advanceTo(t, a, aw, s)
 	if n, ok := w.nonceKeys(t, p)[id]; !ok || n.SettleSeq != registration.Seq {
 		t.Fatalf("once A's checkpoint passes s at %d, the nonce key of R's backfill copy of b is %+v (present %t); want it kept, settled by R at %d", s, n, ok, registration.Seq)
 	}

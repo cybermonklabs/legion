@@ -28,7 +28,7 @@ func TestACopyStoresWhileAStateBatchWaitsForItsAnswer(t *testing.T) {
 	a, _, proxy := w.acquire(t, 0, config(p, holderA))
 	cw := writerOf(t, a, 0)
 	src := w.storedSource(t, w.source(t, p))
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, src.Seq), nil); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, cw, src.Seq), nil); err != nil {
 		t.Fatalf("advance A to %d: %v", src.Seq, err)
 	}
 	held := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(p)), "Nats-Batch-Commit")
@@ -118,7 +118,7 @@ func TestAfterALostTermACopyDuringAPendingCheckpointIsRefusedAndTheOwnerStops(t 
 	a, _, proxy := w.acquire(t, 0, config(p, holderA))
 	cw := writerOf(t, a, 0)
 	src := w.storedSource(t, w.source(t, p))
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, src.Seq), nil); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, cw, src.Seq), nil); err != nil {
 		t.Fatalf("advance A to %d: %v", src.Seq, err)
 	}
 	held := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(p)), "Nats-Batch-Commit")
@@ -162,7 +162,7 @@ func TestANewNonceKeyWaitsWhileAnotherNoncedWriteIsUnconfirmed(t *testing.T) {
 	first := w.storedSource(t, w.source(t, p))
 	second := w.storedSource(t, w.source(t, p))
 	third := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, first.Seq-1)
+	w.advanceTo(t, a, cw, first.Seq-1)
 	writeA, writeB, writeC := copyTo(first, sid(p), ctxN(1)), copyTo(second, sid(p), ctxN(2)), copyTo(third, sid(p), ctxN(3))
 	idA := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(first.StreamID, first.Seq), first.Subject), writeA.Mailbox)
 	idB := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(second.StreamID, second.Seq), second.Subject), writeB.Mailbox)
@@ -225,10 +225,10 @@ func TestProgressOverManyKeysLandsInOrderWithTheCheckpointLast(t *testing.T) {
 		return state
 	}
 	first, second := keys(0), keys(900)
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), first); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1), first); err != nil {
 		t.Fatalf("advance A to %d with 900 keys: %v", s1, err)
 	}
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s2), second); err != nil {
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s2), second); err != nil {
 		t.Fatalf("advance A to %d with 900 more keys: %v", s2, err)
 	}
 	if err := a.Checkpoint(testnats.Context(t)); err != nil {

@@ -90,7 +90,7 @@ func TestEachMailboxWriteNamesItsPredecessorAcrossATakeover(t *testing.T) {
 	aw := writerOf(t, a, 0)
 	notifications := w.streamID(t, bus.Stream)
 	s1 := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, s1.Seq-1)
+	w.advanceTo(t, a, aw, s1.Seq-1)
 	c1 := copyTo(s1, sid(p), ctxN(1))
 	mailbox := c1.Mailbox
 	storeOne(t, aw, c1, s1)
@@ -158,7 +158,7 @@ func TestATermMarkerTakesNoDuplicateAnswerAsItsTip(t *testing.T) {
 	aProxy.SetLatency(90 * time.Millisecond)
 	aw := writerOf(t, a, 0)
 	s1 := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, s1.Seq-1)
+	w.advanceTo(t, a, aw, s1.Seq-1)
 	c1 := copyTo(s1, sid(p), ctxN(1))
 	forged := testnats.Answer{Data: []byte(`{"stream":"` + native.MailboxStream + `","seq":1,"duplicate":true}`)}
 	duplicate := aProxy.StaleAnswers(c1.Mailbox, native.HeaderMarker+": "+native.MarkerTerm, 1, forged)
@@ -185,7 +185,7 @@ func TestALateAcknowledgementAndADuplicateNameTheStoredPredecessorTime(t *testin
 		return storeOne(t, cw, copyTo(src, sid(0), ctxN(1)), src)
 	}
 	s1 := w.storedSource(t, w.source(t, 0))
-	w.advanceTo(t, a, s1.Seq-1)
+	w.advanceTo(t, a, cw, s1.Seq-1)
 	send(s1)
 	s2 := w.storedSource(t, w.source(t, 0))
 	mailbox := copyTo(s2, sid(0), ctxN(1)).Mailbox
@@ -242,7 +242,7 @@ func TestAnExpiredPredecessorNamesTimeZero(t *testing.T) {
 	proxy.SetLatency(90 * time.Millisecond)
 	cw := writerOf(t, a, time.Second)
 	s1 := w.storedSource(t, w.source(t, 0))
-	w.advanceTo(t, a, s1.Seq-1)
+	w.advanceTo(t, a, cw, s1.Seq-1)
 	write := copyTo(s1, sid(0), ctxN(1))
 	storeOne(t, cw, write, s1)
 	s2 := w.storedSource(t, w.source(t, 0))
@@ -292,7 +292,7 @@ func TestAnExpiredUnconfirmedDuplicateIsRepublishedBeforeSettlement(t *testing.T
 	proxy.SetLatency(90 * time.Millisecond)
 	cw := writerOf(t, a, time.Second)
 	warm := w.storedSource(t, w.source(t, 0))
-	w.advanceTo(t, a, warm.Seq-1)
+	w.advanceTo(t, a, cw, warm.Seq-1)
 	acknowledged := storeOne(t, cw, copyTo(warm, sid(0), ctxN(1)), warm)
 	s1 := w.storedSource(t, w.source(t, 0))
 	write := copyTo(s1, sid(0), ctxN(1))
@@ -342,7 +342,7 @@ func TestARestoredMailboxStartsBelowItsDiscardedTip(t *testing.T) {
 	a, conn, proxy := r.acquireReconnecting(t, 0, config(0, holderA))
 	cw := writerOf(t, a, 0)
 	first := r.storedSource(t, r.source(t, 0))
-	r.advanceTo(t, a, first.Seq-1)
+	r.advanceTo(t, a, cw, first.Seq-1)
 	mailbox := copyTo(first, sid(0), ctxN(1)).Mailbox
 	storeOne(t, cw, copyTo(first, sid(0), ctxN(1)), first)
 	r.commit(t, a, cw, first.Seq)
@@ -454,7 +454,7 @@ func TestATermMarkerRefusedAsAWrongLastSequenceTakesItsOwnStoredMarker(t *testin
 	a, _, proxy := w.acquire(t, 0, config(p, holderA))
 	aw := writerOf(t, a, 0)
 	s1 := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, s1.Seq-1)
+	w.advanceTo(t, a, aw, s1.Seq-1)
 	c1 := copyTo(s1, sid(p), ctxN(1))
 	refused := proxy.StaleAnswers(c1.Mailbox, native.HeaderMarker+": "+native.MarkerTerm, 1, wrongLastSequence(10164))
 	copied := storeOne(t, aw, c1, s1)
@@ -484,7 +484,7 @@ func TestATermMarkerWhoseAnswerIsLostIsReadBackNotStoredAgain(t *testing.T) {
 	a, _, proxy := w.acquire(t, 0, config(p, holderA))
 	aw := writerOf(t, a, 0)
 	s1 := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, s1.Seq-1)
+	w.advanceTo(t, a, aw, s1.Seq-1)
 	term := native.HeaderMarker + ": " + native.MarkerTerm
 	type rig struct {
 		write   protocol.Write
@@ -579,7 +579,7 @@ func TestAnUnansweredTermMarkerIsNoTipUnderARestoredMailboxIdentity(t *testing.T
 	a, conn, proxy := r.acquireReconnecting(t, 0, config(0, holderA))
 	cw := writerOf(t, a, 0)
 	first := r.storedSource(t, r.source(t, 0))
-	r.advanceTo(t, a, first.Seq-1)
+	r.advanceTo(t, a, cw, first.Seq-1)
 	write := copyTo(first, sid(0), ctxN(1))
 	lost := proxy.LoseAnswers(write.Mailbox, native.HeaderMarker+": "+native.MarkerTerm, 1, 0)
 	abandonStore(t, cw, write, first, "the proxy's drop of the answer to A's first term marker", lost.Lost())
