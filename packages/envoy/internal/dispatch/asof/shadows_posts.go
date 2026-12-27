@@ -198,14 +198,8 @@ func anchorBlocksNotGiven(table string, events func(id string) string) string {
 // and it does not count. The expression reads public.events, the log as it is now, and tests the
 // cut itself, so the binding at the cut reads no events shadow in its place (Bind), whose test of
 // the cut would sit beside the post's id (postEvents).
-func CommentHistoryRowsAtCut(cut string) string { return Schema{}.CommentHistoryRowsAtCut(cut) }
-
-// MessageHistoryRowsAtCut is CommentHistoryRowsAtCut for a message.
-func MessageHistoryRowsAtCut(cut string) string { return Schema{}.MessageHistoryRowsAtCut(cut) }
-
-// CommentHistoryRowsAtCut is the package's CommentHistoryRowsAtCut on a database of s. With
-// PostMapping it counts the comment's and the message's edits and deletes, since the later release's mirror
-// keeps the history row of each on both sides of the post.
+// With PostMapping it counts the comment's and the message's edits and deletes, since the later
+// release's mirror keeps the history row of each on both sides of the post.
 func (s Schema) CommentHistoryRowsAtCut(cut string) string {
 	events, rewrites := postRecords(s.PostMapping, commentStateEvents, commentRewriteList)
 	return historyEventsCount(events("p.id"), rewrites, cut)
