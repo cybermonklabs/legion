@@ -94,6 +94,11 @@ jobs:
         with:
           host-go: 'true'
           export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
       - name: Start isolated test Docker
         id: test-docker

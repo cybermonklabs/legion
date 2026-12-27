@@ -148,7 +148,7 @@ def run(args):
     )
     (args.output / "testlogs-path").write_text(logs.strip() + "\n")
     command = [
-        "bazel", "test", "--config=ci",
+        "bazel", "test", "--config=ci", "--nocache_test_results",
         f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
         f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
         "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
@@ -284,8 +284,6 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         or identity not in completed[(label, configuration)]
     ):
         raise ValueError("missing configured/completed Go result binding")
-    if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
-        raise ValueError("Go result was reused, not executed")
     root = report_root(destination / "test.xml")
     if generated_wrapper(root):
         raise ValueError("Bazel-generated wrapper is not native Go case evidence")
@@ -667,6 +665,8 @@ def collect(args):
                 errors.append(f"{label}: attempt status is {result.get('status', 'missing')}")
             if result.get("executionInfo", {}).get("strategy") == "remote":
                 errors.append(f"{label}: test executed remotely")
+            if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
+                errors.append(f"{label}: test result was reused, not executed")
             run_number, shard, attempt = numbers
             destination = args.output / "test-reports" / package / target / f"run-{run_number}-shard-{shard}-attempt-{attempt}"
             outputs = {}

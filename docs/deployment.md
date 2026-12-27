@@ -1091,9 +1091,10 @@ gh workflow run test-target.yaml --ref <workflow-ref> \
 Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
 The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
 An invalid request fails without a whole-suite fallback.
-The only test invocation is `bazel test --config=ci` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
+The only test invocation is `bazel test --config=ci --nocache_test_results` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
 Tests execute on the hosted runner, not a remote executor.
-The setup restores the existing Bazel repository cache but requests no cache credentials, adds no result cache and starts no shared service.
+The setup restores the Bazel repository cache, and reads and writes the shared remote build cache with the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so a run can take an artifact that `ci.yaml` built.
+Every requested test still runs: Bazel reuses no test result, and the evidence collector refuses one that the BEP marks as cached.
 
 Download the `test-target-<run-id>-<attempt>` artifact from the run.
 It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.

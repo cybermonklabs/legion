@@ -570,16 +570,23 @@ class TestTargetProof(unittest.TestCase):
                     self.assertEqual(len(proof["report_evidence"][label]), 1)
                 self.assertTrue((self.output / "test-reports/example/proof_test/run-1-shard-1-attempt-1/go-events.jsonl").is_file())
 
-    def test_go_cases_refuse_unbound_reused_and_changed_outputs(self):
+    def test_a_reused_result_certifies_no_case_in_either_mode(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode)
+            self.save_events(events)
+            self.collect()
+            for key in ("cachedLocally", "cachedRemotely"):
+                with self.subTest(mode=mode, key=key):
+                    changed = json.loads(json.dumps(events))
+                    result = next(event["testResult"] for event in changed if "testResult" in event)
+                    (result if key == "cachedLocally" else result["executionInfo"])[key] = True
+                    self.save_events(changed)
+                    self.assertIn("was reused, not executed", self.collect(succeeds=False).stderr)
+                    self.assert_refusal(files)
+
+    def test_go_cases_refuse_unbound_and_changed_outputs(self):
         events, report, graph = self.go_fixture()
         variants = []
-        for key in ("cachedLocally", "cachedRemotely"):
-            changed = json.loads(json.dumps(events))
-            if key == "cachedLocally":
-                changed[1]["testResult"][key] = True
-            else:
-                changed[1]["testResult"]["executionInfo"][key] = True
-            variants.append((key, changed, "reused"))
         changed = json.loads(json.dumps(events))
         changed[-2]["id"]["targetCompleted"]["configuration"] = {"id": "wrong-config"}
         variants.append(("configuration", changed, "configured/completed"))
