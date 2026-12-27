@@ -3,8 +3,6 @@
 // and the repair and backfill answers Dispatch publishes there. The CI-lane intake
 // (internal/dispatch/delivery) applies each message with the handlers of its kind (handlers.go)
 // inside one transaction a batch; this package holds those handlers and the reader of the record.
-// Inline replay queues its projection observations after MarkOwed in the same outer transaction;
-// only that transaction's successful commit may publish those observations.
 //
 //   - runs.go is the check_run handler (CheckRunHandler, effect ci_check_run): one ci_check_runs row
 //     a check run, keyed by GitHub's check-run id, ordered by cievidence.CompareRun, so the record

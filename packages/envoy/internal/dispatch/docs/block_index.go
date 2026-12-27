@@ -631,7 +631,7 @@ func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after st
 
 func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, after string, limit int) ([]string, error) {
 	var keys []string
-	if err := owner.ownersRead(after, limit, &keys).Send(ctx, pool).Close(); err != nil {
+	if err := pool.SendBatch(ctx, owner.ownersRead(after, limit, &keys)).Close(); err != nil {
 		return nil, err
 	}
 	return keys, nil
@@ -639,8 +639,8 @@ func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, af
 
 const ownersStatementTimeout = 140 * time.Second
 
-func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *store.Batch {
-	batch := &store.Batch{}
+func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *pgx.Batch {
+	batch := &pgx.Batch{}
 	store.QueueBoundedRead(batch, ownersStatementTimeout)
 	batch.Queue(owner.owners(), after, limit).Query(func(rows pgx.Rows) error {
 		var err error
@@ -959,7 +959,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	eventID := graphstore.NoEvent
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	restore := store.QueueStatementTimeout(batch, versionEventStatementTimeout)
 	batch.Queue(`
 		select id from events
@@ -977,7 +977,7 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		return nil
 	})
 	restore()
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil

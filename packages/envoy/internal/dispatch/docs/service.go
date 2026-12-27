@@ -1576,14 +1576,14 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return lockDocumentRoom(ctx, tx, room)
 	}
 	var previous string
-	wait := &store.Batch{}
+	wait := &pgx.Batch{}
 	wait.Queue(`savepoint shutdown_settlement_lock`)
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := wait.Send(ctx, tx).Close()
+	err := tx.SendBatch(ctx, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
@@ -1596,10 +1596,10 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &store.Batch{}
+	restore := &pgx.Batch{}
 	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
 	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := restore.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	return nil

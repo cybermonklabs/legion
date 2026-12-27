@@ -49,7 +49,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 
 func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	restore := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
 	var moved []Target
 	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts).Query(func(rows pgx.Rows) error {
@@ -58,7 +58,7 @@ func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version 
 		return err
 	})
 	restore()
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
 	}
 	return moved, nil

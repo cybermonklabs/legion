@@ -127,12 +127,12 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 		}
 		return held, nil
 	}
-	batch := &Batch{}
+	batch := &pgx.Batch{}
 	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys)
 	if read != nil {
 		batch.Queue(read.sql, read.args...)
 	}
-	results := batch.Send(ctx, q)
+	results := q.SendBatch(ctx, batch)
 	held, err := level.waitFor(results, owners, keys)
 	if err != nil {
 		_ = results.Close()

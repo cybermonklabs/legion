@@ -45,7 +45,7 @@ func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 	batch.Queue(objectReadSettingsSQL).QueryRow(func(row pgx.Row) error {
 		return scanObjectReadSettings(row, &timeout, &readOnly)
 	})
-	if err := batch.Send(ctx, database.Pool).Close(); err != nil {
+	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("count the messages their marker does not mark: %v", err)
 	}
 	if remaining != 0 {

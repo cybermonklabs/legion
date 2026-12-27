@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
@@ -148,9 +149,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	defer release()
 
 	trips := 0
-	send := func(ctx context.Context, batch *store.Batch) error {
+	send := func(ctx context.Context, batch *pgx.Batch) error {
 		trips++
-		return batch.Send(ctx, conn).Close()
+		return conn.SendBatch(ctx, batch).Close()
 	}
 	open := false
 	land := func() {
@@ -166,7 +167,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			if p.beforeAppendRollback != nil {
 				p.beforeAppendRollback(room, conn)
 			}
-			rollback := &store.Batch{}
+			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
 			_ = send(rollbackCtx, rollback)
@@ -182,7 +183,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 
-	opening := &store.Batch{}
+	opening := &pgx.Batch{}
 	store.QueueLockWait(opening, "", `select pg_advisory_lock(hashtext($1))`, room)
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
@@ -202,7 +203,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	var pruneCeiling *int64
 	if read.pruneCeiling != nil {
 		pruneCeiling = read.pruneCeiling
-		rereading := &store.Batch{}
+		rereading := &pgx.Batch{}
 		gate = queueAppendGate(rereading, room, pruneCeiling)
 		if err := send(ctx, rereading); err != nil {
 			return 0, fmt.Errorf("finish the document's prune: %w", err)
@@ -252,7 +253,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil {
 		return 0, err
 	}
-	second := &store.Batch{}
+	second := &pgx.Batch{}
 	if pruneCeiling != nil {
 		store.QueueExec(second, takePruneCheckpointWhat, takePruneCheckpointStatement, room)
 		store.QueueExec(second, finishPruneWhat, finishPruneStatement, room, *pruneCeiling)

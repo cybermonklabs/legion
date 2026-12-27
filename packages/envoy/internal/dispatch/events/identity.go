@@ -25,7 +25,7 @@ func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[
 	return result, nil
 }
 
-func QueueOpenedEventIDs(ctx context.Context, b *store.Batch, askIDs []string, into map[string]int64) {
+func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, into map[string]int64) {
 	if len(askIDs) == 0 {
 		return
 	}

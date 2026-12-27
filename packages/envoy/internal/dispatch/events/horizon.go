@@ -294,7 +294,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -804,12 +803,12 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 
 func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
 	defer conn.Release()
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(`commit`)
-	results := batch.Send(ctx, conn)
+	results := conn.SendBatch(ctx, batch)
 	var mark Mark
 	var newestAt *time.Time
 	var xidText string
@@ -1031,9 +1030,9 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), horizonPersistTimeout)
 	defer cancel()
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(persistHorizonSQL, safe, safeAt)
-	results := batch.Send(ctx, h.db)
+	results := h.db.SendBatch(ctx, batch)
 	_, err := results.Exec()
 	if closeErr := results.Close(); err == nil {
 		err = closeErr
@@ -1055,13 +1054,13 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 
 func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
 	defer conn.Release()
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(oldestEventWriterSQL, nil)
 	batch.Queue(`commit`)
-	results := batch.Send(ctx, conn)
+	results := conn.SendBatch(ctx, batch)
 	var newest int64
 	var newestAt *time.Time
 	var xidText string

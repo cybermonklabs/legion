@@ -165,7 +165,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 		return nil, err
 	}
 	stamps := make([]DocumentStamp, 0, len(rooms))
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	for _, room := range rooms {
 		batch.Queue(documentStampSQL, room).QueryRow(func(row pgx.Row) error {
 			stamp, err := scanDocumentStamp(row)
@@ -180,7 +180,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 		return nil, fmt.Errorf("read document stamp: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		if len(stamps) == len(rooms) {
 			stamps = stamps[:len(stamps)-1]
 		}
@@ -761,10 +761,10 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		batch := &store.Batch{}
+		batch := &pgx.Batch{}
 		batch.Queue(store.LiftDefaultStatementTimeout)
 		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		if err := batch.Send(ctx, conn).Close(); err != nil {
+		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {

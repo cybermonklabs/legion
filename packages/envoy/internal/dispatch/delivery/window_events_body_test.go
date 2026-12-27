@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func windowBodyEnvelope(t *testing.T, delivery, kind, event string, body map[string]any) *contracts.Envelope {
@@ -93,9 +90,7 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 		t.Fatalf("the cold start's read: %v", err)
 	}
 	requests := fake.requests.Load()
-	registry := metrics.New()
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
-		projections: NewProjectionTimer(registry), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelopes := []*contracts.Envelope{
 		windowBodyEnvelope(t, "delivery-synchronize", "pr.7", "pull_request", windowPullRequestBody("synchronize", 7, "head-7b", "2026-09-03T12:02:00Z", 3, 40, 2)),
 		windowBodyEnvelope(t, "delivery-review", "pr.7.review", "pull_request_review", windowReviewBody(7, 701, "bob", "approved", "head-7b", "head-7b", "2026-09-03T12:03:00Z")),
@@ -103,31 +98,13 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 	route := func(step string) {
 		t.Helper()
-		stored := withMessageStored(ctx, time.Now().Add(-2*time.Second))
 		for _, envelope := range envelopes {
-			if _, err := in.route(stored, nil, envelope); err != nil {
+			if _, err := in.route(ctx, nil, envelope); err != nil {
 				t.Fatalf("%s: route %s: %v", step, envelope.SourceEventID, err)
 			}
 		}
 	}
 	route("the events")
-	wantSamples := map[projectionSample]float64{
-		{"pr", projectionWindowFacts}:      1,
-		{"pr", projectionWindowEvents}:     1,
-		{"review", projectionWindowFacts}:  1,
-		{"review", projectionWindowEvents}: 1,
-		{"push", projectionWindowFacts}:    1,
-		{"push", projectionWindowEvents}:   1,
-	}
-	counts, sums := projectionSeries(t, registry)
-	if !maps.Equal(counts, wantSamples) {
-		t.Fatalf("body-only deliveries observed %v, want %v", counts, wantSamples)
-	}
-	for sample := range wantSamples {
-		if sums[sample] < 2 {
-			t.Errorf("body-only %+v summed %v s, want at least 2 s from stored time", sample, sums[sample])
-		}
-	}
 	state := func(step string) string {
 		t.Helper()
 		var review, base string
@@ -158,9 +135,6 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 	if got := journalRowsSince(t, ctx, r.pool, 0); got != journal {
 		t.Errorf("the journal after the same deliveries again:\n%s\nwant\n%s", got, journal)
-	}
-	if countsAgain, _ := projectionSeries(t, registry); !maps.Equal(countsAgain, wantSamples) {
-		t.Errorf("duplicate body-only deliveries left samples %v, want %v", countsAgain, wantSamples)
 	}
 	for _, envelope := range envelopes {
 		if effects := appliedEffects(t, ctx, r.pool, envelope.SourceEventID); effects["merge_window"] != 1 {

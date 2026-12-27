@@ -11,9 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type treeRow struct {
@@ -54,7 +53,7 @@ func treeWith(rows []treeRow, moved map[string]string) []treeRow {
 func treeRig(t *testing.T, rows []treeRow) ruleRig {
 	t.Helper()
 	rig := newListedRuleRig(t)
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	for inserted := map[string]bool{}; len(inserted) < len(rows); {
 		progressed := false
 		for _, row := range rows {
@@ -81,7 +80,7 @@ func treeRig(t *testing.T, rows []treeRow) ruleRig {
 		}
 	}
 	batch.Queue(`update projects set next_number = 30 where key in ($1, $2)`, ruleProject, ruleUnlistedProject)
-	if err := batch.Send(context.Background(), rig.database.Pool).Close(); err != nil {
+	if err := rig.database.Pool.SendBatch(context.Background(), batch).Close(); err != nil {
 		t.Fatalf("load the case: %v", err)
 	}
 	return rig

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +251,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	var issueKey, claimant string
 	var route *string
 	thread := []string{root}
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
 		var follower commentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
@@ -275,7 +274,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 		}
 		return nil
 	})
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read who follows the thread of comment %s: %w", root, err)
 	}
 	if issueKey != "" && threadreach.ReachesSpecCredits(route, claimant) {

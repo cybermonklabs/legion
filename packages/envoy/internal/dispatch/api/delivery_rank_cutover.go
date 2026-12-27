@@ -46,12 +46,12 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, nil
 	}
 	var previous string
-	bound := &store.Batch{}
+	bound := &pgx.Batch{}
 	bound.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	bound.Queue(`select set_config('lock_timeout', $1, true)`, deliveryRankCutoverLockWait)
-	if err := bound.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, bound).Close(); err != nil {
 		return nil, fmt.Errorf("bound the delivery rank cutover's lock waits: %w", err)
 	}
 	defer func() {

@@ -170,7 +170,7 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 	where ` + gate, args, nil
 }
 
-func QueueAskBacklinkCounts(ctx context.Context, b *store.Batch, who model.Actor, ids []string, counts map[string]int) error {
+func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
 	}

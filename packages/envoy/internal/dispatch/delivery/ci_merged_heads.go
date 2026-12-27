@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -126,7 +125,6 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
-	projectionCommitted(ctx, projectionMergedHeadCI, time.Now())
 	return nil
 }
 

@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,13 +61,13 @@ func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 
 type failingAgentPublisher struct{ err error }
 
-func (p failingAgentPublisher) PublishAckWithin(context.Context, contracts.Envelope) (bus.StoredAck, error) {
-	return bus.StoredAck{}, p.err
+func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
+	return false, p.err
 }
 
-type agentPublisherFunc func(context.Context, contracts.Envelope) (bus.StoredAck, error)
+type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
 
-func (p agentPublisherFunc) PublishAckWithin(ctx context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 	return p(ctx, envelope)
 }
 
@@ -310,10 +309,10 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 	defer releasePublish()
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: shortTakeoverWindow, relay: true,
-		agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+		agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 			publishing <- envelope
 			<-released
-			return bus.StoredAck{}, fmt.Errorf("queue publish: %w", errQueuedPublishWaitAtExit)
+			return false, fmt.Errorf("queue publish: %w", errQueuedPublishWaitAtExit)
 		}),
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A reply before the queued publish cutoff", "before")
@@ -826,7 +825,6 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 		handoff           bool
 		listenerDuplicate bool
 		duplicate         bool
-		resent            bool
 		err               error
 		noPublisher       bool
 		retry             bool
@@ -837,7 +835,6 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 	}{
 		{name: "unknown-session fresh queue preserves acknowledgement time", wantCount: 1, wantState: model.IntentQueued},
 		{name: "unknown-session duplicate queue preserves acknowledgement time", duplicate: true, wantCount: 1, wantState: model.IntentQueued},
-		{name: "unknown-session resent queue preserves acknowledgement time", resent: true, wantCount: 1, wantState: model.IntentQueued},
 		{name: "unknown-session failed queue emits nothing", err: errors.New("nats unavailable"), wantState: model.IntentFailed,
 			wantFailure: "no live session ghost; Dispatch could not queue it for the session: nats unavailable"},
 		{name: "stopped handoff and fresh secondary queue preserve both acknowledgement times", handoff: true, wantCount: 2, wantState: model.IntentQueued},
@@ -895,7 +892,7 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 			testcleanup.Add(t, listener.Close)
 			answered := 0
 			published := make(chan contracts.Envelope, 1)
-			publisher := agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+			publisher := agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 				if answered != 1 {
 					t.Errorf("secondary publish started with OnAnswered count %d, want 1", answered)
 				}
@@ -904,8 +901,8 @@ func TestRelayIntentObservesSuccessfulSendsAtAcknowledgement(t *testing.T) {
 				default:
 					t.Error("the relay queued the message more than once")
 				}
-				fake.Set(queueAckAt.Add(time.Hour))
-				return bus.StoredAck{Duplicate: tc.duplicate, Resent: tc.resent, At: queueAckAt}, tc.err
+				fake.Set(queueAckAt)
+				return tc.duplicate, tc.err
 			})
 			window := time.Nanosecond
 			if tc.retry {

@@ -22,6 +22,7 @@ const serverCommand = "../cmd/dispatch"
 var serverStartLoops = map[string]string{
 	"startPprof: server.Close":                                           "pprof",
 	"startPprof: server.Serve":                                           "pprof",
+	"startAccessLines: accesslog.NewLines":                               "access line writer",
 	"startServing: server.Serve":                                         "HTTP server",
 	"closeNATSOnExit: closeClient":                                       "shutdown",
 	"shutdown: server.Shutdown":                                          "shutdown",
@@ -46,6 +47,9 @@ var serverStartLoops = map[string]string{
 	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":            "search index build",
 	"startStoreLoops: api.RunIndexRetirement":                            "index retirement",
 	"startStoreLoops: schemanodes.Installer.Run":                         "schema installer",
+	"startStoreLoops: store.NewDBSampler().Run":                          "database sampler",
+	"startStoreLoops: sizes.Run":                                         "table and index sizes",
+	"startStoreLoops: sizes.RunOn":                                       "table and index sizes",
 	"startStoreLoops: api.RunEmbeddingProjectKeyFill":                    "embedding project-key fill",
 	"startStoreLoops: api.RunMeaningVectorsFill":                         "meaning vectors fill",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":       "meaning vector index build",

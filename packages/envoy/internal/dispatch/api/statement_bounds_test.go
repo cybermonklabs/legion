@@ -68,7 +68,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	atCut := asof.WithCut(ctx, databaseCut(t, database))
 	bound := store.StatementTimeoutSetting(issueReadAtCutStatementTimeout)
 
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	boundIssueReadAtCut(atCut, batch)
 	var inside time.Duration
 	batch.Queue(`select setting::bigint from pg_settings where name = 'statement_timeout'`).QueryRow(func(row pgx.Row) error {
@@ -77,7 +77,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 		inside = time.Duration(milliseconds) * time.Millisecond
 		return err
 	})
-	if err := batch.Send(atCut, database.Pool).Close(); err != nil {
+	if err := database.Pool.SendBatch(atCut, batch).Close(); err != nil {
 		t.Fatalf("send a batch at a cut: %v", err)
 	}
 	if inside != issueReadAtCutStatementTimeout {
@@ -86,7 +86,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the read at a cut"); after != store.RoleStatementTimeout {
 		t.Fatalf("statement_timeout = %s on the pool after the read at a cut, want the role's default %s", after, store.RoleStatementTimeout)
 	}
-	present := &store.Batch{}
+	present := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, present)
 	if present.Len() != 0 {
 		t.Fatalf("an issue's read of the present queues %d statements to bound its first batch, want none: it runs under the role's default", present.Len())
@@ -140,7 +140,7 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 			inside = time.Duration(milliseconds) * time.Millisecond
 			return err
 		})
-	if err := batch.Send(ctx, database.Pool).Close(); err != nil {
+	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("send the priorities read's pipeline: %v", err)
 	}
 	if inside != priorityReadStatementTimeout || readOnly != "on" {

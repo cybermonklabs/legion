@@ -47,26 +47,18 @@ type Message struct {
 }
 
 // Applied is what one handler's apply changed: the head (lower(repo) as the payload names it, and the
-// commit) whose record it wrote, and whether any stored fact changed. CheckRunID identifies the
-// check run whose record it wrote, zero for another kind. Lane says the apply changed the CI lane
-// itself, an activation or a suspension (LaneControlHandler), which decides whether any head reads
-// whole, so every head's answer may change though no fact of it did.
+// commit) whose record it wrote, and whether any stored fact changed. Lane says the apply changed
+// the CI lane itself, an activation or a suspension (LaneControlHandler), which decides whether any
+// head reads whole, so every head's answer may change though no fact of it did.
 type Applied struct {
 	Repo, SHA       string
 	Changed         bool
-	CheckRunID      int64
 	Lane            bool
 	evidenceChanged bool
 }
 
 // EvidenceChanged includes record writes that can change window coverage without changing a check's state.
 func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
-
-// AppliedMessage pairs a handler's results with the message that produced them.
-type AppliedMessage struct {
-	Message Message
-	Applied []Applied
-}
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the
 // claim of a message's apply in applied_deliveries (delivery_id, effect).
@@ -206,8 +198,6 @@ func replayBackoff(attempts int) time.Duration {
 // acknowledged that. Its gauge of attempts per kind (Attempts) is set by each due check (Due), from
 // the same index-only read, never by a periodic query.
 type Replayer struct {
-	ObserveApplied func(context.Context, pgx.Tx, []AppliedMessage)
-
 	registry *Registry
 	publish  func(ctx context.Context, item contracts.Envelope) error
 
@@ -316,17 +306,13 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 	}
 	outcome.Rows = len(parked)
 	var applied []Applied
-	var messages []AppliedMessage
 	for _, row := range parked {
-		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied, &messages); err != nil {
+		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied); err != nil {
 			return outcome, err
 		}
 	}
 	if err := MarkOwed(ctx, tx, applied); err != nil {
 		return outcome, err
-	}
-	if r.ObserveApplied != nil {
-		r.ObserveApplied(ctx, tx, messages)
 	}
 	return outcome, tx.Commit(ctx)
 }
@@ -355,7 +341,7 @@ func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]p
 	return parked, rows.Err()
 }
 
-func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied, messages *[]AppliedMessage) (waiting bool, err error) {
+func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
 	msg, err := Decode(Raw{
 		Stream:  parkedStream(row.subject),
 		Subject: row.subject, Data: []byte(row.payload), StreamEpoch: row.key.epoch, StreamSeq: row.key.seq,
@@ -378,9 +364,6 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 			return false, err
 		}
 		*applied = append(*applied, changed...)
-		if r.ObserveApplied != nil {
-			*messages = append(*messages, AppliedMessage{Message: msg, Applied: changed})
-		}
 		outcome.Applied[row.kind]++
 		return false, deleteParked(ctx, tx, row.key)
 	}

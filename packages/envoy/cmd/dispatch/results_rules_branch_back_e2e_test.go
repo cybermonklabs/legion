@@ -18,7 +18,8 @@ import (
 // job only A's file names fails at the head, so A's file reads the check a fail and C's file reads
 // it a pass. The head's runs reach Dispatch's CI record whole, through the listener's CI copies
 // (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
-// a settle reads CI at GitHub.
+// a settle reads CI at GitHub. The same events must leave a webhook projection sample from the
+// delivery intake and from the CI intake, since only a whole server hands each its timer.
 func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
@@ -38,14 +39,19 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *test
 	key := server.issue(t, "RRB", "The branch moves back to a commit imported before", "",
 		rulesCheckBlock("c-test", fmt.Sprintf("ci_check=%q ", oldJob), "The test job passes at the head."))
 	server.openPullRequest(t, key, rulesRepo, 51, head)
-	t.Run("the server times the pull request event to the commit of its head row", func(t *testing.T) {
-		sample := delivery.WebhookProjectionMetric + `_count{event="pr",projection="head"}`
-		testwait.Eventually(t, "/metrics to serve "+sample, func() bool {
-			return metricSample(t, scrapeMetrics(t, server.process), sample) >= 1
-		})
-	})
 	server.serveHead(t, rulesRepo, head, 51, rulesCheckRun(5101, unitJob, "success", rulesActionsApp, rulesActionsAppSlug),
 		rulesCheckRun(5102, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug))
+	for _, write := range []struct{ intake, event, projection string }{
+		{"delivery", "pr", "head"},
+		{"CI", "ci", "check_states_owed"},
+	} {
+		t.Run("the server times a write of its "+write.intake+" intake", func(t *testing.T) {
+			sample := fmt.Sprintf(`%s_count{event=%q,projection=%q}`, delivery.WebhookProjectionMetric, write.event, write.projection)
+			testwait.Eventually(t, "/metrics to serve "+sample, func() bool {
+				return metricSample(t, scrapeMetrics(t, server.process), sample) >= 1
+			})
+		})
+	}
 
 	t.Run("at commit A, whose file maps the old job to both jobs, the check reads the fail of go / race", func(t *testing.T) {
 		server.sync(t, "RRB", commitA)

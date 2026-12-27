@@ -297,7 +297,7 @@ func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windo
 	return []windowEvent{{head: after, kind: "main_push", id: after, at: envelopeTime(e.p["pushed_at"])}}, nil
 }
 
-func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head, timer *ProjectionTimer, origins map[int64]ciProjectionOrigin) error {
+func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
 	var apps map[string][]int64
 	err := pool.QueryRow(ctx, `
@@ -336,12 +336,7 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 			at := run.CompletedAt
 			event.at = &at
 		}
-		observed := ctx
-		if origins != nil {
-			origin := origins[run.ID]
-			observed = timer.forMessage(ctx, origin.kind, origin.stored)
-		}
-		if err := writeWindowEvent(observed, pool, repo, event); err != nil {
+		if err := writeWindowEvent(ctx, pool, repo, event); err != nil {
 			return err
 		}
 	}
@@ -349,7 +344,7 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 }
 
 func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windowEvent) error {
-	tag, err := db.Exec(ctx, `
+	_, err := db.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
 		select $1::text, $2::integer, $3::text, $4::text, 'github', $5::text, coalesce($6::timestamptz, stamp.at), stamp.at
@@ -358,9 +353,5 @@ func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windo
 			where e.repo = $1 and e.source = 'github' and e.kind = $4 and e.number = $2 and e.head = $3 and e.source_id = $5))
 		on conflict do nothing`,
 		repo, event.number, event.head, event.kind, event.id, event.at, event.at == nil || event.kind == "check_run")
-	if err != nil || tag.RowsAffected() == 0 {
-		return err
-	}
-	projectionWritten(ctx, db, projectionWindowEvents)
-	return nil
+	return err
 }

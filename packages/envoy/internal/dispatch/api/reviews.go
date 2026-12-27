@@ -219,7 +219,7 @@ func newestListedVersion(artifact *model.Artifact) int {
 	return newest
 }
 
-func queueApprovals(ctx context.Context, b *store.Batch, artifacts []*model.Artifact, newest func(*model.Artifact) int) func() {
+func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, newest func(*model.Artifact) int) func() {
 	ids := approvalTargets(artifacts)
 	if len(ids) == 0 {
 		return func() {}
@@ -236,7 +236,7 @@ func queueApprovals(ctx context.Context, b *store.Batch, artifacts []*model.Arti
 	}
 }
 
-func queueApprovalFacts(ctx context.Context, b *store.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
+func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
 	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
 	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
 		return scanLatestReviews(rows, facts.reviews)
@@ -597,10 +597,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	trees := wantsDisplayTrees(r)
 	var now time.Time
 	var issueSpec *string
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact}, newestListedVersion)
 	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec) })
-	if err := batch.Send(r.Context(), tx).Close(); err != nil {
+	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

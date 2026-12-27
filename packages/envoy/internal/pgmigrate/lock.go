@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/pgtrace"
 )
 
 const LockTimeout = 5 * time.Second
@@ -138,6 +137,12 @@ func (l Locking) timeoutRefusal() error {
 	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
 }
 
+// statementTimeoutRefusal is why Postgres cannot take m's StatementTimeout as statement_timeout,
+// nil where it is zero (no declaration) or a whole number of milliseconds from 1 to 2147483647
+// (maxLockTimeout). Exec and ExecNonTransactional return it before pinning the transaction or the
+// session, so a Migration built in Go with a bound Postgres cannot take is refused as Load refuses
+// one in a file (statementTimeoutDeclaration), and never runs under 0ms (no bound) or a rounded
+// bound.
 func (m Migration) statementTimeoutRefusal() error {
 	if pinnable(m.StatementTimeout) {
 		return nil
@@ -451,7 +456,7 @@ func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
 	}
-	if err := pgtrace.Untraced(ctx, conn, "deallocate all", conn.DeallocateAll); err != nil {
+	if err := conn.DeallocateAll(ctx); err != nil {
 		return fmt.Errorf("clear pgx's prepared-statement cache: %w", err)
 	}
 	return nil

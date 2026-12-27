@@ -74,56 +74,6 @@ Alongside these five and the judge's other three, `/metrics` exports the instrum
 Use that build's `/metrics` output for its registered names, help text, labels and bucket bounds, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
 The [access writer reference](/legion/dispatch/server/access-log/#access-writer) defines `envoy_dispatch_access_lines_total`, its outcome values and shutdown bounds.
 
-### Finding a statement's SQL
-
-`envoy_dispatch_db_statement_seconds` labels each observation with `module` and `statement="<function>/<fingerprint>"`.
-Use the source revision of the running build: a later revision can change the SQL or its owning function.
-`module` is the owner's package path below `internal/dispatch/`, or below the Envoy module root for another package.
-The function name includes its receiver; closures use the enclosing function's name.
-A statement queued into a batch belongs to the function that queued it, not the function that sends the batch.
-The [owner resolver](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/statement_owner.go) defines which forwarding frames are skipped.
-
-Find candidate SQL in that function and compute its suffix with the same revision's exported [`store.StatementFingerprint`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/statement_fingerprint.go).
-From the repository root, save one complete SQL text in `statement.sql`, then run:
-
-```sh
-(
-  set -eu
-  scratch=$(mktemp -d "$PWD/packages/envoy/statement-fingerprint.XXXXXX")
-  trap 'rm -rf -- "$scratch"' EXIT
-  cat > "$scratch/main.go" <<'GO'
-package main
-
-import (
-	"fmt"
-	"io"
-	"os"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() {
-	sql, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	fmt.Println(store.StatementFingerprint(string(sql)))
-}
-GO
-  go -C packages/envoy run "$scratch" < statement.sql
-)
-```
-
-The normalizer drops comments, lowercases unquoted words, replaces values and positional parameters with `?`, and replaces quoted identifiers with `"?"`.
-It folds repeated list items, tuples and repeated term sequences joined by `+`, `and`, `or`, commas or `union all`, as well as repeated `case` arms.
-The suffix is the first eight lowercase hexadecimal digits of SHA-256 over the normalized text, not over the original SQL and not PostgreSQL's `queryid`.
-Use the implementation rather than reproducing its tokenizer in a shell command.
-A single pgx call containing several SQL statements has one fingerprint for its whole text; each queued batch statement has its own.
-For dynamically assembled SQL, reconstruct the complete text the call sends, including fixed prefixes and suffixes.
-The fingerprint is a lookup aid, not a reversible encoding or a unique identifier: distinct normalized texts can collide.
-Confirm a candidate against its owner and source rather than treating a suffix match alone as proof.
-
 ### Combining replicas
 
 Dispatch's request, committed-event and room-sync counters count each process's own work and restart with that process.
@@ -149,10 +99,6 @@ max(envoy_dispatch_db_xid_next) - max(envoy_dispatch_db_xid_next offset 1h)
 
 The processes at the start and end need not be the same, so the expression still works across a rollout that replaces every process.
 Do not use `delta(...[1h])`: it omits the sample at the left boundary and extrapolates from the rest, which can omit a burst in the first interval.
-The [hourly XID rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/testdata/xid-per-hour.rules.yaml) also define `dispatch:xid_window_start_seconds` and `dispatch:xid_window_end_seconds`.
-Use those to report the actual database-clock read times behind the count, rather than treating scrape times as read times.
-Each boundary time comes from the same process's sample as that boundary's largest id; taking the largest timestamp independently can select another read.
-The example rules identify a process by its `pod` label.
 A burst after the read behind an hour's end is counted in the next window that includes it.
 
 ### Missing and stale samples
@@ -187,25 +133,24 @@ Use each process's `read_at` and warnings to distinguish an old retained size fr
 
 ### Delivery timing and clocks
 
-[`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's commit to the bus's acknowledgement of each successful destination send.
-The end is the acknowledgement's own time, not when a later outbox settlement reads the answer.
+[`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's commit to the moment the outbox reads the bus's acknowledgement of each successful destination send.
+A send whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
 Failed sends add no observation, and `_count` counts successful destination sends, not unique events or all attempts.
 `envoy_dispatch_outbox_events_published_total` separately counts each event the outbox marked published.
 
 The commit stamp is taken when Postgres answers `COMMIT`, on the committing process's clock; the delivery time is on the delivering process's clock.
 Those clocks must agree for the interval to be meaningful.
 The [delivery correlator](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/events/live_delivery.go) accepts a stamp only if it arrived strictly before the delivery's time plus 60 s.
-For an outbox send, that deadline is acknowledgement time plus 60 s, even if registration with the correlator is delayed.
-A cached stamp that arrived before the deadline remains timely despite delayed registration; a stamp that arrived at or after it does not become timely because registration happened later.
+For an outbox send, the delivery's time is when the outbox read the acknowledgement.
 Without a timely stamp, the destination histogram records the send in `+Inf`, with no `created_at` fallback.
 This is distinct from the live-delivery histogram's fallback for events committed before its listener started, described above: that fallback includes the transaction's duration and also assumes agreement between the database's clock and the delivering process's.
 An unstamped `+Inf` observation means the start time was unavailable, not a measured delivery duration.
 
-[`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the [intake message's metadata](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go), and ends at each projection write's commit.
+[`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the [intake message's metadata](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go), and ends at the commit of a write made of it.
+`projection` is `head`, a pull request's head row (`event` is the webhook's kind), or `check_states_owed`, the mark that its issues' check states are owed (`event` is `checks` for a settlement and `ci` for a batch of the CI intake, timed from its oldest webhook that marked one).
+Other writes that a webhook leads to are not timed.
 It includes time waiting in the stream and the intake's work before that commit, not time before the listener stored the webhook.
-One webhook can produce several samples, and a write that rolls back contributes none.
-Whether a committed write that changes nothing contributes a sample depends on that write's own guard, so the sample count is not a count of changed projections.
-A missing stream timestamp also supplies no projection sample, rather than a zero-duration observation.
+A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
 The projection timer and delivery correlator clamp negative durations to zero, so clock skew can hide or inflate latency.
 

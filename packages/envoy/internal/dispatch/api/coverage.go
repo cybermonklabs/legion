@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -76,12 +75,12 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	if descendants, err = seenDescendants(ctx, q, issueKey, descendants); err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	states := make(map[string]string, len(requirements))
 	served := map[string]servingCounts{}
 	queueRequirementStates(batch, who, specRefKey, requirements, states)
 	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, append([]string{issueKey}, descendants...), served)
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
 	for index := range requirements {
@@ -115,7 +114,7 @@ var requirementStatesQuery = `
 	where held.kind = '` + refs.StoredKindOf(refs.BlockNodeKind) + `' and held.id = any($1)
 	  and ` + refs.VisibleKindRow(refs.BlockNodeKind, "held", "$2")
 
-func queueRequirementStates(b *store.Batch, who model.Actor, refKey string, requirements []displaymodel.RequirementCoverage, states map[string]string) {
+func queueRequirementStates(b *pgx.Batch, who model.Actor, refKey string, requirements []displaymodel.RequirementCoverage, states map[string]string) {
 	prefix := refKey + "#"
 	ids := make([]string, len(requirements))
 	for index, requirement := range requirements {
@@ -260,7 +259,7 @@ type servingCounts struct {
 	planTasks int
 }
 
-func queueServingBlockCounts(b *store.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues []string, served map[string]servingCounts) {
+func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues []string, served map[string]servingCounts) {
 	blockIDs := make([]string, len(requirements))
 	for index, requirement := range requirements {
 		blockIDs[index] = requirement.BlockID

@@ -393,7 +393,7 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
-	if err := priorityReadBatch(read, ids, projects, &answer).Send(ctx, s.deps.Store.Pool).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(read, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	at := make(map[string]int, len(nodes))
@@ -410,8 +410,8 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 
 const priorityReadStatementTimeout = 70 * time.Second
 
-func priorityReadBatch(read string, ids, projects []string, answer *priorityReadAnswer) *store.Batch {
-	batch := &store.Batch{}
+func priorityReadBatch(read string, ids, projects []string, answer *priorityReadAnswer) *pgx.Batch {
+	batch := &pgx.Batch{}
 	store.QueueBoundedRead(batch, priorityReadStatementTimeout)
 	batch.Queue(read, ids, projects).QueryRow(func(row pgx.Row) error {
 		return row.Scan(answer.targets()...)

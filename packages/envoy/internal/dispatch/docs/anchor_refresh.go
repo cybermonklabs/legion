@@ -38,7 +38,7 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	tables := make([][]anchoredMark, len(anchorTargets))
-	b := &store.Batch{}
+	b := &pgx.Batch{}
 	for index, target := range anchorTargets {
 		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
@@ -58,7 +58,7 @@ func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID s
 			return nil
 		})
 	}
-	if err := b.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return nil, err
 	}
 	var marks []anchoredMark

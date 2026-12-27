@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -133,26 +132,10 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "database")
 	requireStartingRoutes(t, p)
-	testwait.Until(t, "two failed database opens", func() (withOutput[int], bool) {
-		failures := strings.Count(p.Output.String(), `msg="dispatch: open database; retrying"`)
-		return readWith(failures, p.Output), failures >= 2
-	})
-	before := readBootStatementCounts(t, string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)))
-	if len(before) != 0 {
-		t.Fatalf("blackholed opens observed SQL statements: %v", before)
-	}
+	p.WaitForOutput(t, `msg="dispatch: open database; retrying"`)
 	blocked.Store(false)
 	waitReadyz(t, p)
 	p.waitHealthy(t)
-	after := readBootStatementCounts(t, string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)))
-	for _, statement := range []string{
-		"recordDefaultStatementTimeout/" + store.StatementFingerprint(store.RecordDefaultStatementTimeoutQuery),
-		"Open/" + store.StatementFingerprint("-- ping"),
-	} {
-		if count := after[[2]string{"store", statement}]; count < 1 {
-			t.Errorf("no startup observation of %s after database recovery", statement)
-		}
-	}
 }
 
 func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {

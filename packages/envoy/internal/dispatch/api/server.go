@@ -88,6 +88,17 @@ type ServiceTokenVerifier interface {
 	VerifyClaims(ctx context.Context, raw string, into ...any) (issuer string, claims oidc.Claims, err error)
 }
 
+// AgentPublisher is what a person's targeted message is queued through when no store of the
+// listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
+// (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
+// has none.
+type AgentPublisher interface {
+	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
+	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
+	// and a publish whose ctx has ended sends nothing.
+	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
+}
+
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)

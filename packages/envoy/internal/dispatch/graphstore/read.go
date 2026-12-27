@@ -206,7 +206,7 @@ func NodesOfKind[A Attributes](ctx context.Context, q store.Queryer, kind string
 	return scanNodesOfKind[A](rows, kind, slices.Contains(options, AllowUnknownAttributes))
 }
 
-func QueueNodesOfKind[A Attributes](batch *store.Batch, kind string, nodes *[]Node, options func() []AttributeReadOption) {
+func QueueNodesOfKind[A Attributes](batch *pgx.Batch, kind string, nodes *[]Node, options func() []AttributeReadOption) {
 	batch.Queue(nodesOfKind, kind).Query(func(rows pgx.Rows) error {
 		read, err := scanNodesOfKind[A](rows, kind, slices.Contains(options(), AllowUnknownAttributes))
 		*nodes = read

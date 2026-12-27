@@ -296,7 +296,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
-	projectionCommitted(ctx, projectionProductionDeploys, time.Now())
 	broker.Publish(written...)
 	return len(candidates), nil
 }

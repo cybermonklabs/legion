@@ -67,7 +67,7 @@ func TestACheckRunDeliveryIsStoredWhole(t *testing.T) {
 		checkRun["output"] = map[string]any{"title": "Lint", "summary": "3 warnings", "text": strings.Repeat("t", 5000)}
 	})
 	applied := apply(t, pool, delivery(t, body, 12))
-	if want := (Applied{Repo: testRepo, SHA: run.sha, Changed: true, CheckRunID: run.id}); applied != want {
+	if want := (Applied{Repo: testRepo, SHA: run.sha, Changed: true}); applied != want {
 		t.Errorf("Applied = %+v, want %+v", applied, want)
 	}
 

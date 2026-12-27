@@ -33,7 +33,7 @@ type windowReadinessPolicy struct {
 	githubapp.BranchRulesetSnapshot
 }
 
-func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) (bool, error) {
+func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := source.readinessPolicy
 	if witness == nil {
 		id, _ := strconv.ParseInt(source.p["ruleset_id"], 10, 64)
@@ -43,14 +43,14 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 		}
 	}
 	if err := lockReadinessPolicy(ctx, tx, source.repo); err != nil {
-		return false, err
+		return err
 	}
-	tag, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+	_, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
 		values ($1, $2, clock_timestamp(), $3)
 		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness
 		where (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz <= (excluded.witness->>'updated_at')::timestamptz
 			or excluded.witness->>'action' = 'deleted'`, source.repo, witness.ID, witness)
-	return tag.RowsAffected() > 0, err
+	return err
 }
 
 func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string) ([]windowReadinessPolicy, time.Time, error) {

@@ -71,8 +71,8 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	if len(moved) > 0 {
-		broker.Publish(moved...)
+	for _, event := range moved {
+		broker.Publish(event)
 	}
 	return writes.changed, nil
 }
@@ -501,7 +501,6 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	projectionCommitted(ctx, projectionPullRequest, time.Now())
 	return true, nil
 }
 

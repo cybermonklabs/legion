@@ -358,7 +358,6 @@ type Client struct {
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
-	storedReplyTaken            atomic.Pointer[func()]
 	afterInstall                func(*nats.Conn)
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
@@ -2069,7 +2068,6 @@ type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
 	Resent          bool
-	At              time.Time
 	copiedFileBytes int
 }
 
@@ -2137,6 +2135,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
+		// A file-backed JetStream record stores its 22-byte header, four-byte NATS header length and eight-byte checksum.
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
 	return ack, err
@@ -2161,16 +2160,12 @@ var errHandleReplaced = errors.New("bus: the send's JetStream context is of a co
 
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
 	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
-	type reply struct {
-		*nats.PubAck
-		at time.Time
-	}
 	type answer struct {
-		ack reply
+		ack *nats.PubAck
 		err error
 	}
 	resent := false
-	send := func() (time.Time, reply, error) {
+	send := func() (time.Time, *nats.PubAck, error) {
 		c.mu.Lock()
 		handleConn, js := c.Conn, c.js
 		c.mu.Unlock()
@@ -2182,19 +2177,11 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		sentAt := time.Now()
 		answered := make(chan answer, 1)
 		go func() {
-			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (reply, error) {
+			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
-					return reply{}, c.lostOrClosed(errHandleReplaced, true)
+					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
-				ack, err := js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
-				got := reply{PubAck: ack}
-				if err == nil {
-					got.at = time.Now()
-					if taken := c.storedReplyTaken.Load(); taken != nil {
-						(*taken)()
-					}
-				}
-				return got, err
+				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
 			answered <- answer{ack: ack, err: err}
 		}()
@@ -2205,7 +2192,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			case <-signal:
 				signal = c.refusalSignal()
 				if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-					return sentAt, reply{}, denied
+					return sentAt, nil, denied
 				}
 			}
 		}
@@ -2231,9 +2218,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		)
 	}
 	live := false
-	sentAgain := func() (time.Time, reply, error) {
+	sentAgain := func() (time.Time, *nats.PubAck, error) {
 		var first time.Time
-		ack, err := sentAgainWhileNoStream(ctx, func() (reply, error) {
+		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
 			live = ctx.Err() == nil
 			sentAt, ack, err := send()
 			if first.IsZero() {
@@ -2280,10 +2267,10 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
-	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack.PubAck == nil || ack.Stream != expected || ack.Sequence == 0) {
+	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
-	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold, At: ack.at}, nil
+	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
 }
 
 var ErrCursorMoved = errors.New("the cursor moved under this write")

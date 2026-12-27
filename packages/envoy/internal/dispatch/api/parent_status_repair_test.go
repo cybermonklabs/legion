@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -90,7 +89,7 @@ func newRepairRig(t *testing.T) repairRig {
 		}
 		loaded[issue.Key] = issue
 	}
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	for inserted := map[string]bool{}; len(inserted) < len(issues); {
 		progressed := false
 		for _, issue := range issues {
@@ -113,7 +112,7 @@ func newRepairRig(t *testing.T) repairRig {
 		}
 	}
 	batch.Queue(`update projects set next_number = (select max(number) + 1 from issues where project_key = projects.key) where key in ('ACME', 'ZETA')`)
-	if err := batch.Send(ctx, rig.database.Pool).Close(); err != nil {
+	if err := rig.database.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("load the fixture: %v", err)
 	}
 	return repairRig{ruleRig: rig, loaded: loaded, keys: slices.Sorted(maps.Keys(loaded))}

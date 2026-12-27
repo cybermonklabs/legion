@@ -349,7 +349,7 @@ func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 }
 
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	tag, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
 			updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
@@ -357,9 +357,6 @@ func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string,
 	`, repo, number)
 	if err != nil {
 		return fmt.Errorf("forget the attribution inputs of %s#%d: %w", repo, number, err)
-	}
-	if tag.RowsAffected() > 0 {
-		projectionCommitted(ctx, projectionAttributionForget, time.Now())
 	}
 	return nil
 }
@@ -405,10 +402,7 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 }
 
 func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	tag, err := pool.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
-	if err == nil && tag.RowsAffected() > 0 {
-		projectionCommitted(ctx, projectionPullRequestDelete, time.Now())
-	}
+	_, err := pool.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
 	return err
 }
 
@@ -526,9 +520,6 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
 				then delivery_runs.jobs_complete_attempt end
 	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
-		if err == nil {
-			projectionWritten(ctx, q, projectionRun)
-		}
 		return err
 	})
 }
@@ -659,7 +650,6 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		if !current {
 			return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, ErrRunAttemptMoved)
 		}
-		projectionWritten(ctx, q, projectionRunJobs)
 		return nil
 	}
 	if !final {

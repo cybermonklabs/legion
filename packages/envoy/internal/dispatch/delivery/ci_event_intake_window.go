@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,8 +17,8 @@ import (
 // CIWindow is what the CI intake records the merge window's view of a head by, after each batch
 // it commits (RecordHead): the window's repositories (DISPATCH_MERGE_WINDOW_REPOS), each as the
 // setting spells it, empty for none; the deployment's approval check, Name "" for none; and the
-// verdict App's id (DISPATCH_VERDICT_APP_ID).
-// Projections shares the delivery intake's timer for writes moved to the CI intake; nil times none.
+// verdict App's id (DISPATCH_VERDICT_APP_ID). Projections times the check states each batch marks
+// owed, nil for none.
 type CIWindow struct {
 	Repos         []string
 	ApprovalCheck mergewindow.ApprovalCheck
@@ -29,53 +28,23 @@ type CIWindow struct {
 
 const ciWindowFailed = "dispatch ci intake: the merge window's view of a head was not recorded; the window's reconcile reads it again"
 
-type ciProjectionOrigin struct {
-	stored time.Time
-	kind   string
-}
-
-func (origin ciProjectionOrigin) before(other ciProjectionOrigin) bool {
-	return !origin.stored.IsZero() && (other.stored.IsZero() || origin.stored.Before(other.stored))
-}
-
-func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result, origins []ciProjectionOrigin) {
+func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) {
 	if len(c.window.Repos) == 0 {
 		return
 	}
-	type head struct {
-		repo, sha string
-		origin    ciProjectionOrigin
-		runs      map[int64]ciProjectionOrigin
-	}
+	type head struct{ repo, sha string }
 	var heads []head
-	for i, result := range results {
-		var origin ciProjectionOrigin
-		if len(origins) > 0 {
-			origin = origins[i]
-		}
+	for _, result := range results {
 		for _, applied := range result.Applied {
 			repo, window := windowRepoOf(c.window.Repos, applied.Repo)
-			if !applied.EvidenceChanged() || !window || applied.SHA == "" {
-				continue
-			}
-			at := slices.IndexFunc(heads, func(h head) bool { return h.repo == repo && h.sha == applied.SHA })
-			if at < 0 {
-				heads = append(heads, head{repo: repo, sha: applied.SHA, origin: origin})
-				at = len(heads) - 1
-				if len(origins) > 0 {
-					heads[at].runs = map[int64]ciProjectionOrigin{}
-				}
-			} else if origin.before(heads[at].origin) {
-				heads[at].origin = origin
-			}
-			if heads[at].runs != nil && applied.CheckRunID != 0 && applied.Changed {
-				heads[at].runs[applied.CheckRunID] = origin
+			if changed := (head{repo, applied.SHA}); applied.EvidenceChanged() && window && applied.SHA != "" && !slices.Contains(heads, changed) {
+				heads = append(heads, changed)
 			}
 		}
 	}
 	reader := cievents.StoreReader{Queryer: c.pool}
 	for _, changed := range heads {
-		if err := c.window.recordHead(ctx, c.pool, reader, changed.repo, changed.sha, &changed.origin, changed.runs); err != nil && ctx.Err() == nil {
+		if err := c.window.RecordHead(ctx, c.pool, reader, changed.repo, changed.sha); err != nil && ctx.Err() == nil {
 			c.windowFailures.Inc()
 			c.tuning.log.Error(ciWindowFailed, "repo", changed.repo, "sha", changed.sha, "error", err)
 		}
@@ -91,10 +60,6 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result, 
 // one direct read of the pull request (askWindowApprovalCheckRead), whose own guards ask at most
 // once for each run id. A head the record holds no row of records nothing.
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
-	return w.recordHead(ctx, pool, reader, repo, sha, nil, nil)
-}
-
-func (w CIWindow) recordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string, origin *ciProjectionOrigin, runs map[int64]ciProjectionOrigin) error {
 	rows, err := pool.Query(ctx, `
 		select number from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open' order by number`, repo, sha)
 	if err != nil {
@@ -109,15 +74,11 @@ func (w CIWindow) recordHead(ctx context.Context, pool *store.Pool, reader cieve
 		return err
 	}
 	var errs []error
-	observed := ctx
-	if origin != nil {
-		observed = w.Projections.forMessage(ctx, origin.kind, origin.stored)
-	}
 	for _, number := range numbers {
-		if err := w.recordPull(observed, pool, repo, number, sha, view); err != nil {
+		if err := w.recordPull(ctx, pool, repo, number, sha, view); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
 		}
-		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record, w.Projections, runs); err != nil {
+		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record); err != nil {
 			errs = append(errs, fmt.Errorf("journal the check runs of %s#%d at %s: %w", repo, number, sha, err))
 		}
 	}

@@ -43,10 +43,10 @@ type Ledger struct {
 	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
 	stepRebuilt  []RebuiltDocument
-	queue        []deferredStep
+	queue        []WriteStep
 	sealed       bool
 	batch        *store.WriteBatch
-	afterWrites  []deferredStep
+	afterWrites  []WriteStep
 	artifacts    map[string]refs.DocumentAddress
 	issues       map[string]struct{}
 	rooms        map[string]*pendingRoom
@@ -84,11 +84,6 @@ func (l *Ledger) logger() *slog.Logger {
 
 type WriteStep func(b *store.WriteBatch) error
 
-type deferredStep struct {
-	run   WriteStep
-	owner uintptr
-}
-
 var ErrQueueSealed = errors.New("docs: the transaction's write queue is sealed: Commit has begun or the ledger was discarded")
 
 func (l *Ledger) Queue(step WriteStep) error {
@@ -98,7 +93,7 @@ func (l *Ledger) Queue(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.queue = append(l.queue, deferredStep{run: step, owner: store.CallerOwner()})
+	l.queue = append(l.queue, step)
 	return nil
 }
 
@@ -109,7 +104,7 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.afterWrites = append(l.afterWrites, deferredStep{run: step, owner: store.CallerOwner()})
+	l.afterWrites = append(l.afterWrites, step)
 	return nil
 }
 
@@ -131,11 +126,11 @@ func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
 
 func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queue = append(ledger.queue, deferredStep{run: step, owner: store.CallerOwner()})
+		ledger.queue = append(ledger.queue, step)
 		return nil
 	}
 	if batch := batchFor(ctx, tx); batch != nil {
-		return batch.RunStep(store.CallerOwner(), step)
+		return step(batch)
 	}
 	return store.RunWrite(ctx, tx, step)
 }
@@ -167,7 +162,7 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	l.queue = nil
 	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
-		if err := batch.RunStep(step.owner, step.run); err != nil {
+		if err := step(&batch); err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
 		}
 	}
@@ -602,7 +597,7 @@ func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change
 	return asks.PlanSettle(ctx, tx, askID, change)
 }
 
-func (l *Ledger) QueueAskReads(b *store.Batch, askID string) error {
+func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
 	if l.writer == nil {
 		return errUnjoined
 	}
@@ -818,9 +813,7 @@ func (l *Ledger) runAfterWrites(ctx context.Context) error {
 	steps := l.afterWrites
 	l.afterWrites = nil
 	for _, step := range steps {
-		if err := store.RunWrite(ctx, l.writer, func(b *store.WriteBatch) error {
-			return b.RunStep(step.owner, step.run)
-		}); err != nil {
+		if err := store.RunWrite(ctx, l.writer, step); err != nil {
 			return err
 		}
 	}

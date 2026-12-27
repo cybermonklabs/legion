@@ -78,7 +78,7 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	if batch.Len() == 0 {
 		return p.pool.SendBatch(ctx, batch)
 	}
-	statements, err := bindBatch(batch, queueOwnersOf(ctx, batch), cut)
+	statements, err := bindBatch(batch, cut)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -146,7 +146,7 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	statements, err := bindBatch(batch, queueOwnersOf(ctx, batch), t.cut)
+	statements, err := bindBatch(batch, t.cut)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -170,13 +170,12 @@ func (t *cutTx) Conn() *pgx.Conn {
 }
 
 type cutStatement struct {
-	sql   string
-	args  []any
-	fn    func(pgx.BatchResults) error
-	owner queueOwner
+	sql  string
+	args []any
+	fn   func(pgx.BatchResults) error
 }
 
-func bindBatch(batch *pgx.Batch, owners []queueOwner, cut asof.Cut) ([]cutStatement, error) {
+func bindBatch(batch *pgx.Batch, cut asof.Cut) ([]cutStatement, error) {
 	statements := make([]cutStatement, len(batch.QueuedQueries))
 	for index, queued := range batch.QueuedQueries {
 		bound, err := asof.Bind(queued.SQL, cut)
@@ -184,9 +183,6 @@ func bindBatch(batch *pgx.Batch, owners []queueOwner, cut asof.Cut) ([]cutStatem
 			return nil, err
 		}
 		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
-		if owners != nil {
-			statements[index].owner = owners[index]
-		}
 	}
 	return statements, nil
 }
@@ -230,7 +226,7 @@ func (b *cutBatchResults) Exec() (pgconn.CommandTag, error) {
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tag, err := b.tx.Exec(withStatementOwner(b.ctx, statement.owner), statement.sql, statement.args...)
+	tag, err := b.tx.Exec(b.ctx, statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
 	}
@@ -242,7 +238,7 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	if err != nil {
 		return failedRows(err), err
 	}
-	rows, err := b.tx.Query(withStatementOwner(b.ctx, statement.owner), statement.sql, statement.args...)
+	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
 		return failedRows(err), err

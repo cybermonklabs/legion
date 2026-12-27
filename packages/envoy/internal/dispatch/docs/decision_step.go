@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -220,10 +221,10 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		batch := &store.Batch{}
+		batch := &pgx.Batch{}
 		batch.Queue(store.LiftDefaultStatementTimeout)
 		batch.Queue(`select pg_advisory_lock($1)`, key)
-		if err := batch.Send(ctx, c.conn).Close(); err != nil {
+		if err := c.conn.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err
 		}
 		return true, nil

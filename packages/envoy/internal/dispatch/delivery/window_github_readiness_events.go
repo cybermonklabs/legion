@@ -117,23 +117,22 @@ func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
 }
 
-func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) (bool, error) {
+func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
 	if len(checks) == 0 {
-		return false, nil
+		return nil
 	}
-	tag, err := tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 		insert into merge_window_readiness_check_runs (repo, sha, name, app, recorded_at, witness)
 		select $1, item->>'sha', item->>'context', coalesce((item->>'app')::bigint, 0), clock_timestamp(), item
 		from jsonb_array_elements($2::jsonb) as checks(item)
 		on conflict (repo, sha, name, app) do update
-		set recorded_at = excluded.recorded_at, witness = excluded.witness
-		where merge_window_readiness_check_runs.witness is distinct from excluded.witness`, repo, checks)
-	return tag.RowsAffected() > 0, err
+		set recorded_at = excluded.recorded_at, witness = excluded.witness`, repo, checks)
+	return err
 }
 
-func recordRecentReadinessCheck(ctx context.Context, tx pgx.Tx, repo string, s windowReadinessStatus) (bool, error) {
+func recordRecentReadinessCheck(ctx context.Context, tx pgx.Tx, repo string, s windowReadinessStatus) error {
 	if err := lockReadinessChecks(ctx, tx, repo, s.SHA); err != nil {
-		return false, err
+		return err
 	}
 	var old windowReadinessStatus
 	err := tx.QueryRow(ctx, `select witness from merge_window_readiness_check_runs
@@ -142,7 +141,7 @@ func recordRecentReadinessCheck(ctx context.Context, tx pgx.Tx, repo string, s w
 	case err == pgx.ErrNoRows || err == nil && s.supersedes(old):
 		return writeRecentReadinessChecks(ctx, tx, repo, []windowReadinessStatus{s})
 	default:
-		return false, err
+		return err
 	}
 }
 
@@ -207,7 +206,7 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 		for _, s := range changed {
 			writes = append(writes, s)
 		}
-		if _, err := writeRecentReadinessChecks(ctx, tx, repo, writes); err != nil {
+		if err := writeRecentReadinessChecks(ctx, tx, repo, writes); err != nil {
 			return nil, err
 		}
 	}
@@ -381,7 +380,7 @@ func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks
 	})
 }
 
-func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) (wrote bool, err error) {
+func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	p := source.p
 	kind := p["kind"]
 	number, _ := strconv.Atoi(p["number"])
@@ -395,65 +394,61 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	switch kind {
 	case "review":
 		if p["action"] != "dismissed" && !strings.EqualFold(p["state"], "approved") && !strings.EqualFold(p["state"], "changes_requested") {
-			return false, nil
+			return nil
 		}
 		sha = p["head_sha"]
 		if number > 0 && sha != "" {
-			tag, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
-				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha)
-			if err != nil {
-				return false, err
+			if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
+				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
+				return err
 			}
-			wrote = tag.RowsAffected() > 0
 		}
 	case "pr":
 		switch p["action"] {
 		case "opened", "reopened", "synchronize", "edited", "converted_to_draft", "ready_for_review", "closed":
 		default:
-			return false, nil
+			return nil
 		}
 	case "push":
 		var ok bool
 		branch, ok = strings.CutPrefix(p["ref"], "refs/heads/")
 		if !ok || branch == "" {
-			return false, nil
+			return nil
 		}
 		var recorded bool
 		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
 			where repo = $1 and default_branch = $2 and base_sha = $3)`, source.repo, branch, p["after"]).Scan(&recorded); err != nil {
-			return false, err
+			return err
 		}
 		if recorded {
 			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
-			return false, err
+			return err
 		}
 	case "checks":
 		sha = p["sha"]
 		if sha == "" || number <= 0 {
-			return false, nil
+			return nil
 		}
 	case "policy":
-		wrote, err = recordReadinessPolicy(ctx, tx, source)
-		if err != nil || !wrote {
-			return false, err
+		if err := recordReadinessPolicy(ctx, tx, source); err != nil {
+			return err
 		}
 	case "status":
 		if err := lockReadinessPolicyShared(ctx, tx, source.repo); err != nil {
-			return false, err
+			return err
 		}
 		if s := source.readinessStatus; s.Run > 0 {
-			wrote, err = recordRecentReadinessCheck(ctx, tx, source.repo, *s)
-			if err != nil {
-				return false, err
+			if err := recordRecentReadinessCheck(ctx, tx, source.repo, *s); err != nil {
+				return err
 			}
 		}
 	case "unread":
 	default:
-		return false, nil
+		return nil
 	}
 	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
-		return wrote, nil
+		return nil
 	}
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence, c.settlement,
 			proof.verified,
@@ -489,7 +484,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				else true end))
 		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
 	if err != nil {
-		return false, err
+		return err
 	}
 	type held struct {
 		number     int
@@ -507,7 +502,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		return h, err
 	})
 	if err != nil {
-		return false, err
+		return err
 	}
 	changed := false
 	for _, h := range found {
@@ -583,22 +578,18 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.NonCandidate = false
 			}
 		}
-		tag, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,
+		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,
 			github_readiness_invalidated_at = case when $5 then clock_timestamp() else github_readiness_invalidated_at end
-			where repo = $1 and number = $2
-				and ($5 or github_readiness is distinct from $3::jsonb or github_readiness_fence is distinct from $4::jsonb)`,
-			source.repo, h.number, h.o, h.f, invalidate)
-		if err != nil {
-			return false, err
+			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f, invalidate); err != nil {
+			return err
 		}
-		wrote = wrote || tag.RowsAffected() > 0
-		changed = changed || invalidate && tag.RowsAffected() > 0
+		changed = changed || invalidate
 	}
 	if !changed {
-		return wrote, nil
+		return nil
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
-	return wrote, err
+	return err
 }
 
 func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string, cost *windowPassCost) (map[int]windowReadinessReviewFences, error) {

@@ -10,7 +10,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/pgtrace",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

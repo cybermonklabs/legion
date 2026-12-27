@@ -273,7 +273,7 @@ func Followers(ctx context.Context, db store.Queryer, askID string) ([]model.Ask
 	return scanFollowers(rows, askID)
 }
 
-func QueueFollowers(b *store.Batch, askID string, followers *[]model.AskFollower) {
+func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
 	b.Queue(followersStatement, askID).Query(func(rows pgx.Rows) error {
 		read, err := scanFollowers(rows, askID)
 		if err != nil {

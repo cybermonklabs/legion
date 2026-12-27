@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,14 +18,6 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// AgentPublisher is what a person's targeted message is queued through when no store of the
-// listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
-// (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
-// has none.
-type AgentPublisher interface {
-	PublishAckWithin(context.Context, contracts.Envelope) (bus.StoredAck, error)
-}
 
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
@@ -53,17 +44,18 @@ func (s *server) queueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	ack, err := s.publishQueuedMessage(ctx, envelope)
+	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
 			return sendOutcome{}, err
 		}
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	if ack.Duplicate {
-		return sendOutcome{duplicate: true, queued: true, destination: "session", deliveredAt: ack.At}, nil
+	deliveredAt := s.deps.Events.Now()
+	if duplicate {
+		return sendOutcome{duplicate: true, queued: true, destination: "session", deliveredAt: deliveredAt}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", deliveredAt: ack.At}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", deliveredAt: deliveredAt}, nil
 }
 
 var (
@@ -73,29 +65,29 @@ var (
 
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
-func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 	exit := s.natsExit.ctx
-	publish := s.deps.AgentPublisher.PublishAckWithin
+	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
 	if exit.Err() != nil {
-		return bus.StoredAck{}, errQueuedPublishNotStartedAtExit
+		return false, errQueuedPublishNotStartedAtExit
 	}
 	publishing, cancel := context.WithCancel(ctx)
 	var admitted atomic.Bool
-	ack, answered, err := bus.Bounded(exit, nil, func() (bus.StoredAck, error) {
+	duplicate, answered, err := bus.Bounded(exit, nil, func() (bool, error) {
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
-			return bus.StoredAck{}, errQueuedPublishNotStartedAtExit
+			return false, errQueuedPublishNotStartedAtExit
 		}
 		return publish(publishing, envelope)
 	})
 	cancel()
 	if answered {
-		return ack, err
+		return duplicate, err
 	}
 	if admitted.CompareAndSwap(false, true) {
-		return bus.StoredAck{}, errQueuedPublishNotStartedAtExit
+		return false, errQueuedPublishNotStartedAtExit
 	}
 	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
-	return bus.StoredAck{}, errQueuedPublishWaitAtExit
+	return false, errQueuedPublishWaitAtExit
 }
 
 func queueFailure(failure string, err error) string {
@@ -115,19 +107,19 @@ func NewAgentPublishRecorder() *AgentPublishRecorder {
 	return &AgentPublishRecorder{}
 }
 
-func (r *AgentPublishRecorder) PublishAckWithin(ctx context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+func (r *AgentPublishRecorder) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return bus.StoredAck{}, err
+		return false, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, stored := range r.envelopes {
 		if stored.Topic == envelope.Topic && stored.DedupeKey == envelope.DedupeKey {
-			return bus.StoredAck{Duplicate: true, At: time.Now()}, nil
+			return true, nil
 		}
 	}
 	r.envelopes = append(r.envelopes, envelope)
-	return bus.StoredAck{At: time.Now()}, nil
+	return false, nil
 }
 
 func (r *AgentPublishRecorder) Published() []contracts.Envelope {

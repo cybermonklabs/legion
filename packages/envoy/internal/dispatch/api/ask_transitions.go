@@ -604,7 +604,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	var now time.Time
 	var blockHeld bool
 	opened := make(map[string]int64, 1)
-	b := &store.Batch{}
+	b := &pgx.Batch{}
 	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name, `+refs.AskBlockHeldSQL("a")+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
 		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName, &blockHeld)...)
@@ -614,7 +614,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	if err := ledger.QueueAskReads(b, canonical); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
-	if err := b.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {

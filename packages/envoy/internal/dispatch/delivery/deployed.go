@@ -108,7 +108,6 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
-	projectionCommitted(ctx, projectionDeployedEvents, time.Now())
 	broker.Publish(event)
 	return true, nil
 }

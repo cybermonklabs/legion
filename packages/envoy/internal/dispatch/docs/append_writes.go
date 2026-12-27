@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -134,24 +133,12 @@ type appendPlan struct {
 	last       persistence.Version
 }
 
-func newAppendPlan(last persistence.Version, first writeStatement) appendPlan {
-	first.owner = callerPC()
-	return appendPlan{statements: []writeStatement{first}, last: last}
-}
-
 func (p *appendPlan) queue(what, sql string, args ...any) {
-	p.statements = append(p.statements, writeStatement{sql: sql, args: args, what: what, owner: callerPC()})
+	p.statements = append(p.statements, writeStatement{sql: sql, args: args, what: what})
 }
 
 func (p *appendPlan) add(statement writeStatement) {
-	statement.owner = callerPC()
 	p.statements = append(p.statements, statement)
-}
-
-func callerPC() uintptr {
-	var pc [1]uintptr
-	runtime.Callers(3, pc[:])
-	return pc[0]
 }
 
 func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
@@ -205,7 +192,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		insert.args = []any{room, versions, contents, classes, folds}
 		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
-	plan := newAppendPlan(persistence.Version(last), insert)
+	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
 	var landed []guardedRange
 	for index, update := range updates {
 		if len(update.guarded) > 0 {
@@ -240,10 +227,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 }
 
 type writeStatement struct {
-	sql   string
-	args  []any
-	what  string
-	owner uintptr
+	sql  string
+	args []any
+	what string
 }
 
 func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
@@ -258,9 +244,9 @@ func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
-	b.QueueOwned(s.owner, s.what, s.sql, s.args...)
+	b.Queue(s.what, s.sql, s.args...)
 }
 
-func (s writeStatement) queue(b *store.Batch) {
-	store.QueueExecOwned(b, s.owner, s.what, s.sql, s.args...)
+func (s writeStatement) queue(b *pgx.Batch) {
+	store.QueueExec(b, s.what, s.sql, s.args...)
 }

@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -31,9 +30,9 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
-		batch := &store.Batch{}
+		batch := &pgx.Batch{}
 		queueLockChanges(batch)
-		return batch.Send(ctx, tx).Close()
+		return tx.SendBatch(ctx, batch).Close()
 	}
 	headLinkRead := func(ctx context.Context, tx pgx.Tx) error { return lockHeadLinkReadOf(ctx, tx, "example/wait", 7) }
 	parks := func(ctx context.Context, tx pgx.Tx) error {

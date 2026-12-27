@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags odatrace
 
@@ -339,7 +339,6 @@ go_test(
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",
         "takeover_resend_test.go",
-        "timed_answer_test.go",
         "update_stream_loss_test.go",
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
@@ -357,6 +356,8 @@ go_test(
     shards = 40,  # keep
     tags = ["resources:memory:1500"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # TestAGateRefusesAStampedServerReadWithoutItsCommit needs an in-process server whose INFO names
+    # a git_commit; a host go test passes the same stamp as -ldflags (hub_build_test.go's stampFlag).
     x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
         "//packages/envoy/clock",
@@ -397,25 +398,6 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
-)
-
-go_test_part(
-    name = "bus_stored_ack_test",
-    size = "small",
-    of = "bus_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestAStoredAckKeepsTheSuccessfulReplyTimeBeforeItsHandoff",
-            "TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAlike",
-            "TestAForwardsWaitReturnsTheStreamsVerdict",
-            "TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial",
-            "TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend",
-            "TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags",
-            "TestStoredNotificationRejectsWrongStreamOrZeroSequence",
-        ]),
-    ],
-    shared = True,
 )
 
 # keep

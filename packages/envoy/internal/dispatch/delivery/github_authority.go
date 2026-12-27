@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,7 +86,6 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err
 	}
-	projectionCommitted(ctx, projectionGitHubAuthority, time.Now())
 	if len(invalidated) > 0 {
 		in.events.Publish(invalidated...)
 	}

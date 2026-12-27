@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -40,7 +39,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version
 	var token *string
 	var typeless bool
 	var texts map[string]string
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(versionAtTheCutStatement, artifactID, version).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&number, &stored.Text, &stored.SchemaVersion, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -60,7 +59,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version
 			return rows.Err()
 		})
 	}
-	if err := batch.Send(ctx, s.deps.Store.Pool).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return versions.Stored{}, nil, nil, err
 	}
 	if typeless {

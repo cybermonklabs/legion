@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -78,66 +76,6 @@ func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	if wait := time.Until(later.notBefore); later.reason != cievents.ParkedNoHandler || wait < 50*time.Second || wait > time.Minute {
 		t.Errorf("the RetryLater row is %+v, due in %s; want no_handler, due about a minute on", later, wait)
 	}
-
-	t.Run("a parked webhook observes only the outer commit", func(t *testing.T) {
-		r := newCIRig(t, cievents.Default(), ciRigOptions{})
-		ctx := t.Context()
-		head := strings.Repeat("ef", 20)
-		issue := seedHeadIssue(t, ctx, r.pool, 43)
-		if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
-			Repo: "octo-org/octo-repo", Number: 43, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-			IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		cieventstest.ActivateLongAgo(t, r.pool)
-		if _, err := r.pool.Exec(ctx, `delete from check_states_owed;
-			create function refuse_inline_replay() returns trigger language plpgsql as $$
-			begin raise exception 'the test refuses the outer replay commit'; end $$;
-			create constraint trigger refuse_inline_replay after insert on ci_check_runs
-				deferrable initially deferred for each row execute function refuse_inline_replay()`); err != nil {
-			t.Fatal(err)
-		}
-		original := time.Now().Add(-time.Hour)
-		epoch := r.streamEpoch()
-		envelope := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 953, app: 15368,
-			status: "completed", conclusion: "failure"}, "delivery-inline-953")
-		r.insertParked(contracts.GithubCheckRun, envelope, epoch, 1, original)
-		met := metrics.New()
-		intake := newCIIntake(r.tuning, nil, r.pool, nil, cievents.Default(), met)
-		intake.window.Projections = NewProjectionTimer(met)
-		intake.replayBatch(ctx)
-		var runs, owed int
-		if err := r.pool.QueryRow(ctx, `select
-			(select count(*) from ci_check_runs where check_run_id = 953),
-			(select count(*) from check_states_owed where issue_key = $1)`, issue).Scan(&runs, &owed); err != nil {
-			t.Fatal(err)
-		}
-		if counts, _ := projectionSeries(t, met); len(counts) != 0 || runs != 0 || owed != 0 || r.parkedCount("") != 1 {
-			t.Fatalf("a refused inline commit left samples %v, %d runs, %d owed marks, %d parked rows; want no changes and the parked webhook",
-				counts, runs, owed, r.parkedCount(""))
-		}
-		if _, err := r.pool.Exec(ctx, `drop trigger refuse_inline_replay on ci_check_runs`); err != nil {
-			t.Fatal(err)
-		}
-		intake.replayBatch(ctx)
-		if err := r.pool.QueryRow(ctx, `select
-			(select count(*) from ci_check_runs where check_run_id = 953 and status = 'completed' and conclusion = 'failure'),
-			(select count(*) from check_states_owed where issue_key = $1)`, issue).Scan(&runs, &owed); err != nil {
-			t.Fatal(err)
-		}
-		counts, sums := projectionSeries(t, met)
-		sample := projectionSample{otherProjectionEvent, projectionCheckStatesOwed}
-		want := map[projectionSample]float64{sample: 1}
-		if !maps.Equal(counts, want) || sums[sample] < time.Hour.Seconds() || runs != 1 || owed != 1 || r.parkedCount("") != 0 {
-			t.Fatalf("the inline replay left samples %v, sums %v, %d runs, %d owed marks, %d parked rows; want one hour-old owed sample and the webhook applied",
-				counts, sums, runs, owed, r.parkedCount(""))
-		}
-		intake.replayBatch(ctx)
-		if counts, _ := projectionSeries(t, met); !maps.Equal(counts, want) {
-			t.Fatalf("an empty replay left samples %v; want %v", counts, want)
-		}
-	})
 }
 
 func countingRederive(runs *atomic.Int64) func(context.Context, *store.Pool) error {

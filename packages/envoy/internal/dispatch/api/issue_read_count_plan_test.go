@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -160,17 +159,14 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
-	sent := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
-		batch := &store.Batch{}
-		if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
-			return err
-		}
-		return batch.Send(ctx, tx).Close()
-	})
-	var queued *explaintest.Statement
-	for index := range sent {
-		if sent[index].SQL == countSQL {
-			queued = &sent[index]
+	batch := &pgx.Batch{}
+	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
+		t.Fatal(err)
+	}
+	var queued *pgx.QueuedQuery
+	for _, query := range batch.QueuedQueries {
+		if query.SQL == countSQL {
+			queued = query
 			break
 		}
 	}
@@ -185,7 +181,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		{memory: "8MB"},
 	} {
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, queued.SQL,
-			[]string{"set local plan_cache_mode = force_custom_plan", "set local work_mem = '" + control.memory + "'"}, queued.Args...)
+			[]string{"set local plan_cache_mode = force_custom_plan", "set local work_mem = '" + control.memory + "'"}, queued.Arguments...)
 		var root analyzedNode
 		if err := json.Unmarshal(plan, &root); err != nil {
 			t.Fatalf("decode independent %s count plan: %v", control.memory, err)

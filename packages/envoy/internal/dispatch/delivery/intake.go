@@ -223,7 +223,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	if err != nil {
 		return false, err
 	}
-	ctx = in.projectionsFor(ctx, kind)
+	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
@@ -270,7 +270,6 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "repo", payload["repo"], "branch", branch, "error", err)
 	case left > 0:
-		projectionCommitted(ctx, projectionClosedHeadsUnread, time.Now())
 		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
 			"repo", payload["repo"], "branch", branch, "heads", left)
 	}
@@ -472,7 +471,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
 	if meta, err := msg.Metadata(); err == nil {
-		ctx = withMessageStored(withStreamSeq(ctx, meta.Sequence.Stream), meta.Timestamp)
+		ctx = withWebhook(withStreamSeq(ctx, meta.Sequence.Stream), timedWebhook{timer: in.projections, stored: meta.Timestamp})
 	}
 
 	envelope := message.envelope
@@ -590,7 +589,7 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
-	projectionCommitted(ctx, projectionCheckStatesOwed, time.Now())
+	projectionCommitted(ctx, projectionCheckStatesOwed)
 	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
 }
 
@@ -720,10 +719,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		if err := DeletePullRequest(ctx, pool, repoFull, number); err != nil {
-			return false, err
-		}
-		return false, nil
+		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
 	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
@@ -809,10 +805,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole)); err != nil {
-		return true, err
-	}
-	return true, nil
+	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 const maxCommitPages = 5

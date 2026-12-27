@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -226,12 +225,11 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig, met *metrics.Registry) *store.Store {
-	observing := store.ObservingStatements(met)
+func openStepDatabase(ctx context.Context, boot bootConfig) *store.Store {
 	opened := make(chan *store.Store)
 	go func() {
 		for ctx.Err() == nil {
-			database, err := openServerStore(ctx, boot, observing)
+			database, err := openServerStore(ctx, boot)
 			if err == nil {
 				select {
 				case opened <- database:

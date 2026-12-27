@@ -90,7 +90,7 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 	var readOnly string
 	batch.Queue(`select (select setting::bigint from pg_settings where name = 'statement_timeout'), current_setting('transaction_read_only')`).
 		QueryRow(func(row pgx.Row) error { return row.Scan(&milliseconds, &readOnly) })
-	if err := batch.Send(ctx, database.Pool).Close(); err != nil {
+	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("send the owners read: %v", err)
 	}
 	if len(keys) != 0 {

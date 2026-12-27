@@ -351,7 +351,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	} else {
-		if moves, _, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
+		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `
@@ -366,8 +366,8 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if err := tx.Commit(ctx); err != nil {
 		return false, failed(err)
 	}
-	if len(moves) > 0 {
-		r.events.Publish(moves...)
+	for _, event := range moves {
+		r.events.Publish(event)
 	}
 	attributes := []any{"from", row.repo, "to", row.urlRepo, "number", row.number}
 	if survivor != "" {

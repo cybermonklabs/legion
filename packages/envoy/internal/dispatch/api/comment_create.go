@@ -913,7 +913,7 @@ type commentReads struct {
 
 func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (commentReads, error) {
 	var reads commentReads
-	b := &store.Batch{}
+	b := &pgx.Batch{}
 	b.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&reads.createdAt)
 	})
@@ -926,7 +926,7 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	if comment.AskID != nil {
 		asks.QueueFollowers(b, *comment.AskID, &reads.followers)
 	}
-	if err := b.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return commentReads{}, err
 	}
 	if reads.item.index, err = index.Index(ctx, tx); err != nil {

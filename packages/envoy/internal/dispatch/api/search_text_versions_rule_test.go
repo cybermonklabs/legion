@@ -663,13 +663,13 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		}
 		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
-	var batch store.Batch
+	var batch pgx.Batch
 	for _, query := range queries {
 		if query.sent {
 			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
 		}
 	}
-	results := batch.Send(ctx, tx)
+	results := tx.SendBatch(ctx, &batch)
 	defer func() { _ = results.Close() }()
 	answers := make([]r3Answer, len(queries))
 	for index, query := range queries {

@@ -59,7 +59,7 @@ func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*
 	return &blockWriteReads{ledger: ledger, room: artifactID}, nil
 }
 
-func (r *blockWriteReads) queue(b *store.Batch) {
+func (r *blockWriteReads) queue(b *pgx.Batch) {
 	processes.QueueLive(b, &r.live)
 	if r.ledger.liveWriteFor(r.room) == nil {
 		r.members = &roomMembersRead{}

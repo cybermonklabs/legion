@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type StoreType struct {
@@ -27,12 +26,12 @@ func StoreTypesIn(ctx context.Context, tx pgx.Tx) ([]StoreType, error) {
 	var attributeNodes, supertags []graphstore.Node
 	var ties map[string][]string
 	options := func() []graphstore.AttributeReadOption { return schemaReadOptions(version) }
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	queueSchemaVersion(batch, &version)
 	graphstore.QueueNodesOfKind[AttributeAttributes](batch, KindAttribute, &attributeNodes, options)
 	graphstore.QueueNodesOfKind[SupertagAttributes](batch, KindSupertag, &supertags, options)
 	queueAttributeTies(batch, &ties)
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	attributes := heldAttributes(attributeNodes)
@@ -56,7 +55,7 @@ func StoreTypesIn(ctx context.Context, tx pgx.Tx) ([]StoreType, error) {
 	return types, nil
 }
 
-func queueAttributeTies(batch *store.Batch, ties *map[string][]string) {
+func queueAttributeTies(batch *pgx.Batch, ties *map[string][]string) {
 	batch.Queue(`
 		select newest.to_id, newest.from_id from (
 			`+graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.to_id, t.from_id, t.asserted`,

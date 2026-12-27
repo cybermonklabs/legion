@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -184,7 +183,6 @@ func (c *CIResults) Read(ctx context.Context, project string, key specresults.Ru
 		case alreadyRead:
 			return CIRunRead{Outcome: CIRunReadBefore}, nil
 		}
-		projectionCommitted(ctx, projectionCIResultsRun, time.Now())
 		return CIRunRead{Outcome: specresults.ReadRefused, Code: refused.code.V1Name(), Words: refused.words}, nil
 	}
 	tx, err := c.pool.Begin(ctx)
@@ -202,7 +200,6 @@ func (c *CIResults) Read(ctx context.Context, project string, key specresults.Ru
 	if alreadyRead {
 		return CIRunRead{Outcome: CIRunReadBefore}, nil
 	}
-	projectionCommitted(ctx, projectionCIResultsRun, time.Now())
 	return CIRunRead{Outcome: specresults.ReadRecorded, Results: len(results)}, nil
 }
 

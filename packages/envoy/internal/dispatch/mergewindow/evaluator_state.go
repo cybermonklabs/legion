@@ -176,7 +176,7 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		return nil, err
 	}
 	edges := make([]StackLendingEdge, len(lending))
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
 	for i, l := range lending {
 		batch.Queue(`insert into merge_window_stack_lending
@@ -185,7 +185,7 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 		edges[i] = StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(edges, func(a, b StackLendingEdge) int {

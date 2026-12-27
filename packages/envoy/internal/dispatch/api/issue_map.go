@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var issueMapWalkStatement = `
@@ -83,7 +82,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	nodes := []issueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string
-	first := &store.Batch{}
+	first := &pgx.Batch{}
 	first.Queue(`select key from issues where key = $1`, key).QueryRow(func(row pgx.Row) error {
 		var found string
 		err := row.Scan(&found)
@@ -115,7 +114,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
-	if err := first.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, first).Close(); err != nil {
 		return issueMapRows{}, err
 	}
 	if len(nodes) > s.issueMapWalkLimit || len(drawn) == 0 || len(drawn) > issueMapCardBound {
@@ -124,7 +123,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
-	second := &store.Batch{}
+	second := &pgx.Batch{}
 	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var cardKey string
@@ -156,7 +155,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
-	if err := second.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		return issueMapRows{}, err
 	}
 	outside := map[string]issueMapOutsideIssue{}

@@ -119,7 +119,6 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			dropped := time.Now()
 			hold.Drop()
 			got := testwait.Receive(t, "an answer of the write whose acknowledgement the drop lost", answered)
-			returned := time.Now()
 			switch {
 			case row.lost && !errors.Is(got.err, ErrRequestLostWithConnection):
 				t.Fatalf("the write answered %v %s after the drop, want ErrRequestLostWithConnection: it is sent once, so a nil answer is a second send", got.err, time.Since(dropped))
@@ -127,10 +126,6 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 				t.Fatalf("the write answered %v %s after the drop, want it sent again and acknowledged", got.err, time.Since(dropped))
 			case row.verdict && (!got.ack.Resent || !got.ack.Duplicate):
 				t.Fatalf("the write sent again after the drop answered %+v, want a duplicate of the first send's copy marked Resent", got.ack)
-			}
-			if row.verdict && (got.ack.At.Before(dropped) || got.ack.At.After(returned)) {
-				t.Fatalf("the write sent again after the drop carries At %s, want the successful retry's reply between the drop at %s and return at %s",
-					got.ack.At.Format(time.RFC3339Nano), dropped.Format(time.RFC3339Nano), returned.Format(time.RFC3339Nano))
 			}
 			t.Logf("the write answered %s after the drop: %+v, %v", time.Since(dropped), got.ack, got.err)
 			if got := storedOn(t, row.subject); got != row.stored {

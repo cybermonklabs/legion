@@ -60,7 +60,7 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 		t.Fatalf("statement_timeout = %s in the caller's transaction after the count, want the caller's own %s back", after, callersStatementTimeout)
 	}
 
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	counts = map[string]int{}
 	if err := QueueBacklinkCounts(reading, batch, model.Actor{}, "ask", []string{uuid.NewString(), uuid.NewString()}, AskBacklinkExclusions, counts); err != nil {
 		t.Fatalf("queue the count: %v", err)
@@ -72,7 +72,7 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 		later = time.Duration(milliseconds) * time.Millisecond
 		return err
 	})
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("send the caller's batch: %v", err)
 	}
 	requireCountRanUnder(counts, "in a caller's batch")
@@ -102,7 +102,7 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	bound := strconv.FormatInt(backlinkCountStatementTimeout.Milliseconds(), 10)
 
 	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	counts := map[string]int{}
 	if err := QueueAskBacklinkCounts(reading, batch, model.Actor{}, []string{uuid.NewString()}, counts); err != nil {
 		t.Fatalf("queue the ask's count: %v", err)
@@ -114,7 +114,7 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 		later = time.Duration(milliseconds) * time.Millisecond
 		return err
 	})
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("send the caller's batch: %v", err)
 	}
 	if _, ok := counts[bound]; !ok || len(counts) != 1 {

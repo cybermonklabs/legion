@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/pgtrace"
 )
 
 const (
@@ -100,7 +99,7 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 			return true, fmt.Errorf("wait for a notification: %w", err)
 		}
 		pingCtx, cancel := c.WithTimeout(ctx, l.pingWait())
-		err = pgtrace.Untraced(pingCtx, conn, "-- ping", conn.Ping)
+		err = conn.Ping(pingCtx)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {

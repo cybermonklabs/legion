@@ -31,7 +31,6 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/internal/pgtrace",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
@@ -56,7 +55,6 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cilane.sh",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
@@ -72,6 +70,7 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
+    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
         "postgresql",
@@ -89,7 +88,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
@@ -131,7 +129,6 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
-        "//packages/envoy/internal/pgtrace",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",

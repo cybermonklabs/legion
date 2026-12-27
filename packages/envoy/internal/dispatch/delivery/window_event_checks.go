@@ -107,7 +107,6 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
-		projectionWritten(ctx, tx, projectionWindowFacts)
 		return true, commitWindowObservation(ctx, tx, then)
 	}
 	var replace, unread bool
@@ -138,9 +137,6 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	}
 	if err != nil {
 		return false, err
-	}
-	if replace || unread {
-		projectionWritten(ctx, tx, projectionWindowFacts)
 	}
 	return replace || unread, commitWindowObservation(ctx, tx, then)
 }

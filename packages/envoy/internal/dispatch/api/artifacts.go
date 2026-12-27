@@ -102,10 +102,10 @@ func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 		return
 	}
 	counts := make(map[string]int, len(artifacts))
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	apply := queueLatestArtifactDetails(ctx, batch, artifactPointers(artifacts), counts)
 	if batch.Len() > 0 {
-		if err := batch.Send(ctx, pool).Close(); err != nil {
+		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -819,6 +819,8 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file that becomes a document has no file text: search reads its Markdown from here
+		// (file_text holds a row for each artifact of kind file alone).
 		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -888,6 +890,12 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file's text is written here, from the bytes the upload holds, after the insert whose
+		// trigger owes it (migration 20261224024627) and in the same transaction, so a reader of
+		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
+		// the extractor reads the versions the release before this one inserts. An image has none,
+		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
+		// search reads the files of issues and projects alone.
 		if kind == "file" && target.Session == "" {
 			state, text := store.FileTextColumns(input.content)
 			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
@@ -1239,7 +1247,7 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		unsettled  bool
 	}
 	reads := make([]textRead, len(texts))
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	for index, artifactID := range artifactIDs {
 		if withBlocks {
 			batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
@@ -1261,7 +1269,7 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	answers := make([]artifactText, len(texts))
@@ -2052,7 +2060,7 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 	return ids
 }
 
-func queueArtifactDetails(ctx context.Context, b *store.Batch, artifacts []*model.Artifact) func() {
+func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
 	versions := map[string][]model.Version{}
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
@@ -2066,6 +2074,8 @@ func queueArtifactDetails(ctx context.Context, b *store.Batch, artifacts []*mode
 	}
 }
 
+// The version count is kept separately from the bounded set of version rows.
+// Probe the primary key for the latest and most recently reviewed versions.
 var latestArtifactVersionsStatement = `
 	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
@@ -2086,7 +2096,7 @@ var latestArtifactVersionsStatement = `
 	order by artifacts.id, v.number
 `
 
-func queueLatestArtifactDetails(ctx context.Context, b *store.Batch, artifacts []*model.Artifact, counts map[string]int) func() {
+func queueLatestArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, counts map[string]int) func() {
 	versions := make(map[string][]model.Version, len(artifacts))
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(latestArtifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
@@ -2112,12 +2122,12 @@ func queueLatestArtifactDetails(ctx context.Context, b *store.Batch, artifacts [
 }
 
 func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	apply := queueArtifactDetails(ctx, batch, artifacts)
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	apply()
@@ -2160,7 +2170,7 @@ func scanArtifactHeads(rows pgx.Rows, heads map[string]artifactHead) error {
 	return rows.Err()
 }
 
-func queueArtifactHeads(ctx context.Context, b *store.Batch, artifacts []*model.Artifact, heads map[string]artifactHead) func() {
+func queueArtifactHeads(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, heads map[string]artifactHead) func() {
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(artifactHeadsStatement, ids).Query(func(rows pgx.Rows) error {
 			return scanArtifactHeads(rows, heads)
@@ -2171,12 +2181,12 @@ func queueArtifactHeads(ctx context.Context, b *store.Batch, artifacts []*model.
 
 func loadArtifactHeads(ctx context.Context, q queryer, artifacts []*model.Artifact) (map[string]artifactHead, error) {
 	heads := make(map[string]artifactHead, len(artifacts))
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	apply := queueArtifactHeads(ctx, batch, artifacts, heads)
 	if batch.Len() == 0 {
 		return heads, nil
 	}
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	apply()

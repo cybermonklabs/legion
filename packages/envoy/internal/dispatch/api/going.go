@@ -155,12 +155,12 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 	if ended {
 		return 0, pgx.ErrNoRows
 	}
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	if err := graphstore.QueueFrameTuple(batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
 		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
 	}
 	batch.Queue(goingFrameRow, requestID, sequence, event.Name, data)
-	results := batch.Send(ctx, tx)
+	results := tx.SendBatch(ctx, batch)
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
@@ -273,7 +273,7 @@ func (s *server) readGoingStream(ctx context.Context, requestID string, after in
 func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
 	var frames []goingEvent
 	var state goingRunState
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(goingEventsAfter, requestID, after).Query(func(rows pgx.Rows) error {
 		collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (goingEvent, error) {
 			return scanGoingEvent(row)
@@ -284,7 +284,7 @@ func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after 
 	batch.Queue(goingRunStateOf, requestID, cut).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn)
 	})
-	if err := batch.Send(ctx, s.deps.Store.Pool).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, goingRunState{}, err
 	}
 	return frames, state, nil

@@ -333,9 +333,6 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if source.repo == "" {
 		return nil
 	}
-	if envelope.Payload == "" {
-		ctx = in.projectionsFor(ctx, source.p["kind"])
-	}
 	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
 		return nil
 	}
@@ -414,12 +411,8 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
-		changed, err := invalidateWindowReadiness(ctx, tx, source)
-		if err != nil {
+		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
-		}
-		if changed {
-			projectionWritten(ctx, tx, projectionWindowFacts)
 		}
 		if source.owes != "" {
 			return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
@@ -431,16 +424,11 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err != nil {
 		return err
 	}
-	recorded, err := recordWindowFields(ctx, tx, repos, source.p, source.fields, check)
-	if err != nil {
+	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields, check); err != nil {
 		return err
 	}
-	readinessChanged, err := invalidateWindowReadiness(ctx, tx, source)
-	if err != nil {
+	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 		return err
-	}
-	if recorded || readinessChanged {
-		projectionWritten(ctx, tx, projectionWindowFacts)
 	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
 	journal, err := windowJournal(ctx, tx, ci, log, e, formerBase, queueAt)

@@ -523,21 +523,18 @@ func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool,
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
 	}
-	codeOwnersChanged := false
 	if e.p["code_owners_owed"] != "false" {
-		tag, err := db.Exec(ctx, `
+		if _, err := db.Exec(ctx, `
 			update merge_window_repositories set code_owners_owed = true
-			where repo = $1 and 'refs/heads/' || default_branch = $2 and not code_owners_owed`, e.repo, ref)
-		if err != nil {
+			where repo = $1 and 'refs/heads/' || default_branch = $2 and not code_owners_owed`, e.repo, ref); err != nil {
 			return invalidated, errors.Join(invalidationErr, err)
 		}
-		codeOwnersChanged = tag.RowsAffected() > 0
 	}
 	tag, err := db.Exec(ctx, `
 		update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
-	return invalidated || codeOwnersChanged || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
+	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
 func windowPushMovesBase(p map[string]string) (string, bool) {

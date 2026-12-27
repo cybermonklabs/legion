@@ -84,7 +84,7 @@ func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) 
 	return held, nil
 }
 
-func QueueHeldTargets(b *store.Batch, fromKind, fromID string, held *[]Target) {
+func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
 	b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
 		targets, err := scanTargets(rows, nil)
 		if err != nil {

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) {
@@ -121,11 +120,11 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 		return nil
 	}
 	counts := map[string]int{}
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	if err := refs.QueueAskBacklinkCounts(ctx, batch, who, distinctAskIDs(asks), counts); err != nil {
 		return err
 	}
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	applyAskBacklinkCounts(asks, counts)
@@ -139,7 +138,7 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 	}
 }
 
-func queueAskDetails(ctx context.Context, b *store.Batch, who model.Actor, asks []*model.Ask) func() error {
+func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
 	askIDs := distinctAskIDs(asks)
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
@@ -159,7 +158,7 @@ func queueAskDetails(ctx context.Context, b *store.Batch, who model.Actor, asks 
 	}
 }
 
-func queueAskCountsAndParts(ctx context.Context, b *store.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
+func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
 	err := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
@@ -170,7 +169,7 @@ func queueAskCountsAndParts(ctx context.Context, b *store.Batch, who model.Actor
 	}, err
 }
 
-func queueAskReadDetails(ctx context.Context, b *store.Batch, who model.Actor, asks []*model.Ask) func() error {
+func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
 	apply := queueAskDetails(ctx, b, who, asks)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return apply
@@ -195,13 +194,13 @@ func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []
 }
 
 func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask,
-	queue func(context.Context, *store.Batch, model.Actor, []*model.Ask) func() error) error {
-	batch := &store.Batch{}
+	queue func(context.Context, *pgx.Batch, model.Actor, []*model.Ask) func() error) error {
+	batch := &pgx.Batch{}
 	apply := queue(ctx, batch, who, asks)
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	return apply()
@@ -223,13 +222,13 @@ func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks [
 	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
 		return nil
 	}
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
 	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
 	if err != nil {
 		return err
 	}
-	if err := batch.Send(ctx, q).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	apply()

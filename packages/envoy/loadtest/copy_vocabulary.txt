@@ -1410,6 +1410,7 @@ kubernetes
 label
 labels
 lacking
+lag
 land
 landed
 landing
@@ -1823,6 +1824,7 @@ program
 progress
 project
 projectId
+projection
 projects
 prompt
 proof
@@ -2087,6 +2089,7 @@ runs
 runtime
 s
 s1
+sampled
 samples
 sandbox
 scalar
@@ -2178,6 +2181,7 @@ snapshots
 snippet
 snoozed
 socket
+sockets
 soft
 sort
 source
@@ -2476,6 +2480,7 @@ waiting
 waitingOn
 waits
 wakeups
+wal
 walk
 warning
 warnings
@@ -2520,6 +2525,7 @@ www
 x
 xFEFF
 xact
+xid
 xxxx
 xxxxxxxx
 xxxxxxxxxxxx

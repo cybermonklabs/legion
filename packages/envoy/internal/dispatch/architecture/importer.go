@@ -485,7 +485,7 @@ func (i *Importer) project(
 	if _, err := tx.Exec(ctx, `delete from components where project_key = $1 and source_id = $2`, source.Project, source.ID); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("retire previous components: %w", err)
 	}
-	components := &store.Batch{}
+	components := &pgx.Batch{}
 	for _, component := range parsed.Components {
 		var parent *string
 		if component.Parent != "" {
@@ -505,7 +505,7 @@ func (i *Importer) project(
 	}); err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	dependencies := &store.Batch{}
+	dependencies := &pgx.Batch{}
 	var edges [][2]string
 	for _, component := range parsed.Components {
 		for _, dependency := range component.DependsOn {
@@ -595,7 +595,7 @@ func proseLineFeeds(components []notes.Component) []notes.Component {
 }
 
 func recordComponentFacts(ctx context.Context, tx pgx.Tx, project string, parsed notes.Model) error {
-	facts := &store.Batch{}
+	facts := &pgx.Batch{}
 	for _, component := range parsed.Components {
 		facts.Queue(`
 			insert into component_facts (project_key, id, made_at, changed_at, digest)
@@ -650,11 +650,11 @@ func componentDigest(component notes.Component) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func execBatch(ctx context.Context, tx pgx.Tx, batch *store.Batch, label func(index int) string) error {
+func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(index int) string) error {
 	if batch.Len() == 0 {
 		return nil
 	}
-	results := batch.Send(ctx, tx)
+	results := tx.SendBatch(ctx, batch)
 	for index := range batch.Len() {
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()

@@ -1476,10 +1476,10 @@ func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.Iss
 
 func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		batch := &store.Batch{}
+		batch := &pgx.Batch{}
 		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
 		batch.Queue(listQuery, arguments...).Query(scan)
-		return batch.Send(ctx, s.deps.Store.Pool).Close()
+		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -1703,7 +1703,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	issueCounts := map[string]int{}
 	missing := false
 
-	first := &store.Batch{}
+	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
 	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
 	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
@@ -1790,7 +1790,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return issueRead{}, err
 		}
 	}
-	if err := first.Send(ctx, s.deps.Store.Pool).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
 		return issueRead{}, err
 	}
 	if missing {
@@ -1807,14 +1807,14 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 
 const issueReadAtCutStatementTimeout = 140 * time.Second
 
-func boundIssueReadAtCut(ctx context.Context, b *store.Batch) {
+func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		b.Queue(store.StatementTimeoutSetting(issueReadAtCutStatementTimeout))
 	}
 }
 
 func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	listed := artifactPointers(read.artifacts)
 	var applyArtifacts func()
 	switch artifacts {
@@ -1831,7 +1831,7 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := batch.Send(ctx, s.deps.Store.Pool).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	applyArtifacts()

@@ -137,10 +137,10 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if dest.dedupeKey != "" {
 			routed.DedupeKey = dest.dedupeKey
 		}
-		var answer <-chan bus.Answer
+		var answer <-chan error
 		switch {
 		case dest.forward == nil:
-			answer = publishAt(deps, sender, routed)
+			answer = sender.PublishAsync(routed)
 		case dest.forward.skip != "":
 			continue
 		case dest.forward.err != nil:
@@ -148,11 +148,11 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		default:
 			answer = dest.forward.send(ctx, deps, sender, routed, event.ID, newKeptHandovers())
 		}
-		got, err := testwait.ReceiveInHelper("publish", "the answer to "+dest.subject, answer)
+		answerErr, err := testwait.ReceiveInHelper("publish", "the answer to "+dest.subject, answer)
 		if err != nil {
 			return err
 		}
-		if err := got.Err; err != nil && !errors.Is(err, bus.ErrRefused) {
+		if err := answerErr; err != nil && !errors.Is(err, bus.ErrRefused) {
 			failures = append(failures, fmt.Errorf("%s %q: %w", dest.label, dest.id, err))
 		}
 	}

@@ -22,9 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgtrace"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -70,7 +68,6 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
-	statementHistogram *metrics.Histogram
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -84,15 +81,6 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
-	}
-}
-
-// ObservingStatements registers per-statement timing before Open sends setup SQL or its ping.
-// Reuse the option across Open retries to retain every attempt in one histogram.
-func ObservingStatements(registry *metrics.Registry) OpenOption {
-	histogram := newStatementHistogram(registry)
-	return func(options *openOptions) {
-		options.statementHistogram = histogram
 	}
 }
 
@@ -114,26 +102,10 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	database, err := open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.statementHistogram)
-	if err != nil {
-		return nil, err
-	}
-	pool := database.Pool.pool
-	pingConn, err := pool.Acquire(ctx)
-	if err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
-	}
-	err = pgtrace.Untraced(ctx, pingConn.Conn(), "-- ping", pingConn.Conn().Ping)
-	pingConn.Release()
-	if err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
-	}
-	return database, nil
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, statementHistogram *metrics.Histogram) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -156,13 +128,15 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = namedPool(withCommitHooks(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))), SharedPoolName, &acquireTimes{})
-	findStatementTimer(config.ConnConfig.Tracer).histogram.Store(statementHistogram)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	wrapped := &Pool{pool: pool, sizes: sizes}
-	return &Store{Pool: wrapped}, nil
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off"}
@@ -181,7 +155,6 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config.AfterConnect = scanTimestampsInUTC
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
-	config.ConnConfig.Tracer = withStatementTime(config.ConnConfig.Tracer)
 	return config, nil
 }
 

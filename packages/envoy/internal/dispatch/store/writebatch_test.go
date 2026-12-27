@@ -160,22 +160,9 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("statements %v begin the parts after the batches %v, but the table holds no row of them", missing, sent.batches)
 	}
-	for part, owners := range sent.owners {
-		if len(owners) != len(sent.batches[part]) {
-			t.Fatalf("part %d has %d owners for %d statements", part, len(owners), len(sent.batches[part]))
-		}
-		for _, owner := range owners {
-			if owner != (statementOwner{module: "store", function: "TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder"}) {
-				t.Errorf("part %d statement owner = %+v, want the queueing function", part, owner)
-			}
-		}
-	}
 }
 
-type sentBatches struct {
-	batches [][]int
-	owners  [][]statementOwner
-}
+type sentBatches struct{ batches [][]int }
 
 func (s *sentBatches) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	var carried []int
@@ -184,13 +171,6 @@ func (s *sentBatches) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx
 		carried = append(carried, statement)
 	}
 	s.batches = append(s.batches, carried)
-	queuedOwners := queueOwnersOf(ctx, data.Batch)
-	var owners []statementOwner
-	for _, queued := range queuedOwners {
-		owner, _ := ownerOf(queued, true)
-		owners = append(owners, owner)
-	}
-	s.owners = append(s.owners, owners)
 	return ctx
 }
 

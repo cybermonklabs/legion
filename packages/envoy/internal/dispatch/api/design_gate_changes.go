@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type designGateRecord struct {
@@ -23,7 +22,7 @@ type designGateRecord struct {
 
 func readDesignGateRecord(ctx context.Context, tx pgx.Tx, issue string) (designGateRecord, error) {
 	var record designGateRecord
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	batch.Queue(issueDesignGatesStatement, issue, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
 		gates, err := scanIssueDesignGates(rows)
 		record.gates = gates
@@ -35,7 +34,7 @@ func readDesignGateRecord(ctx context.Context, tx pgx.Tx, issue string) (designG
 		}
 		return nil
 	})
-	return record, batch.Send(ctx, tx).Close()
+	return record, tx.SendBatch(ctx, batch).Close()
 }
 
 func (record designGateRecord) equal(other designGateRecord) bool {

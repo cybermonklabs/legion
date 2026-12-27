@@ -193,7 +193,7 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 	}
 	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
 	defer release()
-	if _, err := endCommitPullReads(ctx, holder, "acme/widgets", "locked"); err != nil {
+	if err := endCommitPullReads(ctx, holder, "acme/widgets", "locked"); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

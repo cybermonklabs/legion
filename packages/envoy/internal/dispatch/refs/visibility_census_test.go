@@ -356,21 +356,27 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				return err
 			})
 			record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
-				batch := &store.Batch{}
+				batch := &pgx.Batch{}
 				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
-				return batch.Send(ctx, recorder).Close()
+				for _, queued := range batch.QueuedQueries {
+					recorder.statements = append(recorder.statements, queued.SQL)
+				}
+				return database.Pool.SendBatch(ctx, batch).Close()
 			})
 		})
 	}
 	family("QueueAskBacklinkCounts", func(recorder *recordingQueryer, record recordCall) {
 		record("QueueAskBacklinkCounts", "QueueAskBacklinkCounts of an ask", func() error {
-			batch := &store.Batch{}
+			batch := &pgx.Batch{}
 			if err := QueueAskBacklinkCounts(ctx, batch, who, []string{"00000000-0000-4000-8000-000000000003"}, map[string]int{}); err != nil {
 				return err
 			}
-			return batch.Send(ctx, recorder).Close()
+			for _, queued := range batch.QueuedQueries {
+				recorder.statements = append(recorder.statements, queued.SQL)
+			}
+			return database.Pool.SendBatch(ctx, batch).Close()
 		})
 	})
 	everyKind := make([]Target, len(nodeKinds))

@@ -510,7 +510,6 @@ go_test(
         "socket_end_test.go",
         "socket_record_test.go",
         "statement_bounds_test.go",
-        "statement_owners_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_test.go",
         "store_writer_lock_steps_test.go",

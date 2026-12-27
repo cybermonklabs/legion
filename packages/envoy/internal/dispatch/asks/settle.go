@@ -106,7 +106,7 @@ type HeldAnswerRead struct {
 	held  heldAnswer
 }
 
-func QueueHeldAnswer(b *store.Batch, askID string) *HeldAnswerRead {
+func QueueHeldAnswer(b *pgx.Batch, askID string) *HeldAnswerRead {
 	read := &HeldAnswerRead{askID: askID}
 	b.Queue(heldAnswerStatement(false), heldAnswerArguments(askID)...).QueryRow(func(row pgx.Row) error {
 		var err error

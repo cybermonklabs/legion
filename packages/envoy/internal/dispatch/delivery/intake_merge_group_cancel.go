@@ -83,9 +83,6 @@ func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contract
 		if err != nil {
 			return fmt.Errorf("%w: %w", errMergeGroupNotRecorded, err)
 		}
-		if recorded != cancel.EventUnchanged {
-			projectionCommitted(ctx, projectionMergeGroupCancel, time.Now())
-		}
 		in.tuning.log.Info("dispatch delivery: recorded a merge group event for the merge-group cancel",
 			"record", recorded.String(), "repo", event.Repo, "workflow", event.Workflow, "action", event.Action, "head_ref", event.HeadRef,
 			"head_sha", event.HeadSHA, "reason", event.Reason, "delivery_guid", event.GUID)
@@ -112,16 +109,12 @@ func (in *Intake) recordMergeGroupCancelRun(ctx context.Context, payload map[str
 				"updated_at", payload["updated_at"], "error", err)
 			return
 		}
-		wrote, err := cancel.RecordRun(ctx, in.pool, cancel.RunRecord{
+		if _, err := cancel.RecordRun(ctx, in.pool, cancel.RunRecord{
 			Repo: entry.Repo, Workflow: entry.Workflow, ID: runID, Attempt: int(attempt), Event: payload["event"],
 			HeadBranch: branch, HeadSHA: payload["head_sha"], Status: payload["status"], UpdatedAt: updated,
-		}, time.Now())
-		switch {
-		case err != nil:
+		}, time.Now()); err != nil {
 			in.tuning.log.Warn("dispatch delivery: a workflow run was not recorded for the merge-group cancel",
 				"repo", entry.Repo, "workflow", entry.Workflow, "run_id", runID, "status", payload["status"], "error", err)
-		case wrote:
-			projectionCommitted(ctx, projectionMergeGroupCancel, time.Now())
 		}
 	}
 }

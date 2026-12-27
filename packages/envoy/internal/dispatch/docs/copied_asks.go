@@ -278,12 +278,12 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if ahead != nil {
-		b := &store.Batch{}
+		b := &pgx.Batch{}
 		for _, document := range documents {
 			queueCopiesOf(b, document, &copies)
 		}
 		ahead.queue(b)
-		if err := b.Send(ctx, tx).Close(); err != nil {
+		if err := tx.SendBatch(ctx, b).Close(); err != nil {
 			return nil, err
 		}
 		ahead.keep()
@@ -331,7 +331,7 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 	return copies, nil
 }
 
-func queueCopiesOf(b *store.Batch, document documentAsks, copies *[]string) {
+func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
 	query, args, blocks := copiesStatement(document)
 	if !blocks {
 		return

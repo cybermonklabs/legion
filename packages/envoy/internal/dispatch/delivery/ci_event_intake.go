@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -292,6 +291,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		}
 	}
 	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
+		// Another creator can win even though we own this process's hold.
 		if !errors.Is(err, bus.ErrDurableExists) {
 			return err
 		}
@@ -469,11 +469,6 @@ func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
 }
 
 func (c *CIIntake) replayBatch(ctx context.Context) {
-	if c.window.Projections != nil && c.replayer.ObserveApplied == nil {
-		c.replayer.ObserveApplied = func(ctx context.Context, tx pgx.Tx, messages []cievents.AppliedMessage) {
-			c.observeCIProjections(ctx, tx, messages)
-		}
-	}
 	outcome, err := c.replayer.Batch(ctx, c.pool, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
@@ -570,7 +565,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 			newest = msg.Published
 		}
 	}
-	results, origins, err := c.commit(ctx, epoch, raws, alone, newestSeq, newest)
+	results, err := c.commit(ctx, epoch, raws, alone, newestSeq, newest)
 	if err != nil {
 		c.dropPending()
 		if ctx.Err() == nil {
@@ -588,100 +583,49 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	for i, result := range results {
 		c.settle(messages[i], result, epoch)
 	}
-	c.recordWindow(ctx, results, origins)
+	c.recordWindow(ctx, results)
 }
 
-func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, []ciProjectionOrigin, error) {
+func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var results []cievents.Result
 	if alone {
 		result, err := cievents.ApplyAlone(ctx, tx, c.registry, raws[0])
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		results = []cievents.Result{result}
 	} else if results, err = cievents.ApplyBatch(ctx, tx, c.registry, raws); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var applied []cievents.Applied
 	for _, result := range results {
 		applied = append(applied, result.Applied...)
 	}
 	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
-		return nil, nil, err
-	}
-	var origins []ciProjectionOrigin
-	if c.window.Projections != nil {
-		origins = make([]ciProjectionOrigin, len(results))
-		var marks ciOwedProjections
-		for i, result := range results {
-			if len(result.Applied) == 0 {
-				continue
-			}
-			msg, err := cievents.Decode(raws[i])
-			if err == nil {
-				origins[i] = marks.add(msg, result.Applied)
-			}
-		}
-		marks.write(ctx, tx, c.window.Projections)
+		return nil, err
 	}
 	if hook := c.tuning.beforeCommit.Load(); hook != nil {
 		if err := (*hook)(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
+	// Receipt readiness and the backfill's repair barrier need contiguous positions.
+	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
 		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return results, origins, nil
-}
-
-func (c *CIIntake) observeCIProjections(ctx context.Context, tx pgx.Tx, messages []cievents.AppliedMessage) {
-	if c.window.Projections == nil {
-		return
-	}
-	var marks ciOwedProjections
-	for _, applied := range messages {
-		marks.add(applied.Message, applied.Applied)
-	}
-	marks.write(ctx, tx, c.window.Projections)
-}
-
-type ciOwedProjections [2]ciProjectionOrigin
-
-func (marks *ciOwedProjections) add(msg cievents.Message, applied []cievents.Applied) ciProjectionOrigin {
-	if len(applied) == 0 || msg.Repair != nil || msg.LaneControl != nil || msg.Receipt != nil {
-		return ciProjectionOrigin{}
-	}
-	origin := ciProjectionOrigin{stored: msg.PublishedAt, kind: msg.Kind}
-	for _, changed := range applied {
-		if !changed.Changed {
-			continue
-		}
-		for index, written := range [2]bool{changed.Repo != "" && changed.SHA != "", changed.Lane} {
-			if written && origin.before(marks[index]) {
-				marks[index] = origin
-			}
-		}
-	}
-	return origin
-}
-
-func (marks ciOwedProjections) write(ctx context.Context, tx pgx.Tx, timer *ProjectionTimer) {
-	for _, mark := range marks {
-		if !mark.stored.IsZero() {
-			projectionWritten(timer.forMessage(ctx, mark.kind, mark.stored), tx, projectionCheckStatesOwed)
-		}
-	}
+	c.window.Projections.committed(ciProjectionEvent, projectionCheckStatesOwed, oldestOwing(raws, results))
+	return results, nil
 }
 
 const ciRefused = "dispatch ci intake: refused a message outside the CI subjects"
@@ -935,6 +879,8 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	return nil
 }
 
+// readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
+// copies, so its retained head and the first unacknowledged delivery can supply age evidence.
 func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {

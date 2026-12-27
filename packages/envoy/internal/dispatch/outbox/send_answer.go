@@ -8,21 +8,20 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
-func awaitAnswer(ctx context.Context, answer <-chan bus.Answer) bus.Answer {
+func awaitAnswer(ctx context.Context, answer <-chan error) error {
 	select {
-	case got := <-answer:
-		return got
+	case err := <-answer:
+		return err
 	default:
 	}
 	select {
-	case got := <-answer:
-		return got
+	case err := <-answer:
+		return err
 	case <-ctx.Done():
-		return bus.Answer{Err: ctx.Err(), At: time.Now()}
+		return ctx.Err()
 	}
 }
 
@@ -70,62 +69,4 @@ func failedAttempt(attempts int, what string, attrs ...any) {
 	if attempts == retry.DeadLetterAttempts {
 		slog.Error("dispatch outbox: "+what+" reached dead-letter threshold", append(attrs, "attempts", attempts)...)
 	}
-}
-
-func publishAt(deps Deps, sender bus.Sender, item contracts.Envelope) <-chan bus.Answer {
-	if timed, ok := sender.(bus.TimedSender); ok {
-		return timed.PublishAsyncAt(item)
-	}
-	return stampAnswer(deps, sender.PublishAsync(item))
-}
-
-func publishObservedAt(deps Deps, sender bus.Sender, item contracts.Envelope, eventID int64) <-chan bus.Answer {
-	answer := publishAt(deps, sender, item)
-	if deps.SendTimes == nil {
-		return answer
-	}
-	kind := plainSendKind(item.Topic)
-	observed := make(chan bus.Answer, 1)
-	arrived := func(got bus.Answer) {
-		if got.Err == nil {
-			deps.observeSend(kind, eventID, got.At)
-		}
-		observed <- got
-	}
-	select {
-	case got := <-answer:
-		arrived(got)
-	default:
-		go func() { arrived(<-answer) }()
-	}
-	return observed
-}
-
-func publishStoredAt(deps Deps, sender bus.Sender, subject string, item contracts.Envelope, msgID string) <-chan bus.Answer {
-	if timed, ok := sender.(bus.TimedSender); ok {
-		return timed.PublishStoredAsyncAt(subject, item, msgID)
-	}
-	return stampAnswer(deps, sender.PublishStoredAsync(subject, item, msgID))
-}
-
-func requestAt(deps Deps, sender bus.Sender, subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan bus.Answer {
-	if timed, ok := sender.(bus.TimedSender); ok {
-		return timed.RequestAt(subject, item, opts)
-	}
-	return stampAnswer(deps, sender.Request(subject, item, opts))
-}
-
-func stampAnswer(deps Deps, plain <-chan error) <-chan bus.Answer {
-	answer := make(chan bus.Answer, 1)
-	select {
-	case err := <-plain:
-		answer <- bus.Answer{Err: err, At: deps.Broker.Now()}
-		return answer
-	default:
-	}
-	go func() {
-		err := <-plain
-		answer <- bus.Answer{Err: err, At: deps.Broker.Now()}
-	}()
-	return answer
 }

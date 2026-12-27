@@ -290,7 +290,7 @@ func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
-func QueueLive(b *store.Batch, live *[]Process) {
+func QueueLive(b *pgx.Batch, live *[]Process) {
 	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
 		read, err := collectLive(rows)
 		*live = read

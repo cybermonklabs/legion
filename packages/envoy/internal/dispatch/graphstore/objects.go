@@ -132,7 +132,7 @@ func ScopeOf(ctx context.Context, q store.Queryer, issueKey, artifactID *string)
 	return scanScope(q.QueryRow(ctx, `select `+scopeRead, issueKey, artifactID))
 }
 
-func QueueScopeOf(b *store.Batch, issueKey, artifactID *string, project *string, parties *[]string) {
+func QueueScopeOf(b *pgx.Batch, issueKey, artifactID *string, project *string, parties *[]string) {
 	b.Queue(`select `+scopeRead, issueKey, artifactID).QueryRow(func(row pgx.Row) error {
 		var err error
 		*project, *parties, err = scanScope(row)

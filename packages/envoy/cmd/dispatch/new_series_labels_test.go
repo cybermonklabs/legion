@@ -39,14 +39,13 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_ci_unread_undated_heads":       false,
 	"envoy_dispatch_db_pool_connections":           false,
 	"envoy_dispatch_webhook_projection_seconds":    true,
-	"envoy_dispatch_db_statement_seconds":          true,
 	"envoy_dispatch_access_lines_total":            false,
 	"envoy_dispatch_db_table_bytes":                false,
 	"envoy_dispatch_db_index_bytes":                false,
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
 }
 
-var newSeriesLabels = []string{"type", "destination", "module", "statement", "kind", "channel", "pool", "state", "event", "projection", "outcome", "table", "index"}
+var newSeriesLabels = []string{"type", "destination", "kind", "channel", "pool", "state", "event", "projection", "outcome", "table", "index"}
 
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
@@ -66,9 +65,6 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 			t.Errorf("the larger run's /metrics has no sample of %s", name)
 			continue
 		}
-		if name == "envoy_dispatch_db_statement_seconds" {
-			continue
-		}
 		if _, ok := schemaSeries[name]; ok {
 			continue
 		}
@@ -82,7 +78,7 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 var undrivenSeries = map[string]string{
 	"envoy_dispatch_ci_oldest_unread_head_seconds": "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_ci_unread_undated_heads":       "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
-	"envoy_dispatch_webhook_projection_seconds":    "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestEveryWebhookProjectionWriteIsTimed)",
+	"envoy_dispatch_webhook_projection_seconds":    "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
 	"envoy_dispatch_room_round_trip_seconds":       "no document socket sends an update; its outcome label is applied or refused (TestRoomRoundTripEndsWhenTheEditorIsAnswered)",
 }
 

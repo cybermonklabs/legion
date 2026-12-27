@@ -60,15 +60,15 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var version int
-	batch := &store.Batch{}
+	batch := &pgx.Batch{}
 	queueSchemaVersion(batch, &version)
-	if err := batch.Send(ctx, tx).Close(); err != nil {
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return pmdoc.BlockSchema{}, err
 	}
 	return read(ctx, tx, version, schemaReadOptions(version))
 }
 
-func queueSchemaVersion(batch *store.Batch, version *int) {
+func queueSchemaVersion(batch *pgx.Batch, version *int) {
 	batch.Queue(`
 		select max((attributes->>'version')::int)
 		from graph_nodes

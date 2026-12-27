@@ -337,22 +337,22 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err != nil {
 		return "", err
 	}
-	if written.changed {
-		projectionWritten(ctx, tx, projectionHead)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
 	}
-	if len(written.moved) > 0 {
-		broker.Publish(written.moved...)
+	if written.applied {
+		projectionCommitted(ctx, projectionHead)
+	}
+	for _, event := range written.moved {
+		broker.Publish(event)
 	}
 	return written.repo, nil
 }
 
 type headWritten struct {
 	repo    string
+	applied bool
 	moved   []model.Event
-	changed bool
 }
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
@@ -361,8 +361,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
-	changed, err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA)
-	if err != nil {
+	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
@@ -375,12 +374,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if records {
 			writes = head.IssueKey
 		}
-		dropped, rekeyed, err := rekeyAndDropHead(ctx, tx, broker, head.Repo, repo, head.Number, writes)
+		dropped, err := rekeyAndDropHead(ctx, tx, broker, head.Repo, repo, head.Number, writes)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 		moved = dropped
-		changed = changed || rekeyed
 	}
 	head.Repo = repo
 	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
@@ -397,13 +395,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.IssueKey, head.AttributionSource = before.issue, before.source
 		}
 		if head.attributionCheck != nil {
-			tag, err := tx.Exec(ctx, insertHeadForAttribution,
+			if _, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source)
-			if err != nil {
+				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
-			changed = changed || tag.RowsAffected() > 0
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
@@ -426,7 +422,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
-	written := headWritten{repo: head.Repo, changed: changed || applied}
+	written := headWritten{repo: head.Repo, applied: applied}
 	if applied {
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
@@ -454,27 +450,22 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
-	lifetimeChanged, err := writeHeadLifetime(ctx, tx, head)
-	if err != nil {
+	if err := writeHeadLifetime(ctx, tx, head); err != nil {
 		return headWritten{}, err
 	}
-	written.changed = written.changed || lifetimeChanged
 	if seedsBranch {
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
-		written.changed = true
 	}
 	if head.Reopened && head.EventAt != nil {
-		tag, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			delete from delivery_pull_requests
 			where lower(repo) = lower($1) and number = $2
 				and coalesce(merge_event_at, merged_at) < $3
-		`, head.Repo, head.Number, head.EventAt)
-		if err != nil {
+		`, head.Repo, head.Number, head.EventAt); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
-		written.changed = written.changed || tag.RowsAffected() > 0
 	} else if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, markHeadNotStored(err)
@@ -512,49 +503,39 @@ func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, 
 	return readVia, nil
 }
 
-func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) (bool, error) {
-	changed := false
+func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	closes := head.State != "open"
 	if closes || head.Reopened {
-		if err := tx.QueryRow(ctx, endHeadLifetime, head.Repo, head.Number, closes, head.Reopened, head.EventAt).Scan(&changed); err != nil {
-			return false, fmt.Errorf("%w: bound the open lifetime of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, closes, head.Reopened, head.EventAt); err != nil {
+			return fmt.Errorf("%w: bound the open lifetime of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 		}
 	}
 	if head.Before != "" {
-		tag, err := tx.Exec(ctx, recordFormerHead, head.Repo, head.Number, head.Before, head.EventAt)
-		if err != nil {
-			return false, fmt.Errorf("%w: record the head %s#%d left: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		if _, err := tx.Exec(ctx, recordFormerHead, head.Repo, head.Number, head.Before, head.EventAt); err != nil {
+			return fmt.Errorf("%w: record the head %s#%d left: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 		}
-		changed = changed || tag.RowsAffected() > 0
 	}
-	return changed, nil
+	return nil
 }
 
 const endHeadLifetime = `
-	with held as (
-		select h.repo, h.number,
-			case when $3::boolean then greatest(coalesce(h.closed_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
-				else h.closed_at end as closed_at,
-			case when $4::boolean then greatest(coalesce(h.opened_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
-				else h.opened_at end as opened_at,
-			case when $4::boolean then greatest(h.reopen_event_at, $5::timestamptz)
-				else h.reopen_event_at end as reopen_event_at
-		from pull_request_heads h where h.repo = $1 and h.number = $2
-		for update
-	), bounds as (
-		update pull_request_heads h
-		set closed_at = b.closed_at, opened_at = b.opened_at, reopen_event_at = b.reopen_event_at
-		from held b where h.repo = b.repo and h.number = b.number
-			and (h.closed_at, h.opened_at, h.reopen_event_at) is distinct from (b.closed_at, b.opened_at, b.reopen_event_at)
-		returning 1
-	), pruned as (
-		delete from pull_request_former_heads f using held b
-		where lower(f.repo) = any(check_states_repo_spellings($1)) and f.number = $2
-			and greatest(b.closed_at, b.opened_at) is not null
-			and (f.event_at is null or f.event_at <= greatest(b.closed_at, b.opened_at))
-		returning 1
+	with bounds as (
+		update pull_request_heads h set
+			closed_at = case when $3::boolean
+				then greatest(coalesce(h.closed_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
+				else h.closed_at end,
+			opened_at = case when $4::boolean
+				then greatest(coalesce(h.opened_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
+				else h.opened_at end,
+			reopen_event_at = case when $4::boolean
+				then greatest(h.reopen_event_at, $5::timestamptz)
+				else h.reopen_event_at end
+		where h.repo = $1 and h.number = $2
+		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)
-	select exists (select from bounds) or exists (select from pruned)`
+	delete from pull_request_former_heads f using bounds
+	where lower(f.repo) = any(check_states_repo_spellings($1)) and f.number = $2
+		and bounds.cutoff is not null and (f.event_at is null or f.event_at <= bounds.cutoff)`
 
 const recordFormerHead = `
 	insert into pull_request_former_heads (repo, number, head_sha, event_at)
@@ -562,8 +543,7 @@ const recordFormerHead = `
 	where h.repo = $1 and h.number = $2 and h.state = 'open'
 		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
 	on conflict (repo, number, head_sha) do update
-		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)
-		where pull_request_former_heads.event_at is distinct from greatest(pull_request_former_heads.event_at, excluded.event_at)`
+		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`
 
 func (head PullRequestHead) seedsBranch() bool {
 	return head.State == "merged" && head.BaseRef != "" && head.MergeCommitSHA != ""
@@ -708,6 +688,10 @@ type headComparisons struct {
 	headColumn, stateColumn, merged string
 }
 
+// headLaidRules also answers facts, the rule of facts_at for a laying that names it: the read
+// time of the write that last carried the pull request's facts. It follows checked_at's rule branch
+// for branch, taking the write's checked_at exactly where checked_at takes it and keeping the stored
+// facts_at on every other branch, so a write the row keeps its own read time for proves nothing new.
 func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard, facts string) {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
@@ -853,25 +837,24 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	return applied, nil
 }
 
-func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, bool, error) {
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
 	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	var moved []model.Event
 	if broker != nil {
 		var err error
 		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number, writes); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	tag, err := tx.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, dropped, number)
-	if err != nil {
-		return nil, false, err
+	if _, err := tx.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, dropped, number); err != nil {
+		return nil, err
 	}
-	return moved, tag.RowsAffected() > 0, nil
+	return moved, nil
 }
 
 func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {

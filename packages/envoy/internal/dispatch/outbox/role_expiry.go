@@ -258,7 +258,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	type sentKeep struct {
 		held    expiredCopy
 		forward *roleForward
-		answer  <-chan bus.Answer
+		answer  <-chan error
 	}
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
@@ -306,7 +306,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 	}
 	for _, item := range sent {
-		err := awaitAnswer(ctx, item.answer).Err
+		err := awaitAnswer(ctx, item.answer)
 		verdict := judgeSend(ctx, deps, err, item.forward, "expired copy",
 			"event_id", item.held.eventID, "role", item.held.role, "next_attempt", item.held.attempt+1)
 		switch verdict.outcome {

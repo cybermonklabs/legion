@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueGatedStepsStatement = `
@@ -63,7 +62,7 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	return approvalGate(steps, documents)
 }
 
-func queueApprovalGates(ctx context.Context, b *store.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
+func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
 	if len(keys) == 0 {
 		return nil
 	}

@@ -97,7 +97,7 @@ func applyCheckRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 		if next == nil {
 			return Applied{Repo: strings.ToLower(in.repo), SHA: in.sha}, nil
 		}
-		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: changed, CheckRunID: next.ID}
+		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: changed}
 		if found && *next == held {
 			return applied, nil
 		}

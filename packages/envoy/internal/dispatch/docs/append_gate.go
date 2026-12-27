@@ -103,7 +103,7 @@ type appendGate struct {
 	read appendGateRead
 }
 
-func queueAppendGate(b *store.Batch, room string, ceiling *int64) *appendGate {
+func queueAppendGate(b *pgx.Batch, room string, ceiling *int64) *appendGate {
 	gate := &appendGate{room: room}
 	b.Queue(appendGateStatement, room, ceiling).QueryRow(gate.scan)
 	return gate
