@@ -19,6 +19,12 @@ func unbindRole(t *testing.T, g *rig, name string, role claim.Role) {
 	}
 }
 
+func roundDecides(t *testing.T, g *rig, r *Runtime, issue, podUID string) {
+	t.Helper()
+	if _, err := r.ReplaceIssuePod(g.ctx, issue, podUID, stillDue); err != nil {
+		t.Fatalf("the update round over pod %s: %v", podUID, err)
+	}
+}
 func TestALaunchRefusesToEvictAPodWhoseLaunchersAreNotBoundToIt(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
