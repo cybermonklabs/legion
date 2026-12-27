@@ -136,14 +136,14 @@ def _read_head(rctx, workspace, head, name):
     head[name] = rctx.read(path)
 
 def _label(name, label):
-    """The package and the repository path of the file label names in the file name, or None for another repository's."""
+    """The repository path of the file label names in the file name, or None for another repository's."""
     if label.startswith("//"):
         package, _, file = label[2:].partition(":")
     elif label.startswith(":"):
         package, file = name.rpartition("/")[0], label[1:]
     else:
         return None
-    return package, (package + "/" + file if package else file)
+    return package + "/" + file if package else file
 
 def _go_work_modules(go_work):
     """The go.mod and go.sum paths of each module a go.work uses."""
@@ -198,7 +198,7 @@ def _bazelrc_files(workspace, text):
     return paths
 
 def _registry_head_tree(rctx, workspace, head):
-    """Reads into head, and returns, the paths of the fixture's tree and the packages its labels name.
+    """Reads into head, and returns, the paths of the fixture's tree.
 
     They are _TREE_ROOTS, the go.mod and go.sum of each module go.work uses, each file that
     MODULE.bazel or a file it includes names by a label, such as an include, a patch or the .bzl
@@ -206,7 +206,7 @@ def _registry_head_tree(rctx, workspace, head):
     each file that an option or an import of .bazelrc names by its path, such as a downloader
     config, so a label or a path the head adds reaches the tree with no edit here.
     """
-    tree, queue, packages = [], list(_TREE_ROOTS), {}
+    tree, queue = [], list(_TREE_ROOTS)
     for _ in range(10000):
         if not queue:
             break
@@ -218,7 +218,7 @@ def _registry_head_tree(rctx, workspace, head):
         text = head[name]
         found = []
         if name == "go.work":
-            found = [(path.rpartition("/")[0], path) for path in _go_work_modules(text)]
+            found = _go_work_modules(text)
         elif name == "MODULE.bazel" or name.endswith(".MODULE.bazel"):
             found = [_label(name, s) for s in text.split('"')[1::2] if s.startswith("//")]
         elif name.endswith(".bzl") or name.endswith("BUILD.bazel"):
@@ -228,26 +228,35 @@ def _registry_head_tree(rctx, workspace, head):
                     found.append(_label(name, part[1:].split('"', 1)[0]))
         elif name.endswith("bazelrc"):
             queue.extend([path for path in _bazelrc_files(workspace, text) if path not in tree and path not in queue])
-        for label in found:
-            if not label:
-                continue
-            package, path = label
-            if path not in tree and path not in queue and workspace.get_child(path).exists and not workspace.get_child(path).is_dir:
-                packages[package] = True
+        for path in found:
+            if path and path not in tree and path not in queue and workspace.get_child(path).exists and not workspace.get_child(path).is_dir:
                 queue.append(path)
     if queue:
         fail("%s: the tree's files do not end" % _HEAD_BAZEL)
-    return tree, packages
+    return tree
+
+def _head_packages(rctx):
+    """The head's packages, as @legion_workspace_packages lists them to the head's own BUILD files.
+
+    The tree holds a BUILD file at each and at no other directory, so a macro of the root package
+    that reads that list, such as private_name_tests, sees the head's packages in the tree, and a
+    glob of a package stops at the head's package boundaries.
+    """
+    text = rctx.read(Label("@legion_workspace_packages//:packages.bzl"))
+    fields = text.split('"')
+    if not text.startswith("PACKAGES = [") or "\\" in text or len(fields) % 4 != 1:
+        fail("%s: @legion_workspace_packages//:packages.bzl is not a list of (package, module) pairs of plain strings" % _HEAD_BAZEL)
+    return fields[1::4]
 
 def _registry_head_bazel_impl(rctx):
     workspace = rctx.path(rctx.attr._workspace).dirname
     head = {}
     _read_head(rctx, workspace, head, ".github/ci-tools.yaml")
-    tree, packages = _registry_head_tree(rctx, workspace, head)
+    tree = _registry_head_tree(rctx, workspace, head)
     for name in tree:
         rctx.file("_tree/" + name, head[name], executable = False)
 
-    markers = [package + "/BUILD.bazel" for package in sorted(packages) if package and package + "/BUILD.bazel" not in tree]
+    markers = [package + "/BUILD.bazel" for package in _head_packages(rctx) if package and package + "/BUILD.bazel" not in tree]
     placeholders = sorted({name: True for name in _glob_placeholders(head["BUILD.bazel"]) if name not in tree})
     for name in markers + placeholders:
         rctx.file("_tree/" + name, "", executable = False)
@@ -304,7 +313,8 @@ registry_head_bazel = repository_rule(
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
     doc = "The sealed nested Bazel of the checkout's module graph, and the tree of the head's files the bazel_format fixture runs it in: " +
-          "tree.tar; the repository cache of each file MODULE.bazel.lock pins, and its listing, repository-cache.txt " +
+          "tree.tar, with an empty BUILD.bazel at each package of the head that @legion_workspace_packages lists and the tree lacks; " +
+          "the repository cache of each file MODULE.bazel.lock pins, and its listing, repository-cache.txt " +
           "(//tools/moves/internal/sealedbazel:repository_cache.bzl); the go.sum and go.work.sum files of go.work's modules and " +
           "the go.sum of the Gazelle module the lock selects, under sums/; and the Bazel of .bazelversion for this machine, held " +
           "to the digest of its .github/ci-tools.yaml row.",
