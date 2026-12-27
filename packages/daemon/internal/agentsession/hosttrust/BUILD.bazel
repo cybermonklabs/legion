@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hosttrust",
+    srcs = ["trust.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/hosttrust",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "hosttrust_test",
+    srcs = ["trust_test.go"],
+    embed = [":hosttrust"],
+)
