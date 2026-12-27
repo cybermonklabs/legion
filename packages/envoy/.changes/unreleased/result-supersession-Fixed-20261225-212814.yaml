@@ -3,6 +3,7 @@ body: |-
   Conflicting results at a branch code check's deciding commit remain unresolved until an independent reviewer records an explicit supersession.
   New measurements need a recorded run branch for supersession. An independent signed-in person can attest to a missing historical branch.
   Dispatch keeps both measurements readable and records the branch, environments, and reason for the supersession.
+  Closing an issue rechecks its measured deployment before storing a verified close. A newer deployment cannot replace that evidence while the close is being written.
   Result records and their events share a historical timestamp. Dispatch orders results by insertion time.
 time: 2026-12-25T21:28:14Z
 custom:

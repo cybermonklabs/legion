@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -930,6 +932,143 @@ func TestACloseRechecksADeploymentUpdatedInPlace(t *testing.T) {
 			}
 			if tag, err := rig.database.Pool.Exec(t.Context(), `update deploys set deployed_at = $1 where id = $2`, before.Add(time.Hour), id); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("the deployment can be updated once the close commits: %v, %v", tag, err)
+			}
+			closeCheckStatus(t, rig.database, issue, "done", true)
+		})
+	}
+}
+
+func TestACloseAndANewDeploymentOfTheCheckedProgramAreOrdered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		writerFirst, unnamed bool
+	}{
+		{name: "deployment first", writerFirst: true},
+		{name: "close first"},
+		{name: "close first with an unnamed program", unnamed: true},
+		{name: "another program appears first", writerFirst: true, unnamed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			program := ` program="renderer"`
+			if tc.unnamed {
+				program = ""
+			}
+			issue := rig.issue(t, "A close using one live deployment program",
+				ciCheckBlock("c-live", `when="after_merge" subject="production"`+program))
+			rig.github.carry("main", branchNewestC, branchNewestY)
+			rig.github.hold(branchNewestC, branchNewestY)
+			rig.github.setPull(31, afterMergePull(issue, 31, branchNewestH, "legion/"+issue, "main",
+				branchNewestC, "2026-11-20T12:00:00Z"), 0)
+			writeHeadOnBase(t, rig.database, closeCheckRepo, 31, branchNewestH, "merged", issue, "main")
+			record := func(ctx context.Context, program, commit string, at time.Time) (displaymodel.Deploy, error) {
+				row, created, err := delivery.RecordDeploy(ctx, rig.database.Pool, rig.served.deps.Events, displaymodel.Deploy{
+					Repo: closeCheckRepo, Program: program, Commit: commit, DeployedAt: at,
+					Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
+				})
+				if err == nil && !created {
+					return row, fmt.Errorf("no new deployment of %s at %s", program, commit)
+				}
+				return row, err
+			}
+			before := time.Now().Add(-time.Hour)
+			old, err := record(t.Context(), "renderer", branchNewestC, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newProgram := "renderer"
+			if tc.unnamed {
+				newProgram = "preview"
+			}
+			rig.record(t, issue, "c-live", "tester", "pass", branchNewestC)
+			if stands := rig.read(t, issue)["c-live"].PassStands; stands.Answer != "yes" {
+				t.Fatalf("the original deployment must pass: %+v", stands)
+			}
+			if tc.writerFirst {
+				settlement := &afterCloseSettlementDocs{API: rig.served.deps.Docs}
+				rig.served.deps.Docs = settlement
+				written := false
+				settlement.after = func() {
+					newer, err := record(t.Context(), newProgram, branchNewestY, before.Add(time.Minute))
+					if err != nil || newer.ID == old.ID {
+						t.Fatalf("the deployment must insert a different row: %+v, %v", newer, err)
+					}
+					written = true
+				}
+				closeCheckRefusal(t, closeCheckPatch(t, rig.handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "c-live")
+				if !written {
+					t.Fatal("the deployment did not commit before the close recheck")
+				}
+				closeCheckStatus(t, rig.database, issue, "triage", false)
+				return
+			}
+
+			writer := make(chan error, 1)
+			reached := false
+			writerCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				closeCtx := store.WithBeforeCommit(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					var status string
+					var owner int
+					if err := tx.QueryRow(ctx, `select status, pg_backend_pid() from issues where key = $1`, issue).Scan(&status, &owner); err != nil {
+						return err
+					}
+					if status != "done" || reached {
+						return nil
+					}
+					reached = true
+					if !tc.unnamed {
+						otherCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+						defer cancel()
+						if _, err := record(otherCtx, "preview", branchNewestY, before.Add(time.Minute)); err != nil {
+							t.Errorf("a different program must finish before the close commits: %v", err)
+							return err
+						}
+					}
+					go func() {
+						newer, err := record(writerCtx, newProgram, branchNewestY, before.Add(time.Minute))
+						if err == nil && newer.ID == old.ID {
+							err = fmt.Errorf("the newer deployment rewrote row %d", newer.ID)
+						}
+						writer <- err
+					}()
+					testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the deployment is waiting or has committed", func() bool {
+						select {
+						case err := <-writer:
+							t.Errorf("the new deployment finished before the close committed: %v", err)
+							writer <- err
+							return true
+						default:
+						}
+						var blocked bool
+						err := rig.database.Pool.QueryRow(t.Context(), `select exists (
+							select from pg_stat_activity where datname = current_database()
+							and wait_event_type = 'Lock' and wait_event = 'advisory'
+							and $1::int = any(pg_blocking_pids(pid)))`, owner).Scan(&blocked)
+						if err != nil {
+							t.Errorf("inspect the deployment writer's wait: %v", err)
+							return true
+						}
+						return blocked
+					})
+					return nil
+				})
+				rig.handler.ServeHTTP(w, r.WithContext(closeCtx))
+			})
+			requireTaken(t, "close before the deployment writer", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			if !reached {
+				t.Fatal("the actual closing transaction did not run its pre-commit probe")
+			}
+			select {
+			case err := <-writer:
+				if err != nil {
+					t.Fatalf("write the deployment after close: %v", err)
+				}
+			case <-writerCtx.Done():
+				t.Fatal("the deployment did not finish after close")
 			}
 			closeCheckStatus(t, rig.database, issue, "done", true)
 		})

@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -220,7 +222,7 @@ type closeCheckRead struct {
 	inputs       closeCheckInputs
 	edit         *closeBasisEdit
 	basisRefused bool
-	deploys      map[string]currentDeploysAnswer
+	deploys      map[string]closeDeployRead
 	commits      map[[3]string]comparedBranchCommit
 	exactCommits map[[3]string]delivery.BranchAnswer
 	defaults     map[string]defaultBranchAnswer
@@ -276,7 +278,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, nil
 	}
 	if reader != nil {
-		read.deploys = reader.deploys
+		read.deploys = checkedDeployReads(results.Checks, reader.deploys)
 		read.commits = reader.commits
 		read.exactCommits = reader.exactCommits
 		if !reader.readOnly {
@@ -303,22 +305,74 @@ func (s *server) confirmCloseExactBranches(ctx context.Context, read *closeCheck
 	return nil
 }
 
-// Deploy fan-out holds the deploy row before it locks issue owners. Use the same
-// order so the observations cannot change between the close recheck and commit.
-func (read *closeCheckRead) lockDeployRows(ctx context.Context, q queryer) error {
+type closeDeployRead struct {
+	before   []displaymodel.Deploy
+	programs []string
+	implicit bool
+}
+
+func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []displaymodel.Deploy {
+	if read.implicit {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(deploy displaymodel.Deploy) bool {
+		return !slices.Contains(read.programs, deploy.Program)
+	})
+}
+
+// The close owns the reader's deployment snapshot after comparison is complete.
+func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]currentDeploysAnswer) map[string]closeDeployRead {
+	if len(answers) == 0 {
+		return nil
+	}
+	reads := make(map[string]closeDeployRead, len(answers))
+	for _, check := range checks {
+		if !readsTheLiveDeploy(check) {
+			continue
+		}
+		repo := cmp.Or(ciRepoScope(check), check.Repo)
+		answer, ok := answers[repo]
+		if !ok || answer.err != nil {
+			continue
+		}
+		read := reads[repo]
+		switch {
+		case check.Program == "":
+			read.implicit = true
+			read.programs = nil
+		case !read.implicit && !slices.Contains(read.programs, check.Program):
+			read.programs = append(read.programs, check.Program)
+		}
+		reads[repo] = read
+	}
+	for repo, read := range reads {
+		slices.Sort(read.programs)
+		read.before = read.selectPrograms(answers[repo].deploys)
+		reads[repo] = read
+	}
+	return reads
+}
+
+// Acquire writer exclusion first, then pin the observed rows in the same order
+// as deploy fan-out: deployment rows before issue owners.
+func (read *closeCheckRead) lockDeployInputs(ctx context.Context, tx pgx.Tx) error {
 	if read == nil || read.refusal != nil {
 		return nil
 	}
 	var ids []int64
-	for _, answer := range read.deploys {
-		for _, deploy := range answer.deploys {
+	for _, repo := range slices.Sorted(maps.Keys(read.deploys)) {
+		answer := read.deploys[repo]
+		if err := delivery.LockCheckedDeploys(ctx, tx, repo, answer.programs); err != nil {
+			return err
+		}
+		for _, deploy := range answer.before {
 			ids = append(ids, deploy.ID)
 		}
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, `select id from deploys where id = any($1) order by id for share`, ids)
+	rows, err := tx.Query(ctx, `select id from deploys where id = any($1) order by id for share`, ids)
 	if err != nil {
 		return err
 	}
@@ -347,14 +401,11 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		return false, errStaleCloseChecks
 	}
 	for repo, before := range read.deploys {
-		if before.err != nil {
-			continue
-		}
 		current, err := delivery.CurrentDeploys(ctx, q, repo)
 		if err != nil {
 			return false, err
 		}
-		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool {
+		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
 			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
 		}) {
 			return false, errStaleCloseChecks

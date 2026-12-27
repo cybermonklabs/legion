@@ -335,7 +335,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := call.closeRead.lockDeployRows(ctx, tx); err != nil {
+	if err := call.closeRead.lockDeployInputs(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
