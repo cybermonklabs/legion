@@ -32,6 +32,7 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 
 	reg := givenUpRegistry(t, client, WithSessionScanIdleTimeout(untilGiveUp(t)))
 	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
 		if _, err := reg.Get(sessionID); err != nil {
 			t.Fatalf("get the %d-byte session: %v", len(sessionID), err)

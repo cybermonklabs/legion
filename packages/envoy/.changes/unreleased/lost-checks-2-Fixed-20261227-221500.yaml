@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
   Session tests check again that a delete during the reaper's write reaches OnChange, that a refused
-  move of the known-session store retries at the grant's backoff, and that a rebuilt watcher reports
-  that its first read has ended.
+  move of the known-session store retries at the grant's backoff, that a rebuilt watcher reports that
+  its first read has ended, and that a delete marker in a key's history removes the session. The two
+  tests of the cache gate also wait for a completed first read.
 time: 2026-12-27T22:15:00Z
 custom:
     Issue: INFRA-8445

@@ -236,6 +236,7 @@ func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	}
 	read.LetThrough()
 	cacheReady(t, "the session cache's first read to end", reg2)
+	waitFollowing(t, reg2)
 	entries, err := reg2.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
