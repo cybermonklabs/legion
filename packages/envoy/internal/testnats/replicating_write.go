@@ -29,16 +29,18 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	}
 	want := c.Name(i)
 	request := stepDownRequest(t, want)
-	awaitInfo(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want),
-		func() (*natsgo.StreamInfo, error) {
-			info, err := js.StreamInfo(stream, natsgo.MaxWait(readWait))
-			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
-				return info, err
-			}
-			return info, askStepDown(conn, stream, info.Cluster.Leader, request, readWait)
+	awaitInfoAllowing(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want), readWait,
+		func(ctx context.Context) (*natsgo.StreamInfo, error) {
+			return js.StreamInfo(stream, natsgo.Context(ctx))
 		},
 		func(info *natsgo.StreamInfo) bool {
 			return info.Cluster != nil && info.Cluster.Leader == want && settled(info.Cluster, info.Config.Replicas)
+		},
+		func(info *natsgo.StreamInfo) error {
+			if info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
+				return nil
+			}
+			return askStepDown(conn, stream, info.Cluster.Leader, request, readWait)
 		},
 		describeStream)
 }
