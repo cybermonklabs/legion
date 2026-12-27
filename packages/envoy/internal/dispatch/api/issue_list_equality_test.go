@@ -212,7 +212,7 @@ var main8d354c25PinnedPagedListing string
 
 func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
-	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.resolved} {
+	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
 		switch sent.sql {
 		case shapes.unpaged:
 			return speedStatement{sql: main8d354c25Listing, arguments: sent.arguments}
@@ -224,13 +224,15 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 			return speedStatement{sql: main8d354c25PinnedPagedListing, arguments: sent.arguments}
 		}
 	}
-	switch sent.sql {
-	case priorityPageTexts.unpaged:
-		return speedStatement{sql: main8d354c25Listing, arguments: priorityPageListingArguments(t, sent.arguments)}
-	case priorityPageTexts.atOffset:
-		return speedStatement{sql: main8d354c25PagedListing, arguments: priorityPageListingArguments(t, sent.arguments)}
+	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
+		if sent.sql == shapes.unpaged {
+			return speedStatement{sql: main8d354c25Listing, arguments: priorityPageListingArguments(t, sent.arguments)}
+		}
+		if sent.sql == shapes.atOffset {
+			return speedStatement{sql: main8d354c25PagedListing, arguments: priorityPageListingArguments(t, sent.arguments)}
+		}
 	}
-	t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts and no indexed single-priority listing read whole or from an offset")
+	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts and no indexed single-priority listing read whole or from an offset")
 	return speedStatement{}
 }
 
@@ -252,8 +254,11 @@ func priorityPageListingArguments(t *testing.T, page []any) []any {
 
 func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
-	if sent.sql == priorityPageTexts.unpaged {
-		sent = speedStatement{sql: listingTextsV1.resolved.unpaged, arguments: priorityPageListingArguments(t, sent.arguments)}
+	for _, source := range []issueListingSource{listingStored, listingResolved} {
+		if sent.sql == priorityPageTexts.of(source).unpaged {
+			sent = speedStatement{sql: listingTextsV1.selectText(false, false, source), arguments: priorityPageListingArguments(t, sent.arguments)}
+			break
+		}
 	}
 	const components = `comp_owner as (
 		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
@@ -281,6 +286,9 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 	return speedStatement{sql: perRow, arguments: sent.arguments}
 }
 
+// Base verdict: passes at the base commit, whose own copy of this test finishes each listing's
+// rows as the listing handler does.
+//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.

@@ -1,3 +1,0 @@
-func resolvedKind(load nodeLoader) nodeKind {
-	return nodeKind{load: load, stated: true}
-}

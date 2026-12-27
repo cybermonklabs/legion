@@ -1,4 +1,0 @@
-type NodeKinds struct {
-	kinds []string
-	any   bool
-}

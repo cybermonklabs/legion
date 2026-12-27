@@ -8,8 +8,6 @@ nightly backup with its schedule and absence alarm, the operator-run restore and
 and alarms on its log lines, its targets and, on a tailnet, a service with no task. It needs an
 `aws`, a `command` and a `random` provider in its `providers` option.
 
-Archives that need user objects retained in the restore target lose schema-migration compatibility support, even when the restore command accepts them.
-
 Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
 database bootstrap and the first backup each start an ECS task and wait for it, the start command
 sets the service's desired count to 1 when it is 0, at each new task definition, and
@@ -49,11 +47,6 @@ without certificate verification.
 An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
 `/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
 
-Backup and restore sign in as Dispatch's non-superuser `databaseUser`, not the administrative login.
-The bootstrap creates `vector` and, where loaded, `pg_textsearch` as its administrative login.
-Restore omits only those extensions' `EXTENSION` and extension `COMMENT` archive entries.
-It keeps the `issues` table-data sentinel and reconstructs user-owned objects in one transaction.
-
 On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
 as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
 healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
@@ -86,12 +79,12 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
 | `ecsExec` | `false` | Enable ECS Exec and its task-role channel policy. |
-| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password. The server must run PostgreSQL 17 ([The PostgreSQL version](#the-postgresql-version)). Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them. |
-| `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server. Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them. |
+| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password. The server must run PostgreSQL 17 ([The PostgreSQL version](#the-postgresql-version)). |
+| `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server |
 | `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
 | `databaseTls` | `verify` | Verify RDS instance and cluster endpoints; `require` keeps encrypted, unverified connections. Other hosts use `require`. |
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
-| `databaseClientImage` | `postgres:17.12-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. The official `postgres` image below 17 is refused, since its `pg_restore` cannot read the dumps that the backup writes. Schema-migration checks assume the PostgreSQL tools shipped with Dispatch. If you use a custom image or a wrapper, these checks do not protect it from schema changes. A migration can break its database operations. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
+| `databaseClientImage` | `postgres:17.12-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. The official `postgres` image below 17 is refused, since its `pg_restore` cannot read the dumps that the backup writes. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
 | `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName`. Its Serve proxy is the one `gcp:Dispatch`'s front door runs, so upstream's `image` has the same fault: an answer to a client that sends no `Accept-Encoding` carries the gzip representation's `ETag` on the identity bytes ([The front door](gcp-dispatch-operations.md#the-front-door)). |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
@@ -99,7 +92,7 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 | `githubAppPemSecretArn` + `githubAppClientId` | the GitHub App off | both or neither |
 | `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
 | `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
-| `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm. Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them. |
+| `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
 | `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`, required, and the optional pair `{readUser, readPasswordSecretArn}`: the event store Dispatch applies the event schema to and reads its views from, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser`, `schemaPasswordSecretArn`, `dispatchReaderUser` and `dispatchReaderPasswordSecretArn` ([The event store](#the-event-store)) |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |

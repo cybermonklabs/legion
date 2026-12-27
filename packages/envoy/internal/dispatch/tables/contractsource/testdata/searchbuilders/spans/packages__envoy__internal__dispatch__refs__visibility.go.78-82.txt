@@ -1,5 +1,0 @@
-func credentialAuthoredKind(load nodeLoader) nodeKind {
-	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
-}
-
-var declaredNodeKinds = make(map[string]nodeKind)

@@ -1,6 +1,0 @@
-func colPrefix(alias string) string {
-	if alias == "" {
-		return ""
-	}
-	return alias + "."
-}

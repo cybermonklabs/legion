@@ -1,3 +1,0 @@
-func (kind ItemKind) WindowOwnerKey(itemID string) string {
-	return string(kind) + "/" + itemID
-}

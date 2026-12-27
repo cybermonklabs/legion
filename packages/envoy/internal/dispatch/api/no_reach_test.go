@@ -270,6 +270,7 @@ func threeBadRequests(t *testing.T) {
 	owned := seedTwoProjects(t, handler, database)
 	setDefaultRepository(t, handler, "TEST", "acme/widgets")
 	reasoning := reasoningCrossProject(owned)
+	fillCoverageCounts(t, database)
 	var probed []string
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern

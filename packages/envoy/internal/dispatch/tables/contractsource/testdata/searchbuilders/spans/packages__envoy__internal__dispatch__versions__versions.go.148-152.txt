@@ -1,5 +1,0 @@
-func TextOf(alias string) string {
-	p := colPrefix(alias)
-	return "case when " + p + "markdown is not null then " + p + "markdown else artifact_version_text(" +
-		p + "artifact_id, " + p + "number) end"
-}

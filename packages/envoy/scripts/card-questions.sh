@@ -13,8 +13,6 @@ usage:
       [--window-ms <ms>] [--bar <ms>] [--answer-share <ms>] [--delay-first-text <ms>] [--need-thinking] [--out <dir>]
   card-questions.sh grade-file [--out <dir>] <runs.jsonl>...
   card-questions.sh score [--key <grading-key.tsv>] <runs.jsonl>... <grades.tsv>
-
-A saved SQL plan can fail after a migration drops, renames or changes a table or column. Schema-migration checks protect operational SQL producers in the compared source revisions, not saved plans of any age or origin. Regenerate the plan from the current producer before loading it.
 EOF
   exit 2
 }

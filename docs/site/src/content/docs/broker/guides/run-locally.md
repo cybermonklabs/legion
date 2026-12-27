@@ -586,8 +586,6 @@ without them expands `$AGENT_SECRETS_URL` and
 shell, from `packages/dispatch`, start a local Dispatch that reads this broker (where there is no
 Docker, also set `DATABASE_URL` to a Postgres database of its own):
 
-Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
-
 ```console
 $ DISPATCH_E2E_AGENT_SECRETS_URL=$AGENT_SECRETS_URL DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$AGENT_SECRETS_ACCOUNT_TOKEN_FILE bun run dispatch:local
 ```

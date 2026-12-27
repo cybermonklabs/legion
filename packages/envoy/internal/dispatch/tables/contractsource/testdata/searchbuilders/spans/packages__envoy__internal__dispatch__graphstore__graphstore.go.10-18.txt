@@ -1,9 +1,0 @@
-const (
-	VisibilityProject = "project"
-	VisibilityAuthor  = "author"
-	StateLive         = "live"
-	StateGone         = "gone"
-	StateProposed     = "proposed"
-	StateSettled      = "settled"
-	StateOvertaken    = "overtaken"
-)

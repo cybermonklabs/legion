@@ -306,18 +306,10 @@ report_copy_refusal() {
 }
 
 read_versions() {
-  local version
-  local -a lacking=()
   if ! filter_dump schema_migrations versions > "$work/versions"; then
     report_copy_refusal
     return 1
   fi
-  for version in 20261101182501 20261109120100 20261117100016 20261124011834 20261201082431 \
-    20261203101734 20261204124952 20261205103102 20261206010102 20261206095644; do
-    grep -qx "$version" "$work/versions" || lacking+=("$version")
-  done
-  ((${#lacking[@]} == 0)) ||
-    fail "schema_migrations.sql.gz lacks ${lacking[*]}: a server would create their tables after the copy and fill none of them; use a later night"
 }
 
 apply_migrations() {
@@ -507,27 +499,6 @@ COMMIT;
 SQL
 }
 
-refuse_unlabelled_vectors() {
-  local unlabelled
-  unlabelled=$(psql_copy <<'SQL'
-SELECT count(*) FROM public.embeddings
-WHERE project_key IS NULL AND public.embeddings_owner_project_key(kind, id) IS NOT NULL;
-SQL
-  )
-  ((unlabelled == 0)) ||
-    fail "$unlabelled row(s) of embeddings lack their owner's project_key: this night is from before the labels were complete"
-}
-
-rebuild_projections() {
-  psql_copy >/dev/null <<'SQL'
-BEGIN;
-SET LOCAL statement_timeout = 0;
-SELECT public.priority_members_recompute(array_agg(key), NULL, false) FROM public.issues;
-SELECT public.issue_resolved_recompute(array_agg(key), false) FROM public.issues;
-COMMIT;
-SQL
-}
-
 reset_backfill() {
   psql_copy >/dev/null <<'SQL'
 BEGIN;
@@ -598,8 +569,6 @@ run_stage prepare prepare_tables
 run_stage load load_rows
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
-run_stage labels refuse_unlabelled_vectors
-run_stage projections rebuild_projections
 run_stage state reset_backfill
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes

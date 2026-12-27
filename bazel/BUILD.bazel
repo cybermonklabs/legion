@@ -12,11 +12,6 @@ exports_files(
 )
 
 exports_files(
-    ["dispatch-contract.sh"],
-    visibility = ["//packages/envoy:__pkg__"],
-)
-
-exports_files(
     ["size_ratchet.py"],
     visibility = ["//bazel/casecap:__pkg__"],
 )
@@ -41,32 +36,14 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
-tool_harness_test(
+harness_test(
     name = "change_base_test",
     size = "small",
     src = "change-base.test.sh",
     data = [
         "change-base.sh",
-        "change-base-archive.sh",
-        "stage-change-base.py",
         "//bazel/sh:test-lib.sh",
     ],
-    tools = [
-        "git",
-        "tar",
-    ],
-)
-
-tool_harness_test(
-    name = "dispatch_contract_test",
-    size = "small",
-    src = "dispatch-contract.test.sh",
-    data = [
-        "change-base-archive.sh",
-        "dispatch-contract.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["tar"],
 )
 
 harness_test(
@@ -107,27 +84,6 @@ harness_test(
     size = "small",
     src = "full-suite.test.sh",
     data = ["full-suite.sh"],
-)
-
-tool_harness_test(
-    name = "stage_change_base_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "bazel",
-        "stage_change_base_test",
-    ],
-    data = [
-        "change-base.sh",
-        "change-base-archive.sh",
-        "stage-change-base.py",
-        "stage_change_base_test.py",
-        "//:MODULE.bazel",
-    ],
-    tools = [
-        "git",
-        "tar",
-    ],
 )
 
 # keep

@@ -1,9 +1,0 @@
-table: message_block_state
-owner: graph
-class: projection
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by:
-  - item_blocks_owe

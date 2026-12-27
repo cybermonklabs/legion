@@ -664,77 +664,15 @@ lock_root() {
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
-    [ -f "$file" ] || continue
     file=${file##*/}
-    [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
-    printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
+    printf '%s\n' "$((10#${file%%_*}))"
   done
 }
-
-commit_migration_versions() {
-  local repo=$1 commit=$2 files file
-  files=$(git -C "$repo" ls-tree --name-only "$commit:packages/envoy/internal/dispatch/store/migrations") ||
-    die "cannot read Dispatch $commit's migrations in $repo; make that commit available before reusing a seed"
-  while IFS= read -r file; do
-    [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
-    printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
-  done <<<"$files"
-}
-
-stack_build_migration_versions() {
-  local record=$ROOT/bin/envoy-dispatch.json binary=$ROOT/bin/envoy-dispatch digest
-  if [ ! -f "$record" ]; then
-    build_migration_versions "$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations"
-    return
-  fi
-  if jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null; then
-    digest=$(jq -r .dispatch_binary_sha256 "$record")
-    [[ $digest =~ ^[0-9a-f]{64}$ && $digest == "$(sha256_of "$binary")" ]] ||
-      die "$record does not describe $binary: its dispatch_binary_sha256 '$digest' is not that file's sha256, so its migrations may be another build's. Run stack.sh setup again before reusing a seed"
-  fi
-  if jq -e 'has("migrations")' "$record" >/dev/null; then
-    jq -r '.migrations[]' "$record" || die "cannot read the migrations in $record; run stack.sh setup again"
-  else
-    local commit
-    commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record"
-    commit_migration_versions "$SRC" "$commit"
-  fi
-}
-
-RETIRED_FILL_CREATORS=(20261101182501 20261109120100 20261117100016 20261124011834 20261201082431
-  20261203101734 20261204124952 20261205103102 20261206010102 20261206095644)
-
-seed_reuse_check() {
-  local build=$1 seed=$2 what=$3 mode=${4:-ledger} creator
-  [[ $build =~ ^[0-9]+($'\n'[0-9]+)*$ ]] || die "cannot read the build under test's migration set; refusing seed reuse"
-  for creator in "${RETIRED_FILL_CREATORS[@]}"; do
-    [[ $'\n'$build$'\n' == *$'\n'"$creator"$'\n'* ]] || continue
-    if [ "$mode" = manifest ]; then
-      [[ $seed =~ ^[0-9]+$ ]] || die "$what records no seed migration; seed again and record its migration"
-      ((creator <= seed)) && continue
-    elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
-      continue
-    fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Finishing the seed's one-time fills)"
-  done
-}
-
-seed_template_check() {
-  local query=$1 db=$2 build=$3 ledger seed
-  ledger=$("$query" "$db" "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") ||
-    die "cannot read database $db's schema_migrations; refusing seed reuse"
-  seed=$(jq -rs 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor)) then .[0][] else error("invalid migration ledger") end' <<<"$ledger") ||
-    die "database $db returned an invalid schema_migrations ledger; refusing seed reuse"
-  seed_reuse_check "$build" "$seed" "database $db"
-}
-
-stack_seed_sql() { sql_dispatch -d "$1" -Atc "$2"; }
 
 seed_migration_check() {
   local meta=$1 build=$2 what=$3 only_highest=${4:-}
   local seed behind ahead seed_max build_max reseed
   reseed="reseed with this build (stack.sh seed --force)"
-  seed_template_check stack_seed_sql dispatch_seed "$(stack_build_migration_versions)"
   if [[ -n "$only_highest" ]] || ! jq -e 'has("migrations")' "$meta" >/dev/null; then
     seed_max=$(jq -er .migration "$meta")
     build_max=$(printf '%s\n' "$build" | sort -n | tail -n1)
@@ -751,7 +689,7 @@ seed_migration_check() {
     die "the seed holds $(wc -l <<<"$behind") migration(s) this build ($what) does not have, the highest $(sort -n <<<"$behind" | tail -n1), so a newer build made it (seed made by $(jq -r .build_commit "$meta")); $reseed or run a newer one"
   fi
   if [[ -n "$ahead" ]]; then
-    note "this build ($what) holds $(wc -l <<<"$ahead") migration(s) the seed lacks, the highest $(sort -n <<<"$ahead" | tail -n1). Dispatch migrates each step's copy forward at start, but does not run retired one-time fills; $reseed to measure it alone"
+    note "this build ($what) holds $(wc -l <<<"$ahead") migration(s) the seed lacks, the highest $(sort -n <<<"$ahead" | tail -n1). Dispatch migrates each step's copy forward at start, and any backfill those migrations start runs inside the step; $reseed to measure it alone"
   fi
 }
 
@@ -904,38 +842,45 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
-RETIRED_FILLS_SQL="select (select count(*) from public.session_titles_backfill)
-  + (select count(*) from public.issue_sessions_fill)
-  + (case when exists (select 1 from public.search_coverage_filled) then 0 else 1 end)
-  + (case when exists (select 1 from public.document_search_backfill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.embeddings_project_key_backfill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.search_items_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.issue_resolved_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.priority_members_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.priority_members_fields_fill where done) then 0 else 1 end)
-  + (case when exists (select 1 from public.priority_members_order_fill where done) then 0 else 1 end) as unfinished"
+# shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
+SEED_CORPORA=(dispatch-seed issue-lists)
 
-retired_fills_finished() {
-  local query=$1 db=$2 build=$3 unfinished creator held=false
-  [[ $build =~ ^[0-9]+($'\n'[0-9]+)*$ ]] || die "cannot read the build under test's migration set; refusing replay"
-  for creator in "${RETIRED_FILL_CREATORS[@]}"; do
-    if [[ $'\n'$build$'\n' == *$'\n'"$creator"$'\n'* ]]; then
-      held=true
-      break
-    fi
-  done
-  "$held" || return 0
-  unfinished=$("$query" "$db" "$RETIRED_FILLS_SQL") || return 1
-  [ "$unfinished" = 0 ]
+dispatch_seed_tree() {
+  local tree
+  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
+  tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
+  [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
+  [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  printf '%s\n' "$tree"
 }
 
-retired_fills_refusal() {
-  printf '%s' "the ten one-time fills that Dispatch no longer runs are not confirmed finished in database $1, so a replay on it could leave its older rows out of searches, issue lists and priorities. " \
-    "If the database is on legion-envoy-v45.3.0 or a later release that still runs the fills, keep it on that release until they finish. " \
-    "If it is on an older release, or on none, migrate it with legion-envoy-v45.3.0 and keep that release running until they finish. " \
-    "They are finished when the query under Migrations in docs/site/src/content/docs/dispatch/running-dispatch.md answers 0."
+run_dispatch_seed() {
+  local tree=$1 url=$2 log=$3
+  local -a env=()
+  case $tree in "$ROOT"/dispatch-src/*) env=(GOWORK=off GOTOOLCHAIN=local) ;; esac
+  (set -o pipefail; cd -- "$tree" && env "${env[@]}" go run ./cmd/dispatch-seed --database-url "$url" --scale 1 --no-migrate 2>&1 | tee "$log" >&2)
 }
 
+seed_writes() {
+  local corpus=$1 polls=$2 tree
+  seed_step start-dispatch
+  if [ "$corpus" = dispatch-seed ]; then
+    tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    seed_step stop-dispatch
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
+      die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
+    seed_step start-dispatch
+  fi
+  [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
+  seed_step seed
+  seed_step seed-refs
+  [ "$polls" != true ] || seed_step seed-polls
+  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  [ "$corpus" != issue-lists ] || seed_step seed-tokens
+  seed_step seed-finish
+  seed_step stop-dispatch
+}
 
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"

@@ -1,6 +1,0 @@
-func (kind ItemKind) WindowKind() string {
-	if kind == ItemAsk {
-		return "ask_part"
-	}
-	return kind.BlockKind()
-}

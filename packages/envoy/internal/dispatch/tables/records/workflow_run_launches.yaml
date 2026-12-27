@@ -1,8 +1,0 @@
-table: workflow_run_launches
-owner: graph
-class: entity
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

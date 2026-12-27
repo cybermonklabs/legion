@@ -1,4 +1,0 @@
-owner: github
-functions:
-  - github_rate_limits_write
-  - github_read_attempts_notify

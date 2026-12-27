@@ -259,7 +259,7 @@
 # not RUNNING removes the step's directory, says which machine stopped, and ends the step with
 # status 3, which series reports and stops on.
 #
-# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, git and loadgen. Every
+# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip and loadgen. Every
 # subcommand needs --config; none creates, resizes or removes a machine or the instance.
 set -euo pipefail
 
@@ -1530,7 +1530,6 @@ seed_proof() {
 
 seed_adopt() {
   local template=$1 work=$2 t0=$3
-  seed_template_check psql_at "$template" "$(vm_build_migration_versions)"
   seed_proof "$template" "$work"
   jq -n --arg at "$(utc_now)" --argjson seconds "$(elapsed_since "$t0")" --arg template "$template" \
     --argjson evidence "$SEED_EVIDENCE" \
@@ -1540,22 +1539,12 @@ seed_adopt() {
 }
 
 
-vm_build_migration_versions() {
-  local image commit
-  image=$(container_image dispatch)
-  commit=$(docker_on "$DISPATCH_VM" image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
-    die "cannot read Dispatch image $image's revision before reusing a seed"
-  [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "Dispatch image $image has no full revision label; refusing seed reuse"
-  commit_migration_versions "$(cd -- "$PACKAGE_DIR/../../.." && pwd -P)" "$commit"
-}
-
 reset_deployment() {
   local record=$1 template database started t0=$EPOCHREALTIME role steps=()
   template=$(cfg .cloudsql.template dispatch_seed)
   database=$(cfg .cloudsql.database dispatch)
   started=$(utc_now)
   db_exists "$template" || die "the instance has no template database $template; vm.sh seed first"
-  seed_template_check psql_at "$template" "$(vm_build_migration_versions)"
 
   for role in "${DB_HOLDERS[@]}"; do
     container_stop "$role"

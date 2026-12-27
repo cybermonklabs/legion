@@ -1,8 +1,0 @@
-const (
-	AttributeWords       = "words"
-	AttributeStandard    = "standard"
-	AttributeReference   = "reference"
-	AttributeMeasurement = "measurement"
-	AttributeValue       = "value"
-	AttributeTakenWhere  = "taken_where"
-)

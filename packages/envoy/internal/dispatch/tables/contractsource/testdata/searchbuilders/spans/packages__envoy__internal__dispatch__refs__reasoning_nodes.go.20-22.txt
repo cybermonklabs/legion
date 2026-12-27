@@ -1,3 +1,0 @@
-var standingKinds []string
-
-func init() { standingKinds = slices.Sorted(maps.Keys(standingText)) }

@@ -46,6 +46,10 @@ jobs:
             /opt/ghc \
             /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL
+          if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+            rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+            echo '::warning::Could not reserve disk space for CI reports.'
+          fi
           df -h /
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,12 +145,10 @@ jobs:
           fi
           kind=merged-range
           registry_mode=merged-range
-          pull_requests=$(python3 .github/scripts/ci-pull-requests.py "$base" "$head" "")
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
-            printf 'LEGION_PULL_REQUESTS=%s\n' "$pull_requests"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
             printf 'REGISTRY_BASE_SHA=%s\n' "$base"
             printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
@@ -413,6 +415,7 @@ jobs:
         timeout-minutes: 60
         run: |
           set -euo pipefail
+          trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
@@ -428,7 +431,6 @@ jobs:
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
-            "--repo_env=LEGION_PULL_REQUESTS=$LEGION_PULL_REQUESTS"
             "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
@@ -457,6 +459,11 @@ jobs:
           # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
           # the complete selection above.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Release report disk reserve
+        if: always()
+        working-directory: .
+        run: rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')

@@ -1,3 +1,0 @@
-package refs
-
-type resolvedNode struct{}

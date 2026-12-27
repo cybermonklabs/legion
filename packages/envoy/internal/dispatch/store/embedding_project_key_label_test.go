@@ -17,11 +17,21 @@ func openLabelTestStore(t *testing.T) *Store {
 		{"seed the issue", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			values ('LABL-1', 'LABL', 1, 'An issue to label', '{"kind":"user","id":"alice"}', '00000001')`},
+		{"record the fill finished", `update embeddings_project_key_backfill set done = true`},
 		{"take away the row the issue's trigger wrote", `delete from embeddings where kind = 'issue' and id = 'LABL-1'`},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql); err != nil {
 			t.Fatalf("%s: %v", statement.why, err)
 		}
+	}
+	return database
+}
+
+func openProjectMoveTestStore(t *testing.T) *Store {
+	t.Helper()
+	database := openLabelTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `alter table issues disable trigger issues_key_has_project_prefix`); err != nil {
+		t.Fatalf("turn off the key-prefix guard, which refuses the move of an issue's project under its old key: %v", err)
 	}
 	return database
 }

@@ -1,8 +1,0 @@
-func registered(kind string) (nodeKind, bool) {
-	if nodeRegistry == nil {
-		panic("refs: a visibility predicate of " + kind + " was rendered before init filled nodeRegistry; " +
-			"render the statement at its first use (sync.OnceValue), as linksOutQuery is")
-	}
-	entry, held := nodeRegistry[kind]
-	return entry, held
-}

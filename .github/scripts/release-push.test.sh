@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
+# Tests for release support: validated assets, provider releases, comparison pins,
+# notices, private-name checks and Changie fragment checks.
 set -euo pipefail
+# Hermetic: the developer's global/system git config (commit.gpgsign,
+# core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
+# under test. Needs git >= 2.32.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# Nor may the Oh My Pi session it runs in, if any: CI runs it in no session,
+# and a session's tools act on the variables that name one (a commit made with
+# OMP_SESSION_ID set can carry a session trailer, which a test reading a
+# commit's exact subject would read as part of the message).
 unset OMP_SESSION_ID PI_SESSION_FILE
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,6 +20,18 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
+# The leak guard's engine seam. .github/scripts/release-push.sh runs this
+# repository's private-name rules over what each write to GitHub publishes,
+# through the gitleaks it fetches unless $RELEASE_PUSH_LEAK_ENGINE names an
+# engine to run instead. The archive-reuse cases package this stand-in in a
+# fixture archive. The other cases run it directly. It reads the flags the
+# lane passes and exits 1 when the rule file is missing or holds no `title =`
+# line, as gitleaks exits 1 when it
+# cannot load its configuration, and otherwise exits the --exit-code value when
+# standard input holds $LEAK_REFUSE and 0 when it does not. It writes a line of
+# its own on stderr when it refuses, which no refusal of the lane's may repeat.
+# $leak_refuse is what the harness puts in LEAK_REFUSE for the next run; empty,
+# which is how every case but the leak-guard ones leaves it, passes everything.
 mkdir -p "$work/bin"
 cat > "$work/bin/leak-engine" <<'ENGINE'
 #!/usr/bin/env bash
@@ -33,6 +54,10 @@ ENGINE
 chmod +x "$work/bin/leak-engine"
 export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 leak_refuse=''
+# A private internal host the rule file refuses, invented and spelled in
+# pieces so no line of this file carries it whole, as
+# check-private-names.test.sh spells its own fixtures. The refusing cases plant
+# it in what a write publishes.
 leak_internal="internal"
 leak_host="quartz-lantern.$leak_internal.marble-otter"
 leak_rules_file="$script_dir/../private-names.toml"
@@ -46,6 +71,8 @@ identity() {
   git -C "$1" config user.email "release-test@example.com"
 }
 
+# seed_lock <file>: a bun.lock as `bun install` writes one, with a workspace
+# entry for packages/other at 2.0.0 and packages/pkg at 1.0.0.
 seed_lock() {
   cat > "$1" <<'LOCK'
 {
@@ -93,8 +120,13 @@ change() {
   git -C "$clone" commit -q -m "$subject"
 }
 
+# Local Git transport does not parse the key. The hook checks the file's bytes and mode.
 printf '%s\n' 'fixture deploy key line one' 'fixture deploy key line two' > "$work/deploy"
 
+# The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
+# PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
+# refuses ssh -i on a missing key; a push to this local path reads no key otherwise. With
+# PUSH_REJECT it refuses every push.
 record_hook() {
   cat > "$1/hooks/pre-receive" <<'HOOK'
 #!/usr/bin/env bash
@@ -132,6 +164,39 @@ deploy_run() {
 }
 
 echo "Case 11: release creates a missing release, publishes a draft, and reuses a published one"
+# The stub gh, first on PATH. It logs each call to $GH_TEST_DIR/calls as one
+# line, each argument in brackets, so an argument the script splits or joins
+# shows up as a different log line. The REST tag route (`gh api
+# repos/example/repo/releases/tags/<tag> --jq .draft`) answers a published
+# release ($GH_TEST_DRAFT, else false, what its --jq prints) and a 404
+# otherwise, as GitHub serves a published release alone there; with --jq
+# '.assets[].name' it prints the names in $GH_TEST_ASSETS, the assets the
+# published release holds, one a line; where $GH_TEST_FAIL is read it fails as
+# a 502. The GraphQL release lookup (`gh api graphql
+# ... -f tag=<tag> --jq ...`) answers for $GH_TEST_RELEASE what its --jq prints:
+# none (GitHub answers a release that does not exist with null), draft or
+# published (true or false), or odd (a value the lookup never prints), and is
+# refused as GitHub refuses a GraphQL call where $GH_TEST_GRAPHQL_SPENT is set;
+# `gh release view --json body -q .body` prints $GH_TEST_DIR/body.md, the
+# release's body as the case left it, for the release-section cases below, or,
+# where the case wrote $GH_TEST_DIR/views, answers its n-th read with the n-th
+# line of that file (the last line again once they run out): `404` refuses the
+# read as gh refuses a release GitHub does not show, and any other line names
+# the file under $GH_TEST_DIR that read prints; and
+# `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
+# the lane reads back before it publishes it. An upload, edit or create fails
+# when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
+# asset name taken since gh read the release (422, already_exists) where it is
+# upload-taken. An upload without --clobber of a file named as one of
+# $GH_TEST_ASSETS fails with gh 2.98.0's own refusal, which gh makes from its
+# read of the release before it uploads anything. The file an
+# edit's --notes-file names is copied to $GH_TEST_DIR/edited.md, the body that
+# edit would write. Any other call fails as unexpected, so a call the command
+# should not make shows up as an error. gh-read.sh's own read of the rate_limit
+# route, which it makes after a command whose answer it cannot read exits 1, is
+# answered apart, as its --jq filter reads a document with both budgets whole,
+# or the graphql budget spent where $GH_TEST_GRAPHQL_SPENT is set, and logged
+# to $GH_TEST_DIR/rate-calls.
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -224,6 +289,10 @@ GH
 chmod +x "$work/bin/gh"
 argv() { printf '[%s]' "$@"; }
 rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
+# The assets these cases name, as the files they are: the leak guard lists an
+# asset's members, and an asset it cannot list is a setup failure, not a pass.
+# The draft the lane reads back before publishing is $work/name.md and
+# $work/body.md, which the release-section cases below overwrite for their own.
 mkdir -p "$work/asset-tree/dist"
 printf 'built\n' > "$work/asset-tree/dist/index.js"
 tar -czf "$work/a.tgz" -C "$work/asset-tree" dist
@@ -231,6 +300,10 @@ cp "$work/a.tgz" "$work/b.tgz"
 printf 'Pkg v1.0.1\n' > "$work/name.md"
 printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
 echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
+# The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
+# with the published release holding the assets $held_assets names and answering $draft_field for
+# draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
+# carry --clobber in.
 add_asset_calls=''
 add_asset_run() {
   local state=$1 fail=$2
@@ -295,6 +368,15 @@ check "no add-asset case above passed --clobber to gh, and they did upload" \
   "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
 
 echo "Case 11c: aws-provider-decision decides from the AWS provider's own release: build, nothing, refuse or finish"
+# A bare origin and two clones, as the tag cases have them. The provider's tag is pushed from clone
+# b, so clone a, which the command runs in, meets it only through the fetch the command makes. The
+# stub gh, first on PATH in a directory of its own, logs each call to $APD_DIR/calls. The REST tag
+# route answers GitHub's 404, as it does for a draft and for no release alike, unless
+# $APD_DIR/release exists: that directory is then the published release, and the route applies
+# the call's --jq to {draft: false, assets: [each file there]}. `gh release download` copies each
+# --pattern file of it into --dir, and `gh release upload` copies each asset into it, refusing a
+# name it holds without --clobber as gh 2.98.0 does. $APD_FAIL=read fails the lookup as a 502.
+# gh-read.sh's read of the rate_limit route is answered with both budgets whole.
 apd="$work/apd"
 mkdir -p "$apd/bin"
 cat > "$apd/bin/gh" <<'GH'
@@ -360,6 +442,8 @@ for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
 done
 apd_identity=$(printf '1%.0s' $(seq 64))
 apd_other=$(printf '2%.0s' $(seq 64))
+# apd_release <identity>: the complete published release of $apd_tag: each file, the build record
+# holding <identity>, and SHA256SUMS over them, as aws-provider-publish writes it.
 apd_release() {
   rm -rf "$apd/release"
   mkdir -p "$apd/release"
@@ -369,6 +453,9 @@ apd_release() {
   jq -n --arg identity "$1" '{version: "7.50.0-infra8591.1", identity: $identity}' > "$apd/release/$apd_record"
   (cd "$apd/release" && sha256sum -- "${apd_files[@]}" "$apd_record" > SHA256SUMS)
 }
+# apd_run <sha> [<argument>...]: the command from clone a with $GITHUB_SHA <sha>, over the tag, this
+# checkout's identity, the record and the files where no argument is given; sets out, rc, err and
+# calls.
 apd_run() {
   local sha=$1
   shift
@@ -383,6 +470,8 @@ apd_run() {
   calls=$(<"$apd/calls")
 }
 apd_lookup=$(argv api "repos/example/repo/releases/tags/$apd_tag" --jq '.draft, .assets[].name')
+# The lookup, then one download of the record and SHA256SUMS alone, into a directory of the
+# command's own.
 apd_read_record() {
   local first=${calls%%$'\n'*} second=${calls#*$'\n'}
   [ "$first" = "$apd_lookup" ] && [[ $second != *$'\n'* ]] &&
@@ -507,10 +596,12 @@ pp="$work/pp"
 mkdir -p "$pp/tmp" "$pp/a/packages/envoy/scripts"
 git init -q --bare "$pp/origin.git"
 git init -q -b main "$pp/a"
+# Not identity's "release test": a user named like the branch reads as a person's branch to a
+# git wrapper that guards branch names.
 git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
 old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
-printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nPREVIOUS_RELEASE_TAG=legion-envoy-v9.9.8\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
   > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
@@ -593,6 +684,8 @@ push_pin() {
   git_keys=$(<"$pp/git-keys")
   guard_calls=$(<"$pp/guard-calls")
 }
+# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
+# and takes one with the key there.
 hook_push() {
   rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
   [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
@@ -619,8 +712,8 @@ check "pushes: acquires only the requested release tag and leaves the remote tag
   "$(is "$(git -C "$pp/a" tag --list)|$(git -C "$pp/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/tags/)|$fetch_keys" "legion-envoy-v9.9.9|$release refs/tags/legion-envoy-v9.9.9"$'\n'"$release refs/tags/unrelated-release|")"
 check "pushes: the branch's commit is on the release commit" \
   "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
-check "pushes: it changes the previous release's commit and tag alone, to the release's" \
-  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n-PREVIOUS_RELEASE_TAG=legion-envoy-v9.9.8\n'"+PREVIOUS_RELEASE_COMMIT=$release"$'\n+PREVIOUS_RELEASE_TAG=legion-envoy-v9.9.9')"
+check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
+  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
 check "pushes: github-actions[bot] wrote it, and its message names the release" \
   "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|ci(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
 check "pushes: the clone's HEAD, index and work tree are as they were" \
@@ -636,6 +729,8 @@ push_pin legion-envoy-v9.9.9 PIN_LOOKUP_MODE=fail PIN_FETCH_FAIL=1
 check "an existing local tag needs no origin lookup or fetch and produces the same pin commit" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$lookups|$fetches" "0|$pinned||")"
 pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
+# pin-commit prints the commit push-pin writes for a release, with no key and no GITHUB_SHA, so a
+# reader can compare the branch's head with it.
 pin_commit() {
   rm -rf "$pp/tmp" && mkdir "$pp/tmp"
   set +e
@@ -726,11 +821,17 @@ check "pin-commit, a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-z
 push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
 check "no DEPLOY_KEY: exits non-zero, with an ::error:: naming the command and the variable, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
+# A refusal reaches the push only where the branch holds another commit: git sends nothing for a
+# branch already at the commit, so the origin's hook never runs and the push exits 0 (the re-run
+# case above).
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$release"
 PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
 check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# The branch pins the release; v9.9.10's commit, after it, is a later release. That later release
+# moves the branch, and a re-run of the earlier release's job then leaves the branch where the
+# later one put it, pushing nothing.
 after=$(git -C "$pp/a" rev-parse "legion-envoy-v9.9.10^{commit}")
 pin_commit legion-envoy-v9.9.10
 after_pin=$out
@@ -741,12 +842,16 @@ push_pin legion-envoy-v9.9.9
 check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
   "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# A head someone else wrote that pins a later commit is not a later release's pin: the earlier
+# release's job replaces it. Here the head holds the later release's tree but is not its pin-commit.
 forged=$(GIT_AUTHOR_NAME=forger GIT_AUTHOR_EMAIL=forger@example.invalid GIT_COMMITTER_NAME=forger \
   GIT_COMMITTER_EMAIL=forger@example.invalid git -C "$pp/origin.git" commit-tree "$after_pin^{tree}" -p "$after" -m "a pin no release wrote")
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
 push_pin legion-envoy-v9.9.9
 check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0, the key there while the push ran" \
   "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
+# After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
+# of the earlier release's job recreates no branch.
 git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
 git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
 push_pin legion-envoy-v9.9.9
@@ -754,6 +859,8 @@ check "main pins a later release and the branch is gone: exits 0 with a ::notice
   "$(is "$rc|$(contains "$out" "^::notice::main already pins $after, ")|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "0|true|none")"
 git -C "$pp/origin.git" update-ref -d refs/heads/main
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# An agent's pane sets its own git identity and may set a commit encoding; pin-commit there still
+# prints the commit push-pin pushed.
 set +e
 out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUTHOR_EMAIL=pane@example.invalid \
   GIT_COMMITTER_NAME=pane GIT_COMMITTER_EMAIL=pane@example.invalid GIT_CONFIG_COUNT=1 \
@@ -761,6 +868,9 @@ out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUT
 rc=$?
 set -e
 check "pin-commit under another git identity and encoding: prints the commit push-pin pushed" "$(is "$rc|$out" "0|$pinned")"
+# A config that shows signatures (log.showSignature) puts a signed release's verification lines in
+# git log's output; pin-commit still prints the commit it prints without it. The release commit
+# here carries a signature header, and a stand-in gpg reports it good.
 signed=$(printf 'tree %s\nparent %s\nauthor a <a@example.invalid> 1700000000 +0000\ncommitter a <a@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ\n -----END PGP SIGNATURE-----\n\na signed release\n' \
   "$(git -C "$pp/a" rev-parse "$release^{tree}")" "$release" | git -C "$pp/a" hash-object -t commit -w --stdin)
 git -C "$pp/a" tag legion-envoy-v9.9.12 "$signed"
@@ -782,6 +892,14 @@ check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing 
 
 echo
 echo "Case: the leak guard refuses each write to GitHub, and lets a clean one through"
+# Each write runs this repository's own private-name rules over what it is about to
+# publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
+# the same material: once with a stand-in that finds $leak_host in it, as the rule file's
+# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
+# never reaches gh (or, for the tag and pin pushes, origin), and nothing of the material is published.
+# An asset carrying it in a member name, one carrying it in its own file name and one that is no
+# archive at all, whose bytes are read, each stand for a release's assets: the four archives and
+# the SHA256SUMS a legion or envoy-infra release ships.
 mkdir -p "$work/leak-tree/dist"
 : > "$work/leak-tree/dist/$leak_host.txt"
 tar -czf "$work/leaky-member.tgz" -C "$work/leak-tree" dist
@@ -821,6 +939,8 @@ check "an unreadable archive refuses publishing and names its position, not its 
 scan "$work/clean-notes" "$work/a.tgz"
 check "the same scanner accepts a valid public archive and notes" "$(is "$rc" 0)"
 
+# The network fails after the first write. Change only the archive pin in a
+# fixture copy so the test can use the packaged stand-in without the network.
 mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
 leak_rules_into "$work/scanner-checkout"
 cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
@@ -861,6 +981,7 @@ check "the archive bytes are checked again before scanning" \
   "$(is "$rc|$(contains "$out" 'archive is not the pinned bytes')" '1|true')"
 rm -f "$work/bin/curl"
 
+# The pin push puts the branch's name and the commit's message on GitHub, both of which name the tag.
 leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
 git -C "$pp/a" tag "$leak_pin_tag" "$release"
 pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
@@ -871,9 +992,19 @@ push_pin "$leak_pin_tag"
 check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
 echo "Case: check-built accepts a build of the Claude Envoy plugin and refuses what no build holds, writing nothing"
+# The tars are made as a build job makes them (`tar -cf … -C <tree> dist legion`), from a tree
+# each case fills and may doctor. Each run is from an empty directory outside any repository,
+# with an empty TMPDIR, and the tars' directory is compared before and after: check-built needs
+# no checkout, no credential and no network, and writes nothing.
 pb="$work/built"
 tars="$pb/trees"
 mkdir -p "$tars"
+# plugin_tree <dir> <marker>: the files a build of the plugin holds, under <dir>/dist and
+# <dir>/legion, each naming itself and <marker>. Each row has its generated plugins under
+# legion/roles/<role>: Legion's own with agents and hooks, plus superpowers and
+# compound-engineering with their LICENSE. The implementer's superpowers plugin holds
+# executing-plans and subagent-driven-development, whose scripts a skill runs by their path, so
+# those alone are executable.
 plugin_tree() {
   local dir=$1 marker=$2 file role plugin
   local helpers=legion/roles/implementer/superpowers/skills
@@ -904,6 +1035,9 @@ plugin_tree() {
     "$dir/$helpers/subagent-driven-development/scripts/sdd-workspace" \
     "$dir/$helpers/subagent-driven-development/scripts/task-brief"
 }
+# built_tar <name> <marker> [<mutation> [<tar argument>...]]: $tars/<name>.tar, from a tree
+# plugin_tree fills with <marker>, the shell text <mutation> then run in it, packed with the tar
+# arguments (default: dist legion) after `-C <tree>`.
 built_tar() {
   local name=$1 marker=$2 mutation=${3:-} dir="$tars/$1"
   shift 2
@@ -938,6 +1072,7 @@ check_refused "the native Codex role server is missing" ".*missing-codex-role\.t
 built_tar codex-role-link rebuilt 'rm legion/codex-role-server.js && ln -s ../dist/envoy-channel.js legion/codex-role-server.js'
 check_built "$tars/codex-role-link.tar"
 check_refused "a symlink in place of the Codex role server" "member legion/codex-role-server\.js of .*codex-role-link\.tar is a symlink"
+# A role's skill is copied whole, including files nested below its SKILL.md.
 built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-fast-feedback/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases.md'
 nested_listing=$(tar -tf "$tars/nested.tar")
 check "the rebuilt-only tar holds a nested skill file, agents, hooks and a role manifest" \
@@ -975,10 +1110,12 @@ check_built "$tars/src.tar"
 check_refused "a member outside the two directories, src/x" "member src/ of .* is not dist, legion or a path under them"
 built_tar space rebuilt 'printf "x\n" > "dist/a b.js"'
 check_built "$tars/space.tar"
+# %q quotes the space as 'dist/a b.js' or dist/a\ b.js, by bash version.
 check_refused "a member whose name holds another character, a space" 'member .\{0,1\}dist/a\\\{0,1\} b\.js.\{0,1\} of .* is not dist, legion or a path under them'
 built_tar executable rebuilt 'chmod +x dist/envoy-channel.js'
 check_built "$tars/executable.tar"
 check_refused "an executable member" "member dist/envoy-channel\.js of .*executable\.tar has the mode -rwx[-rwx]*, with an execute"
+# A script a skill runs through its interpreter keeps no execute bit, though its package ships one.
 built_tar skill-script rebuilt 'chmod 755 legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter.sh'
 check_built "$tars/skill-script.tar"
 check_refused "an executable skill script no skill runs by its path" "member legion/roles/tester/superpowers/skills/systematic-debugging/find-polluter\.sh of .* has the mode -rwxr-xr-x, with an execute"
@@ -1021,6 +1158,11 @@ check_refused "a second argument" "usage: release-push\.sh check-built <tar>$"
 
 echo
 echo "Case: extract-built replaces the two directories with exactly a checked build, and leaves them untouched when it refuses one"
+# A checkout whose two directories hold the seed build and an untracked file of their own, as a
+# job's checkout holds them once verify-build.sh has run. Neither directory is tracked: nothing
+# commits them. extract-built runs from a subdirectory of the checkout with the tar's path
+# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build
+# runs it.
 xa="$pb/x"
 mkdir -p "$xa/packages/claude-envoy"
 git init -q -b main "$xa"
@@ -1032,6 +1174,8 @@ xbase=$(git -C "$xa" rev-parse HEAD)
 plugin_tree "$xa/packages/claude-envoy" seed
 printf 'stale\n' > "$xa/packages/claude-envoy/dist/stale.js"
 built_tar land rebuilt 'rm legion/roles/tester/legion/agents/deep-worker.md && mkdir legion/roles/tester/legion/skills/new-skill && printf "new\n" > legion/roles/tester/legion/skills/new-skill/SKILL.md'
+# extract_built <tar> [<arg>...]: runs `release-push.sh extract-built <tar> [<arg>...]` from
+# $xa/packages; leaves its exit code in rc and its combined output in out.
 extract_built() {
   set +e
   out=$(cd "$xa/packages" && env -u DEPLOY_KEY "$release_push" extract-built "$@" 2>&1)
@@ -1061,6 +1205,10 @@ check "extract-built, a good build: HEAD and the index as they were, the rest of
 
 echo
 echo "Case: handed refuses a version or a hand-over a compromised build could make, and prints the tag"
+# Each case fills a directory with the four archives a release of 0.1.0 ships (dummy bytes: the
+# bytes are the build job's to choose), changes one thing, and runs `handed envoy-infra-v
+# <version> <dir>` with the names publish builds from the version it is given. It runs in $hd, so
+# a version that executed would leave its proof file there.
 hd="$work/handed"
 mkdir -p "$hd"
 handed_targets=(linux-amd64 linux-arm64 darwin-amd64 darwin-arm64)
@@ -1160,6 +1308,8 @@ refused "no file to check"
 
 echo
 echo "Case: handed takes X.Y.Z-infra8591.N under the AWS provider's prefix, and that prefix nothing else"
+# The six files aws-provider-publish names from pins.json's version, as aws-provider-build hands
+# them over.
 pd="$hd/provider"
 mkdir -p "$pd"
 provider_names=()
@@ -1194,6 +1344,8 @@ check "the provider's version under envoy-infra-v: refused as not X.Y.Z" \
 
 echo
 echo "Case: legion-targets prints the legion targets, one a line, and refuses one that is not <os>/<arch>"
+# A copy of the script reads the list beside it, at ../go-release-targets.json, as the checkout's
+# own copy does.
 lt="$work/legion-targets"
 mkdir -p "$lt/.github/scripts"
 cp "$release_push" "$lt/.github/scripts/release-push.sh"
@@ -1211,6 +1363,7 @@ check "the real shape: exits 0, printing each target on a line of its own in the
 empty_list='::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list'
 legion_targets_run '[]'
 check "an empty list: exits 1 printing nothing, saying so" "$(is "$rc|$out|$err" "1||$empty_list")"
+# Each entry is named as JSON, so an empty one, a padded one and one holding a newline are seen.
 for entry in '""' '" darwin/arm64"' '"darwin/arm64 "' '"/arm64"' '"darwin/"' '"linux/amd64/v3"' \
   '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '1' 'null' '["darwin/arm64"]'; do
   legion_targets_run "[\"linux/amd64\", $entry]"
@@ -1309,6 +1462,8 @@ rm "$nc/home/.ssh/id_ed25519"
 : > "$nc/home/.ssh/known_hosts"
 no_credential
 check "known_hosts alone in ~/.ssh: exits 0, clean" "$(is "$rc|$(contains "$out" '^no credential reachable$')" '0|true')"
+# find's status is read: a stub find first on PATH prints nothing and exits 1, as find does over
+# a directory it cannot read, and that is no ~/.ssh holding known_hosts alone.
 mkdir -p "$work/find-fail-bin"
 printf '#!/usr/bin/env bash\necho "find: the stub could not read the directory" >&2\nexit 1\n' > "$work/find-fail-bin/find"
 chmod +x "$work/find-fail-bin/find"
@@ -1350,6 +1505,7 @@ CHANGIE
 }
 u=.changes/unreleased
 
+# Malformed entries fail before Changie is called.
 rt="$work/fold-refuse"
 git init -q -b main "$rt"
 identity "$rt"
@@ -1364,6 +1520,8 @@ printf 'not a fragment\n' > "$rt/packages/readme/$u/README.md"
 ln -s INFRA-1-fine.yaml "$rt/packages/link/$u/link.yaml"
 printf 'kind: Added\nbody: yml\n' > "$rt/packages/two/$u/INFRA-1-a.yml"
 printf 'not a fragment\n' > "$rt/packages/two/$u/README.md"
+# packages/quiet holds a .changie.yaml and no fragment: a package with nothing to render.
+# packages/plain holds a .changie.yaml and one fragment, which only a render reads.
 mkdir -p "$rt/packages/quiet" "$rt/packages/plain/$u"
 changie_config "$rt/packages/quiet"
 changie_config "$rt/packages/plain"
@@ -1371,6 +1529,9 @@ printf 'kind: Added\nbody: plain\n' > "$rt/packages/plain/$u/INFRA-1-plain.yaml"
 git -C "$rt" add -A
 git -C "$rt" commit -q -m "feat: odd entries"
 refuse_notes="$work/fold-refuse.md"
+# A changie that fails if it is ever run, first on PATH for the refusals below: neither command
+# reaches changie to make them, and fold-check looks for one before it reads anything, so the
+# cases say the same thing whether or not the real changie is installed.
 mkdir -p "$work/stub-bin"
 cat > "$work/stub-bin/changie" <<'STUB'
 #!/usr/bin/env bash
@@ -1406,6 +1567,9 @@ refuse_run fold-check packages/quiet packages/absent packages/missing
 check "fold-check: a list with wrong lines names each in one error, and not the package beside them" \
   "$(is "$rc|$(grep -c '^::error::' <<<"$err")|$(contains "$err" '^::error::release-push\.sh fold-check: packages/absent packages/missing at HEAD: ')|$(contains "$err" 'packages/quiet')" "1|1|true|false")"
 
+# A copy of the tree with no repository, as `git archive` makes: git lists nothing, and each
+# command that reads HEAD's tree is refused rather than passing a tree it never read. fold-check
+# reads the copy once without a fragment and once with one planted that changie would refuse.
 nr="$work/fold-no-repo"
 cp -R "$rt" "$nr"
 rm -rf "$nr/.git"
@@ -1430,6 +1594,10 @@ no_repo_run fold-orphans packages/quiet
 check "fold-orphans, no repository: refused, never an exit 0 over files it never read" \
   "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds under packages/ failed, so none of them was read$')" "1|true")"
 
+# fold-check without changie: one refusal naming the tool, where rendering each fragment to find
+# the refusals would report every one of them refused with `changie: command not found` inside
+# the message. The command refuses before it runs anything, so an empty PATH costs it nothing;
+# $BASH runs the script, which its `/usr/bin/env bash` could not find there.
 mkdir -p "$work/no-tools"
 set +e
 out=$(cd "$rt" && env PATH="$work/no-tools" "$BASH" "$release_push" fold-check packages/sub 2>&1)
@@ -1439,6 +1607,11 @@ check "fold-check: with no changie on PATH it refuses once, naming the tool and 
   "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" '^::error::release-push\.sh fold-check: changie is not on PATH,.*install-changie')" "1|1|true")"
 check "fold-check: that refusal names no fragment" "$(is "$(contains "$out" 'INFRA-1-fine')" false)"
 
+# A stub git, first on PATH, runs the real one, except that a command line matching the glob
+# $GIT_FAIL fails as git does in a repository it cannot read; stub sort and mktemp fail when
+# $TOOL_FAIL names them. Each read fold-check, fold-orphans, fold-notes and `version` make
+# fails in turn and is refused by name, never read as an empty answer or a changie refusal;
+# the same stubs failing nothing change nothing.
 mkdir -p "$work/git-fail-bin" "$work/tool-fail-bin"
 cat > "$work/git-fail-bin/git" <<'GIT'
 #!/usr/bin/env bash
@@ -1485,6 +1658,11 @@ check "fold-orphans, sort failing over the unlisted files: refused naming the so
 fail_run "$rt" '' '' fold-orphans packages/quiet
 check "fold-orphans through the stubs failing nothing: the unlisted files are refused, sorted, as without them" \
   "$(is "$rc|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/link/$u/INFRA-1-fine\.yaml .* at HEAD: each is under the \.changes/ of a package this command was not given")" "1|true")"
+# Whether HEAD holds a package's .changie.yaml is a read too. The glob fails it under either name
+# git gives it (a tree listing of the file, or a test of the object), and that failure is refused
+# as what failed, never taken for a directory that is no package. A .changie.yaml whose blob git
+# cannot read is still one HEAD's tree holds: the render refuses it by name, and nothing tells
+# the reader to mend .github/changelog-packages.
 config_read='@(ls-tree HEAD -- */.changie.yaml|cat-file -e HEAD:*/.changie.yaml)'
 fail_run "$rt" "$config_read" '' fold-check packages/plain
 check "cannot read whether HEAD holds the config: refused, never reported as no package" \
@@ -1499,6 +1677,10 @@ check "a config whose blob Git cannot read is refused before rendering" \
 
 if command -v changie >/dev/null; then
   echo "Case: fold-check renders a package with the shipped Changie configuration"
+  # The configurations above are this file's own, minimal ones; this one is the shipped file
+  # itself, copied in beside fragments carrying the custom Issue field it requires, so a bad edit
+  # to a real .changie.yaml fails here rather than in a release's build job; the harness's target
+  # names that file in its data for this copy.
   sc="$work/fold-shipped-config"
   mkdir -p "$sc/packages/shipped/$u"
   git init -q -b main "$sc"
@@ -1527,6 +1709,10 @@ YAML
   git -C "$sc" add -A
   git -C "$sc" commit -qm 'feat: two valid changelog fragments'
   echo "Case: fold-check renders every fragment of a pull request's checkout and names what changie refuses"
+  # The pull request's gate, over the same repository and the same shipped configuration: after
+  # the merge nothing renders a fragment before the release that first ships it, so a fragment
+  # changie refuses would fail that release's build job on every run until a fix merges.
+  # check_run <package-dir>...: runs fold-check in that repository; leaves rc and out (combined).
   check_run() {
     set +e
     out=$(cd "$sc" && "$release_push" fold-check "$@" 2>&1)
@@ -1570,6 +1756,9 @@ YAML
 fi
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
+# The graph-selected fold-orphans check runs over .github/changelog-packages, so a fragment no
+# release renders is caught before it reaches main.
+# packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
 git init -q -b main "$ot"
 identity "$ot"
@@ -1604,6 +1793,7 @@ printf 'kind: Added\nbody: uncommitted\n' > "$ot/packages/daemon/$u/pr-2-daemon.
 orphans_run packages/envoy
 check "fold-orphans: a file under .changes/ in the working tree alone is not refused" "$(is "$rc|$out|$err" "0||")"
 rm -r "$ot/packages/daemon/.changes"
+# Anywhere under .changes/, not only in unreleased/: no release reads anything of that package.
 mkdir -p "$ot/packages/daemon/.changes"
 printf 'A header\n' > "$ot/packages/daemon/.changes/header.tpl.md"
 git -C "$ot" add -A

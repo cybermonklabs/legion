@@ -59,7 +59,6 @@ rpc_optional_absent() {
   rpc_error "could not read completed records from $file"
 }
 
-# A launcher that exits after its last byte wakes no wait, so each wait looks for that exit once a second.
 rpc_listen() {
   local left=$1
   [ "${left%.*}" -eq 0 ] || left=1
@@ -233,7 +232,7 @@ rpc_rest() {
 }
 
 rpc_prompt() {
-  local id answer status
+  local id answer status gone="Oh My Pi exited before it answered the prompt of $1; see $R/omp-stderr.txt"
   while :; do
     id=prompt-${EPOCHREALTIME/./}
     rpc_send "$(jq -cn --arg id "$id" --rawfile message "$1" '{type: "prompt", id: $id, message: $message}')" || return 2
@@ -245,8 +244,7 @@ rpc_prompt() {
     true) return 0 ;;
     false) ;;
     *)
-      kill -0 "$omp_pid" 2>/dev/null ||
-        fail "Oh My Pi exited before it answered the prompt of $1; see $R/omp-stderr.txt"
+      kill -0 "$omp_pid" 2>/dev/null || fail "$gone"
       fail "Oh My Pi did not answer the prompt of $1 within 30 s; see $R/rpc-events.jsonl"
       ;;
     esac
@@ -258,6 +256,7 @@ rpc_prompt() {
       1) ;;
       *) return 2 ;;
       esac
+      kill -0 "$omp_pid" 2>/dev/null || fail "$gone"
       rpc_until "$2" >/dev/null || return 1
       rpc_rest
     done

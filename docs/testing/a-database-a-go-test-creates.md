@@ -14,9 +14,8 @@ in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-56
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
 `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
-In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
-`testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
-`testpg.URL`, which may start a container, keeps that cost for the tests that need it.
+In Envoy, `internal/testpg`'s `URL` makes a test's database on the server that `DISPATCH_TEST_DATABASE_URL` names, and fails the test where the variable is unset.
+A test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
 `packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
@@ -91,8 +90,8 @@ When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the te
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).
-The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause and the held time a BM25 counts fill batch answers.
-On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key and the time a BM25 counts fill batch answers it held the shared lock (`fillBM25CountsBatch`).
+The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause, the held time a search items fill batch answers and the `issue_sessions` fill's retry pause alone.
+On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key, the time a search items fill batch answers it held the shared lock (`fillSearchItemsBatch`) and the `issue_sessions` fill's retry pause after a batch's nowait lock failed (`fillIssueSessionsBatch`).
 No test waits out the key's pauses on the real clock.
 Where several runners wait for the key at once, the test moves the fake past their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the restore of a failed concurrent build's settings runs on the same clock, and a move past it ends the restore and fails the boot; a migration that succeeded restores with no bound.
 The store's runner runs under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
@@ -211,8 +210,7 @@ an Outage of `testDSN(t)` (`store/bound_outage_test.go`) or of `testdb.Database`
 `testpool.ParseConfig` and `testpool.NewPool` apply the rule to a DSN, and `testpool.Size` to a configuration another factory parsed:
 `owedwrite_test.go`'s pool, on an Outage of a literal unsized URL, takes the daemon store's `PoolConfig` for its dial hook, then `testpool.Size`.
 A test that needs another size names it in the DSN or sets MaxConns itself.
-`testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library:
-Envoy's `internal/testpg` imports testcontainers.
+`testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library.
 
 A test that needs an Envoy binary takes it from `packages/daemon/internal/testbuild`'s `EnvoyBinary`.
 Configured Bazel tests use declared binary runfiles.

@@ -1,4 +1,0 @@
-const (
-	BlockNodeKind = "block"
-	BlockSupertag = "block"
-)

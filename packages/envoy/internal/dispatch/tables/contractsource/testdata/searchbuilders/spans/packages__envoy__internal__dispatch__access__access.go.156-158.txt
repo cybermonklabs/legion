@@ -1,3 +1,0 @@
-func ViewerFlag(viewerParam, flag string) string {
-	return fmt.Sprintf(`coalesce((%s::jsonb->>'%s')::boolean, false)`, viewerParam, flag)
-}

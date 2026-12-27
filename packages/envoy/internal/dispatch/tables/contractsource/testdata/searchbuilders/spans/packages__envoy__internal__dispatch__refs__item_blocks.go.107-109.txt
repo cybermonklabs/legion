@@ -1,3 +1,0 @@
-func (kind ItemKind) BlockKind() string {
-	return string(kind) + "_block"
-}

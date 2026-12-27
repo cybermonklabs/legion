@@ -1,9 +1,0 @@
-func registryKinds(keep func(nodeKind) bool) []string {
-	var kinds []string
-	for _, kind := range VisibilityKinds() {
-		if keep(nodeRegistry[kind]) {
-			kinds = append(kinds, kind)
-		}
-	}
-	return kinds
-}

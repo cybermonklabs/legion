@@ -1,1 +1,0 @@
-func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }

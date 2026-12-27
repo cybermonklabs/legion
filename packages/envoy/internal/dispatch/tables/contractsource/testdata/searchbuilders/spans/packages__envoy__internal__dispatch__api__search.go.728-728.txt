@@ -1,1 +1,0 @@
-var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)

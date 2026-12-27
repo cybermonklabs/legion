@@ -222,7 +222,8 @@ func timeDDLCommands(t *testing.T, db *store.Store) bool {
 }
 
 var releaseWriteTables = []string{
-	"schema_migrations", "release_pass_receipts", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
+	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
+	"issue_sessions_fill", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
 }
 
 func installDDLWitness(t *testing.T, db *store.Store) func() {
@@ -446,7 +447,9 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			output := p.Output.String()
 			listening := strings.Index(output, p.listeningLine())
 			for _, line := range []string{
-				`msg="dispatch: filled artifact_version_counts for the artifacts stored before this release"`,
+				`msg="dispatch: filled document_search for the documents stored before this release"`,
+				`msg="dispatch: filled session_titles for the events stored before this release"`,
+				`msg="dispatch: filled issue_sessions"`,
 				`msg="dispatch: published dashboard assets"`,
 			} {
 				if at := strings.Index(output, line); at < 0 || at >= listening {
@@ -645,7 +648,7 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill} {
 		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
 			t.Fatal(err)
 		}

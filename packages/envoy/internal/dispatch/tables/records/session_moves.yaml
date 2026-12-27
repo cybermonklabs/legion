@@ -1,8 +1,0 @@
-table: session_moves
-owner: agents
-class: entity
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

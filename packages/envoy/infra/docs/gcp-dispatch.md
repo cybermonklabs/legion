@@ -239,8 +239,6 @@ promoted replica of the component's own instance holds the database and the logi
 generated password. A second Dispatch on an instance that another program owns gets a database
 and a login of its own from that program, and names them with the three inputs.
 
-Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
-
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
 Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot. On a server
 that does not load it, Dispatch ranks with PostgreSQL's built-in text search and logs why. A

@@ -1,5 +1,0 @@
-const (
-	AttributeEndsAt = "ends_at"
-	AttributeFrame  = "frame"
-	AttributeSource = "source"
-)

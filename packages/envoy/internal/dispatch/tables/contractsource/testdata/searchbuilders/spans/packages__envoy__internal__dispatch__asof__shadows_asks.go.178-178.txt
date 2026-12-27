@@ -1,1 +1,0 @@
-var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}

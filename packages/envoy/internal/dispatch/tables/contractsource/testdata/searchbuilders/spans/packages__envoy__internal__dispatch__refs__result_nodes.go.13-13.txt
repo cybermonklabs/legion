@@ -1,1 +1,0 @@
-const ResultNodeKind = "result"

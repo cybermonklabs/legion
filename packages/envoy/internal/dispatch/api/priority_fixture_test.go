@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -132,11 +131,5 @@ const issuesLastEventAtFillMigration = "20261125144002_issues_last_event_at_back
 
 func fillNewestEventPairs(t *testing.T, database *store.Store) {
 	t.Helper()
-	sql, err := os.ReadFile("../store/migrations/" + issuesLastEventAtFillMigration)
-	if err != nil {
-		t.Fatalf("read %s: %v", issuesLastEventAtFillMigration, err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), string(sql)); err != nil {
-		t.Fatalf("apply %s: %v", issuesLastEventAtFillMigration, err)
-	}
+	applyStoreMigration(t, database, issuesLastEventAtFillMigration)
 }

@@ -1,5 +1,0 @@
-const headStoredAtQuery = `
-	select count(*) > 0,
-		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
-	from pull_request_heads
-	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`

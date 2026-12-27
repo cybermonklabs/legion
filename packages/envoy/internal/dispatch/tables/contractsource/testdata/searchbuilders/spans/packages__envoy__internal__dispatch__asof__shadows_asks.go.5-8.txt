@@ -1,4 +1,0 @@
-var askStateTypes = []string{
-	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
-	"ask.handed_back", "ask.asked_of", "ask.anchor_refreshed",
-}

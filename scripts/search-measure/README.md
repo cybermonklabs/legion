@@ -421,7 +421,7 @@ python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
 
 Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
 The command uses `--manager-kubeconfig` for the server dry run and to create, read, and delete the Job on the build manager.
-The `theorem.dev/cluster` annotation on the pod template pins the Job to the worker in the profile's `cluster` field.
+The command sets the pod template annotation named by the profile's `placement_annotation_key` to its `cluster` value.
 The command waits while the Job is suspended in the build manager's queue.
 If a manager read keeps failing, the command waits about a minute across retries, then refuses with the read and kubectl's last error line.
 Before reading pods or logs, it checks that the manager's assigned worker matches both the profile and this pod's worker name from the metadata server.
@@ -439,12 +439,15 @@ The Job logs each build's `/healthz` status, commits, and schema version in a `h
 
 Keep the deployment's JSON profile outside this repository.
 `copy_run_profile.schema.json` defines all required keys.
-`testdata/copy_run_profile.example.json` shows their shape with neutral values.
+[`copy_run_profile.example.json`](copy_run_profile.example.json) is a complete example with neutral values.
 Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER` for a specific Dispatch version.
 The run record includes the local file's path and SHA-256, or the artifact reference and version.
 
 - `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
 - `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
+- `placement_annotation_key` must match the build manager's configured pod-template annotation key exactly.
+  Use lowercase ASCII and a name of at most 63 characters, with an optional DNS subdomain prefix of at most 253 characters followed by `/`.
+  The key must differ from `session_title_annotation`.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
 - `labels` and `pod_labels` are string maps for the Job and pod template.
   A value of `{session}` becomes the caller's session ID.
@@ -511,9 +514,6 @@ Set `production_model` for builds with production's model.
 These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
-Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
-A build from before the counts loop answers coverage from live rows and is read at once.
-Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
 The command checks the script in the commit of its own build.
@@ -550,7 +550,6 @@ The default is `0`, so two builds can share the first upstream.
 
 A seeded source can select its seed binary with `seed_commit` (`main`, `head`, or a 40-hex SHA).
 Omit it to seed with the tool commit.
-Before serving any build on a seeded database (including `round_trip.prepare_vectors`), the Job refuses a seed whose `schema_migrations` lacks a retired-fill creating migration that a build under test holds; omit `seed_commit` or use `head`, `main`, or a commit that holds those migrations.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
 Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.

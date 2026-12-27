@@ -1,8 +1,0 @@
-table: legion_reads
-owner: legion
-class: log
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

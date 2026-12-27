@@ -1,16 +1,6 @@
-load("@dispatch_build_pins//:pins.bzl", "PINS")  # keep
-load("//bazel:dispatch_archive.bzl", "dispatch_archive_driver", "dispatch_archive_inputs")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
-
-# keep
-exports_files(
-    ["dispatch_archive_driver.sh"],
-    visibility = ["//bazel:__pkg__"],
-)
 
 go_library(
     name = "aws",
@@ -97,14 +87,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "defaults_wired_test.go",
-        "dispatch_archive_checks_test.go",
-        "dispatch_archive_fixture_test.go",
-        "dispatch_archive_inventory_test.go",
-        "dispatch_archive_lifecycle_test.go",
-        "dispatch_archive_reconstruction_test.go",
-        "dispatch_archive_schema_test.go",
-        "dispatch_archive_sources_test.go",
-        "dispatch_archive_warning_test.go",
         "dispatch_defaults_test.go",
         "dispatch_eventstore_test.go",
         "dispatch_log_filters_test.go",
@@ -122,6 +104,7 @@ go_test(
         "natsservice_callout_test.go",
         "natsservice_clickhouse_test.go",
         "natsservice_defaults_test.go",
+        "natsservice_protected_test.go",
         "natsservice_test.go",
         "oncetask_test.go",
         "providerversion_test.go",
@@ -158,7 +141,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "//packages/envoy/testexec",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
@@ -174,26 +156,10 @@ go_test(
 )
 
 # keep
-DISPATCH_ARCHIVE_CASES = {
-    "dispatch_archive_reconstruction_test": ["TestDispatchArchiveReconstruction"],
-    "dispatch_archive_base_reconstruction_test": ["TestDispatchArchiveBaseReconstruction"],
-    "dispatch_archive_refusals_test": ["TestDispatchArchiveRefusals"],
-    "dispatch_archive_completeness_test": [
-        "TestDispatchArchiveCompleteness",
-        "TestDispatchArchiveInventoryDetectsMissingDefinitions",
-        "TestDispatchArchiveSchemaComparisonRejectsMissingDefinitions",
-    ],
-}
-
-# keep
 go_tagged_test(
     name = "aws_natslive_test",
     size = "small",
     of = "aws_test",
-    args = [
-        "-test.skip",
-        anchored([case for cases in DISPATCH_ARCHIVE_CASES.values() for case in cases]),
-    ],
     deadline = 60,
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
@@ -203,117 +169,3 @@ go_tagged_test(
         "jq",
     ],
 )
-
-# keep
-tree_files(
-    name = "dispatch_archive_postgres_source",
-    srcs = ["//bazel/postgres:all_files"],
-    paths = ["bazel/postgres/extensions.bzl"],
-)
-
-# keep
-tree_files(
-    name = "dispatch_archive_startup_sources",
-    srcs = ["//packages/envoy/cmd/dispatch:all_files"],
-    paths = [
-        "packages/envoy/cmd/dispatch/startup_database.go",
-        "packages/envoy/cmd/dispatch/startup_search_indexes.go",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "dispatch_archive_go_srcs",
-    deps = [
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/store",
-    ],
-)
-
-# keep
-go_source_tree(
-    name = "dispatch_archive_go_sources",
-    srcs = [
-        ":dispatch_archive_go_srcs",
-        ":dispatch_archive_startup_sources",
-        "//:go_work",
-    ],
-)
-
-# keep
-dispatch_archive_driver(
-    name = "dispatch_archive_candidate_driver",
-    testonly = True,
-    adapter = "dispatch_archive_store.go.tmpl",
-    current = ":dispatch_archive_go_sources",
-    main = "dispatch_archive_driver.go.tmpl",
-    mode = "candidate",
-    proxy = "@go_module_proxy//:proxy",
-)
-
-# keep
-dispatch_archive_driver(
-    name = "dispatch_archive_base_driver",
-    testonly = True,
-    adapter = "dispatch_archive_store.go.tmpl",
-    base = "@dispatch_contract_base//:base",
-    main = "dispatch_archive_driver.go.tmpl",
-    mode = "base",
-    proxy = "@pmdoc_base_proxy//:proxy",
-)
-
-# keep
-dispatch_archive_driver(
-    name = "dispatch_archive_release_driver",
-    testonly = True,
-    adapter = "dispatch_archive_store.go.tmpl",
-    commit = PINS["PREVIOUS_RELEASE_COMMIT"],
-    main = "dispatch_archive_driver.go.tmpl",
-    mode = "release",
-    release = "@dispatch_previous_release_source//:release",
-)
-
-# keep
-dispatch_archive_inputs(
-    name = "dispatch_archive_inputs",
-    testonly = True,
-    base = "@dispatch_contract_base//:base",
-    base_driver = ":dispatch_archive_base_driver",
-    candidate_driver = ":dispatch_archive_candidate_driver",
-    release = "@dispatch_previous_release_source//:release",
-    release_commit = PINS["PREVIOUS_RELEASE_COMMIT"],
-    release_driver = ":dispatch_archive_release_driver",
-)
-
-# keep
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        timeout = "short",
-        of = "aws_natslive_test",
-        args = [
-            "-test.run",
-            anchored(cases),
-            "-test.v",
-        ],
-        data = glob(["testdata/**"]) + [
-            ":dispatch_archive_inputs",
-            ":dispatch_archive_postgres_source",
-            "//packages/envoy:docker/rds-global-bundle.pem",
-            "//packages/envoy/infra:go.mod",
-        ],
-        deadline = 60,
-        env = {
-            "DISPATCH_ARCHIVE_INPUTS": "$(rlocationpath :dispatch_archive_inputs)",
-            "DISPATCH_ARCHIVE_POSTGRES_SOURCE": "$(rlocationpath :dispatch_archive_postgres_source)",
-        },
-        shared_inner = True,
-        tools = [
-            "dispatch_script_postgres",
-            "dispatch_script_shells",
-            "jq",
-        ],
-    )
-    for name, cases in DISPATCH_ARCHIVE_CASES.items()
-]

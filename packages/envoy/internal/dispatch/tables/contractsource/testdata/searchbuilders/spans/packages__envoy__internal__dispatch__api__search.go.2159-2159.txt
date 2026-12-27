@@ -1,1 +1,0 @@
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`

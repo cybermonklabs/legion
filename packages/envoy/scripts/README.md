@@ -1017,7 +1017,9 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
+`required-cases-check.sh`, the check of the API's issue-list targets, first refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
+Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
 An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not held, and every other line of the package is, a line whose test the package no longer has among them, which reads UNKNOWN in the report whose pattern takes it.
@@ -1244,8 +1246,9 @@ from that wheel's own requirements.
 
 ## airlock-mutants.sh
 
-Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests and
-the policy's and the request state machine's tests catch a defect. Each file of
+Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests,
+the policy's and the request state machine's tests, and the NATS grant and layout tests catch a
+defect. Each file of
 `internal/cipher/proxyrules/testdata/mutants`, `internal/cipher/proxy/testdata/mutants`,
 `internal/cipher/policy/testdata/mutants` and `internal/cipher/requests/testdata/mutants` is one
 defect as a unified diff; for each, the script copies `packages/envoy` to a fresh directory under
@@ -1287,6 +1290,58 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
+A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
+script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
+`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
+`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
+must fail, each followed by its tests:
+
+```text
+# nats-<defect>: what the patch breaks, and why each named test sees it.
+# package: ./natsgrant/
+# must fail: TestOneGrant
+# must fail: TestTheGrantTable/held/narrow
+# package: ./infra/core/
+# must fail: TestTheRender
+```
+
+A package is a directory of `packages/envoy`, written `./<dir>/`. A test may be a subtest, of
+one level or more, each level only letters, digits, `_` and `-`; the script runs it with each
+level anchored (`-test.run '^TestTheGrantTable$/^held$/^narrow$'`) and reads the `--- FAIL:` line
+of its full name at any indent. Every line of the header, the lines before the unified diff, is a
+`# package:` or `# must fail:` line, but the first, which may be the patch's own
+`# <name>: <the defect>`. A header that names no package, a package that names no test, a name
+two patches share or a line of another form is refused, and the run exits 2.
+
+The mutant is caught only when every named test fails. Each named test first runs on the
+original, one unpatched copy of `packages/envoy` per run of the script at
+`$TMPDIR/airlock-mutants/original`, under `AIRLOCK_MUTANT_BASELINE_TIMEOUT` (whole seconds or
+minutes above `30s`, `30m` by default). Each (package, test) runs there once per run of the script,
+however many mutants name it, and a pass prints `BASELINE: <package> <test> <seconds>`, the
+seconds the test's own verdict line gives. A baseline that fails, skips or gives no verdict leaves
+the mutant `UNKNOWN:`. The patched copy is one more copy at `$TMPDIR/airlock-mutants/copy`, made
+again from the original for each mutant; both paths stay the same from one mutant and one run to
+the next, so Go's build cache, which keys a compile by its package's directory, serves every
+package the patch does not touch. There the script applies the patch, builds each named package,
+and runs each named test under twice its baseline plus testwait's 30 s, or under
+`AIRLOCK_MUTANT_RUN_TIMEOUT` where that is longer, printed as
+`DEADLINE: <package> <test> <seconds>s`. A named test that passes, skips or does not run there is
+a hole and fails the run; one that gives no verdict, or a package or `calloutd` that does not
+build, leaves the mutant `UNKNOWN:`, never caught. The script then reverses the patch with the
+tool that applied it, and a copy that is not the original again fails the mutant, whatever its
+tests said. Two runs would share those two copies, and each run's exit removes them, so a run
+with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its first build to its
+exit; while another process holds it, the run exits 2 naming the lock, having built and removed
+nothing.
+
+A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
+`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
+`./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
+from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
+the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at
+the tree. So no test builds a command inside its deadline, and a patched tree's tests never start
+an unpatched `calloutd`.
+
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
@@ -1296,12 +1351,16 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
+`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant, beside a
+NATS mutant's `BASELINE:` and `DEADLINE:` lines. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
 tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
-`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
+`lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
+`AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
+header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
+runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+this repository.
 
 ## listener-deploy-probe.sh
 
@@ -1408,31 +1467,50 @@ issue event named in the new form for another project's and acknowledges it with
 producer that moves first stops the fleet's workflow in silence.
 
 ```bash
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 ```
 
-`--deployment` names the deployment repository whose Pulumi stacks pin the readers' images; it is
-required, and the gate compiles in no deployment's name. Each stack's config keys are under its
-Pulumi project's name, which the gate reads from that stack's own `Pulumi.yaml` (`name:`): a stack
-whose `Pulumi.yaml` is missing, declares no name, or declares one Pulumi refuses (anything but
-letters, digits, `_`, `.` and `-`) prints `UNKNOWN` by name, and no name is guessed.
+`--deployment` names the deployment repository for the listener and session stack pins on its default branch.
+The gate reads each stack's config keys under the name declared in its `Pulumi.yaml`.
+A missing or invalid project name prints `UNKNOWN`.
 
-The deployment's Legion projects are the files of its `legion/projects/` (`<nn>-<KEY>.yaml`, one
-mapping of a project's settings each, in file-name order), as the deployment's legion program reads
-them. Only a deployment with no such directory (GitHub answers 404) still declares them in the
-projects list of `legion/Pulumi.prod.yaml`, as that program did before the files. Any other failed
-listing, a listing of 1,000 entries or more (GitHub lists no more, so it may have stopped short),
-an entry that is no file (a link or a directory), a file with no download URL (GitHub lists a
-submodule so), a file that is not one mapping, a file that program refuses (a name that is not
-`<nn>-<KEY>.yaml`, or a `key` that is not that KEY), and a deployment that declares no project
-print `UNKNOWN` naming what the gate read. A file GitHub serves with any encoding but base64 (it
-serves a file of 1 to 100 MB with encoding `none` and no content) is a file the gate cannot read,
-never an empty one. A project whose `key` is no project key (`[A-Z][A-Z0-9]*`, which the list is
-held to as the files are), whose `replicas` is no count, whose `daemon` is no boolean, or whose
-image is no plain reference prints `UNKNOWN` by name: it is never skipped, and its image is never
-read cut short.
+Produce the project manifest from the deployment's production stack.
+The gate requires its repository and revision to match the selected deployment and the default branch head it resolves from GitHub.
+For a direct daemon check of a feature branch, pass its full deployment commit to `--deployment-ref`.
+Set `DAEMON_RELEASE_GATE_PROJECTS` to the local manifest and `DAEMON_RELEASE_GATE_PROJECTS_RENDERER` to an absolute executable path from trusted deployment tooling.
+The gate runs the renderer with the deployment repository, the independently resolved full commit, and `prod` as three arguments.
+The renderer must read that deployment revision and print its production manifest to standard output.
+The gate compares the complete project records by key, including activity fields, both pins, repository renames, and rendered daemon configuration.
+Listener checks need these inputs only when an image names an older repository that must be recognized through `repositoryRenames`.
+The manifest is a JSON object with a nonempty `projects` array. For example,
+
+```json
+{
+  "repository": "example-org/example-deployment",
+  "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "stack": "prod",
+  "projects": [
+    {
+      "key": "EXAMPLE",
+      "replicas": 1,
+      "runtime": "kubernetes",
+      "image": "registry.example/legion@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "daemonConfig": "runtime:\n  kubernetes:\n    image: registry.example/legion@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+    }
+  ]
+}
+```
+
+Use one entry per project, with a unique `key` matching `[A-Z][A-Z0-9]*`.
+`replicas` is an optional nonnegative integer and `daemon` is an optional boolean.
+`image` and `daemonImage` name image references and `repositoryRenames` can contain objects with `from` and `to` GitHub `owner/repo` names.
+An unreadable or invalid manifest, a renderer that fails or exceeds five minutes, or any difference in the project records prints `UNKNOWN`.
 
 Without a mode it reads the image each Legion daemon runs: each project's `daemonImage` when
 set, else its `image`; a project at `replicas: 0` or `daemon: false` prints `SKIPPED` by name. An entry at
@@ -1443,7 +1521,7 @@ by name, as does an entry on any runtime but `kubernetes`, the default. Each pin
 labels are read with `docker buildx imagetools inspect`, an OCI image index one platform at a time
 (its `.Image.Config.Labels` is `null`), its `unknown/unknown` attestation entries left out, every
 platform agreeing. A pin built from `https://github.com/cybermonklabs/legion`, or from a name the
-deployment records as the same repository — the `repositoryRenames` pairs of its Legion projects,
+deployment records as the same repository through the `repositoryRenames` pairs in the manifest,
 which the daemon reads as `repository_renames`, so a build made as `sjawhar/legion` before the
 transfer is a build of this repository — passes when GitHub's compare of `<commit>...<revision>`
 answers `ahead` or `identical`, its line naming the rename; a pin built from any other repository
@@ -1483,6 +1561,14 @@ leaves it, and an `envoy/` with no Go file or no `go.mod` print `UNKNOWN`, so a 
 reads as a hub that is gone. A stack pin that is no plain image reference prints `UNKNOWN` and is
 never read.
 
+`--listeners` also judges, under the key `envoy-infra`, the envoy-infra plugin
+`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`): the writer
+hold's operator runs that plugin's commands, and its held grant publishes the stream barriers, so
+(a3) maps the operator's entry to this key. The version is judged as a client's is, by the commit
+its release tag `envoy-infra-v<version>` names in cybermonklabs/legion, compared with `<commit>`;
+a `Pulumi.yaml` it cannot read, one that pins no envoy-infra plugin, a pin of another source and a
+version no release tag names print `UNKNOWN`.
+
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
 in silence:
@@ -1506,16 +1592,12 @@ in silence:
   `ResolvedPlugins`): the project's `runtime.kubernetes.plugins` when its `legion.yaml` sets one,
   else the pair linked into the image's legion, which `legion version` prints on its second line
   (`plugins @sjawhar/pi-legion <v> @sjawhar/pi-envoy <v>`). That version is judged by the commit of
-  its release tag, never by the image's build commit. The gate reads a project's `legion.yaml` from
-  the deployment's rendering of it, `legion/testdata/<key in lower case>-legion.yaml`, which the
-  deployment's `TestCommittedStackConfig` holds byte for byte to what its legion program renders
-  (`renderLegionYAML`); the project files carry no `legion.yaml` key of their own. That program
-  renders no `plugins` key today and refuses a project field it does not know, so the linked pair
-  decides, and reading the rendering keeps the gate right if the program starts to set it. A
-  rendering it cannot read or that sets no `runtime.kubernetes` (every kubernetes project's
-  rendering holds it), a legion that links no pair where the rendering sets none, and a second
-  line that names no pi-envoy version print `UNKNOWN`. A project with no `daemonImage` runs its
-  daemon from its `image`, which is then judged both ways.
+  its release tag.
+  For each active Kubernetes project, supply `daemonConfig` as a string containing the deployment's rendered `legion.yaml`.
+  Its `runtime.kubernetes.image` must match the manifest's `image` so the gate checks the worker the daemon launches.
+  The gate prints `UNKNOWN` if it cannot read the rendering or if the rendering sets no `runtime.kubernetes`.
+  When the rendering sets no plugin override, a missing or invalid linked plugin version prints `UNKNOWN`.
+  A project with no `daemonImage` runs its daemon from its `image`, which is then judged both ways.
 - Each command runs in the image with `docker run --rm --quiet --network none --read-only
   --cap-drop ALL --security-opt no-new-privileges --entrypoint`, and every text read from an image
   is printed with its control characters written as `\x<hh>`, so no image can print a line of the
@@ -1567,10 +1649,11 @@ and it read at least one, `GATE SHUT` (exit 1), or `UNKNOWN` (exit 3) for a pin,
 version or comparison it could not read. Every text it reads from outside it (an image, the
 deployment's files and archive, a marketplace, npm, the dotfiles, an error a command printed) is
 printed with its control characters written as `\x<hh>`, so none can start or rewrite a line of
-the gate's own. A usage error, a missing `--deployment`, both modes, or a `--dotfiles` without
-`--clients` among them, exits 2 and reads nothing. It needs `gh` with read access to both
-repositories, docker with buildx able to read each pin's registry, `jq`, python3 with PyYAML and,
-for `--clients`, `npm`. Make each registry login into a `DOCKER_CONFIG` of your own, so the shared
+the gate's own. A usage error, such as a missing required input, both modes, or `--dotfiles` without
+`--clients`, exits 2 and reads nothing. It needs `gh` with read access to both
+repositories, Docker with Buildx able to read each pin's registry, `jq`, and Python 3 with PyYAML.
+Rendering uses GNU `timeout`, and client checks need `npm`.
+Make each registry login into a `DOCKER_CONFIG` of your own, so the shared
 one is untouched: for ghcr.io, a token holding `read:packages`, such as `gh auth token`, given to
 `docker login ghcr.io -u x --password-stdin`; for the Artifact Registry images
 (`<region>-docker.pkg.dev`), a Google login that may read them, in the same `DOCKER_CONFIG`, for
@@ -1595,6 +1678,8 @@ the first, so each listener's counter line at the second is newer than the one t
 ```bash
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
 # at or after the time the first run names:
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
   --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
   --publisher <identity>=<pin key>... [--broker <namespace>/<deployment>]
@@ -1624,11 +1709,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
 `true`, `false` or `unknown`; a fact the gate cannot read, and a census that enumerated nothing, is
 `unknown`, never `true`.
 
-- **(a1) The pins**, for the clients that start later: `daemon-release-gate.sh --deployment
-  <owner/repo> --clients [--dotfiles <dir>] <commit>`, run beside the gate, where `<commit>` is
-  `--new-form-commit`, the full commit from which every client writes only new-form names. It is
-  true when that gate prints `GATE OPEN` having read at least one pin, false on any of its
-  `GATE SHUT` lines, and unknown otherwise.
+- **(a1) The pins**, for the clients that start later. The gate runs `daemon-release-gate.sh
+  --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>` with the manifest and renderer
+  it inherits in `DAEMON_RELEASE_GATE_PROJECTS` and `DAEMON_RELEASE_GATE_PROJECTS_RENDERER`.
+  The commit is `--new-form-commit`, the full commit from which every client writes only new-form names.
+  The fact is true when the release gate prints `GATE OPEN` after reading at least one pin, false on any
+  of its `GATE SHUT` lines, and unknown otherwise.
 - **(a2) The running clients**: every connection of every hub server, read with
   `$SYS.REQ.SERVER.PING.CONNZ`, page by page, each from the last connection of the page before,
   from a Job of its own (`lib/legacy-subjects-gate-census.sh`) as the `legacy-cutover` user, under
@@ -1667,12 +1753,14 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
   and a session's token; natscallout's
   `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener` and
-  `webhook-listener` publish today). Nothing the gate reads links a user to the stack that runs it,
-  so the operator maps each
+  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
+  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
+  reads links a user to the stack that runs it, so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
+  `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
+  operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
+  runs as the operator. An edge listener's entry
   (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
   replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
   `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
@@ -1966,10 +2054,6 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
-It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
-It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
-The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
-It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
 A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
 `artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
 This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
@@ -2047,14 +2131,6 @@ DATABASE_URL=<that database> DISPATCH_ANSWERER=endpoint DISPATCH_CHAT_...=... pa
 packages/envoy/scripts/card-questions.sh grade-file --out <dir> <dir>/runs.jsonl
 packages/envoy/scripts/card-questions.sh score <dir>/runs.jsonl <grades.tsv>
 ```
-
-A saved SQL plan can fail after a migration drops, renames or changes a table or column.
-Schema-migration checks protect operational SQL producers in the compared source revisions, not saved plans of any age or origin.
-Regenerate the plan from the current producer before loading it.
-
-Schema-migration checks assume the PostgreSQL tools shipped with Dispatch.
-If you use a custom image or a wrapper, these checks do not protect it from schema changes.
-A migration can break its database operations.
 
 The corpus is a slice of production, not a copy of it: a copy of the whole database runs only
 where no model can be called, and production's embedder does not answer a developer's box.
@@ -2316,10 +2392,7 @@ first-rollout build and the step rows against the pinned rollback floor. It,
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
-`PREVIOUS_RELEASE_COMMIT`.
-When that commit differs from the checked-in pin, `TWO_BUILDS_PREVIOUS_TAG=legion-envoy-v<major>.<minor>.<patch>`
-gives its release tag; without it, `//packages/envoy:edited_migrations` refuses each added contraction.
-Bazel fetches that release in the repository phase, before the offline build.
+`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
 
 ## capture-stored-formats.sh
 
@@ -2418,13 +2491,16 @@ The live row must preserve the session's identity, projects and scope, and the r
 return `not_active`.
 A second compiled broker, with the project-access check on, answers three people: one with a future
 not-held deadline, one held, and one whose deadline passed.
-The released verifier must keep its own behaviour for each: it verifies all three, it reports the
-held caller as held, and its own `Lapsed` judges only the passed deadline as lapsed, so no reader
-of that release takes it as a fresh admission.
+The released verifier verifies the future-deadline and held callers and reports the held caller as held.
+For the passed deadline, it must either verify with its own `Lapsed` judging the caller lapsed or refuse with `standing_lapsed`.
+Neither outcome admits a fresh caller.
 The test logs the candidate binary's VCS revision and modified flag, and the client's version and commit.
 
 The second test starts the released broker on another isolated database and captures four of its
 actual scalar answers: live, inactive (a revoked token), held, and a future not-held deadline.
+It uses `projectaccesstest.NewReleasedServer` for every release, so both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable rows and people through one authenticated fixture handler.
+The first test uses the strict `NewServer` fixture, which refuses the old route.
+Both starts wait for the released broker's listening and token-exchange lines, then poll an authenticated inactive-token read at a one-second pace (retrying `503 ISSUER_UNAVAILABLE`) so the broker has read its issuer's keys before registration and before the six-second future-hold window starts.
 It logs, for each, whether `valid_for` is present, and holds the released verifier to its own
 producer's live, held and deadline answers.
 A release that omits validity does not thereby satisfy a strict reader.
@@ -3057,23 +3133,193 @@ edits for every run, which is what A9 measures: run it after the statement timin
 before anything reads a row count again. `--requests`, `--body-bytes`, `--artifact` and
 `--large-artifact` are the knobs; `--help` lists them.
 
+### The split of search's buffer reads
+
+`TestSearchReadSplitScript` and `TestSearchReadSplitReport` (`internal/dispatch/api/search_split_test.go`)
+split the shared buffer reads of search's keyword statement and meaning statement.
+For the rare, the medium and the common word, in the every-project form and the one-project form,
+they compare `main`'s statements at 497581c7 (`search_oracle_test.go`) with the head's. The head's
+side is statements built from the keyword and meaning bodies that a search at a past time and the
+related-item check share, over the items' own tables' keyword arms ranked by `ts_rank_cd`; no
+route runs those exact statements, and a search of the present ranks its keyword half by BM25 in a
+read of its own, which this split does not measure. Each run is split into the keyword arms'
+ranking, the keyword arms' reads of their matches, each meaning arm, the page and `CTE q`.
+The ranking is the keyword arms' reads less those of the same statement with a constant rank in
+place of `ts_rank_cd`. Unlike the measurements above, this one also runs against
+production: psql runs every statement, so the production run needs only the read login's command
+(below). The tests skip unless their variable is set, so CI runs neither.
+
+The pipeline has five steps. `$OUT` is an empty directory under `$TMPDIR`, and `$URL` is the
+database measured.
+
+```bash
+cd packages/envoy
+# 1. Write subjects.sql: benchtime's rules for the project, its issue's vector and the three words.
+DISPATCH_SEARCH_SPLIT_OUT=$OUT go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+# 2. Read the subjects of the database measured.
+psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
+# 3. Write split.sql and split.json. The test prepares each statement on a migrated database of its own
+#    to learn its parameter types; on the seeded database it also holds subjects.json to benchtime's rules.
+DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_BENCH_DATABASE_URL="$URL" \
+  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+# 4. Explain every run; psql writes each plan under $OUT/plans.
+psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
+# 5. Print each part's medians, spreads and match counts, and apply the rule.
+DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+```
+
+Each run is `explain (analyze, buffers, verbose, format json) execute` of a statement prepared once,
+in a read-only transaction that is rolled back, under `plan_cache_mode = force_custom_plan` and the
+meaning scan's settings without the server's 15 s bound. The meaning statement is the one the
+server picks for the form, from whether the embeddings `project_key` fill is done (`filled` in
+`subjects.json`). Each side takes 5 runs of each statement unless `DISPATCH_SEARCH_SPLIT_RUNS`
+says otherwise, alternating `main`'s side and the head's, and each run is followed by its run with
+the constant rank. The 240 plans of 5 runs at `--scale 0.01` took one minute in the pod.
+
+A word that this public repository may not name (a person, a customer, a company, a repository
+or a host) is passed over for the next word by the same rule: give step 2
+`-v pass_over='{word,...}'`. split.sql writes each plan to the absolute path of `$OUT` where step 3
+ran, so run psql where that path is writable.
+
+The report prints each run's parts with their shared hit and read blocks, and their sum beside
+the run's total. Then it prints each part's median and spread (the largest run less the smallest)
+on each side. The meaning document arm passes when the head's median is below `main`'s; every
+other part but `CTE q` passes when the head's median is within `main`'s spread of `main`'s
+median. It also prints the matches of each of the head's keyword arms, and fails when the common
+word matches 1,000 or fewer items of every kind. Last, apart from the split and judged by no rule,
+it prints the joined statement's plans: each plan file with its top node and total cost, and for a
+custom plan its execution time and shared buffers, and then for each side and word one line that
+names the custom plan with its median time and buffers, the same plan explained without
+`ANALYZE`, and the side's generic plan with its top node and total cost. A run cut twice reads as
+cut, with its refusal; a plan file that is not there reads as not run, which is every plan beside
+the split after `split.sql`. The plans the parser was written from are in
+`internal/dispatch/api/testdata/search_split`, and its `README.md` says how they were captured.
+
+#### The production form
+
+On production the reads go through a production read-only login. The rules in the deployment
+repository's read-only database guide (`reads.md`) allow
+one run of its one command for each read: `psql -X -q -w -v ON_ERROR_STOP=1 --single-transaction
+-c 'SET TRANSACTION READ ONLY' -f - <conninfo>`, with the query on its input and a token of the
+login as the password. psql opens the read-only transaction itself, so a read sends no `BEGIN`,
+`ROLLBACK`, `SET TRANSACTION`, `PREPARE`, `EXECUTE`, session `SET` or psql backslash command, and a
+read written by hand writes `public.` before each name of the database. `subjects.sql` and
+`split.sql` break those rules, so steps 1 and 3 also write a production form beside them, in the
+same `$OUT`:
+
+- `subjects-read.sql`, written at step 1: the read of `subjects.sql`, which also writes each name
+  with its schema (`public.issues`), with the words to pass over written in in place of psql's
+  variable. `DISPATCH_SEARCH_SPLIT_PASS_OVER` lists them, comma-separated, for step 1; unset or
+  empty, it passes over none. It prints the same JSON as `subjects.sql`.
+- `split-read/NNN-<name>.sql`, written at step 3: one file for each explain, numbered in the order
+  `split.sql` runs them. A file holds `set local search_path = public`, the run's settings and one
+  `explain (analyze, buffers, verbose, format json)` of the server's statement text byte for byte,
+  with each parameter written in as its value cast to its type, such as `(20::bigint)`. Postgres
+  plans that text as it plans the prepared statement for the same values under
+  `plan_cache_mode = force_custom_plan`. Under that `search_path` it looks up each bare name of the
+  text in `pg_catalog` and then in `public` alone, matching explicit `public.` qualification while
+  keeping the server's exact SQL text intact. Each plan goes to
+  the file `split.sql` writes for the same run, so step 5 reads either form alike.
+- After the split's runs, the plans of the joined meaning statement in the one-project form, on
+  both sides, which the report prints apart from the split and judges by no rule. A search runs
+  that statement for a request that names a filter, and for a project while the fill is not done,
+  and its plan can change to the generic plan after a connection's fifth run of it. Where the fill
+  is done, so that the one-project form runs the scoped statement, these are runs of the joined
+  statement, as many a side as the split's, alternating the sides; where it is not done, the
+  split's own runs of it serve. Then, for each word and side, the same custom plan explained
+  without `ANALYZE`, which runs nothing, and for each side `explain (generic_plan, verbose, format
+  json)` of the text with its parameters. Their plan files are under `joined/`, and `split.sql`
+  runs none of them.
+- `split-read/list.tsv`: one line for each file, in their order, tab-separated: the file, the plan
+  file it writes, and its part. The part is `split` for a run of the split, which the rule judges,
+  and `joined-custom`, `joined-plain` or `joined-generic` for the joined statement's plans beside
+  it. The paths are relative to `$OUT`.
+
+psql prints a plan as clean JSON only with `-A` (unaligned) and `-t` (tuples only). Without `-A`
+it pads the text and ends each line with `+`; without `-t` it adds a header and a row count. Both
+are output options and send nothing, so the production run adds them to the command, and writes
+each answer to its file with shell redirection. The files hold UTF-8, the headline options' two
+private-use characters among them, which psql sends as they are: the pod's client encoding is
+UTF8.
+
+Each file runs in a session of its own, where `split.sql` runs every plan in one session, so a plan
+of the production form also counts the catalog pages a new session reads as it runs the
+statement. On the seeded database at `--scale 0.01`, the 240 plans of the production form had the
+nodes, indexes and estimated costs of `split.sql`'s 240 plans of the same runs, and read 0 to 211
+shared buffers a plan more; `main`'s run and the head's read the same more in 117 of the 120 pairs.
+The 248 files took 3 minutes in the pod.
+
+The production run, outside the agents' peak hours. `read_file` is the read login's command with
+the `PGPASSWORD` line of `reads.md`, its query read from the file `$1` and its answer written to
+`$2`. Step 3 takes 3 runs a side, and has no `DISPATCH_BENCH_DATABASE_URL`:
+
+```bash
+cd packages/envoy
+read_file() {
+  PGPASSWORD="$(<the token command of reads.md>)" \
+    psql -X -q -w -v ON_ERROR_STOP=1 -A -t --single-transaction -c 'SET TRANSACTION READ ONLY' -f - "<the conninfo of reads.md>" \
+    < "$1" > "$2" 2> "$2.err"
+}
+# 1. Write subjects.sql and subjects-read.sql.
+DISPATCH_SEARCH_SPLIT_PASS_OVER='<word>,...' DISPATCH_SEARCH_SPLIT_OUT=$OUT \
+  go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+# 2. Read the subjects: one run of the command.
+(cd "$OUT" && read_file subjects-read.sql subjects.json) || cat "$OUT/subjects.json.err"
+# 3. Write split.sql, split.json and split-read/.
+DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_SEARCH_SPLIT_RUNS=3 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
+  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+# 4. One run of the command for each file, in turn, in list.tsv's order.
+(cd "$OUT" && while IFS=$'\t' read -r file output part <&3; do
+  if [ -s "$output" ] || [ -e "$output.refused" ]; then continue; fi    # written, or recorded as cut, by an earlier pass of this loop
+  cut=0
+  until read_file "$file" "$output"; do
+    if grep -q 'too many connections for role' "$output.err"; then sleep 30; continue; fi
+    if ! grep -q 'canceling statement due to statement timeout' "$output.err"; then
+      echo "stopped at $file ($part):" >&2; cat "$output.err" >&2; exit 1
+    fi
+    if [ $((cut += 1)) -eq 1 ]; then echo "$output" >> warm-second.txt; continue; fi    # cut once: run again at once, warm
+    if [ "$part" != joined-custom ]; then
+      echo "stopped at $file ($part), cut twice:" >&2; cat "$output.err" >&2; exit 1
+    fi
+    mv "$output.err" "$output.refused"; break    # a joined run cut twice is recorded as cut, and the run goes on
+  done
+  rm -f "$output.err"
+done 3< split-read/list.tsv)
+# 5. Print each part's medians, spreads and match counts, apply the rule, and print the joined plans.
+DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+```
+
+Step 4 keeps the read login's rules. Runs take turns: it runs one file at a time, one `psql` for
+each, which exits when its explain ends, and never two at once, since the login's connection limit
+of 2 is for every pod together. On `too many connections for role` it waits 30 s and runs the file
+again. The 30 s rule: the login holds every statement to its `statement_timeout` of 30 s, which no
+file sets, since the login refuses a `SET` of it. A file that stops with `canceling statement due
+to statement timeout` runs again at once, so the second run reads warm caches, and
+`warm-second.txt` lists its plan file. A run of the split that stops again stops step 4: it has no
+result, and the run reports it with its plan file (`split.json` names its word, form, statement and
+side) and the refusal text, rather than measure it another way, since an `explain` without
+`analyze` reads no buffers. A joined custom run that stops again is recorded as cut: its refusal
+goes to `<plan file>.refused`, and step 4 goes on. Any other refusal stops step 4 with the file and
+psql's error, and `reads.md` says what each refusal means. Step 4 passes over a plan file already
+written or recorded as cut, so the same loop, run again, goes on from the file that stopped it.
+
 ## coverage-scale.sh
 
-Times the coverage counts' recount (`CountsDeps.recount`, the statements of the counts that read every row they count) at production's size and a larger scale,
-first over counts that hold nothing and then in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
-and judges it against the bound the counts loop holds it to:
-four times the longest whole recount at the largest scale must stay within `coverageRecountTimeout`.
-The route reads the kept counts and never `main`'s coverage statement, so the test does not time that statement as the route's.
+Times the coverage counts' fill and recount (`CountsDeps.fill` and `CountsDeps.recount`, the statements of the counts that read every row they count) at production's size and a larger scale,
+the recount in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
+and judges them against the bounds the counts loop holds them to:
+four times the fill at the largest scale must stay within `coverageFillTimeout`, and four times the longest whole recount there within `coverageRecountTimeout`.
+The route reads the kept counts and never `main`'s coverage statement, so the test no longer times that statement as the route's.
 It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
 `testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale
 (11,151 issues, 216,414 document versions and 984,012 window rows at scale 1),
 with texts cut from this repository's `docs/` and `skills/` and each issue's spec of a size sampled from real specs.
-The load runs with its tables' triggers off, so no count holds anything of the corpus.
+The load runs with its tables' triggers off, so no count holds anything of the corpus, as at the first deploy of the counts.
 Autovacuum is off on `embeddings`, so nothing but the test sets its visibility map or its statistics.
 Once the corpus is loaded and the record step has run, it drops the two window indexes, `embeddings_window_embedded_since` and `embeddings_window_unembedded_since`, and builds each again with its migration's own statement, read from its file under `internal/dispatch/store/migrations` and run outside a transaction as the migration runner runs it,
 timing each build and reading each index's size:
 the downtime a deploy of those migrations takes, since Dispatch migrates before it serves.
-It then times the initial recount, whose refresh computes every issue's state row, since the counts hold nothing.
+It then times the fill once, before any count, so its refresh computes every issue's state row.
 On each corpus it then times the whole recount in six states in turn:
 `fresh`, every table vacuumed and analyzed;
 `third`, one row of every third heap page of `embeddings` updated and the table analyzed, so about a third of its pages are not all-visible;
@@ -3084,9 +3330,9 @@ so no page is all-visible while the statistics still record about half of them a
 and `embedder-analyzed`, the same table analyzed.
 The test fails the `stale` state unless its statistics record at least 0.3 of the pages all-visible (`laggingVisibleShare`), the share from which an earlier version of `main`'s coverage statement read the windows by index-only scans, which fetched every window row from the heap one at a time in such a state,
 and the `embedder` state unless the identity step dropped a vector; it logs how many it dropped.
-Each recount runs under a bound of 3 hours rather than its own, so it is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
+The fill and each recount run under a bound of 3 hours rather than their own, so each is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
-After the recount of each state it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
+After each recount it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
 
 It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
@@ -3111,22 +3357,58 @@ both to `postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable`.
 
 It prints the server's version and the settings the times depend on
 (`shared_buffers`, `work_mem`, `maintenance_work_mem`, `jit`, `max_parallel_workers_per_gather`, `effective_cache_size`),
-then the test's output: for each scale the corpus's counts, each window index's build time and size, the initial recount's time, the report kind by kind and the items;
+then the test's output: for each scale the corpus's counts, each window index's build time and size, the fill's time, the report kind by kind and the items;
 and for each state how many vectors its embedder change dropped, how many pages of `embeddings` the statistics record as all-visible and that share, the database's size,
 and the whole recount's time with each of its statements'.
-Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the initial recount and each state's whole recount, each with its statements' times.
+Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the fill's time and each state's whole recount, each with its statements' times.
 Read the result from the last line that starts `coverage-scale:`, which the script prints again, after every scale's line, as its last line.
 It names the scales and S, the largest of them, with its items;
-the longest whole recount at S, its state (`initial` for the initial recount), and four times it against `coverageRecountTimeout`;
+the fill at S and four times it against `coverageFillTimeout`;
+the longest whole recount at S, its state, and four times it against `coverageRecountTimeout`;
 each window index's build time and size at every scale;
 then, for each state, the vectors dropped where the state changes the embedder, the share of pages the statistics record as all-visible and the whole recount, at the two smallest scales,
 and the item count at which the whole recount would reach `coverageRecountTimeout` by a linear fit and by a power law `t = a × s^k` through the two points,
 with the smaller of the two as a multiple of the 1 × corpus's items.
 It ends with the slowest state, the one with the smallest multiple, with the corpus size in items at which its whole recount would reach `coverageRecountTimeout` and that size's multiple,
 or the states where the recount did not grow between the two scales and no fit is defined.
-`pass` means four times the longest whole recount at S is within `coverageRecountTimeout`, and `FAIL` that it is not.
+`pass` means four times the fill at S is within `coverageFillTimeout` and four times the longest whole recount at S within `coverageRecountTimeout`;
+`FAIL` means one of them is not.
 The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
 CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
+
+## session-titles-scale.sh
+
+Times what the first boot of the release that carries `session_titles` does before it listens, on a store larger than production's (R4 of that release's scale contract).
+That release is the one whose last migration is `20261117100016`, and the four migrations the timed span applies are `20261117100008`, `20261117100010`, `20261117100015` and `20261117100016`.
+The timed span applies those four with `store.MigrateThrough` at `20261117100016`, which runs the same internal runner as the boot's `store.Migrate`, stopped at that version, and then runs the unchanged `store.FillSessionTitles`.
+It runs the `BenchmarkSessionTitlesBootScale` Go benchmark in `internal/dispatch/store` once per session count, creating and dropping a separate database for each run.
+A run migrates its database with every shipped migration up to `20261117100016` but those four, and with none of a later release, which may depend on them.
+It writes 15,000 issues across 22 projects (161 open and 540 done P0 issues among them, production's counts of 2026-11-23),
+and writes the floor of events: the larger of 1,500,000 and 1.25 times production's newest event id, every one a `comment.created` event by a session actor that stamps a title, spread evenly over the run's sessions.
+Each event's payload is about 1.7 KB of JSON that does not compress, so each heap row stays as wide as a row Postgres keeps whole, under its 2 KB TOAST threshold; production's mean payload is about 2 KB.
+It then vacuums and analyzes `events` and `issues`, checkpoints, and times `MigrateThrough` and the fill.
+A run fails when its store holds fewer events than the floor, when the span's runner applied anything but the four (its failure still reads `Migrate applied <n> of the slice's 4 migrations`), when the fill left a session without its title, or when the span took more than 60 s,
+the bound that, with the boot's 30 s database probe and its other steps before `/healthz`, keeps the boot inside the compose deployer's 90 s (`wait_for_health` in `deploy/scripts/autodeploy.sh`).
+
+It runs as a Job in the cluster's `builds` namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
+The Job runs it from `packages/envoy` of a clone of the commit under test:
+
+```bash
+cd packages/envoy && DISPATCH_SESSION_TITLES_SCALE_URL=postgres://postgres:<password>@127.0.0.1:5432/postgres?sslmode=disable \
+  DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID=<production's newest event id> scripts/session-titles-scale.sh
+```
+
+`DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID` is production's newest event id on the day of the run, read through `GET /api/v1/events/log?after=<id>&limit=1` (the highest `after` that still answers an event).
+`DISPATCH_SESSION_TITLES_SCALE_SESSIONS` (default `110000 11000`) lists the session counts, space-separated.
+`DISPATCH_SESSION_TITLES_SCALE_LOAD` is the negative control's alone: each run loads that many events instead of the floor, and must fail its count check.
+`SESSION_TITLES_SCALE_SCRATCH` (default `/scratch`) holds `GOCACHE`, `GOTMPDIR` and the test's log, `session-titles-scale.log`.
+A run needs room on the server's disk for its database and write-ahead log at the event floor it loads, and that grows with the floor; size the disk from a measurement at that input, not from a fixed figure.
+
+It prints the server's version and the settings the times depend on, then the test's output, then each run's line that starts `session-titles-scale:` again, last.
+That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's version, production's newest event id, the floor, the event count, the heap's and the TOAST table's sizes, the mean payload, the sessions and the issues,
+and the time of the migrations, the time of the fill, the span and its margin under 60 s.
+The script exits with the test's own status, and with 1 when the test printed fewer such lines than the runs it was given.
+CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
 
 ## going-smoke.sh
 

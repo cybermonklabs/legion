@@ -1,5 +1,0 @@
-const (
-	blockKind            = "block"
-	blockTypeRequirement = "requirement"
-	BlockTypeCheck       = "check"
-)

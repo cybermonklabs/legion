@@ -13,12 +13,12 @@ on:
 permissions:
   contents: read
 
-# Runnable first attempts share a group; draft payloads cannot replace work that will run.
-# A draft-only newer head leaves older runnable work until a runnable event arrives.
-# Reruns are isolated because GitHub replaces a waiting run even with cancellation disabled.
+# A new head cancels an older first attempt. Reruns use a separate group so an old rerun cannot
+# replace a pending run for the current head: GitHub replaces a waiting run even when cancellation
+# of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -47,6 +47,10 @@ jobs:
             /opt/ghc \
             /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL
+          if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+            rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+            echo '::warning::Could not reserve disk space for CI reports.'
+          fi
           df -h /
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,12 +129,10 @@ jobs:
             kind=merged-range
             registry_mode=merged-range
           fi
-          pull_requests=$(python3 .github/scripts/ci-pull-requests.py "$base" "$head" "${PR_NUMBER:-}")
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
-            printf 'LEGION_PULL_REQUESTS=%s\n' "$pull_requests"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
             printf 'REGISTRY_BASE_SHA=%s\n' "$base"
             printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
@@ -401,6 +403,7 @@ jobs:
         timeout-minutes: 60
         run: |
           set -euo pipefail
+          trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
@@ -416,7 +419,6 @@ jobs:
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
-            "--repo_env=LEGION_PULL_REQUESTS=$LEGION_PULL_REQUESTS"
             "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
@@ -445,6 +447,11 @@ jobs:
           # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
           # the complete selection above.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Release report disk reserve
+        if: always()
+        working-directory: .
+        run: rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')

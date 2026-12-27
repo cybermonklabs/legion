@@ -755,6 +755,12 @@ func TestAWaitInVerifyingReadsAlikeOnBothSides(t *testing.T) {
 	}
 }
 
+// TestIndependentReadAsOfSnapshotAndTitleTieBreak: Read stands what it takes from the log as of
+// Window.To, in one snapshot. An issue created after To is absent; an issue closed after To is open
+// and its work time runs to To; a retitle after To does not take a session's title away; a handoff
+// after To makes no issue one that Legion worked. Where two titled events of a session share a
+// moment the first inserted (the lower id) names it, as session_titles' trigger and fill name it.
+// A non-zero Window.From and a zero Window.To are refused, not ignored.
 func TestIndependentReadAsOfSnapshotAndTitleTieBreak(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()

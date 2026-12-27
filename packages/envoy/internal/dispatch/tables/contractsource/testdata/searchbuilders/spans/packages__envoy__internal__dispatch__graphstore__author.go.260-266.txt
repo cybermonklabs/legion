@@ -1,7 +1,0 @@
-func authorNameSQL(column string) string {
-	return `jsonb_build_object(` +
-		`'kind', coalesce(` + column + `->>'kind', ''), ` +
-		`'id', coalesce(` + column + `->>'id', ''), ` +
-		`'owner', ` + column + `->'owner', ` +
-		`'service', ` + column + `->'service')`
-}

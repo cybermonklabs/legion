@@ -1,4 +1,0 @@
-func namesCredentialSQL(column string) string {
-	return `coalesce(` + column + `->>'id', '') <> '' or coalesce(` + column + `->>'owner', '') <> ''` +
-		` or coalesce(` + column + `->>'service', '') <> ''`
-}

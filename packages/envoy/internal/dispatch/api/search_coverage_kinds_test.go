@@ -43,6 +43,7 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
@@ -163,6 +164,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, documentClock: documentClock})
 	corpus := seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 	processAllPending(t, database, embedder)
 
 	before := searchCoverageResponse(t, handler)
@@ -206,7 +208,8 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageNamesNoKindTwice(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	fillCoverageCounts(t, database)
 
 	report := searchCoverageResponse(t, handler)
 	covered := coverageKinds(report)

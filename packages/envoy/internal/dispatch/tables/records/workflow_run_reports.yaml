@@ -1,8 +1,0 @@
-table: workflow_run_reports
-owner: graph
-class: log
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

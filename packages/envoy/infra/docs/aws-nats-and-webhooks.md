@@ -106,12 +106,6 @@ backup writes ([The PostgreSQL version](aws-dispatch.md#the-postgresql-version))
 apply of this version each bootstrap runs once more, and the restore's task definition takes a new
 revision; no service restarts.
 
-Schema-migration checks assume the PostgreSQL tools shipped with Dispatch.
-If you use a custom image or a wrapper, these checks do not protect it from schema changes.
-A migration can break its database operations.
-
-Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
-
 A component that makes its alarm topic (`aws:WebhookListener`, `aws:Dispatch` and
 `aws:SecretsBroker` without `alarmTopicArn`) encrypts it under `<N>-alarms-key`, a key it makes, at
 $1 a month plus up to $2 a month as rotations accrue. CloudWatch cannot publish to a topic under the

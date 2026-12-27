@@ -1,8 +1,0 @@
-func NodeAnswerJSONOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer when ` +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then jsonb_build_object(
-			'user', ` + NodeRelationOf(ask, graphstore.TupleAnsweredBy) + `,
-			'selected', coalesce((` + NodeValueOf(ask, graphstore.TupleSelected) + `)::jsonb, '[]'::jsonb),
-			'text', ` + NodeValueOf(ask, graphstore.TupleAnswer) + `,
-			'at', ` + NodeValueOf(ask, graphstore.TupleAnsweredAt) + `) end`
-}

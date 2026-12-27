@@ -1,5 +1,0 @@
-const (
-	StateOpen     = "open"
-	StateAnswered = "answered"
-	StateResolved = "resolved"
-)

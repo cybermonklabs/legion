@@ -1,3 +1,0 @@
-const Marker = "/* project access: "
-
-func fragment(name, sql string) string { return Marker + name + " */ " + sql }

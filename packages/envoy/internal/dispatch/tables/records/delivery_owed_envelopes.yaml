@@ -1,8 +1,0 @@
-table: delivery_owed_envelopes
-owner: deploys
-class: queue
-lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []

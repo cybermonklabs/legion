@@ -1,1 +1,0 @@
-func clause(name, sql string) string { return fragment(name, "coalesce("+sql+", false)") }

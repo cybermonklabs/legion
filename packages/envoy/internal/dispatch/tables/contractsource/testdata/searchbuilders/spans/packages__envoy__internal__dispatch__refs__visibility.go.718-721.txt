@@ -1,4 +1,0 @@
-func authorOnlyGate(kindExpr, idExpr, visible string) string {
-	_, admitted := storeAdmitsAuthor()
-	return `(` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` not in (` + admitted + `) or ` + visible + `)`
-}

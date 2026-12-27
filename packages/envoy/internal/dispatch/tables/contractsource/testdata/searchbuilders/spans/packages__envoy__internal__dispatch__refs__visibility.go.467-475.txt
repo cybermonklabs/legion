@@ -1,9 +1,0 @@
-func KindsOf(kinds ...string) NodeKinds {
-	return NodeKinds{kinds: slices.Clone(kinds)}
-}
-
-// mayBeStanding is whether an end of these kinds can be a node of a standing kind (standingKinds),
-// which the predicate over it then tests for stale.
-func (k NodeKinds) mayBeStanding() bool {
-	return k.any || slices.ContainsFunc(k.kinds, func(kind string) bool { return slices.Contains(standingKinds, kind) })
-}

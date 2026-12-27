@@ -1,4 +1,0 @@
-func visibleWhere(kindExpr, address, authorIs string) string {
-	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
-		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
-}

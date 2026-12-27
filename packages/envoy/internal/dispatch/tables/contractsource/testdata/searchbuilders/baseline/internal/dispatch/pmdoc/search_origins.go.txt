@@ -1,4 +1,0 @@
-package pmdoc
-
-const SearchWindowChars = 4000
-

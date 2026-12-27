@@ -1,1 +1,0 @@
-var authorOnlyKinds = map[string]struct{}{}

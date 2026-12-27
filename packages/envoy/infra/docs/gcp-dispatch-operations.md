@@ -594,8 +594,6 @@ says what each apply registers, and what Pulumi then does.
 - With `rbacSecurityGroup`, set the security group on the new cluster in the program that makes
   it: the component's input reaches only the cluster the component makes.
 
-Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
-
 **What the switch stops registering.** Naming `existingCluster` stops the component registering
 its Cluster. Naming `existingDatabaseInstance` stops it registering its DatabaseInstance, Database
 and User. Naming `existingNetwork`, beside both, stops it registering its Network, Subnetwork,

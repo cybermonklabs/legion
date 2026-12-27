@@ -1,8 +1,0 @@
-func VisibleKindRow(kind, alias, param string) string {
-	entry, held := registered(kind)
-	if !held {
-		return "false"
-	}
-	return VisibilityMarker + kind + ` */(` + visibleHeldRow(alias, entry.visibility.compares.authorIs(alias, param)) +
-		` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
-}

@@ -13,8 +13,6 @@ go_binary(
     name = "seedcache",
     embed = [":seedcache_lib"],
     visibility = [
-        "//packages/envoy/internal/dispatch/tables/cmd/contractcheck:__pkg__",
-        "//packages/envoy/internal/dispatch/tables/contractsource:__pkg__",
         "//tools/models:__subpackages__",
         "//tools/moves:__subpackages__",
     ],

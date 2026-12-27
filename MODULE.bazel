@@ -362,6 +362,7 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(
     name = "bun_checkout",
+    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
     remote_cache_store = False,
 )
 
@@ -451,38 +452,6 @@ change_base(
 change_base(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
-)
-
-change_base(
-    name = "dispatch_tables_base",
-    paths = [
-        "packages/envoy/internal/dispatch/tables/baseline/",
-        "packages/envoy/internal/dispatch/tables/owners/",
-        "packages/envoy/internal/dispatch/tables/records/",
-    ],
-)
-
-change_base(
-    name = "dispatch_contract_base",
-    archive = True,
-    exclude_paths = ["packages/envoy/internal/dispatch/architecture/notes/testdata/"],
-    include_revision = True,
-    paths = ["."],
-    preserve_symlinks = True,
-)
-
-change_base(
-    name = "dispatch_sql_sources_base",
-    blobs = True,
-    paths = ["packages/envoy/"],
-    suffixes = [".go", ".sql"],
-)
-
-dispatch_change = use_repo_rule("//bazel:dispatch_change.bzl", "dispatch_change")
-
-dispatch_change(
-    name = "dispatch_change",
-    base_state = "@dispatch_tables_base//:state",
 )
 
 change_base(

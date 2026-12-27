@@ -1,1 +1,0 @@
-const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
