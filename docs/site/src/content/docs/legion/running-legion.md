@@ -789,7 +789,9 @@ Dispatch read them, delete the files, then install every App from
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
   and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
   conversation, which the session database holds.
-  The daemon releases a pod no live claim uses only when a read of its workspace finds no unpushed work, and saves and restores nothing.
+  Ordinary issue teardown can delete the pod without reading its workspace.
+  A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.
+  The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
@@ -1309,11 +1311,9 @@ What each part is for:
   but where a step runs again at its own place (`testing-implementing`, `reviewing-implementing`,
   `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
   line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
-  step, or `implementing-implementing`), or
+  step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
+  implementation step before it, which runs that step again, and `implementing-implementing`), or
   the word `any`, which is also what a hook that leaves the key out takes.
-  A failed tester or reviewer can run again at the same step when no implementation step precedes it.
-  Use `testing-testing` to count those tester retries and `reviewing-reviewing` to count those reviewer retries.
-  [A failed attestation can send work back to an input task instead](/legion/legion/concepts/#review-signalling).
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the

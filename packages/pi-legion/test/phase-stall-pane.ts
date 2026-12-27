@@ -22,6 +22,7 @@ import {
   runLegionPane,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { span } from "@legion/test-fixtures/wait";
@@ -300,7 +301,21 @@ export function usePhaseStallPane() {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
   afterEach(async () => {
-    for (const step of cleanup.splice(0).reverse()) await step();
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const failures: unknown[] = [];
+    for (const step of cleanup.splice(0).reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+        cause: failures[0],
+      });
+    }
   }, COLD_PANE_GUARD_MS);
   return { skip, setup, stallPane: stallPane.bind(undefined, cleanup) };
 }
@@ -323,6 +338,18 @@ export function toolNames(request: Request): string[] {
   return tools.map((tool: unknown) =>
     typeof tool === "object" && tool !== null && "name" in tool ? String(tool.name) : ""
   );
+}
+
+export function legionToolDescription(request: Request): string {
+  const tools = Array.isArray(request.body.tools) ? request.body.tools : [];
+  const tool = tools.find(
+    (candidate: unknown) =>
+      typeof candidate === "object" &&
+      candidate !== null &&
+      "name" in candidate &&
+      candidate.name === "legion"
+  );
+  return String(tool?.description ?? "");
 }
 
 interface PaneOptions
