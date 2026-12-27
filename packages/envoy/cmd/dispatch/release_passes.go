@@ -42,6 +42,7 @@ const (
 	movedPostsCopyReleasePass = iota
 	documentSearchReleasePass
 	sessionTitlesReleasePass
+	issueLastEventReleasePass
 	versionCountsReleasePass
 	taskRunStartsReleasePass
 	issueSessionsReleasePass
@@ -76,6 +77,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 			}
 			return err
+		},
+	},
+	issueLastEventReleasePass: {
+		Name: readiness.PassIssueLastEventFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
 		},
 	},
 	versionCountsReleasePass: {

@@ -79,22 +79,40 @@ func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key str
 }
 
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
-	columns := `c.key`
-	if extraColumns != "" {
-		columns += `, ` + extraColumns
+	return issueInheritingDescent(term, extraColumns, extraColumns, seeds)
+}
+
+// IssueInheritingLevelDescent is IssueInheritingDescent whose rows carry `level`, the priority of
+// the seed each descends from, after c.key and before its depth. It reaches an issue exactly where
+// the issue's climb (IssuePriorityTerms) reaches the seed through issues with no priority of their
+// own, in any project, so the issue resolves to the seed's priority.
+func IssueInheritingLevelDescent(term string, seeds ...string) string {
+	return issueInheritingDescent(term, `c.priority as level`, `d.level`, seeds)
+}
+
+func issueInheritingDescent(term, seedColumns, stepColumns string, seeds []string) string {
+	columns := func(extra string) string {
+		if extra == "" {
+			return `c.key`
+		}
+		return `c.key, ` + extra
 	}
 	arms := make([]string, 0, len(seeds)+1)
 	for _, seed := range seeds {
-		arms = append(arms, `select `+columns+`, 0 as depth from issues c where `+seed)
+		arms = append(arms, `select `+columns(seedColumns)+`, 0 as depth from issues c where `+seed)
 	}
-	arms = append(arms, `select `+columns+`, d.depth + 1
-		from `+term+` d join issues c on c.parent_key = d.key
+	arms = append(arms, `select `+columns(stepColumns)+`, d.depth + 1
+		from `+term+` d `+IssueChildrenLateral("c", "d.key")+`
 		where c.priority is null and d.depth < `+issueDepthCapSQL)
 	return term + ` as (
 		` + strings.Join(arms, `
 		union all
 		`) + `
 	)`
+}
+
+func IssueChildrenLateral(alias, parent string) string {
+	return `cross join lateral (select * from issues ` + alias + ` where ` + alias + `.parent_key = ` + parent + ` offset 0) ` + alias
 }
 
 const (
@@ -172,17 +190,59 @@ var issueRepoAnswer = `repo as (
 	)`
 
 func IssueChainTerm(chain, from string) string {
+	return issueChainTermStepping(chain, from, `join issues p on p.key = c.parent_key`, nil)
+}
+
+// IssueChainTermOver is IssueChainTerm whose walk reads each parent from source, a table or a term
+// the statement defines before it with at least the columns of issues the walk reads (key,
+// parent_key, project_key, priority and repo), in place of the issues table, and whose rows carry
+// seen_open by seen: api's filtered listings under ancestor= climb over the rows their subtree's
+// walk already read (ancestor_nodes), so their chains read no row of issues.
+func IssueChainTermOver(chain, from, source string, seen func(alias string) string) string {
+	return issueChainTermStepping(chain, from, `join `+source+` p on p.key = c.parent_key`, seen)
+}
+
+// IssueChainTermByKey is IssueChainTerm whose walk reads each parent from issues by its key alone,
+// and whose rows carry seen_open by seen: the step reads a row's parent through a lateral subquery
+// of issues with `limit 1`, which Postgres never pulls up into the join, so it plans the subquery
+// for each row of the step, one probe of issues_pkey (`key = c.parent_key`), and cannot join the
+// step to the whole table. api's filtered /api/v2 listings climb so from a small seed, a page's
+// subjects or the rows their filter chain tests (issueFilteredStartTerms). Over IssueChainTerm's
+// join, the custom plan of the `key=` listing over a fixture of a few hundred issues, whose heap
+// stays compact since issue_last_event keeps each issue's newest event off its row, joined the
+// recursive term to issues by a merge join over a full scan of issues_pkey with no index
+// condition, once for each step of the recursion (6 loops reading 3669 rows), where the generic
+// plan of the same text probed the key (296 loops, 246 rows): on a table that small the planner
+// priced the whole table below the probes, a plan that reads every issue to climb a page's
+// parents. A key names at most one issue, so the limit drops no parent the join keeps, and the
+// walk yields IssueChainTerm's rows with its columns and flags.
+func IssueChainTermByKey(chain, from string, seen func(alias string) string) string {
+	return issueChainTermStepping(chain, from, `cross join lateral (
+			select p.key, p.parent_key, p.project_key, p.priority, p.repo
+			from issues p
+			where p.key = c.parent_key
+			limit 1
+		) p`, seen)
+}
+
+func issueChainTermStepping(chain, from, parent string, seen func(alias string) string) string {
+	seenOpen, seenStep := "", ""
+	if seen != nil {
+		seenOpen = `, ` + seen("i") + ` as seen_open`
+		seenStep = `,
+		       c.seen_open and ` + seen("p")
+	}
 	return chain + ` as (
 		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
-		       true as in_project, true as repo_open, true as priority_open, 0 as depth
+		       true as in_project, true as repo_open, true as priority_open, 0 as depth` + seenOpen + `
 		from ` + from + `
 		union all
 		select c.start, p.key, p.parent_key, c.project_key, p.priority, p.repo,
 		       c.in_project and ` + IssueParentInProject + `,
 		       c.repo_open and ` + issueRowNoRepo + ` and ` + IssueParentInProject + `,
 		       c.priority_open and ` + issueRowNoPriority + `,
-		       c.depth + 1
-		from ` + chain + ` c join issues p on p.key = c.parent_key
+		       c.depth + 1` + seenStep + `
+		from ` + chain + ` c ` + parent + `
 		where c.depth < ` + issueDepthCapSQL + `
 	)`
 }

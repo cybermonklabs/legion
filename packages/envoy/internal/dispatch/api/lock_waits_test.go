@@ -96,10 +96,14 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error { return lockSessionMoves(ctx, tx, "ses_lock_waits") }
+	githubLink := func(ctx context.Context, tx pgx.Tx) error {
+		return lockGitHubIssueLinks(ctx, tx, []string{"acme/widgets#1"})
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
 		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: lockDeploymentIssueDependencies, Wait: lockDeploymentIssueDependencies},
+		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
 		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksBesideTheInbox)},

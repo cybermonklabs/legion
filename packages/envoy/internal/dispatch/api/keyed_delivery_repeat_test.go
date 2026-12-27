@@ -229,3 +229,33 @@ func TestAReplayKeepsTheFirstAnswersShape(t *testing.T) {
 		t.Fatalf("the replay's key header = %q, want shape-1", code)
 	}
 }
+
+func TestARepeatOfACommentNamesTheThreadTheFirstJoined(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "KEYJ", "Keyed thread joins")
+	post := func() (id, joined string, repeated bool) {
+		t.Helper()
+		response := keyedSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": "Which day do we cut the release?", "actor": sessionActor()}, "join-1")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("post the comment: status=%d body=%s", response.Code, response.Body.String())
+		}
+		written := decodeBody[struct {
+			ID     string `json:"id"`
+			Joined string `json:"joined_thread"`
+		}](t, response)
+		return written.ID, written.Joined, replayed(response)
+	}
+	first, joined, _ := post()
+	if joined != first {
+		t.Fatalf("the comment names thread %q, want itself, %s", joined, first)
+	}
+	if id, joined, repeated := post(); !repeated || id != first || joined != first {
+		t.Fatalf("the repeat: replayed=%v id=%s joined_thread=%q, want %s replayed with the thread it joined", repeated, id, joined, first)
+	}
+	loseAnswer(t, database, "join-1")
+	if id, joined, repeated := post(); !repeated || id != first || joined != first {
+		t.Fatalf("the repeat after the lost answer: replayed=%v id=%s joined_thread=%q, want %s replayed with the thread it joined", repeated, id, joined, first)
+	}
+}

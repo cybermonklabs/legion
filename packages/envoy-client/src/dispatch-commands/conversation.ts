@@ -1,6 +1,7 @@
 import {
   type Artifact,
   type Comment,
+  type CommentWriteResponse,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type MessageDeliveryMode,
 } from "@legion/contracts";
@@ -397,6 +398,16 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
   );
 }
 
+/** The line that tells a session which comment thread its write made it follow. */
+export function joinedThreadLines({
+  joined_thread: thread,
+}: Pick<CommentWriteResponse, "joined_thread">): string[] {
+  if (thread === undefined) return [];
+  return [
+    `You now follow this thread: a person's replies in it reach you directly; ${commandLine("dispatch_unfollow", { comment: thread })} leaves it.`,
+  ];
+}
+
 export async function suggestCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, resolveDocument, issue } = context;
   const resolved = await resolveDocument(documentOwner(), stringArg(args, "artifact"));
@@ -415,7 +426,10 @@ export async function suggestCommand(context: CommandContext): Promise<DispatchT
       : await client.suggest(issue(), suggestionInput);
   return withWriteRecipients(
     {
-      text: `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+      text: [
+        `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+        ...joinedThreadLines(comment),
+      ].join("\n"),
       details: writeResultDetails(resolved, { comment: comment.id }),
     },
     comment

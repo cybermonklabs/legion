@@ -11,7 +11,7 @@ import {
   optionalStringArray,
   stringArg,
 } from "./context";
-import { arrivalText } from "./conversation";
+import { arrivalText, joinedThreadLines } from "./conversation";
 import { anchor } from "./document-targets";
 import { dispatchAnswered, refuseMissingPost } from "./failures";
 import { itemReplyTo, type ReplyTarget } from "./refs";
@@ -266,11 +266,7 @@ async function ownedComment(
     replyToAskTarget === undefined
       ? undefined
       : await resolveReplyToAsk(input.tool, client, owner, resolved, replyToAskTarget.id);
-  // reply_to and reply_to_ask are mutually exclusive, so at most one names a block: a block
-  // of the comment reply_to answers, or the part of the ask reply_to_ask threads under.
   const replyToBlock = replyTo?.block ?? replyToAskTarget?.block;
-  // The schema already refused reply_to alongside reply_to_ask, turn without reply_to_ask,
-  // and a turn outside agent|human, so the value is the contract's shape.
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
   const written = stringArg(args, "body");
   const body =
@@ -300,12 +296,13 @@ async function ownedComment(
     resolved === undefined
       ? { issue: comment.issue_key, comment: comment.id }
       : writeResultDetails(resolved, { comment: comment.id });
-  const isAskReply = replyToAsk !== undefined;
+  const askReplied = replyToAsk ?? comment.ask_id ?? undefined;
+  const isAskReply = askReplied !== undefined;
   const adviceLines = renderAdvice(input.tool, commentOwner.label, comment.advice, {
     isAskReply,
     replyToOwnAsk:
-      replyToAsk !== undefined &&
-      (comment.advice?.your_open_asks?.some((ask) => ask.id === replyToAsk) ?? false),
+      askReplied !== undefined &&
+      (comment.advice?.your_open_asks?.some((ask) => ask.id === askReplied) ?? false),
     legionRunsIssue: await legionRunsPostedIssue(
       client,
       input.tool,
@@ -314,28 +311,24 @@ async function ownedComment(
       isAskReply
     ),
   });
-  if (replyToAsk !== undefined) {
-    // The server answers whom the ask waits on now that this comment is its newest reply. It
-    // differs from this comment's turn for an agent reply on a moved approval request.
+  if (askReplied !== undefined) {
     const askState =
       comment.ask_waiting_on === undefined ? "" : `; ask now waiting on ${comment.ask_waiting_on}`;
-    // A reply meant for the human that leaves the ask with the agent landed on an approval
-    // request a newer version moved: say why, and name the call that hands it back.
     const moved =
       requestedTurn !== "agent" && comment.ask_waiting_on === "agent"
-        ? await movedApprovalLine(client, replyToAsk)
+        ? await movedApprovalLine(client, askReplied)
         : undefined;
     return withWriteRecipients(
       {
         text: [
-          `Replied on ask ${replyToAsk} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
+          `Replied on ask ${askReplied} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
           ...(moved === undefined ? [] : [moved]),
           ...adviceLines,
         ].join("\n"),
         details: {
           ...commentDetails,
-          ask: replyToAsk,
-          follows: { ask: replyToAsk },
+          ask: askReplied,
+          follows: { ask: askReplied },
           ...(comment.ask_waiting_on === undefined
             ? {}
             : { ask_waiting_on: comment.ask_waiting_on }),
@@ -349,6 +342,7 @@ async function ownedComment(
     {
       text: [
         `Posted comment ${comment.id}${await notSubscribed(commentOwner, input.subscriptions)}`,
+        ...joinedThreadLines(comment),
         ...adviceLines,
       ].join("\n"),
       details: {

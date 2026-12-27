@@ -289,14 +289,15 @@ function listedAs(pid: number, argv: readonly string[]): boolean {
 }
 
 async function untilListedAs(child: Subprocess, argv: readonly string[]): Promise<void> {
-  while (!listedAs(child.pid, argv)) {
+  await until(`the machine to list ${JSON.stringify(argv)} as running`, () => {
+    if (listedAs(child.pid, argv)) return true
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         `${JSON.stringify(argv)} ended (${child.exitCode ?? child.signalCode}) before the machine listed it as running`,
       )
     }
-    await Bun.sleep(5)
-  }
+    return false
+  })
 }
 
 function fakeConnection() {
@@ -834,7 +835,7 @@ describe("the Codex router of a person's messages", () => {
   test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
     const { replies, router, warned, warnings } = await harness("unused", { repliesLand: true })
     expect(await router.route(frame("btw", "which file?"))).toBe(true)
-    await warned
+    await settled("the router's warning about the BTW answer that landed", warned)
     expect(replies).toEqual([{ body: "answer to which file?" }])
     expect(warnings).toEqual([
       `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
@@ -847,7 +848,7 @@ describe("the Codex router of a person's messages", () => {
       repliesLand: true,
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await warned
+    await settled("the router's warning about the / reply that landed", warned)
     expect(replies).toEqual([
       { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
     ])
@@ -1199,7 +1200,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the prior-incarnation mutation holding the gate", entered.promise)
     const replacement = { ...run.record, generation: "current-load" }
     const published = writeSharedCodexRecord(run.file, replacement)
     const collected = run.collect(candidates)
@@ -1363,7 +1364,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the resume-first mutation holding the gate", entered.promise)
     const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     const collected = run.collect(candidates)
     release.resolve()
@@ -1384,7 +1385,7 @@ describe("collection of shared Codex records", () => {
         await rm(file)
       },
     })
-    await entered.promise
+    await settled("collection entering removeRecord", entered.promise)
     const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     release.resolve()
     await Promise.all([collected, resumed])
@@ -1428,7 +1429,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the registrar entering its gate-held callback", entered.promise)
     await markSharedCodexThreadEnded(run.file, run.record.generation)
     const candidates = await run.scan()
     expect(candidates.endedRegistrations).toEqual([])
@@ -1455,7 +1456,7 @@ describe("collection of shared Codex records", () => {
         await rm(file)
       },
     })
-    await entered.promise
+    await settled("the winning collection entering removeRecord", entered.promise)
     let posts = 0
     const registrar = (async () => {
       if (
@@ -1611,7 +1612,7 @@ describe("collection of shared Codex records", () => {
         active--
       }
     })
-    await entered.promise
+    await settled("the large scan's held first record read", entered.promise)
     expect(reads).toBe(1)
     release.resolve()
     expect((await scan).live.size).toBe(65)
@@ -1673,7 +1674,7 @@ describe("shared Codex marker scan I/O", () => {
       readEnded,
     )
     try {
-      await entered.promise
+      await settled("the marker scan's held first ended-marker read", entered.promise)
       expect(reads).toBe(1)
       expect(markers).toBe(1)
       release.resolve()
@@ -1686,7 +1687,7 @@ describe("shared Codex marker scan I/O", () => {
       ).rejects.toThrow("marker I/O failed")
     } finally {
       release.resolve()
-      await scanning.catch(() => undefined)
+      await settled("the marker scan to end", scanning).catch(() => undefined)
     }
   })
 })

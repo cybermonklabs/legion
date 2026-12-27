@@ -317,7 +317,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
 			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
-		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#(package level) insert messages", route: "no HTTP route (storetest)",
+		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", route: "no HTTP route (storetest)",
 			reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
@@ -347,6 +347,22 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		rows = append(rows, ownDismissRow{name: copied.name, site: copied.site, route: "no HTTP route (the release pass moved-posts-copy)",
 			reason: "the copy carries each post a release before this one stored as a message to its comment; it is no person's write"})
 	}
+	for _, seed := range []struct{ name, site string }{
+		{"list seed's asks", "store/storetest/listseed/listseed.go#asksStatement insert asks"},
+		{"list seed's thread asks", "store/storetest/listseed/listseed.go#threadAsksStatement insert asks"},
+		{"list seed's issue comments", "store/storetest/listseed/listseed.go#issueCommentsStatement insert comments"},
+		{"list seed's document comments", "store/storetest/listseed/listseed.go#documentCommentsStatement insert comments"},
+		{"list seed's direct messages", "store/storetest/listseed/listseed.go#rootsStatement insert messages"},
+		{"list seed's sessions' answers", "store/storetest/listseed/listseed.go#answersStatement insert messages"},
+		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert messages"},
+		{"list seed's own replies", "store/storetest/listseed/listseed.go#ownRepliesStatement insert messages"},
+	} {
+		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (storetest)",
+			reason: "the list seed inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})
+	}
+	rows = append(rows, ownDismissRow{name: "issue list seed's board asks", site: "store/storetest/issuelistseed/issuelistseed.go#writeBoard insert asks",
+		route:  "no HTTP route (storetest)",
+		reason: "the issue list seed inserts generated open asks into an issue-list test's or the load stack's database before the reads they measure, not a person's own write"})
 	return rows
 }
 
