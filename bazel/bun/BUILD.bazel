@@ -30,25 +30,34 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
-tool_harness_test(
-    name = "case_cap_test",
-    size = "small",
-    src = "case-cap.test.sh",
-    data = [
-        "case-caps.ts",
-        "case-timeout.sh",
-        "row-alarm.ts",
-        "runner.sh",
-        "//bazel/casecap:check",
-        "//packages/test-fixtures:srcs",
-        "@bun",
-    ],
-    env = {
-        "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
-        "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
-    },
-    tools = ["tar"],
-)
+# One script, two parts, each a small target of its own: the case caps and the runner's end, and
+# the list of running rows that row-alarm.ts reads.
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "case-cap.test.sh",
+        args = [part],
+        data = [
+            "case-caps.ts",
+            "case-timeout.sh",
+            "row-alarm.ts",
+            "runner.sh",
+            "//bazel/casecap:check",
+            "//packages/test-fixtures:srcs",
+            "@bun",
+        ],
+        env = {
+            "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
+            "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
+        },
+        tools = ["tar"],
+    )
+    for name, part in [
+        ("case_cap_test", "caps"),
+        ("running_rows_test", "rows"),
+    ]
+]
 
 bun_test(
     name = "bun_test",

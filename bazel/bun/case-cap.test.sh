@@ -77,6 +77,32 @@ run() (
   shift
   bash "$runner" bun - pkg --junit --case-cap-checker check script _main/bazel/bun/case-caps.ts -- bun run test --timeout=100 "$@"
 )
+
+# budget runs the runner over the held directory: it takes a run's name, then the variables it
+# sets (no inherited end or TEST_TIMEOUT; RUN_DIRECTORY picks the directory, held by default),
+# then the runner's own arguments.
+budget() (
+  export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/$1 XML_OUTPUT_FILE=$scratch/$1.xml
+  export LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//held:budget
+  mkdir "$TEST_TMPDIR"
+  shift
+  unset LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET TEST_TIMEOUT
+  RUN_DIRECTORY=held
+  while [[ "${1:-}" == [A-Z]*=* ]]; do export "${1?}"; shift; done
+  bash "$runner" bun - "$RUN_DIRECTORY" "$@"
+)
+capped=(--junit --case-cap-checker check - _main/bazel/bun/case-caps.ts --)
+
+# //bazel/bun:case_cap_test runs this script with "caps", the case caps and the runner's end, and
+# //bazel/bun:running_rows_test with "rows", the running rows' list: each part spends seconds of
+# real time, and the two together would crowd one small target's 60 s.
+part=${1:-}
+case $part in
+  caps | rows) ;;
+  *) echo "case-cap.test.sh: the part is caps or rows, not '$part'" >&2; exit 2 ;;
+esac
+
+if [ "$part" = caps ]; then
 run seeded --test-name-pattern '^nested seeded$'
 run dollar --test-name-pattern '^dollar \$afalse body$'
 grep -F 'name="dollar $afalse"' "$scratch/dollar.xml"
@@ -168,19 +194,7 @@ assert_case_timeout 'a.test.ts --timeout=60000 ' LEGION_DEADLINE_END= bash "$tim
 assert_case_timeout 'a.test.ts --timeout=5000 ' LEGION_DEADLINE_END=1025 bash "$timeout_script" --timeout 5000 a.test.ts
 
 # Where nothing has named the end, the runner names it first: Bazel's TEST_TIMEOUT from now, less
-# deadline.sh's 5 s lead with its floor of 1 s. budget takes a run's name, then the variables it
-# sets (no inherited end or TEST_TIMEOUT; RUN_DIRECTORY picks the directory, held by default),
-# then the runner's own arguments.
-budget() (
-  export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/$1 XML_OUTPUT_FILE=$scratch/$1.xml
-  export LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//held:budget
-  mkdir "$TEST_TMPDIR"
-  shift
-  unset LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET TEST_TIMEOUT
-  RUN_DIRECTORY=held
-  while [[ "${1:-}" == [A-Z]*=* ]]; do export "${1?}"; shift; done
-  bash "$runner" bun - "$RUN_DIRECTORY" "$@"
-)
+# deadline.sh's 5 s lead with its floor of 1 s.
 clock=PATH=$scratch/clock:$PATH
 assert_end() {
   local want=$1 name=$2 got
@@ -210,7 +224,6 @@ const args = readFileSync('/proc/self/cmdline', 'utf8').split('\0');
 console.log(`budget: ${process.env.LEGION_DEADLINE_END} ${args.filter((arg) => arg.startsWith('--timeout')).join(' ')}`);
 test('budget', () => console.log('the row ran'));
 EOF
-capped=(--junit --case-cap-checker check - _main/bazel/bun/case-caps.ts --)
 if budget budget-run "$clock" TEST_TIMEOUT=30 "${capped[@]}" bun test budget.test.ts > "$scratch/budget-run.log" 2>&1; then
   echo 'a row that started after the end of its target ran' >&2
   exit 1
@@ -221,7 +234,9 @@ if grep -F 'the row ran' "$scratch/budget-run.log"; then
   echo 'the refused row ran' >&2
   exit 1
 fi
+fi
 
+if [ "$part" = rows ]; then
 # Each wait on Bun's fake clock ends at the end of the target's budget in real time, whether the
 # row has advanced the fake clock past that end or held it while real time ran: turnsUntil and
 # settledInRealTime, the two callers of realTimeDeadline. Each is timed from outside Bun, by date,
@@ -249,17 +264,18 @@ test('waits on the held clock', async () => {
   jest.useRealTimers();
 });
 EOF
+
+# Each run below spends seconds of real time, so all of them start at once, after their fixtures
+# are written, and each is checked once they have all ended.
+launch() (
+  local name=$1
+  shift
+  budget "$name" "$@" > "$scratch/$name.log" 2>&1
+  echo "$?" > "$scratch/$name.status"
+)
+status_of() { cat "$scratch/$1.status"; }
 for held in advanced held; do
-  budget "held-$held" TEST_TIMEOUT=10 HELD_CLOCK=$held "${capped[@]}" bun test --timeout 60000 held-clock.test.ts > "$scratch/held-$held.log" 2>&1
-  grep "^held clock " "$scratch/held-$held.log"
-  for wait in turnsUntil settledInRealTime; do
-    from=$(sed -n "s/^held clock $wait: \(-\{0,1\}[0-9]*\) ms from the end: $wait gave up waiting for a fact that never holds, at the end of the target's budget .*/\1/p" "$scratch/held-$held.log")
-    if [ -z "$from" ] || ((from < -100 || from > 1000)); then
-      printf '%s on the %s fake clock gave up %s ms from the end of the target, not at it\n' "$wait" "$held" "${from:-UNKNOWN}" >&2
-      cat "$scratch/held-$held.log" >&2
-      exit 1
-    fi
-  done
+  launch "held-$held" TEST_TIMEOUT=10 HELD_CLOCK=$held "${capped[@]}" bun test --timeout 60000 held-clock.test.ts &
 done
 
 # case-caps.ts keeps one entry per running row body, with its title, in a set row-alarm.ts reads. A
@@ -287,13 +303,7 @@ test('left by every body before it', async () => {
 });
 EOF
 for caps in default _main/fragment.tsv; do
-  if budget "titles-${caps##*/}" TEST_TIMEOUT=60 LEGION_CASE_CAPS=$caps "${capped[@]}" bun test titles.test.ts > "$scratch/titles.log" 2>&1; then
-    echo 'the row killed by its own limit passed' >&2
-    exit 1
-  fi
-  grep -F '(fail) killed by its own limit' "$scratch/titles.log"
-  grep -F ' 9 pass' "$scratch/titles.log" && grep -F ' 1 fail' "$scratch/titles.log" ||
-    { cat "$scratch/titles.log" >&2; exit 1; }
+  launch "titles-${caps##*/}" TEST_TIMEOUT=60 LEGION_CASE_CAPS=$caps "${capped[@]}" bun test titles.test.ts &
 done
 
 # A row that gives no timeout of its own leaves the set at the command's limit only where that
@@ -314,11 +324,7 @@ test('read after that limit', async () => {
 }, 10_000);
 EOF
   listed=$([ "$directory" = unknown ] && echo 1 || echo 0)
-  if budget "limit-$directory" TEST_TIMEOUT=60 RUN_DIRECTORY=limits/$directory EXPECT_LISTED=$listed "${capped[@]}" bun test --timeout 300 default-limit.test.ts > "$scratch/limit.log" 2>&1; then
-    echo 'the row killed at the command limit passed' >&2
-    exit 1
-  fi
-  grep -F '(pass) read after that limit' "$scratch/limit.log" || { cat "$scratch/limit.log" >&2; exit 1; }
+  launch "limit-$directory" TEST_TIMEOUT=60 RUN_DIRECTORY=limits/$directory EXPECT_LISTED=$listed "${capped[@]}" bun test --timeout 300 default-limit.test.ts &
 done
 
 # A bun test that a row starts inherits the runner's LEGION_BUN_TIMEOUT_MS (200 here) but names a
@@ -343,6 +349,48 @@ test('a nested bun test keeps its hanging row listed', async () => {
   expect(out + err).toContain('(pass) reads its neighbour');
 }, 20_000);
 EOF
-budget nested TEST_TIMEOUT=60 CASE_CAPS_PATH="$runfiles/_main/bazel/bun/case-caps.ts" "${capped[@]}" bun test --timeout 200 outer.test.ts > "$scratch/nested.log" 2>&1 ||
+launch nested TEST_TIMEOUT=60 CASE_CAPS_PATH="$runfiles/_main/bazel/bun/case-caps.ts" "${capped[@]}" bun test --timeout 200 outer.test.ts &
+
+# Hooks are listed too, as "<hook> in <file>": a finished beforeAll is gone by the first row, and an
+# afterAll that hangs is listed while it hangs, until its own 1 s limit fails it.
+cat > "$runfiles/_main/held/hooks.test.ts" <<'EOF'
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+const titles = () => [...((globalThis as Record<symbol, Set<{ title: string }> | undefined>)[Symbol.for('legion.runningRowTitles')] ?? [])].map((row) => row.title);
+beforeAll(async () => {});
+test('a finished hook is not listed', () => expect(titles()).toEqual(['a finished hook is not listed']));
+afterAll(() => {
+  setTimeout(() => console.log(`LISTED ${JSON.stringify(titles())}`), 300);
+  return new Promise(() => {});
+}, 1_000);
+EOF
+launch hooks TEST_TIMEOUT=60 "${capped[@]}" bun test hooks.test.ts &
+wait
+
+for held in advanced held; do
+  grep "^held clock " "$scratch/held-$held.log"
+  for wait in turnsUntil settledInRealTime; do
+    from=$(sed -n "s/^held clock $wait: \(-\{0,1\}[0-9]*\) ms from the end: $wait gave up waiting for a fact that never holds, at the end of the target's budget .*/\1/p" "$scratch/held-$held.log")
+    if [ -z "$from" ] || ((from < -100 || from > 1000)); then
+      printf '%s on the %s fake clock gave up %s ms from the end of the target, not at it\n' "$wait" "$held" "${from:-UNKNOWN}" >&2
+      cat "$scratch/held-$held.log" >&2
+      exit 1
+    fi
+  done
+done
+for caps in default fragment.tsv; do
+  log=$scratch/titles-$caps.log
+  [ "$(status_of "titles-$caps")" != 0 ] || { echo 'the row killed by its own limit passed' >&2; exit 1; }
+  grep -F '(fail) killed by its own limit' "$log" && grep -F ' 9 pass' "$log" && grep -F ' 1 fail' "$log" ||
+    { cat "$log" >&2; exit 1; }
+done
+for directory in known unknown; do
+  [ "$(status_of "limit-$directory")" != 0 ] || { echo 'the row killed at the command limit passed' >&2; exit 1; }
+  grep -F '(pass) read after that limit' "$scratch/limit-$directory.log" || { cat "$scratch/limit-$directory.log" >&2; exit 1; }
+done
+[ "$(status_of nested)" = 0 ] && grep -F '(pass) reads its neighbour' "$scratch/nested.log" ||
   { cat "$scratch/nested.log" >&2; exit 1; }
-grep -F '(pass) reads its neighbour' "$scratch/nested.log"
+[ "$(status_of hooks)" != 0 ] || { echo 'the afterAll that hangs past its limit passed' >&2; exit 1; }
+grep -F '(pass) a finished hook is not listed' "$scratch/hooks.log" &&
+  grep -F 'LISTED ["afterAll in held/hooks.test.ts"]' "$scratch/hooks.log" ||
+  { cat "$scratch/hooks.log" >&2; exit 1; }
+fi

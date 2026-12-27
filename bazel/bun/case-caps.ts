@@ -271,12 +271,29 @@ function wrap(fn: Registration, describe: boolean): Registration {
   return wrapped;
 }
 
+// A hook is listed as running the same way, titled "<hook> in <file>", so that the alarm names a
+// hook that hangs. It takes the limit a row takes: its own timeout, else Bun's default.
+function hooked(kind: string, register: Registration): Registration {
+  return (...args: unknown[]) => {
+    const at = args.findIndex((arg) => typeof arg === "function");
+    if (at !== -1) {
+      const title = `${kind} in ${relative(root!, Bun.main)}`;
+      args[at] = recorded(title, args[at] as Registration, args[at + 1]);
+    }
+    return register(...args);
+  };
+}
+
 const exports = { ...native };
 native.mock.module("bun:test", () => ({
   ...exports,
   describe: wrap(exports.describe as Registration, true),
   test: wrap(exports.test as Registration, false),
   it: wrap(exports.it as Registration, false),
+  beforeAll: hooked("beforeAll", exports.beforeAll as Registration),
+  afterAll: hooked("afterAll", exports.afterAll as Registration),
+  beforeEach: hooked("beforeEach", exports.beforeEach as Registration),
+  afterEach: hooked("afterEach", exports.afterEach as Registration),
   setDefaultTimeout: (ms: number) => {
     // The larger figure keeps an entry the longer, never shorter than Bun's own limit.
     if (defaultLimit !== undefined) defaultLimit = Math.max(defaultLimit, ms);
