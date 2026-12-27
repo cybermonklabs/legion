@@ -291,8 +291,13 @@ type request struct {
 	Generation int64     `json:"generation"`
 	Attempt    uuid.UUID `json:"attempt,omitzero"`
 	Argv       []string  `json:"argv,omitempty"`
-	Dir        string    `json:"dir,omitempty"`
-	Instance   uint64    `json:"instance,omitempty"`
+	// Env is the environment this launch asks for, carried over the authenticated socket
+	// rather than through argv, where its values would be readable by every process. EnvSet
+	// tells an empty environment, which a caller may ask for, from none named, which inherits.
+	Env      []string `json:"env,omitempty"`
+	EnvSet   bool     `json:"env_set,omitempty"`
+	Dir      string   `json:"dir,omitempty"`
+	Instance uint64   `json:"instance,omitempty"`
 	// Namespace asks for the one approved set of process attributes: the tool namespaces the
 	// helper is started with. The caller names the mode it wants, never the attributes
 	// themselves, so a client cannot ask this reaper to fork with attributes of its choosing.
@@ -516,22 +521,35 @@ func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, erro
 // socket supplies. A zero stdio leaves the child with none, which is what a caller in this
 // process asks for.
 func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
+	return s.startWithEnv(id, argv, dir, nil, false, stdio, namespaced)
+}
+
+// startWithEnv is startWith with the launch's own environment. envSet distinguishes an empty
+// environment, which a caller may ask for, from none named, which inherits this reaper's.
+func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env []string, envSet bool, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
 	if len(argv) == 0 {
 		return Child{}, errors.New("reaper: the attempt names no program")
 	}
-	// The program is opened and tested for execute permission before anything is recorded or
-	// cloned. A program that is missing, or that this reaper may not execute, is refused here,
-	// with nothing cloned and no record of a fork. Go's Start clones first and execs inside the
-	// child, so a failure discovered there is a process that existed and was reaped, which
-	// cannot honestly be called a call that never started: the outcome would be right and the
-	// proof behind it false.
-	program, err := unix.Open(argv[0], unix.O_PATH|unix.O_CLOEXEC, 0)
+	// The program is opened, tested for execute permission, and then executed **through that
+	// descriptor**, before anything is recorded or cloned. Two separate things rest on this.
+	//
+	// A program that is missing or not executable is refused here, with nothing cloned and no
+	// record of a fork: Go's Start clones first and execs inside the child, so a failure found
+	// there is a process that existed and was reaped, which cannot be called a call that never
+	// started — the outcome would be right and the proof behind it false.
+	//
+	// And what runs is the file this reaper opened, not whatever the path names a moment later.
+	// Checking a path and then execing it leaves a window in which the path can be repointed at
+	// another program; a descriptor cannot be repointed. The open is O_RDONLY rather than
+	// O_PATH because /proc/self/fd re-opens the file, and an O_PATH descriptor carries no access
+	// rights to re-open with: execing one fails with EACCES, which is how the first version of
+	// this failed its own suite.
+	program, err := os.OpenFile(argv[0], os.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
 	}
-	err = unix.Faccessat(program, "", unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS)
-	_ = unix.Close(program)
-	if err != nil {
+	defer program.Close()
+	if err := unix.Faccessat(int(program.Fd()), "", unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS); err != nil {
 		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
 	}
 	s.mu.Lock()
@@ -560,8 +578,12 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 		return Child{}, err
 	}
 	s.mu.Unlock()
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := exec.Command("/proc/self/fd/"+strconv.Itoa(int(program.Fd())), argv[1:]...)
+	cmd.Args[0] = argv[0]
 	cmd.Dir = dir
+	if envSet {
+		cmd.Env = env
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio[0], stdio[1], stdio[2]
 	// The only attributes this reaper applies are its own: a process group of its own always,
 	// and the one approved namespace set when the caller asked for that mode. A caller never

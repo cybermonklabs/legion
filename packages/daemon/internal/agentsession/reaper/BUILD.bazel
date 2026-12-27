@@ -34,16 +34,7 @@ go_library(
 
 go_test(
     name = "reaper_test",
-    srcs = [
-        "cgroup_linux_test.go",
-        "challenge_linux_test.go",
-        "consume_linux_test.go",
-        "fake_cgroup_test.go",
-        "generation_linux_test.go",
-        "launch_linux_test.go",
-        "reaper_linux_test.go",
-        "recover_linux_test.go",
-    ],
+    srcs = glob(["*_test.go"]),  # keep
     embed = [":reaper"],
     deps = [
         "@org_golang_x_sys//unix",
@@ -66,20 +57,16 @@ go_test(
 go_test(
     name = "reaper_cgroup_test",
     size = "small",
-    srcs = [
-        "cgroup_linux_test.go",
-        "challenge_linux_test.go",
-        "consume_linux_test.go",
-        "fake_cgroup_test.go",
-        "generation_linux_test.go",
-        "reaper_linux_test.go",
-        "recover_linux_test.go",
-    ],
+    srcs = glob(["*_test.go"]),  # keep
     embed = [":reaper"],
     env = {"LEGION_REQUIRE_CGROUP2": "1"},
     tags = [
         "manual",
         "requires-cgroup2",
     ],
-    deps = ["@com_github_google_uuid//:uuid"],
+    deps = [
+        "//packages/daemon/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
+    ],
 )

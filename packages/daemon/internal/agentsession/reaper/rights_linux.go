@@ -67,7 +67,7 @@ func (s *Supervisor) forkWithRights(req request, stdio [stdioRights]*os.File) (C
 			_ = f.Close()
 		}
 	}()
-	return s.startWith(req.Attempt, req.Argv, req.Dir, stdio, req.Namespace)
+	return s.startWithEnv(req.Attempt, req.Argv, req.Dir, req.Env, req.EnvSet, stdio, req.Namespace)
 }
 
 // Identity is the reaper's own consume-time tuple: the process that takes every fork right of
@@ -87,15 +87,23 @@ func (c *Client) Identity() (Child, error) {
 // for the fork is the reaper's own. namespaced asks for the one approved process-attribute set,
 // the tool namespaces; no other attribute can be asked for.
 func (c *Client) Launch(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
-	return c.launchFiles(id, argv, dir, stdio[:], namespaced)
+	return c.launchFiles(id, argv, dir, nil, false, stdio[:], namespaced)
+}
+
+// LaunchEnv is Launch with the environment the helper is to get. A nil env leaves it the reaper's;
+// a non-nil one, empty included, is the whole environment, and it travels over this authenticated
+// connection rather than through argv.
+func (c *Client) LaunchEnv(id uuid.UUID, argv []string, dir string, env []string, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
+	return c.launchFiles(id, argv, dir, env, env != nil, stdio[:], namespaced)
 }
 
 // launchFiles is Launch over a slice, so a test can hand over the wrong number of descriptors
 // and see the reaper refuse.
-func (c *Client) launchFiles(id uuid.UUID, argv []string, dir string, files []*os.File, namespaced bool) (Child, error) {
+func (c *Client) launchFiles(id uuid.UUID, argv []string, dir string, env []string, envSet bool, files []*os.File, namespaced bool) (Child, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	req := request{Op: "launch", Generation: c.generation, Attempt: id, Argv: argv, Dir: dir, Namespace: namespaced}
+	req := request{Op: "launch", Generation: c.generation, Attempt: id, Argv: argv, Dir: dir,
+		Env: env, EnvSet: envSet, Namespace: namespaced}
 	line, err := json.Marshal(req)
 	if err != nil {
 		return Child{}, fmt.Errorf("reaper: launch: %w", err)

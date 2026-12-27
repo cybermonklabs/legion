@@ -96,7 +96,7 @@ func TestALaunchNeedsExactlyThreeRights(t *testing.T) {
 		if err := c.Claim(id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.launchFiles(id, []string{"/bin/true"}, dir, rights, false); !errors.Is(err, ErrRights) {
+		if _, err := c.launchFiles(id, []string{"/bin/true"}, dir, nil, false, rights, false); !errors.Is(err, ErrRights) {
 			t.Fatalf("a launch with %s answered %v; want ErrRights", name, err)
 		}
 		if held, err := c.Attempts(); err != nil {
