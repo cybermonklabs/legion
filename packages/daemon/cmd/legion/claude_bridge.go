@@ -12,8 +12,11 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -26,6 +29,14 @@ func newClaudeBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int { return runClaudeBridge(ctx, cmd, args, stdout, stderr) })
 	return cmd
+}
+
+func shareCheckout(env []string) error {
+	checkout, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("read the role's starting directory: %w", err)
+	}
+	return claudelaunch.ShareCheckout(shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable), checkout)
 }
 
 func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, stdout, stderr io.Writer) int {
@@ -41,6 +52,10 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		fmt.Fprintln(stderr, claudeBridgeUsage)
 		return 2
+	}
+	if err := shareCheckout(cfg.Env); err != nil {
+		redact.PrintRefusal(stderr, "legion claude-bridge", err)
+		return 1
 	}
 	frames, release, err := ownDescriptor(stdout)
 	if err != nil {

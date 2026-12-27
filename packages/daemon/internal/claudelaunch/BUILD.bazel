@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "claudelaunch",
-    srcs = ["claudelaunch.go"],
+    srcs = [
+        "checkout.go",
+        "claudelaunch.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/claudelaunch",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -14,8 +17,15 @@ go_library(
 go_test(
     name = "claudelaunch_test",
     size = "small",
-    srcs = ["claudelaunch_test.go"],
+    srcs = [
+        "checkout_test.go",
+        "claudelaunch_test.go",
+    ],
     embed = [":claudelaunch"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/claim"],
+    tools = ["claude"],  # keep
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/testwait",
+    ],
 )

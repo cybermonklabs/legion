@@ -80,6 +80,7 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 		"--replay-user-messages",
 		"--thinking-display", "summarized",
 		"--permission-mode", "bypassPermissions",
+		"--setting-sources", "user",
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}

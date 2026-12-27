@@ -54,6 +54,25 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	}
 }
 
+func TestClaudeBridgeSharesTheCheckoutItStartsInBeforeClaudeCodeStarts(t *testing.T) {
+	t.Parallel()
+	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configDir := t.TempDir()
+	startClaudeBridge(t, "readlink \"$CLAUDE_CONFIG_DIR/skills\" > \"$CLAUDE_CONFIG_DIR/seen\"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n",
+		stdout, "CLAUDE_CONFIG_DIR="+configDir)
+	seen, err := os.ReadFile(filepath.Join(configDir, "seen"))
+	if want := filepath.Join(checkout, ".claude", "skills") + "\n"; err != nil || string(seen) != want {
+		t.Errorf("Claude Code started with its skills linked to %q (%v), want the checkout's, %q", seen, err, want)
+	}
+}
+
 func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	t.Parallel()
 	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
