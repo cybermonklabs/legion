@@ -342,6 +342,15 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
+func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
+	t.Helper()
+	actor, human, err := served.optionalActor(request)
+	if err != nil {
+		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
+	}
+	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+}
+
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {
@@ -2517,7 +2526,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 }
 
 // The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
-// person, and a personal bearer needs the person scope (decideDocumentSocketCaller). The
+// person, and a personal bearer needs the person scope (refuseDocumentSocketCredential). The
 // same room admits the person's cookie, and the token sent beside that cookie decides, so it is
 // refused too: a bearer is the connection's credential whatever rides beside it.
 func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
