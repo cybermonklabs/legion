@@ -1095,11 +1095,17 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		return nil
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
-		// A listing records what Dispatch shows but supplies no authority to resume a stop.
-		if stored.DispatchStatus == summary.Status && stored.LastDispatchSeq >= summary.Seq {
+		seq := summary.Seq
+		switch {
+		case summary.Status == "todo" && stored.DispatchStatus == "todo":
+			return nil
+		case workflow.UnappliedStoppedTodo(*stored, summary):
+			seq = summary.StatusMoveSeq
+		}
+		if stored.DispatchStatus == summary.Status && stored.LastDispatchSeq >= seq {
 			return nil
 		}
-		stored.DispatchStatus, stored.LastDispatchSeq = summary.Status, max(stored.LastDispatchSeq, summary.Seq)
+		stored.DispatchStatus, stored.LastDispatchSeq = summary.Status, max(stored.LastDispatchSeq, seq)
 		return a.engine.WriteIssue(ctx, tx, *stored)
 	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {

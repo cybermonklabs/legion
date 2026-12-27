@@ -213,6 +213,10 @@ func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue, moved 
 		(fact.PersonActor != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
+func UnappliedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
+	return authorizedStoppedTodo(issue, fact, statusMoved(&issue, fact))
+}
+
 func runsNextChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
 }

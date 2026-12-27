@@ -44,7 +44,8 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) && !decides {
+	stoppedTodo := recorded.StoppedBy != "" && listed.Status == "todo"
+	if !record.InWorkflow(recorded) && !decides && !stoppedTodo {
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}
