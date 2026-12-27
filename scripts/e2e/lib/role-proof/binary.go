@@ -77,7 +77,6 @@ func (br baseRead) stands(s *state) bool {
 }
 
 type layer struct {
-	name   string
 	helper *funcNode
 	built  sync.Once
 	state  *state
@@ -371,7 +370,7 @@ func (b *binary) layer(tests []*funcNode) []int {
 	byHelper := make(map[*funcNode]*layer, len(helpers))
 	b.layers, b.testLayer = nil, map[*funcNode]*layer{}
 	for _, h := range helpers {
-		l := &layer{name: holderName(h), helper: h}
+		l := &layer{helper: h}
 		byHelper[h] = l
 		b.layers = append(b.layers, l)
 	}

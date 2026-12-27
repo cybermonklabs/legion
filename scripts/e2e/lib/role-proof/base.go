@@ -461,7 +461,7 @@ func (r *runner) leftOutByDefault(mod module, files map[string]bool, tree string
 func (r *runner) baseTypeErrors(mod module, build goBuild, roots map[string]bool) ([]typeError, string) {
 	defer r.dropParsed()
 	importPaths := slices.Sorted(maps.Keys(roots))
-	bl := r.list(mod, build, "deps", importPaths)
+	bl := r.list(r.listRun(mod, build, "deps", importPaths))
 	for _, importPath := range importPaths {
 		for _, id := range testVariants(importPath) {
 			if bl.pkgs[id] != nil {
@@ -611,20 +611,24 @@ func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 		add(bin.importPath, bin.build)
 	}
 	mods := slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) })
+	started := time.Now()
+	listings := map[module][]*goRun{}
 	var ahead []*goRun
 	for _, mod := range mods {
 		for _, build := range inOrder(builds[mod]) {
-			if !build.needsWorkspace() {
-				run, _ := r.listRun(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build])))
+			run := r.listRun(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build])))
+			listings[mod] = append(listings[mod], run)
+			if run.problem == "" {
 				ahead = append(ahead, run)
 			}
 		}
 	}
-	r.runAhead(ahead, 1)
+	r.lap("listing", started)
+	defer r.runAhead(ahead, 1)()
 	for _, mod := range mods {
 		r.readLogicPackages(r.logicListing(mod, slices.Sorted(maps.Values(roots[mod])), goBuild{}.logPrefix("logic")), roots[mod])
-		for _, build := range inOrder(builds[mod]) {
-			r.inventoryOf(r.list(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build]))), builds[mod][build], nil)
+		for _, run := range listings[mod] {
+			r.inventoryOf(r.list(run), builds[mod][run.build], nil)
 		}
 	}
 }

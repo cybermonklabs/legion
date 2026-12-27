@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -106,7 +107,7 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 }
 
 func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots, selected map[string]string) []testEntry {
-	linked, unmade := r.linking(mod, build, "rdeps-extended", slices.Sorted(maps.Values(ext.roots))...)
+	linked, unmade := r.linking(r.linkingRun(mod, build, "rdeps-extended", slices.Sorted(maps.Values(ext.roots))...))
 	roots, only := map[string]string{}, map[string]bool{}
 	var undeclared []undeclaredNames
 	for _, dir := range slices.Sorted(maps.Keys(ext.roots)) {
@@ -126,7 +127,7 @@ func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots
 	if len(roots) == 0 {
 		return nil
 	}
-	l := r.list(mod, build, "deps-extended", slices.Sorted(maps.Values(roots)))
+	l := r.list(r.listRun(mod, build, "deps-extended", slices.Sorted(maps.Values(roots))))
 	l.undeclared = undeclared
 	return r.inventoryOf(l, roots, only)
 }
@@ -169,41 +170,107 @@ func (r *runner) declaredBuild(file string) (module, goBuild, bool) {
 	return mod, fb.build, true
 }
 
-func (r *runner) linkingRun(mod module, build goBuild, step string, patterns ...string) (*goRun, string) {
+func (r *runner) linkingRun(mod module, build goBuild, step string, patterns ...string) *goRun {
 	return r.goListRun(mod, build, step, []string{"-deps", "-test"}, "ImportPath,Dir,Deps,Error,DepsErrors", patterns)
 }
 
-func (r *runner) goListRun(mod module, build goBuild, step string, flags []string, fields string, patterns []string) (*goRun, string) {
-	env := append([]string{r.goWork(mod)}, build.env()...)
-	args := append([]string{"list", "-e"}, flags...)
-	if build.needsWorkspace() {
+func (r *runner) goListRun(mod module, build goBuild, step string, flags []string, fields string, patterns []string) *goRun {
+	run := &goRun{mod: mod, build: build, step: step, env: append([]string{r.goWork(mod)}, build.env()...), args: append([]string{"list", "-e"}, flags...)}
+	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
 		prepared := r.forcedOrder(mod)
 		if prepared.problem != "" {
-			return nil, prepared.problem
+			run.problem = prepared.problem
+			return run
 		}
-		env = append(env, prepared.env...)
-		args = append(args, prepared.flags...)
+		run.env = append(run.env, prepared.env...)
+		run.args = append(run.args, prepared.flags...)
 	}
 	if build.tags != "" {
-		args = append(args, "-tags="+build.tags)
+		run.args = append(run.args, "-tags="+build.tags)
 	}
-	return &goRun{mod: mod, prefix: build.logPrefix(step), env: env, args: append(append(args, "-json="+fields), patterns...)}, ""
+	run.args = append(append(run.args, "-json="+fields), patterns...)
+	return run
 }
 
-func (r *runner) linking(mod module, build goBuild, step string, patterns ...string) (map[string]string, map[string]bool) {
+type buildRoots struct {
+	build            goBuild
+	linking, listing *goRun
+	roots            map[string]string
+	only, excluded   map[string]bool
+}
+
+type moduleRoots struct {
+	linking, listing *goRun
+	roots, selected  map[string]string
+	builds           []*buildRoots
+}
+
+func (r *runner) planListings(fileBuilds map[module]map[goBuild]map[string][]string, changedRoots map[module]map[string]string) (map[module]*moduleRoots, func()) {
 	started := time.Now()
+	planned := map[module]*moduleRoots{}
+	var linking, listing []*goRun
+	for _, mod := range r.tree.modules {
+		plan := &moduleRoots{linking: r.linkingRun(mod, goBuild{}, "rdeps", "./...")}
+		planned[mod], linking = plan, append(linking, plan.linking)
+		for _, build := range inOrder(fileBuilds[mod]) {
+			b := &buildRoots{build: build, linking: r.linkingRun(mod, build, "rdeps", "./..."), roots: map[string]string{}, only: map[string]bool{}}
+			plan.builds = append(plan.builds, b)
+			if b.linking.problem == "" {
+				linking = append(linking, b.linking)
+			}
+		}
+	}
+	r.lap("selection", started)
+	defer r.runAhead(linking, runtime.GOMAXPROCS(0))()
+	for _, mod := range r.tree.modules {
+		plan := planned[mod]
+		plan.roots, _ = r.linking(plan.linking)
+		plan.selected = maps.Clone(plan.roots)
+		maps.Copy(plan.roots, changedRoots[mod])
+		if len(plan.roots) > 0 {
+			plan.listing = r.listRun(mod, goBuild{}, "deps", slices.Sorted(maps.Values(plan.roots)))
+			listing = append(listing, plan.listing)
+		}
+		for _, b := range plan.builds {
+			var picked map[string]string
+			picked, b.excluded = r.linking(b.linking)
+			maps.Copy(plan.selected, picked)
+		}
+		for _, b := range plan.builds {
+			for dir, files := range fileBuilds[mod][b.build] {
+				if _, ok := plan.selected[dir]; !ok && !extensible(fileBuilds[mod], b.build, dir) {
+					continue
+				}
+				b.roots[dir] = importPathOf(mod, dir)
+				for _, file := range files {
+					b.only[file] = true
+				}
+			}
+			if len(b.roots) > 0 {
+				b.listing = r.listRun(mod, b.build, "deps", slices.Sorted(maps.Values(b.roots)))
+				if b.listing.problem == "" {
+					listing = append(listing, b.listing)
+				}
+			}
+		}
+	}
+	return planned, r.runAhead(listing, 1)
+}
+
+func (r *runner) linking(run *goRun) (map[string]string, map[string]bool) {
+	started := time.Now()
+	mod, build := run.mod, run.build
 	picked, excluded := map[string]string{}, map[string]bool{}
 	where := buildWhere(mod, build)
 	activity := r.activity("selection", where, 0)
 	defer activity.end()
-	run, problem := r.linkingRun(mod, build, step, patterns...)
-	if problem != "" {
-		r.incompleteAt(where, problem)
+	if run.problem != "" {
+		r.incompleteAt(where, run.problem)
 		r.progress("selection %s: not run, as its workspace is not ready, in %s", where, r.lap("selection", started))
 		return picked, excluded
 	}
-	prefix := run.prefix
-	stdout, exit := r.runLogged(mod, prefix, run.env, "go", run.args)
+	prefix := build.logPrefix(run.step)
+	stdout, exit := r.output(run)
 	if exit != 0 {
 		r.incompleteAt(where, fmt.Sprintf("go list -deps -test, which selects the tests, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err")))
 	}

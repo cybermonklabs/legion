@@ -127,7 +127,6 @@ type runner struct {
 	basePhases                map[string]time.Duration
 	noCallee, baseNoCallee    int
 	baseCache                 string
-	ahead                     map[string]*goRun
 	baseTreeID                string
 	goEnv                     []string
 	baseModules               []baseModule
@@ -142,7 +141,7 @@ type runner struct {
 var phaseNames = []string{"selection", "listing", "type check", "ssa", "fixpoint", "walks", "per-test fixpoints"}
 
 func newRunner(tree string) *runner {
-	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, contexts: map[module]*goContext{}, phases: map[string]time.Duration{}, read: map[string]bool{}, ahead: map[string]*goRun{}}
+	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, contexts: map[module]*goContext{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
 }
 
 func (r *runner) progress(format string, args ...any) {

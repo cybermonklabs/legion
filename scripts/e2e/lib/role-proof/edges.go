@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,12 +14,15 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 )
 
 type edge struct {
@@ -178,63 +182,91 @@ func (r *runner) goWork(mod module) string {
 
 type goRun struct {
 	mod            module
-	prefix         string
+	build          goBuild
+	step, problem  string
 	env, args      []string
 	done           chan struct{}
 	stdout, stderr []byte
 	exit           int
 }
 
-func (r *runner) runAhead(runs []*goRun, workers int) {
+func (r *runner) runAhead(runs []*goRun, workers int) func() {
+	ctx, cancel := context.WithCancel(context.Background())
 	for _, run := range runs {
 		run.done = make(chan struct{})
-		r.ahead[r.logName(run.prefix, run.mod, "args")] = run
 	}
 	var next atomic.Int64
+	var running sync.WaitGroup
 	for range min(workers, len(runs)) {
-		go func() {
-			for i := next.Add(1) - 1; i < int64(len(runs)); i = next.Add(1) - 1 {
+		running.Go(func() {
+			for i := next.Add(1) - 1; i < int64(len(runs)) && ctx.Err() == nil; i = next.Add(1) - 1 {
 				run := runs[i]
-				run.stdout, run.stderr, run.exit = r.execute(run.mod, run.env, "go", run.args)
+				cmd := r.command(ctx, run.mod, run.env, "go", run.args)
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+				run.stdout, run.stderr, run.exit = execute(cmd)
 				close(run.done)
 			}
-		}()
+		})
 	}
+	stop := func() {
+		cancel()
+		running.Wait()
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		defer signal.Stop(signals)
+		select {
+		case <-ctx.Done():
+		case <-signals:
+			stop()
+			os.Exit(2)
+		}
+	}()
+	return stop
+}
+
+func (r *runner) output(run *goRun) ([]byte, int) {
+	if run.done == nil {
+		return r.runLogged(run.mod, run.build.logPrefix(run.step), run.env, "go", run.args)
+	}
+	<-run.done
+	stdout, stderr := run.stdout, run.stderr
+	run.stdout, run.stderr = nil, nil
+	r.writeRun(run.mod, run.build.logPrefix(run.step), run.env, "go", run.args, stdout, stderr, run.exit)
+	return stdout, run.exit
 }
 
 func (r *runner) runLogged(mod module, prefix string, env []string, name string, args []string) ([]byte, int) {
-	var stdout, stderr []byte
-	var exit int
-	key := r.logName(prefix, mod, "args")
-	if run := r.ahead[key]; run != nil {
-		delete(r.ahead, key)
-		if name != "go" || !slices.Equal(run.env, env) || !slices.Equal(run.args, args) {
-			defect("the command of logs/%s was run ahead as go %s with %s, and it is %s %s with %s", key, strings.Join(run.args, " "), strings.Join(run.env, " "), name, strings.Join(args, " "), strings.Join(env, " "))
-		}
-		<-run.done
-		stdout, stderr, exit = run.stdout, run.stderr, run.exit
-	} else {
-		stdout, stderr, exit = r.execute(mod, env, name, args)
-	}
-	shown := strings.ReplaceAll(fmt.Sprintf("cd %s && %s %s %s\n", mod.dir, strings.Join(env, " "), name, strings.Join(args, " ")), r.headTree, r.treeMark)
-	r.writeLog(key, []byte(shown))
-	r.writeLog(r.logName(prefix, mod, "out"), stdout)
-	r.writeLog(r.logName(prefix, mod, "err"), stderr)
-	r.writeLog(r.logName(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
+	stdout, stderr, exit := execute(r.command(context.Background(), mod, env, name, args))
+	r.writeRun(mod, prefix, env, name, args, stdout, stderr, exit)
 	return stdout, exit
 }
 
-func (r *runner) execute(mod module, env []string, name string, args []string) ([]byte, []byte, int) {
-	cmd := exec.Command(name, args...)
+func (r *runner) writeRun(mod module, prefix string, env []string, name string, args []string, stdout, stderr []byte, exit int) {
+	shown := strings.ReplaceAll(fmt.Sprintf("cd %s && %s %s %s\n", mod.dir, strings.Join(env, " "), name, strings.Join(args, " ")), r.headTree, r.treeMark)
+	r.writeLog(r.logName(prefix, mod, "args"), []byte(shown))
+	r.writeLog(r.logName(prefix, mod, "out"), stdout)
+	r.writeLog(r.logName(prefix, mod, "err"), stderr)
+	r.writeLog(r.logName(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
+}
+
+func (r *runner) command(ctx context.Context, mod module, env []string, name string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
 	cmd.Env = append(os.Environ(), env...)
+	return cmd
+}
+
+func execute(cmd *exec.Cmd) ([]byte, []byte, int) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	exit := 0
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
-			fmt.Fprintf(&stderr, "\nrole-proof-inventory: %s did not run: %v\n", name, err)
+			fmt.Fprintf(&stderr, "\nrole-proof-inventory: %s did not run: %v\n", cmd.Args[0], err)
 			exit = -1
 		} else {
 			exit = exitErr.ExitCode()

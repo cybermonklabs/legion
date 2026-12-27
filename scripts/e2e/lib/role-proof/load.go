@@ -156,31 +156,27 @@ type parsedFile struct {
 	err  error
 }
 
-func (r *runner) listRun(mod module, build goBuild, step string, importPaths []string) (*goRun, string) {
+func (r *runner) listRun(mod module, build goBuild, step string, importPaths []string) *goRun {
 	return r.goListRun(mod, build, step, []string{"-test", "-deps", "-export", "-compiled"}, listFields, importPaths)
 }
 
-func (b goBuild) needsWorkspace() bool {
-	return slices.Contains(strings.Split(b.tags, ","), "odatrace")
-}
-
-func (r *runner) list(mod module, build goBuild, step string, importPaths []string) *listing {
+func (r *runner) list(run *goRun) *listing {
+	mod, build := run.mod, run.build
 	started := time.Now()
 	goarch := build.goarch
 	if goarch == "" {
 		goarch = defaultGOARCH()
 	}
-	l := &listing{r: r, mod: mod, build: build, logs: build.logPrefix(step), goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
+	l := &listing{r: r, mod: mod, build: build, logs: build.logPrefix(run.step), goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
 	activity := r.activity("loading", l.where(), 0)
 	defer activity.end()
-	run, problem := r.listRun(mod, build, step, importPaths)
-	if problem != "" {
-		l.incomplete("%s", problem)
+	if run.problem != "" {
+		l.incomplete("%s", run.problem)
 		l.unlisted = true
 		r.progress("listing %s: not run, as its workspace is not ready, in %s", l.where(), r.lap("listing", started))
 		return l
 	}
-	stdout, exit := r.runLogged(mod, l.logs, run.env, "go", run.args)
+	stdout, exit := r.output(run)
 	if exit != 0 {
 		l.incomplete("go list -test -deps -export -compiled, which lists the tests, exited %d (logs/%s)", exit, r.logName(l.logs, mod, "err"))
 	}
