@@ -142,6 +142,7 @@ TOOLS = {
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
     ),
+    "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
