@@ -168,6 +168,7 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 
 type partsLookup struct {
 	id, block string
+	list      string
 	held      []string
 	open      *partsOpen
 }
@@ -200,13 +201,13 @@ func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 	t.Helper()
 	artifact := func(issue, slug string) string { return "dispatch://" + issue + "/artifact/" + slug + "#b-b1" }
 	cases := []partsLookup{
-		{id: "55555555-5555-4555-8555-555555555661", block: "ACME-61/reused-md#b1",
+		{id: "55555555-5555-4555-8555-555555555661", block: "ACME-61/reused-md#b1", list: "ACME-6",
 			held: []string{artifact("ACME-62", "reused-md"), artifact("ACME-61", "reused-md")},
 			open: &partsOpen{form: "alone", ref: artifact("ACME-61", "reused-md")}},
-		{id: "55555555-5555-4555-8555-555555555662", block: "ACME-63/other-md#b1"},
-		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1",
+		{id: "55555555-5555-4555-8555-555555555662", block: "ACME-63/other-md#b1", list: "ACME-6"},
+		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1", list: "ACME-6",
 			held: []string{artifact("ACME-65", "left-md"), artifact("ACME-64", "left-md")}},
-		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1",
+		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1", list: "ACME-7",
 			held: []string{artifact("ACME-73", "reused-md"), artifact("ACME-71", "reused-md")}},
 		{id: "55555555-5555-4555-8555-555555555691", block: "ACME-91/pinned-md#b1",
 			open: &partsOpen{form: "alone and in a batch", ref: artifact("ACME-91", "pinned-md") + "@v2", version: 2}},
@@ -279,30 +280,73 @@ func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 					}
 					for _, form := range []struct {
 						name      string
+						alone     bool
 						got, main model.GraphNode
 					}{
-						{"alone", node, mainAlone[[2]string{graphstore.KindRisk, read.id}].GraphNode},
-						{"in a batch", other, mainBatch[[2]string{graphstore.KindRisk, read.id}].GraphNode},
+						{"alone", true, node, mainAlone[[2]string{graphstore.KindRisk, read.id}].GraphNode},
+						{"in a batch", false, other, mainBatch[[2]string{graphstore.KindRisk, read.id}].GraphNode},
 					} {
-						requirePartsLookup(t, reader, read, form.name, form.got, form.main)
+						requirePartsLookup(t, reader, read, form.name, form.alone, form.got, form.main)
 					}
+				})
+			}
+			for _, issue := range []string{"ACME-6", "ACME-7"} {
+				t.Run("the lists of "+issue, func(t *testing.T) {
+					requirePartsLists(t, database, reader, issue, slices.DeleteFunc(slices.Clone(cases), func(read partsLookup) bool { return read.list != issue }))
 				})
 			}
 		})
 	}
 }
 
-func requirePartsLookup(t *testing.T, reader referencedByReader, read partsLookup, form string, got, main model.GraphNode) {
+func requirePartsLists(t *testing.T, database *store.Store, reader referencedByReader, issue string, listed []partsLookup) {
+	t.Helper()
+	ctx := context.Background()
+	main, err := main2847aebbClosure(t, ctx, database.Pool, reader.actor(), issue, closureOrigins)
+	if err != nil {
+		t.Fatalf("read main 2847aebb's backlinks of %s: %v", issue, err)
+	}
+	backlinks, err := Closure(ctx, database.Pool, reader.actor(), issue, closureOrigins)
+	if err != nil {
+		t.Fatalf("read the backlinks of %s: %v", issue, err)
+	}
+	edges, err := Edges(ctx, database.Pool, reader.actor(), Query{Origins: closureOrigins, Direction: "in", Kind: graphstore.KindIssue, ID: issue})
+	if err != nil {
+		t.Fatalf("read the whole list of %s: %v", issue, err)
+	}
+	nodesOf := func(links []model.ReferenceLink) map[string]model.GraphNode {
+		nodes := map[string]model.GraphNode{}
+		for _, link := range links {
+			nodes[link.Node.ID] = link.Node
+		}
+		return nodes
+	}
+	whole := map[string]model.GraphNode{}
+	for _, edge := range edges {
+		whole[edge.Node.ID] = edge.Node
+	}
+	mainNodes, backlinkNodes := nodesOf(main.LinkedFrom), nodesOf(backlinks.LinkedFrom)
+	if len(mainNodes) != len(listed) || len(backlinkNodes) != len(listed) || len(whole) != len(listed) {
+		t.Fatalf("%s lists %d nodes on main 2847aebb, %d on the backlinks read and %d on the whole read; the seed means %d",
+			issue, len(mainNodes), len(backlinkNodes), len(whole), len(listed))
+	}
+	for _, read := range listed {
+		requirePartsLookup(t, reader, read, "in the whole read of "+issue, len(listed) == 1, whole[read.id], mainNodes[read.id])
+		requirePartsLookup(t, reader, read, "in the backlinks read of "+issue, len(listed) == 1, backlinkNodes[read.id], mainNodes[read.id])
+	}
+}
+
+func requirePartsLookup(t *testing.T, reader referencedByReader, read partsLookup, form string, alone bool, got, main model.GraphNode) {
 	t.Helper()
 	if main.ID != read.id {
 		t.Fatalf("main 2847aebb answers no risk %s %s", read.id, form)
 	}
 	addressReserved := reader.who.ID != privateAuthor.ID && slices.Contains(partsReservedBlocks, read.block)
-	if form == "alone" && read.held != nil && !addressReserved {
+	if alone && read.held != nil && !addressReserved {
 		if main.Parent == nil || !slices.Contains(read.held, main.Parent.Ref) {
-			t.Fatalf("main 2847aebb reads the risk %s alone with %s; the seed means one of %v", read.id, parentLine(main), read.held)
+			t.Fatalf("main 2847aebb reads the risk %s %s with %s; the seed means one of %v", read.id, form, parentLine(main), read.held)
 		}
-		t.Logf("main 2847aebb reads the risk %s alone with %s, the order %s", read.id, main.Parent.Ref, read.held[0])
+		t.Logf("main 2847aebb reads the risk %s %s with %s, the order %s", read.id, form, main.Parent.Ref, read.held[0])
 		main.Parent = &model.NodeParent{Kind: main.Parent.Kind, ID: main.Parent.ID, Ref: read.held[0]}
 	}
 	want := main
