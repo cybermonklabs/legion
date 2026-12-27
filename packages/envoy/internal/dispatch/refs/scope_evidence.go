@@ -12,7 +12,7 @@ func scopeDocumentEvidence(id string) string {
 }
 
 func scopeAskEvidence(id string) string {
-	return `(select row(k.id, ` + askDocuments("k") + `, ` + askScope + `, ` + scopeOwnerEvidence(`k.issue_key`, `k.artifact_id`) + `,
+	return `(select row(k.id, ` + askScope + `, ` + scopeOwnerEvidence(`k.issue_key`, `k.artifact_id`) + `,
 		` + visibilityEvidence("ask", `k.id::text`) + `, ` + scopeDocumentEvidence(askScope) + `)::text
 		` + askScopeFrom(id) + `)`
 }
