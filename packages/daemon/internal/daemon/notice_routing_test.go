@@ -836,8 +836,8 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := exitedRootArchitect(t, sup)
 			if tc.paused {
-				if _, err := pool.Exec(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-					values ('LEGION', now() - interval '1 minute', 'operator', 'test pause')`); err != nil {
+				if _, err := pool.Exec(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+					values ('LEGION', now() - interval '1 minute', 'operator', 'test pause', true)`); err != nil {
 					t.Fatalf("pause the project: %v", err)
 				}
 			}

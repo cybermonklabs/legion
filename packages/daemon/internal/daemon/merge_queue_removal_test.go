@@ -380,7 +380,7 @@ func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
 			t.Fatal(err)
 		}
 	}
-	exec(`insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'hold the merger')`)
+	exec(`insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('LEGION', now(), 'operator', 'hold the merger', true)`)
 	removal := record.MergeQueueRemoval{Repo: startedAgainRepo, Number: number, Head: head}
 	at, err := out.mergingAt(ctx, key, removal.RepoOf, number, head)
 	if err != nil || at.NoticeLeft() != "" {

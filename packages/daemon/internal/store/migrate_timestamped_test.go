@@ -218,8 +218,8 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 	const forwardRead = `{"id":"observation","generation":1,"repo":"acme/widgets","number":42,"baseBranch":"main","from":"c0de","head":"d00d"}`
 	store := migratedStore(t)
 	ctx := t.Context()
-	if _, err := store.Pool().Exec(ctx, `insert into project_pauses (id, project, began_at, by_kind, reason)
-		values (17, 'LEGION', now(), 'operator', 'paused for maintenance')`); err != nil {
+	if _, err := store.Pool().Exec(ctx, `insert into project_pauses (id, project, began_at, by_kind, reason, holds_controller)
+		values (17, 'LEGION', now(), 'operator', 'paused for maintenance', true)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into outbox

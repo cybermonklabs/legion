@@ -106,8 +106,8 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		       from generate_series(1, $1::int) i) fixture`, []any{size.Claims, size.LiveClaims, size.Issues - 2, project}},
 		{`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
 		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'queued' order by token limit $1`, []any{size.Deliveries}},
-		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-		 select $2, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
+		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session, holds_controller)
+		 select $2, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', '', true
 		 from generate_series(1, $1::int) i`, []any{size.Pauses - 1, project}},
 	}
 	for _, q := range queries {

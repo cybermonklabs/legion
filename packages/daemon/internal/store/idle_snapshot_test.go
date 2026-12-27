@@ -144,7 +144,7 @@ func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 		{name: "a left pod's close that keeps it", decide: func(pods.IdleView) (IdleReleaseMark, error) { return IdleReleaseMark{}, nil }},
 		{name: "rows a pause holds back", decide: func(pods.IdleView) (IdleReleaseMark, error) { return releaseRows(), nil },
 			before: func(t *testing.T, st *Store) {
-				if _, err := st.pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'held')`); err != nil {
+				if _, err := st.pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('LEGION', now(), 'operator', 'held', true)`); err != nil {
 					t.Fatal(err)
 				}
 			}},
@@ -267,7 +267,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 			}
 		}},
 		{name: "a pause", change: func(t *testing.T, st *Store) {
-			if _, err := st.pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'held')`); err != nil {
+			if _, err := st.pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('LEGION', now(), 'operator', 'held', true)`); err != nil {
 				t.Fatal(err)
 			}
 		}},

@@ -34,8 +34,8 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'queued', 0, 0, 0, 0),
 	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'queued', 0, 0, 0, 0),
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', 0, 0, 0, 0);
-with paused as (insert into project_pauses (project, began_at, by_kind, reason)
-	values ('LEGION', now(), 'operator', 'the plan rows') returning id, project, began_at)
+with paused as (insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+	values ('LEGION', now(), 'operator', 'the plan rows', true) returning id, project, began_at)
 insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
 	select paused.id, paused.project, c.token, c.issue, c.role, paused.began_at, paused.began_at, 'stopped'
 	from paused join claims c on c.issue = 'LEGION-45' and c.project = lower(paused.project);

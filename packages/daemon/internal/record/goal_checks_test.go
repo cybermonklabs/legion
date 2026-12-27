@@ -62,16 +62,16 @@ func TestGoalCheckLookupFencesALeaseAcrossAPause(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, root, phase.Admitted)
 		must(t, records.PutGoalCheck(ctx, tx, goal))
-		_, err := tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
-			values ('OTHER', $1, 'operator', '', 'pause')`, at)
+		_, err := tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason, holds_controller)
+			values ('OTHER', $1, 'operator', '', 'pause', true)`, at)
 		must(t, err)
 		available, err := records.GoalCheckOf(ctx, tx, root.Key)
 		must(t, err)
 		if available == nil || available.Opening != goal.Opening {
 			t.Fatalf("another project's pause hid the goal: %+v", available)
 		}
-		_, err = tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
-			values ($1, $2, 'operator', '', 'pause')`, root.Project, at)
+		_, err = tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason, holds_controller)
+			values ($1, $2, 'operator', '', 'pause', true)`, root.Project, at)
 		must(t, err)
 		available, err = records.GoalCheckOf(ctx, tx, root.Key)
 		must(t, err)

@@ -49,8 +49,8 @@ func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 				t.Fatalf("seed the implementer whose session the pause ended: %v", err)
 			}
 			var pauseID int64
-			if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-				values ('LEGION', now() - interval '1 minute', 'operator', 'test pause', now(), 'operator', '') returning id`).Scan(&pauseID); err != nil {
+			if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session, holds_controller)
+				values ('LEGION', now() - interval '1 minute', 'operator', 'test pause', now(), 'operator', '', true) returning id`).Scan(&pauseID); err != nil {
 				t.Fatal(err)
 			}
 			if tc.stopRecorded {

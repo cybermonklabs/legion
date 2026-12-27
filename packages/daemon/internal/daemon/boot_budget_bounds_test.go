@@ -758,8 +758,8 @@ func workflowRowBoot(t *testing.T, cfg config.Config, st *store.Store, call stri
 func openPause(t *testing.T, st *store.Store, cfg config.Config) int64 {
 	t.Helper()
 	var id int64
-	if err := st.Pool().QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ($1, $2, 'operator', 'the model provider is down') returning id`, cfg.Project, time.Now().UTC().Add(-time.Hour)).Scan(&id); err != nil {
+	if err := st.Pool().QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+		values ($1, $2, 'operator', 'the model provider is down', true) returning id`, cfg.Project, time.Now().UTC().Add(-time.Hour)).Scan(&id); err != nil {
 		t.Fatalf("pause %s: %v", cfg.Project, err)
 	}
 	return id

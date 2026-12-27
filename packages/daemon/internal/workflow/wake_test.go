@@ -286,8 +286,8 @@ func sessionWakeStartOf(t *testing.T, pool *pgxpool.Pool, kind, detail string) r
 func openWakePause(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'test pause') returning id`, at.Add(-time.Minute)).Scan(&id); err != nil {
+	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+		values ('LEGION', $1, 'operator', 'test pause', true) returning id`, at.Add(-time.Minute)).Scan(&id); err != nil {
 		t.Fatalf("pause the project: %v", err)
 	}
 	return id

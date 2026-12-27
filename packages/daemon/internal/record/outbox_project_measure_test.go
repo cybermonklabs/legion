@@ -338,8 +338,8 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		t.Fatal(err)
 	}
 	var pauseID int64
-	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-		values ($1, now() - interval '1 hour', 'operator', 'fixture') returning id`, projectKey).Scan(&pauseID); err != nil {
+	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, holds_controller)
+		values ($1, now() - interval '1 hour', 'operator', 'fixture', true) returning id`, projectKey).Scan(&pauseID); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}

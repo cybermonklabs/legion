@@ -389,6 +389,13 @@ var openTables = map[string]string{
 	"daemon_task_writes_removed":  "the migration's rollback record, not read or written by facts",
 	"task_branch_rows_removed":    "the migration's rollback record, not read or written by facts",
 	"claims_queued_from_retired":  "the migration's rollback record, not read or written by facts",
+	"upgrade_cutover":             "the upgrade repair's record of each conversion, one standing row a database, written by migrations and read under the migration lock",
+	"writer_retirements":          "a retired project's fenced epoch, written by the retirement under that project's hold and read by the writer census",
+	"upgrade_captured_rows":       "the upgrade conversion's capture, not read or written by facts",
+	"upgrade_inserted_rows":       "the upgrade conversion's capture, not read or written by facts",
+	"upgrade_captured_values":     "the upgrade conversion's capture, not read or written by facts",
+	"upgrade_archived_rows":       "the upgrade conversion's archive, not read or written by facts",
+	"upgrade_join_wait_tasks":     "the upgrade conversion's capture, not read or written by facts",
 }
 
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
