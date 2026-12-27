@@ -40,10 +40,7 @@ func TestIdleStreamsHoldNoLiveBuffer(t *testing.T) {
 	runtime.KeepAlive(streams)
 }
 
-// A connection that streamed a session that then ended holds no stream of it, in the gateway or
-// in the connection, and its pump ends; a prompt on the session afterwards still answers that it
-// ended. Control: a stream that stays until its connection closes is still in both.
-func TestAnEndedSessionsStreamRetires(t *testing.T) {
+func TestClosedSessionsStreamRetiresAndSessionContinues(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
@@ -57,28 +54,46 @@ func TestAnEndedSessionsStreamRetires(t *testing.T) {
 	if s == nil {
 		t.Fatal("the connection holds no stream of the session it made")
 	}
-	r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		r.g.mu.Lock()
-		inGateway := len(r.g.streams[sid])
-		r.g.mu.Unlock()
-		s.c.mu.Lock()
-		_, inConn := s.c.streams[sid]
-		s.c.mu.Unlock()
-		if inGateway == 0 && !inConn {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("10 s after the session ended the gateway holds %d streams of it and the connection holds one: %v", inGateway, inConn)
-		}
-		time.Sleep(10 * time.Millisecond)
+	closeDone := make(chan error, 1)
+	go func() {
+		_, err := c.conn.CloseSession(c.ctx, acp.CloseSessionRequest{SessionId: acp.SessionId(sid.String())})
+		closeDone <- err
+	}()
+	request := r.waitEvent(sid, event.KindStopRequested, nil)
+	body, err := event.Decode[event.StopRequested](request.Body)
+	if err != nil {
+		t.Fatal(err)
 	}
-	bounded, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	defer cancel()
-	_, err := c.conn.Prompt(bounded, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
-	if _, data := errorData(t, err); data.Code != legionacp.ErrSessionEnded {
-		t.Fatalf("a prompt on the ended session answered %v; want %s", err, legionacp.ErrSessionEnded)
+	completion := r.write(sid, mustEvent(t, event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: request.Seq, DeliveryID: body.DeliveryID}))[0]
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("session/close did not answer after completion")
+	}
+	c.mu.Lock()
+	notifications := append([]legionacp.StopComplete(nil), c.stops...)
+	c.mu.Unlock()
+	if len(notifications) != 1 || notifications[0].Seq != completion {
+		t.Fatalf("notifications before close response = %+v; want stop completion %d", notifications, completion)
+	}
+	r.g.mu.Lock()
+	inGateway := len(r.g.streams[sid])
+	r.g.mu.Unlock()
+	s.c.mu.Lock()
+	_, inConn := s.c.streams[sid]
+	s.c.mu.Unlock()
+	if inGateway != 0 || inConn {
+		t.Fatalf("the completed close retained %d gateway streams and connection stream = %v", inGateway, inConn)
+	}
+	p := c.prompt(sid, "continue", "after-close")
+	input := r.waitInput(sid, "after-close")
+	r.startTurn(sid, 1, input)
+	r.endTurn(sid, 1, event.CodeDone, input)
+	if _, end := p.wait(t); end.Turn != 1 {
+		t.Fatalf("continued prompt ended in turn %d", end.Turn)
 	}
 }
 

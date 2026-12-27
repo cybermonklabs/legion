@@ -78,8 +78,8 @@ func TestQuarantineAnswersPendingPromptAndNewClients(t *testing.T) {
 	testwait.Eventually(t, "a new prompt to return without committing", newPrompt.answered)
 	check(newPrompt.err)
 	h, err := r.log.Head(r.ctx, sid)
-	if err != nil || h.HeadSeq != poisonSeq || h.State != sessionlog.StateOpen {
-		t.Fatalf("quarantine changed the transcript: head=%d state=%s error=%v", h.HeadSeq, h.State, err)
+	if err != nil || h.HeadSeq != poisonSeq || len(h.StopPending) != 0 || len(h.HeldBy) != 0 {
+		t.Fatalf("quarantine changed the transcript or added a stop: head=%d stops=%v holds=%v error=%v", h.HeadSeq, h.StopPending, h.HeldBy, err)
 	}
 	state := actorExtension[legionacp.StateResult](fresh, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
 	if state.QuarantineReason != why {

@@ -116,6 +116,11 @@ func (l *outsideBubbleLog) Create(_ context.Context, creator event.Actor, s sess
 	return
 }
 
+func (l *outsideBubbleLog) CreateWithOpts(_ context.Context, creator event.Actor, s sessionlog.SessionSpec, opts sessionlog.CreateOpts) (sid uuid.UUID, err error) {
+	l.call(func() { sid, err = l.inner.CreateWithOpts(l.ctx, creator, s, opts) })
+	return
+}
+
 func (l *outsideBubbleLog) AppendInput(_ context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error) {
 	l.call(func() { seq, dup, err = l.inner.AppendInput(l.ctx, sid, actor, in, opts) })
 	return
@@ -138,6 +143,26 @@ func (l *outsideBubbleLog) Head(_ context.Context, sid uuid.UUID) (h sessionlog.
 
 func (l *outsideBubbleLog) TurnAt(_ context.Context, sid uuid.UUID, seq int64) (turn int, err error) {
 	l.call(func() { turn, err = l.inner.TurnAt(l.ctx, sid, seq) })
+	return
+}
+
+func (l *outsideBubbleLog) StopOutcome(_ context.Context, sid uuid.UUID, deliveryID string) (out sessionlog.StopOutcome, err error) {
+	l.call(func() { out, err = l.inner.StopOutcome(l.ctx, sid, deliveryID) })
+	return
+}
+
+func (l *outsideBubbleLog) WaitStopOutcome(_ context.Context, sid uuid.UUID, deliveryID string) (out sessionlog.StopOutcome, err error) {
+	l.call(func() { out, err = l.inner.WaitStopOutcome(l.ctx, sid, deliveryID) })
+	return
+}
+
+func (l *outsideBubbleLog) StopStatus(_ context.Context, sid uuid.UUID) (status sessionlog.StopStatus, err error) {
+	l.call(func() { status, err = l.inner.StopStatus(l.ctx, sid) })
+	return
+}
+
+func (l *outsideBubbleLog) Activities(_ context.Context, ids []uuid.UUID) (activities map[uuid.UUID]sessionlog.Activity, err error) {
+	l.call(func() { activities, err = l.inner.Activities(l.ctx, ids) })
 	return
 }
 
@@ -341,6 +366,7 @@ type client struct {
 	mu      sync.Mutex
 	updates []acp.SessionNotification
 	ends    []legionacp.TurnEnded
+	stops   []legionacp.StopComplete
 	changed chan struct{}
 }
 
@@ -507,16 +533,26 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 }
 
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
-	if method != legionacp.MethodTurnEnded {
+	switch method {
+	case legionacp.MethodTurnEnded:
+		var end legionacp.TurnEnded
+		if err := json.Unmarshal(params, &end); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.ends = append(c.ends, end)
+		c.mu.Unlock()
+	case legionacp.MethodStopComplete:
+		var stop legionacp.StopComplete
+		if err := json.Unmarshal(params, &stop); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.stops = append(c.stops, stop)
+		c.mu.Unlock()
+	default:
 		return nil, acp.NewMethodNotFound(method)
 	}
-	var end legionacp.TurnEnded
-	if err := json.Unmarshal(params, &end); err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	c.ends = append(c.ends, end)
-	c.mu.Unlock()
 	c.signal()
 	return nil, nil
 }
