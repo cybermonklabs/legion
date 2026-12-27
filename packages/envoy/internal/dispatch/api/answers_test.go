@@ -466,6 +466,8 @@ func TestMyAnswersFiltersByTime(t *testing.T) {
 	}
 }
 
+// v1's rows and v2's items agree on every member both carry. v2 carries no project or root, has the
+// agreement only it carries, and names null a through_token or waiting_on_person that v1 omits.
 func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFilterFixture(t)
@@ -475,28 +477,27 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
 		t.Fatalf("unfiltered answers: v1=%d %s v2=%d %s", v1.Code, v1.Body, v2.Code, v2.Body)
 	}
-	var old struct {
+	var v2Read struct {
 		Items []map[string]any `json:"items"`
 		Total int              `json:"total"`
 	}
-	var current struct {
+	var v1Read struct {
 		Rows  []map[string]any `json:"rows"`
 		Total int              `json:"total"`
 	}
-	if err := json.Unmarshal(v1.Body.Bytes(), &current); err != nil {
+	if err := json.Unmarshal(v1.Body.Bytes(), &v1Read); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
+	if err := json.Unmarshal(v2.Body.Bytes(), &v2Read); err != nil {
 		t.Fatal(err)
 	}
 	v1Only := []string{"project", "root"}
-	for _, row := range old.Items {
+	for _, row := range v2Read.Items {
 		for _, property := range v1Only {
 			if _, exists := row[property]; exists {
 				t.Fatalf("a v2 answer carries v1-only %s: %s", property, v2.Body)
 			}
 		}
-		// agreement is v2's alone, and v1 omits the through_token and waiting_on_person that v2 names null.
 		delete(row, "agreement")
 		for _, nullable := range []string{"through_token", "waiting_on_person"} {
 			if value, named := row[nullable]; named && value == nil {
@@ -504,12 +505,12 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 			}
 		}
 	}
-	for _, row := range current.Rows {
+	for _, row := range v1Read.Rows {
 		for _, property := range v1Only {
 			delete(row, property)
 		}
 	}
-	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
+	if !reflect.DeepEqual(v1Read.Rows, v2Read.Items) || v1Read.Total != v2Read.Total {
 		t.Fatalf("v1's rows differ from v2's items in the members both carry: v1=%s v2=%s", v1.Body, v2.Body)
 	}
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")

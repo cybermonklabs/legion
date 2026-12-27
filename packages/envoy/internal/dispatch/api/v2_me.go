@@ -204,8 +204,8 @@ type myAnswersV2Query struct {
 var myAnswerArms = map[string]any{"answer": myAnswerV2{}, "reply": myReplyV2{}}
 
 // myAnswerItemV2 is one item of GET /api/v2/me/answers, written as its arm alone: an answer the
-// caller gave (myAnswerV2) or a reply they wrote on an ask (myReplyV2). Kind declares the union's
-// key to the document, which enumerates its values from myAnswerArms.
+// caller gave (myAnswerV2) or a reply they wrote on an ask (myReplyV2). Kind is the item's kind, the
+// union's key, whose values the document enumerates from myAnswerArms.
 type myAnswerItemV2 struct {
 	Kind string `json:"kind"`
 	arm  any
@@ -274,7 +274,9 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // readMyAnswersV2 reads a page of the caller's answers and replies and the caller's agree marks on
-// its answers in one snapshot, so each mark is read beside the answers as they stood then.
+// its answers in one snapshot, so each mark is read beside the answers as they stood then. It
+// resolves the page's display trees once the snapshot has ended, and only then writes each item's
+// arm, which copies the row's texts and trees.
 func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query pageQuery) ([]myAnswerItemV2, int, error) {
 	ctx := r.Context()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -282,28 +284,42 @@ func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query page
 		return nil, 0, fmt.Errorf("read my answers: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	answers, err := s.readMyAnswers(r, tx, caller, query.Limit, query.Offset, historyFilters{})
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	answers, err := s.readMyAnswers(ctx, tx, caller, query.Limit, query.Offset, historyFilters{}, reader)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(answers.Rows) == 0 && query.Offset > 0 {
-		first, err := s.readMyAnswers(r, tx, caller, 1, 0, historyFilters{})
+		first, err := s.readMyAnswers(ctx, tx, caller, 1, 0, historyFilters{}, nil)
 		if err != nil {
 			return nil, 0, err
 		}
 		answers.Total = first.Total
 	}
+	var events []int64
+	for _, row := range answers.Rows {
+		if row.EventID != nil {
+			events = append(events, *row.EventID)
+		}
+	}
+	marks, err := readAgreementsOn(ctx, tx, model.CanonicalLogin(caller.ID), events)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, fmt.Errorf("read my answers: %w", err)
+	}
+	reader.resolve()
 	items := make([]myAnswerItemV2, len(answers.Rows))
-	var given []*myAnswerV2
 	for index, row := range answers.Rows {
+		items[index].Kind = row.Kind
 		switch myAnswerArms[row.Kind].(type) {
 		case myAnswerV2:
-			answer := &myAnswerV2{
+			items[index].arm = myAnswerV2{
 				MyAnswerAsk: row.MyAnswerAsk, Answer: *row.Answer, Current: row.Current, NamedDocument: row.NamedDocument,
-				EventID: *row.EventID, ThroughToken: row.ThroughToken, WaitingOnPerson: waitingOnPerson(row.WaitingOnPerson),
+				EventID: *row.EventID, ThroughToken: row.ThroughToken, Agreement: marks[*row.EventID],
+				WaitingOnPerson: waitingOnPerson(row.WaitingOnPerson),
 			}
-			given = append(given, answer)
-			items[index].arm = answer
 		case myReplyV2:
 			items[index].arm = myReplyV2{
 				MyAnswerAsk: row.MyAnswerAsk, Current: row.Current, Reply: *row.Reply, NamedDocument: row.NamedDocument,
@@ -311,19 +327,6 @@ func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query page
 			}
 		default:
 			return nil, 0, fmt.Errorf("the answers read gave a row of kind %q, which names no arm of myAnswerArms", row.Kind)
-		}
-	}
-	events := make([]int64, len(given))
-	for index, answer := range given {
-		events[index] = answer.EventID
-	}
-	marks, err := readAgreementsOn(ctx, tx, model.CanonicalLogin(caller.ID), events)
-	if err != nil {
-		return nil, 0, err
-	}
-	for _, answer := range given {
-		if mark, marked := marks[answer.EventID]; marked {
-			answer.Agreement = &myAgreementV2{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken}
 		}
 	}
 	return items, answers.Total, nil

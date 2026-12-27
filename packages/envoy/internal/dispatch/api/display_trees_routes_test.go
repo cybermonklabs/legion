@@ -278,6 +278,9 @@ func walkStoredTexts(row reflect.Type, steps []string, index map[reflect.Type]ma
 		}
 		walkStoredTexts(field.Type, at, index, walking, found)
 	}
+	for _, arm := range itemUnions[row].Arms {
+		walkStoredTexts(reflect.TypeOf(arm), steps, index, walking, found)
+	}
 }
 
 func storedTextPathsOf(route apiRoute, index map[reflect.Type]map[string]storedTextField) []storedTextPath {
@@ -508,10 +511,11 @@ func withQuery(target, query string) string {
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
 // table under /api/v1 and /api/v2, and the two reads served over POST, for the paths at which a
-// stored text of the registry stands in the Go type the route answers. For each such path, on each
-// variant of the read: the emitted document of that version declares the tree beside it, a request
-// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
-// beside it, and a request without the header is answered no tree at all.
+// stored text of the registry stands in the Go type the route answers, each arm of an item union
+// (itemUnions) among it. For each such path, on each variant of the read: the emitted document of
+// that version declares the tree beside it, a request carrying `Dispatch-Trees: 1` is answered the
+// tree pmdoc.DisplayJSON makes of exactly the text beside it, and a request without the header is
+// answered no tree at all.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
 // that misses a record cannot hide a route.

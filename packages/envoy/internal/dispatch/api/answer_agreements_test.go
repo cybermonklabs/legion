@@ -234,7 +234,7 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			filteredRow.Project, filteredRow.Root, issue.Key)
 	}
 
-	items := v2AnswerItems(t, v2AnswersRead(t, handler, "alice", "?limit=200"))
+	items, _ := v2AnswerPage(t, v2AnswersRead(t, handler, "alice", "?limit=200"))
 	if len(items) != len(page.Rows) {
 		t.Fatalf("/api/v2 lists %d of alice's answers and replies, want the %d /api/v1 lists", len(items), len(page.Rows))
 	}
@@ -283,16 +283,17 @@ func v2AnswersRead(t *testing.T, handler http.Handler, login, query string) *htt
 	return response
 }
 
-// v2AnswerItems is the items of a read of /api/v2's answers, each as its members.
-func v2AnswerItems(t *testing.T, response *httptest.ResponseRecorder) []map[string]json.RawMessage {
+// v2AnswerPage is the items of a read of /api/v2's answers, each as its members, and its total.
+func v2AnswerPage(t *testing.T, response *httptest.ResponseRecorder) ([]map[string]json.RawMessage, int) {
 	t.Helper()
 	var read struct {
 		Items []map[string]json.RawMessage `json:"items"`
+		Total int                          `json:"total"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
 		t.Fatalf("decode a read of /api/v2's answers: %v", err)
 	}
-	return read.Items
+	return read.Items, read.Total
 }
 
 // itemMember decodes the member name of item, and fails where item has no such member: a member
@@ -314,7 +315,8 @@ func sameDoneToken(left, right *doneToken) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
-	return left.Session == right.Session && left.TokenName == right.TokenName && slices.Equal(left.Scopes, right.Scopes)
+	return left.Session == right.Session && left.TokenName == right.TokenName &&
+		(left.Scopes == nil) == (right.Scopes == nil) && slices.Equal(left.Scopes, right.Scopes)
 }
 
 type markToken struct {
@@ -739,7 +741,8 @@ type v2Agreement struct {
 // each answer carries alice's own mark as /api/v1's agreements read gives it, member by member: its
 // time, the change after it, and the token the mark was made through, which is the mark's and not
 // the answer's (two answers are marked another way than they were given). bob's mark on one of her
-// answers is not hers, and every page of one item is the item the whole read holds at its offset.
+// answers is not hers. Every page of one item is the item the whole read holds at its offset, and
+// the page past the last item holds none; each carries the whole read's total.
 func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -765,6 +768,7 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 			agreeWith(t, handler, "alice", ask, event, true)
 		}
 	}
+	crossed := 0
 	for _, way := range []struct {
 		question                     string
 		answeredByToken, markByToken bool
@@ -776,6 +780,13 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 	} {
 		ask, event := answered(way.question, way.answeredByToken)
 		markAnswer(ask, event, way.markByToken)
+		if way.answeredByToken != way.markByToken {
+			crossed++
+		}
+	}
+	if crossed != 2 {
+		t.Fatalf("UNKNOWN: %d of alice's marks are made another way than their answer was given, want 2: "+
+			"without them a mark's token taken from its answer passes", crossed)
 	}
 	bobMarked, bobEvent := answered("Marked by bob alone?", false)
 	agreeWith(t, handler, "bob", bobMarked, bobEvent, true)
@@ -802,10 +813,9 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 	}
 	response := v2AnswersRead(t, handler, "alice", "?limit=200")
 	newTourContract(t).hold(t, route, response)
-	full := v2AnswerItems(t, response)
+	full, total := v2AnswerPage(t, response)
 	kinds := map[string]int{}
 	agreements := map[int64]*v2Agreement{}
-	answerTokens := map[int64]*doneToken{}
 	for _, item := range full {
 		kind := itemMember[string](t, item, "kind")
 		kinds[kind]++
@@ -819,17 +829,16 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 		}
 		event := itemMember[int64](t, item, "event_id")
 		agreements[event] = itemMember[*v2Agreement](t, item, "agreement")
-		answerTokens[event] = itemMember[*doneToken](t, item, "through_token")
 	}
-	if len(full) != 8 || kinds["answer"] != 7 || kinds["reply"] != 1 || len(agreements) != 7 {
-		t.Fatalf("alice's page on /api/v2 holds %d items of kinds %v, want her seven answers and one reply on one page", len(full), kinds)
+	if len(full) != 8 || total != len(full) || kinds["answer"] != 7 || kinds["reply"] != 1 || len(agreements) != 7 {
+		t.Fatalf("alice's page on /api/v2 holds %d items of kinds %v and total %d, want her seven answers and one reply on one page",
+			len(full), kinds, total)
 	}
 	for event := range marks {
 		if _, listed := agreements[event]; !listed {
 			t.Fatalf("alice's mark on answer event %d is on no answer of her page on /api/v2", event)
 		}
 	}
-	crossed := 0
 	for event, got := range agreements {
 		mark, marked := marks[event]
 		if !marked {
@@ -842,20 +851,17 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 		if held, _ := json.Marshal(got); string(held) != string(want) {
 			t.Fatalf("answer event %d carries agreement %s, want alice's mark as /api/v1's agreements read gives it: %s", event, held, want)
 		}
-		if (mark.ThroughToken == nil) != (answerTokens[event] == nil) {
-			crossed++
-		}
-	}
-	if crossed != 2 {
-		t.Fatalf("UNKNOWN: %d of alice's marks were made another way than their answer was given, want 2: "+
-			"without them a mark's token taken from its answer passes", crossed)
 	}
 
-	for offset := range full {
-		paged := v2AnswerItems(t, v2AnswersRead(t, handler, "alice", "?limit=1&offset="+strconv.Itoa(offset)))
-		want, _ := json.Marshal(full[offset])
-		if got, _ := json.Marshal(paged); len(paged) != 1 || string(got) != "["+string(want)+"]" {
-			t.Fatalf("the page at offset %d = %s, want the item the whole read holds there: %s", offset, got, want)
+	for offset := range len(full) + 1 {
+		paged, pagedTotal := v2AnswerPage(t, v2AnswersRead(t, handler, "alice", "?limit=1&offset="+strconv.Itoa(offset)))
+		want := "[]"
+		if offset < len(full) {
+			item, _ := json.Marshal(full[offset])
+			want = "[" + string(item) + "]"
+		}
+		if got, _ := json.Marshal(paged); string(got) != want || pagedTotal != total {
+			t.Fatalf("the page at offset %d = %s with total %d, want %s with the whole read's total %d", offset, got, pagedTotal, want, total)
 		}
 	}
 }

@@ -217,6 +217,61 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	}
 }
 
+// A read of /api/v2's answers under `Dispatch-Trees: 1` reads the trees of its page's texts from the
+// table in one statement and stores each tree it had to build. Its snapshot holds a connection while
+// it reads the page and the marks, and a reader resolved while that connection is held asks the
+// table for nothing and stores nothing, so the read resolves its trees after the snapshot ends.
+func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &roundTrips{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store:    traced,
+		identity: headerIdentity(database),
+		settle:   pastTheRun,
+	})
+	question := unshownText("Which **queue** carries the answers read?")
+	answer := unshownText("The *first* queue, as the answer says.")
+	issue := createInteractionIssue(t, handler, "AVTR", "The answers read's trees", "A spec")
+	ask := openAskAs(t, handler, issue.Key, "session-asking", question)
+	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+		map[string]any{"selected": []string{"Yes"}, "text": answer}, "alice"); answered.Code != http.StatusOK {
+		t.Fatalf("alice answers ask %s: status=%d body=%s", ask, answered.Code, answered.Body.String())
+	}
+	awaitBackgroundWrites(t, served)
+	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
+		t.Fatalf("drop the stored trees: %v", err)
+	}
+	for _, text := range []string{question, answer} {
+		if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(text), pmdoc.DisplayLatest); held {
+			t.Fatalf("UNKNOWN: the process already holds the tree of %q, so the read would ask the table for none", text)
+		}
+	}
+	awaitQuietDatabase(t, database, false)
+	counter.take()
+
+	response := countedTreesRead(t, handler, "/api/v2/me/answers")
+	counted := counter.take()
+	reads := 0
+	for _, statement := range counted {
+		if strings.Contains(statement, "from text_trees") {
+			reads++
+		}
+	}
+	if reads != 1 {
+		t.Errorf("the read of /api/v2's answers made %d reads of text_trees, want 1:\n%s", reads, strings.Join(roundTripLines(counted), "\n"))
+	}
+	awaitBackgroundWrites(t, served)
+	for _, text := range []string{question, answer} {
+		if _, stored := tableTreeIn(t, database, pmdoc.DisplayLatest, text); !stored {
+			t.Errorf("the read of /api/v2's answers built the tree of %q and stored none", text)
+		}
+	}
+	requireAnsweredTree(t, response, "items.0.question_tree", question)
+	requireAnsweredTree(t, response, "items.0.answer.text_tree", answer)
+}
+
 func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})

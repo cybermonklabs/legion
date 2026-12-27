@@ -32,16 +32,12 @@ type MyAnswerAsk struct {
 	Owner        model.OpenAskOwner `json:"owner"`
 }
 
-type MyAnswerItem struct {
+type MyAnswerRow struct {
 	MyAnswerAsk
 	Answer  *AskAnswerWithTree `json:"answer,omitempty"`
 	Current bool               `json:"current"`
 	Reply   *MyAnswerReply     `json:"reply,omitempty"`
 	model.NamedDocument
-}
-
-type MyAnswerRow struct {
-	MyAnswerItem
 	Project         string               `json:"project,omitempty"`
 	Root            string               `json:"root,omitempty"`
 	EventID         *int64               `json:"event_id,omitempty"`

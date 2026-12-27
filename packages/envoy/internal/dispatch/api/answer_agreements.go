@@ -267,8 +267,8 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 
 // readAgreementsOn reads the person's agree marks on the answers named by the ids of their
 // ask.answered events, keyed by that id: one read by the table's key, for a page of answers.
-func readAgreementsOn(ctx context.Context, q queryer, login string, answerEvents []int64) (map[int64]model.MyAgreementRow, error) {
-	marks := make(map[int64]model.MyAgreementRow, len(answerEvents))
+func readAgreementsOn(ctx context.Context, q queryer, login string, answerEvents []int64) (map[int64]*myAgreementV2, error) {
+	marks := make(map[int64]*myAgreementV2, len(answerEvents))
 	if len(answerEvents) == 0 {
 		return marks, nil
 	}
@@ -280,14 +280,15 @@ func readAgreementsOn(ctx context.Context, q queryer, login string, answerEvents
 		return nil, fmt.Errorf("read the agree marks on a page of answers: %w", err)
 	}
 	for _, row := range rows {
-		marks[row.AnswerEventID] = row
+		marks[row.AnswerEventID] = &myAgreementV2{AgreedAt: row.AgreedAt, Change: row.Change, ThroughToken: row.ThroughToken}
 	}
 	return marks, nil
 }
 
-// queryAgreements reads the agree marks that page, a select over answer_agreements g, lists, in its
-// order: for each, whether its answer is still its ask's current one, the first answer the ask took
-// after it, and the token it was made through. total is the page's own total column.
+// queryAgreements reads the agree marks that page lists, newest mark first. page is a select over
+// answer_agreements g of its ask_id, answer_event_id, answer_at, agreed_at, token_id and session,
+// and a total column. For each mark it reads whether its answer is still its ask's current one, the
+// first answer the ask took after it, and the token it was made through; total is the page's total.
 func queryAgreements(ctx context.Context, q queryer, page string, args ...any) ([]model.MyAgreementRow, int, error) {
 	rows, err := q.Query(ctx, `
 		with page as (`+page+`
