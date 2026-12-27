@@ -707,6 +707,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
+    memory = 8500,
 )
 
 # keep
