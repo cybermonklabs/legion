@@ -509,8 +509,9 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-The dashboard tests set up the disk stall that the read-mark test needs.
-The 24 dashboard targets use the recorded multiprocess weights to distribute whole test groups.
+Bazel builds the library their Chromium preloads (`:e2e_chromium_netlink.so`) once, for these targets and the cross-build targets below.
+`//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
+The 21 dashboard targets use the recorded multiprocess weights to distribute whole test groups.
 Each target keeps its own stack and the 60-second short-test bound.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
@@ -622,8 +623,9 @@ normal preflight against that target's stack. The launcher stops the stack on ex
 Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B, served by this tree's server.
-Its nine targets each select one row through the shard reporter, which derives placement units from the actual Playwright suite modes.
+The four targets select rows through the shard reporter, which derives placement units from the actual Playwright suite modes.
 The retention describe retains its existing hooks and grouping mode.
+The walk opens the search bar's answer card, which needs the stand-in answer model that `DISPATCH_E2E_MODELS=fake` turns on.
 To supply B's web app outside Bazel:
 
 ```bash
@@ -643,7 +645,7 @@ to oldest with `build-dispatch-build.sh`. Its last line is the selected build di
 when the supplied pair already qualifies.
 
 Both direct walks and outgoing retained-tab walks select interactions from the page's actual dist, including R when retention rows run.
-When that dist emits GoingCard, the first Inbox visit opens Search, queries `rollout canary`, waits for the scripted answer to finish and dismisses Search.
+The Search visit queries `two builds`, waits for the scripted answer to finish and dismisses Search; when the page dist emits no GoingCard, it requires the seeded issue's search hit instead.
 Those walks require the isolated harness with `DISPATCH_E2E_MODELS=fake`; the native two-build targets set it.
 When the page dist emits DeliveryPage, the walk opens the June 1–2, 2024 window, requires the timeline heading and chart canvas, then clicks List and checks both seeded PR identities and titles.
 The current page instead must redirect `/delivery` to Inbox.

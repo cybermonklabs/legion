@@ -342,20 +342,19 @@ test.beforeEach(async () => {
 });
 
 for (const kind of kinds) {
-  // SLOW(>=2s): two pages on two processes through up to eight stored edits of one kind.
-  test(`the ${kind} kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes`, async ({
+  // SLOW(>=2s): two mounted editors exchange up to eight kinds of edit.
+  test(`${kind} takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes`, async ({
     browser,
   }, testInfo) => {
     testInfo.annotations.push({
       description: JSON.stringify(await servingCommits()),
       type: "serving commits",
     });
-    const paragraphs = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
-    const blocks = ["insert-block", "delete-block", "undo-block"];
-    const covered = await editKind(browser, kind);
-    expect(covered).toEqual(
-      kind !== "plain" && editorCreates(kind) ? [...paragraphs, ...blocks] : paragraphs
-    );
+    const expected = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
+    if (kind !== "plain" && editorCreates(kind)) {
+      expected.push("insert-block", "delete-block", "undo-block");
+    }
+    expect(await editKind(browser, kind)).toEqual(expected);
   });
 }
 
