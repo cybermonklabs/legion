@@ -1,8 +1,3 @@
-x_calm
-x_outage
-x_db
-x_stream
-x_both
 f_marker_calm
 f_fence_outage
 f_inWindow_outage
@@ -11,3 +6,15 @@ f_moveFirst_outage
 f_settleAway_calm
 f_restored_db
 f_restored_stream
+f_fromFirst_calm
+f_readDup_slow
+f_rowGuard_slow
+f_oneCopy_outage
+f_readDup_rowGuard_slow
+x_calm
+x_slow
+x_outage
+x_down
+x_db
+x_stream
+x_both

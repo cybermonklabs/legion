@@ -1,7 +1,7 @@
 #!/bin/bash
-# usage: tlcn4.sh <module> [seconds] [workers] [heap]: search one instance whole for `safe`
+# usage: tlcn5.sh <module> [seconds] [workers] [heap]: search one instance whole for `safe`
 cd "$(dirname "$0")"; export QUINT_HOME="$PWD/quint-home" BUN_INSTALL_CACHE_DIR="$PWD/bun" JAVA_HOME=${JAVA_HOME:?a Java 21 runtime}; export PATH="$JAVA_HOME/bin:$PATH" JVM_ARGS="-Xmx1g"
-w="tla/n4-$1"; rm -rf "$w"; mkdir -p "$w"; cp tla/Apalache.tla tla/Variants.tla "$w/"
+w="tla/n5-$1"; rm -rf "$w"; mkdir -p "$w"; cp tla/Apalache.tla tla/Variants.tla "$w/"
 flock "$PWD/compile.lock" bunx @informalsystems/quint@0.35.0 compile exhaustive.qnt --main $1 --target tlaplus --invariant safe > "$w/$1.tla" 2>"$w/err" || { echo "$1 COMPILE $(tail -1 $w/err)"; exit 1; }
 printf 'INIT q_init\nNEXT q_step\nINVARIANT q_inv\n' > "$w/$1.cfg"; cd "$w"
 timeout ${2:-600} java -XX:+UseParallelGC -Xmx${4:-4g} -cp ../tla2tools.jar tlc2.TLC -workers ${3:-3} -deadlock -metadir meta -config $1.cfg $1.tla > out.txt 2>&1; rc=$?
