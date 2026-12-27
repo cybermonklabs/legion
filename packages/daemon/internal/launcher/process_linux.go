@@ -7,71 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/procreap"
 	"golang.org/x/sys/unix"
 )
-
-type descendant struct {
-	pid, parent, depth int
-	live               bool
-}
-
-func roleDescendants(self int) ([]descendant, error) {
-	pids, err := procPIDs("/proc")
-	if err != nil {
-		return nil, fmt.Errorf("list the role's processes: %w", err)
-	}
-	read := make(map[int]descendant, len(pids))
-	for _, pid := range pids {
-		if state, ppid, _, ok := statStateParentAndGroup("/proc", pid); ok {
-			read[pid] = descendant{pid: pid, parent: ppid, live: liveTask("/proc", pid, state) != 0}
-		}
-	}
-	return descendantsIn(read, self), nil
-}
-
-func descendantsIn(read map[int]descendant, self int) []descendant {
-	var found []descendant
-	for _, process := range read {
-		at, depth := process.parent, 1
-		for ; at > 1 && at != self && depth <= len(read); depth++ {
-			at = read[at].parent
-		}
-		if at == self && process.pid != self {
-			process.depth = depth
-			found = append(found, process)
-		}
-	}
-	slices.SortFunc(found, func(a, b descendant) int {
-		return cmp.Or(cmp.Compare(a.depth, b.depth), cmp.Compare(a.pid, b.pid))
-	})
-	return found
-}
-
-func descends(pid, ancestor, steps int) bool {
-	for at := pid; steps > 0; steps-- {
-		_, ppid, _, ok := statStateParentAndGroup("/proc", at)
-		switch {
-		case !ok:
-			return false
-		case ppid == ancestor:
-			return true
-		case ppid <= 1:
-			return false
-		}
-		at = ppid
-	}
-	return false
-}
-
-func signalDescendant(self, pid, steps int, sig syscall.Signal) error {
-	return signalThroughPidfd(pid, sig, "signal", func() (bool, error) { return descends(pid, self, steps), nil })
-}
 
 func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (bool, error)) error {
 	fd, err := unix.PidfdOpen(pid, 0)
@@ -92,86 +35,24 @@ func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (
 	return nil
 }
 
-func signalDescendants(self int, sig syscall.Signal) error {
-	listed, err := roleDescendants(self)
-	if err != nil {
-		return err
-	}
-	var first error
-	for _, process := range listed {
-		if !process.live {
-			continue
-		}
-		if err := signalDescendant(self, process.pid, len(listed)+1, sig); err != nil && first == nil {
-			first = err
-		}
-	}
-	return first
-}
-
-func reapDescendants(self int) (bool, error) {
-	listed, err := roleDescendants(self)
-	if err != nil {
-		return false, err
-	}
-	remaining := false
-	for _, process := range listed {
-		if process.parent == self && !process.live {
-			_, err := syscall.Wait4(process.pid, nil, syscall.WNOHANG, nil)
-			if f := fault.ProcDescendantWaitError(err); f != nil && f.Class != fault.Gone {
-				return false, fmt.Errorf("reap role process %d: %w", process.pid, f.Err)
-			}
-		}
-		remaining = remaining || process.live
-	}
-	return remaining, nil
-}
-
-func killDescendants(cfg RoleInitConfig, self int) {
-	for {
-		listed, err := roleDescendants(self)
-		if err != nil {
-			roleLogf(cfg, "role-init: %v", err)
-			return
-		}
-		if len(listed) == 0 {
-			return
-		}
-		for _, process := range listed {
-			if !process.live {
-				continue
-			}
-			if err := signalDescendant(self, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
-				roleLogf(cfg, "role-init: %v", err)
-				return
-			}
-		}
-		if _, err := reapDescendants(self); err != nil {
-			roleLogf(cfg, "role-init: %v", err)
-			return
-		}
-		time.Sleep(namespaceReapPoll)
-	}
-}
-
 func endUnheldRoleInit(roleInit int) error {
 	var ended error
 	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
 		ended = fmt.Errorf("stop role-init %d: %w", roleInit, err)
 	}
 	for ended == nil {
-		listed, err := roleDescendants(roleInit)
+		listed, err := procreap.Descendants(roleInit)
 		if err != nil {
 			ended = err
 			break
 		}
 		live := false
 		for _, process := range listed {
-			if !process.live {
+			if !process.Live {
 				continue
 			}
 			live = true
-			if err := signalDescendant(roleInit, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
+			if err := procreap.SignalDescendant(roleInit, process.PID, len(listed)+1, syscall.SIGKILL); err != nil {
 				ended = err
 				break
 			}
