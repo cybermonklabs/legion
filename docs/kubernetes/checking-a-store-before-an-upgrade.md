@@ -53,7 +53,7 @@ The object's keys, in this order:
 
 - `error`: `null`, or why the store could not be checked: `dsn_file` (the file is missing, unreadable, empty, too large or no regular file), `dsn_invalid` (the DSN does not parse, names several hosts, lacks a user, a database or, without the proxy, a host, names a service, a password file or a host address, or `PGSERVICE` selects a service that cannot be read), `connect`, `permission`, `timeout`, `schema`, `query` or `writer_unknown`.
 
-- `suspension_versions`: the migrations that take a claim's suspension or the mark of its stop, `20261223231252` and `20261225235258` to `20261225235305`, each with whether the store records it (`applied`) and its `history`: `not_applied`, or `unavailable_history` where it was applied and nothing kept what it rewrote.
+- `suspension_versions`: the migrations that take a claim's suspension or the mark of its stop, `20261223231252`, `20261225235258`, `20261225235259`, `20261225235300`, `20261225235301`, `20261225235303`, `20261225235304` and `20261225235305`, each with whether the store records it (`applied`) and its `history`: `not_applied`, or `unavailable_history` where it was applied and nothing kept what it rewrote.
   The list is empty where the command could not read which migrations the store records.
 
 - `reported`: one `{migration, condition, rows, issues, out_of_workflow}` for each class the upgrade rewrites or deletes without losing stored work, and one for the rows of a refusing class that belong to an issue the workflow has left (`triage`, `icebox`, `backlog`, `done`), which never refuse.
@@ -82,3 +82,7 @@ The checks:
 
 - Exit 3: do not upgrade; the store was not checked.
   `error` says what stopped the command: fix the file or the connection for `dsn_file`, `dsn_invalid`, `connect`, `permission` and `timeout`, and run again.
+  `schema` means the store lacks a table or column a check reads: check that the file names the daemon's own database.
+  `writer_unknown` means the store records another project's daemon (a `daemon_boot` or `leader` row) and holds no lock that shows whether it still runs; the command has no way to learn that a daemon has left for good.
+  Stop that project's daemon everywhere it runs, confirm `select project, epoch from leader` and `select project, max(started_at) from daemon_boot group by project` name no project you still serve from this database, delete the rows of the projects that have left (`delete from leader where project = '<KEY>'`, `delete from daemon_boot where project = '<KEY>'`), and run the command again.
+  The daemon's boot refuses on the same answer, so the same step lets it migrate.
