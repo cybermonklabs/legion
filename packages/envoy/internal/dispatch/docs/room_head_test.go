@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -65,6 +66,27 @@ func appendAsTheBuildBefore(t *testing.T, database *store.Store, artifactID stri
 	return version
 }
 
+func failPrunesHalfway(t *testing.T, database *store.Store, artifactID string) func() {
+	t.Helper()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(testwait.Context(t), statement); err != nil {
+			t.Fatalf("set up a prune that stops halfway: %v", err)
+		}
+	}
+	exec(`create function fail_checkpoint_delete() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test stops this prune halfway';
+		end
+		$$`)
+	exec(fmt.Sprintf(`create trigger fail_checkpoint_delete before delete on doc_checkpoints for each row
+		when (old.artifact_id = '%s') execute function fail_checkpoint_delete()`, artifactID))
+	return func() {
+		t.Helper()
+		exec(`drop trigger fail_checkpoint_delete on doc_checkpoints`)
+	}
+}
+
 // TestReadRoomHeadAnswersEveryRowState: the contract's one
 // read through the database, over every state of its table. The rows a build before this one
 // leaves are written with that build's own statements - rows in doc_updates and no
@@ -106,11 +128,47 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 	t.Run("a prune to a version above the head keeps the stored head", func(t *testing.T) {
 		artifactID, head := seeded(t, "One.\n", "One.\n\nTwo.\n")
 		prunedHere(t, artifactID, head+3)
-		generation, recorded := docRoomStateRow(t, database, artifactID)
-		if generation != 1 || recorded != head {
-			t.Fatalf("the prune left the row (%d, %d), want generation 1 at the stored head %d: the next append would set the head lower in the same generation",
-				generation, recorded, head)
+		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "a prune above the head"),
+			RoomHead{Generation: 1, Head: head, Recorded: true}, "a prune above the head")
+	})
+
+	t.Run("a prune above the head stops halfway, and an append finishes it", func(t *testing.T) {
+		artifactID, head := seeded(t, "One.\n", "One.\n\nTwo.\n")
+		letPrunesFinish := failPrunesHalfway(t, database, artifactID)
+		if err := persist.PruneAfter(ctx, artifactID, persistence.Version(head+3), nil); err == nil {
+			t.Fatal("the prune finished, want it stopped between its two transactions: nothing here is tested")
 		}
+		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "a half-done prune"),
+			RoomHead{Generation: 1, Head: head, Recorded: true}, "a half-done prune")
+		loaded, err := persist.LoadRoom(ctx, artifactID)
+		if err != nil {
+			t.Fatalf("load the document while its prune is half done: %v", err)
+		}
+		bounds, _, err := readCatchUp(ctx, database.Pool, artifactID, 0)
+		if err != nil {
+			t.Fatalf("read a catch-up while the prune is half done: %v", err)
+		}
+		if int64(loaded.Version) != head || bounds.high != head {
+			t.Fatalf("while the prune is half done a load stands at version %d and a catch-up at %d, want both at the row's head %d: a room keeps what they read",
+				loaded.Version, bounds.high, head)
+		}
+		letPrunesFinish()
+		appendUpdates(t, persist, artifactID, paragraphUpdate())
+		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "the append after a half-done prune"),
+			RoomHead{Generation: 1, Head: head + 1, Recorded: true}, "the append after a half-done prune")
+	})
+
+	t.Run("a prune to a version below the first stored one leaves no history", func(t *testing.T) {
+		artifactID, head := seeded(t, "One.\n", "One.\n\nTwo.\n", "One.\n\nTwo.\n\nThree.\n")
+		if _, err := database.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1 and version < $2`, artifactID, head); err != nil {
+			t.Fatalf("drop the versions a compaction folds into the last one: %v", err)
+		}
+		prunedHere(t, artifactID, head-1)
+		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "a prune below the first version"),
+			RoomHead{Generation: 1, Recorded: true}, "a prune below the first version")
+		appendUpdates(t, persist, artifactID, paragraphUpdate())
+		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "the append after a prune below the first version"),
+			RoomHead{Generation: 1, Head: 1, Recorded: true}, "the append after a prune below the first version")
 	})
 
 	t.Run("a row behind the history: the build before appended", func(t *testing.T) {

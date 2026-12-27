@@ -134,7 +134,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 			}
 			run = append(run, later)
 			if slices.ContainsFunc(later.sql, func(sql string) bool {
-				return oneLineSQL(sql) == "commit" || oneLineSQL(sql) == "rollback"
+				return isCommit(sql) || oneLineSQL(sql) == "rollback"
 			}) {
 				break
 			}
@@ -191,6 +191,10 @@ func roundTripLabel(trip roundTrip) string {
 	return label
 }
 
+func isCommit(sql string) bool {
+	return oneLineSQL(sql) == "commit"
+}
+
 func isAppendInsert(sql string) bool {
 	return strings.Contains(sql, "insert into doc_updates")
 }
@@ -222,8 +226,6 @@ func pipelineLabel(trip roundTrip, first string) string {
 	switch first {
 	case "begin":
 		return "the append's opening (one batch)"
-	case "commit":
-		return "the append's commit (one batch)"
 	case "rollback":
 		return "the append's rollback (one batch)"
 	case "the prune checkpoint read":
@@ -268,7 +270,7 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	want := []string{
 		"the append's opening (one batch)",
 		"the append's writes (one batch)",
-		"the append's commit (one batch)",
+		"commit",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("a warm keystroke's store made %d round trips:\n\t%s\nwant %d:\n\t%s",
@@ -392,8 +394,8 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 }
 
 // A batch's commit goes by itself, since the batch takes its room's state between its writes and
-// its commit (appendRoomTx). So the batch holds its transaction id over two round trips, one
-// directly after the other, and the event log's safe horizon waits for no more than those.
+// its commit (appendRoomTx). So the batch holds its transaction id over two round trips and the
+// wait for the room's state between them, and the event log's safe horizon waits for all three.
 //
 // If this test fails because it is brittle, delete it.
 func TestARoomsAppendBatchHoldsItsXidForItsWritesAndItsCommitAlone(t *testing.T) {
@@ -453,29 +455,25 @@ func appendXidWindowFailure(recorded []roundTrip) string {
 		return fmt.Sprintf("the append sent no write, so nothing here says where its xid window is:\n\t%s",
 			strings.Join(roundTripLabels(recorded), "\n\t"))
 	}
-	trips := slices.DeleteFunc(slices.Clone(recorded), func(trip roundTrip) bool { return trip.conn != recorded[writes].conn })
-	labels := roundTripLabels(trips)
-	writing, committing := -1, -1
-	for index, trip := range trips {
-		if trip.prepare {
+	var window []roundTrip
+	committed := false
+	for _, trip := range recorded[writes:] {
+		if trip.conn != recorded[writes].conn {
 			continue
 		}
-		for _, sql := range trip.sql {
-			if xidwindowtest.XidAssigningSQL(sql) && writing < 0 {
-				writing = index
-			}
-			if oneLineSQL(sql) == "commit" {
-				committing = index
-			}
+		window = append(window, trip)
+		if committed = !trip.prepare && slices.ContainsFunc(trip.sql, isCommit); committed {
+			break
 		}
 	}
-	if writing < 0 || committing < 0 {
-		return fmt.Sprintf("the append sent no write and no commit, so nothing here says where its xid window is:\n\t%s",
+	labels := roundTripLabels(window)
+	if !committed {
+		return fmt.Sprintf("the append sent no commit after its writes, so nothing here says where its xid window ends:\n\t%s",
 			strings.Join(labels, "\n\t"))
 	}
-	if window, want := labels[writing:committing+1], []string{"the append's writes (one batch)", "the append's commit (one batch)"}; !slices.Equal(window, want) {
-		return fmt.Sprintf("the append holds a transaction id across round trips %d to %d, %q, want its writes and then its commit alone, %q:\n\t%s",
-			writing+1, committing+1, window, want, strings.Join(labels, "\n\t"))
+	if want := []string{"the append's writes (one batch)", "commit"}; !slices.Equal(labels, want) {
+		return fmt.Sprintf("the append holds a transaction id across %d round trips:\n\t%s\nwant its writes and then its commit alone, sent as no batch, since pgx prepares a batch's new statement in a round trip of its own:\n\t%s",
+			len(labels), strings.Join(labels, "\n\t"), strings.Join(want, "\n\t"))
 	}
 	return ""
 }

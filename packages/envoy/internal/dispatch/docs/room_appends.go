@@ -291,11 +291,13 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			flush.service.unlockState(room, state)
 		}
 	}()
-	commit := &pgx.Batch{}
-	commit.Queue(`commit`)
+	trips++
 	committing, cancel := context.WithTimeout(ctx, roomCommitTimeout)
-	err = send(committing, commit)
+	tag, err := conn.Exec(committing, `commit`)
 	cancel()
+	if err == nil && tag.String() == "ROLLBACK" {
+		err = pgx.ErrTxCommitRollback
+	}
 	if err != nil {
 		err = fmt.Errorf("commit document update: %w", err)
 		if p.afterAppendCommitFailed != nil {

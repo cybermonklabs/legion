@@ -1237,15 +1237,7 @@ func (b *blockAtCommit) TraceBatchStart(ctx context.Context, conn *pgx.Conn, dat
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	queued := data.Batch.QueuedQueries
-	if len(queued) == 1 && strings.TrimSpace(queued[0].SQL) == "commit" && conn == b.wrote {
-		b.once.Do(func() {
-			b.proxy.block()
-			close(b.blocked)
-		})
-		return ctx
-	}
-	for _, query := range queued {
+	for _, query := range data.Batch.QueuedQueries {
 		if isAppendInsert(query.SQL) && (tracedStatement{sql: query.SQL, args: query.Arguments}).names(b.room) {
 			b.wrote = conn
 		}
@@ -1257,7 +1249,15 @@ func (b *blockAtCommit) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBat
 
 func (b *blockAtCommit) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-func (b *blockAtCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (b *blockAtCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if isCommit(data.SQL) && conn == b.wrote {
+		b.once.Do(func() {
+			b.proxy.block()
+			close(b.blocked)
+		})
+	}
 	return ctx
 }
 
