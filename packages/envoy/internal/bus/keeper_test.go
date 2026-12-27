@@ -48,7 +48,7 @@ func answeredRead(t *testing.T, js nats.JetStreamContext, stream string) infoRea
 	t.Helper()
 	return testwait.Until(t, "an answered read of "+stream, func() (infoRead, bool) {
 		read := readOf(js, stream)
-		return read, !unanswered(read.err)
+		return read, !Unanswered(read.err)
 	})
 }
 
@@ -148,7 +148,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 
 	awaitKept(t, js, Stream, "three copies, the byte limit and the id", keptAtSettings(id))
 	if stale := *defaultStart.updateErr.Load(); stale != nil {
-		if !unanswered(stale) {
+		if !Unanswered(stale) {
 			t.Fatalf("the default program's stale write: %v", stale)
 		}
 		t.Logf("the server left the stale write unanswered (%v): checking the end state only", stale)

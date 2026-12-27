@@ -213,7 +213,7 @@ fi
 
 callout_connections() {
   curl -sf --max-time 2 "$DEV_STACK_NATS_MONITOR_URL/connz?limit=1024" 2>/dev/null |
-    jq -r '[.connections[]? | select((.name // "") | . == "envoy-broker-callout" or startswith("envoy-broker-callout "))] | length' 2>/dev/null || true
+    jq -r '[.connections[]? | select((.name // "") | test("^envoy-auth [^ ]+( hold-aware)?( legion@[0-9a-f]{40})?$"))] | length' 2>/dev/null || true
 }
 
 read -r _ second_broker <<<"$DEV_STACK_BROKER_PIDS"
@@ -225,7 +225,7 @@ else
   if [ -z "$before" ]; then
     unknown "$killed_property: the hub's connection list ($DEV_STACK_NATS_MONITOR_URL/connz) could not be read before the kill"
   elif [ "$before" -lt 2 ]; then
-    unknown "$killed_property: the hub lists $before connection named envoy-broker-callout before the kill, not one for each of the two brokers"
+    unknown "$killed_property: the hub lists $before auth service connection before the kill, not one for each of the two brokers"
   else
     killed=$(date +%s%N)
     kill -KILL "$second_broker"
@@ -248,7 +248,7 @@ else
     if [ -z "$dropped" ] && [ -z "$listed" ]; then
       unknown "$killed_property: the hub's connection list ($DEV_STACK_NATS_MONITOR_URL/connz) could not be read after the kill"
     elif [ -z "$dropped" ]; then
-      fail "$killed_property: the hub still listed $listed connections named envoy-broker-callout ${waited} ms after the kill"
+      fail "$killed_property: the hub still listed $listed auth service connections ${waited} ms after the kill"
     else
       slowest=0
       outcome=pass

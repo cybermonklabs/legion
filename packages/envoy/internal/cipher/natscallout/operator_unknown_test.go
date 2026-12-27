@@ -118,9 +118,8 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	})
 	phase.Store(1)
 	seen := r.decisions.count(operatorName)
-	operator := r.connectOperator(t, hourLong(operatorAccount))
-	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
-	operator.Close()
+	require.ErrorIs(t, r.operate(), nats.ErrAuthorization, "the operator was admitted while the hold's Postgres was down")
+	require.Equal(t, seen, r.decisions.count(operatorName), "a decision admitted the operator while the hold's Postgres was down")
 	testwait.Eventually(t, "connections during the outage", func() bool {
 		return during.refused.Load()+during.admitted.Load() >= 8
 	})
@@ -143,6 +142,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	phase.Store(3)
 	require.Zero(t, after.refused.Load(), "a client was refused after the hold's Postgres answered again (%d admitted); %s", after.admitted.Load(), refusal(2))
 	require.Equal(t, "0", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown after the outage")
+	require.NoError(t, r.operate(), "the operator was refused after the hold's Postgres answered again")
 }
 
 func postgresAnswers(dsn string) error {
@@ -206,7 +206,8 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
 	table.write(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")
 	listen := r.listen
-	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task; the replica counted: %s", decisionCounts(t, r.registry))
+	require.ErrorIs(t, listen(), nats.ErrAuthorization, "a listener was admitted under held; the replica counted: %s", decisionCounts(t, r.registry))
+	require.Equal(t, 1, refusedFor(t, r.registry, labelHeld))
 
 	table.admin(t, `delete from nats_hold`)
 	require.ErrorIs(t, listen(), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)

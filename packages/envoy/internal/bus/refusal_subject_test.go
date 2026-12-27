@@ -70,7 +70,7 @@ func requireUnansweredBeside(t *testing.T, relay *testnats.UnansweredRelay, clie
 		t.Fatalf("the %s, whose own request drew no answer, ended with %v, the refusal of %s, which it did not send then; want its own unanswered request",
 			what, err, subject)
 	}
-	if !unanswered(err) {
+	if !Unanswered(err) {
 		t.Fatalf("the %s, whose own request drew no answer, = %v, want its own unanswered request", what, err)
 	}
 	requireLeft(what)
@@ -92,7 +92,7 @@ func requireUnansweredBesideInTime(t *testing.T, relay *testnats.UnansweredRelay
 			t.Fatalf("the %s, whose own request drew no answer, ended with %v, the refusal of %s, which it did not send then; want its own unanswered request",
 				what, err, subject)
 		}
-		if !unanswered(err) {
+		if !Unanswered(err) {
 			t.Fatalf("the %s, whose own request drew no answer, = %v, want its own unanswered request", what, err)
 		}
 		awaitSent(t, relay, 1, "the "+what+"'s own request at the relay")
@@ -183,7 +183,7 @@ func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 			kv, revision := readModeBucket(t, admin, client, bucket, key, read.direct)
 			testwait.Until(t, "the "+read.name+" the relay lets through to be answered", func() (any, bool) {
 				entry, err := read.call(kv, revision)
-				if unanswered(err) {
+				if Unanswered(err) {
 					return err, false
 				}
 				if err != nil || string(entry.Value()) != "value" {

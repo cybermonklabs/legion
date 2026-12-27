@@ -34,6 +34,8 @@ PROVIDER_IDENTITY = "f" * 64
 PROVIDER_TAG = f"envoy-infra-aws-v{PROVIDER_VERSION}"
 WORKER_IMAGE = "ghcr.io/example/project-worker"
 LISTENER_IMAGE = "example.invalid/listener"
+NATS_MODULE = "github.com/nats-io/nats-server/v2"
+NATS_RELEASE = "8.9.10"
 CLAUDE_GROUPS = ("claude_npm", "codex_npm", "claude_release")
 PLUGIN_GROUPS = ("pi_envoy", "pi_legion", *CLAUDE_GROUPS)
 LEGION_GROUPS = ("worker_version", "legion_release")
@@ -516,6 +518,7 @@ class ReleaseFixtures:
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("fixture\n")
+        (repo / "packages/envoy/go.mod").write_text(f"require {NATS_MODULE} v{NATS_RELEASE}\n")
         (scripts / "ci-tools.sh").write_text('''ci_tools_fetch() {
   local root directory
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -636,7 +639,7 @@ def expected_effects(sha):
                      for kind, commit in (("index", ""), ("image", f":{sha}"))],
         "listener_version": [("image", f"{LISTENER_IMAGE}:22.3.4"), ("release", "legion-envoy-v22.3.4"), ("pin", "legion-envoy-v22.3.4")],
         "infra": [("release", "envoy-infra-v66.7.8")],
-        "nats": [("image", f"ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-{sha}")],
+        "nats": [("image", f"ghcr.io/cybermonklabs/legion/ci:{NATS_RELEASE}-hub-sha-{sha}")],
         "provider": [("release", PROVIDER_TAG)],
     }
 
@@ -1450,6 +1453,29 @@ def check_listener_smoke_source(workflows, work):
                                      PATH=f"{commands}:{os.environ['PATH']}"))
     assert result.stdout.splitlines() == [
         selected, "test -stamp-of-the-selected-tree -tags smoke -v -timeout 5m ./internal/smoke/"], result
+
+
+def check_nats_image_tag(workflows, work):
+    infra = yaml.safe_load((workflows / "release-envoy-infra.yaml").read_text())
+    [name] = [s["run"] for s in infra["jobs"]["publish"]["steps"] if s.get("id") == "nats_tag"]
+    sha = "7" * 40
+    fork = f"replace {NATS_MODULE} => example.invalid/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f\n"
+    go_mod, output = work / "packages/envoy/go.mod", work / "output"
+    go_mod.parent.mkdir(parents=True)
+    for text, tag in (
+        (f"require (\n\texample.invalid/other v1.2.3\n\t{NATS_MODULE} v2.15.4\n)\n\n{fork}\ntool {NATS_MODULE}\n", f"2.15.4-hub-sha-{sha}"),
+        (f"require {NATS_MODULE} v2.16.0\n", f"2.16.0-hub-sha-{sha}"),
+        (fork, None),
+        (f"require {NATS_MODULE} v2.15.5-RC.1\n", None),
+        (f"require {NATS_MODULE} v2.15\n", None),
+        (f"require {NATS_MODULE} v2.15.4\nrequire {NATS_MODULE} v2.15.5\n", None),
+    ):
+        go_mod.write_text(text)
+        output.write_text("")
+        result = subprocess.run(["bash", "-e", "-c", name], cwd=work, capture_output=True, text=True,
+                                env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output)))
+        assert (result.returncode == 0) == (tag is not None), (text, result)
+        assert output.read_text() == (f"tag={tag}\n" if tag else ""), (text, output.read_text())
 
 
 class ReleaseWorkflowTestCase(unittest.TestCase):

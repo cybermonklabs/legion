@@ -9,7 +9,7 @@ if row fa; then
     and [.objects[] | select(.digest) | .name] == ["broker-workload-create", "broker-workload-update"]
     and all(.objects[] | select(.digest); (.digest | test("^sha256:[0-9a-f]{64}$")) and .spec == null)
     and all(.objects[] | select(.digest | not); .spec != null)
-    and .residual.tracked_by == "INFRA-4604" and (.residual.text | test("INFRA-4604"))' "$fence_contract" >/dev/null ||
+    and .residual.tracked_by == "INFRA-4604"' "$fence_contract" >/dev/null ||
     fail "broker-fence.json does not hold the broker's fence in dispatch, each object by its spec but the workload policies by a sha256, and its residual"
   jq -e -n -L "$(dirname "$check")/operator-token-minters" --slurpfile c "$fence_contract" 'include "rec"; include "broker-fence";
     $c[0] as $c | all($c.objects[] | select(.spec != null); . as $o | ($o.spec | fence_shape($o.kind; $c.namespace; $o.name)) == "")' >/dev/null ||

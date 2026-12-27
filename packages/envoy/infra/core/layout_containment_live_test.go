@@ -208,20 +208,23 @@ func accountNames(l natslayout.Layout) []string {
 }
 
 // In a hold the census reads three servers started from the first hold's render: a connection in
-// CLIENTS, in CLICKHOUSE and in JETSTREAM, each on its own server, comes back in its account, and
-// each declared account's graph is read; a KICK of a sacrificial connection is answered and closes
-// it. kick-outside-hold: released, the census user is refused; held, its LDM is refused.
+// CLIENTS, in CLICKHOUSE, admitted before the hold, and in JETSTREAM, each on its own server, comes
+// back in its account, and each declared account's graph is read; a KICK of a sacrificial
+// connection is answered and closes it. kick-outside-hold: released, the census user is refused;
+// held, its LDM is refused.
 func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepFirstHold)
 	l := h.layout(t, nil)
 	c := startRigCluster(t, h.text(t, l))
+	admitting := h.startCallout(t, c.urls(), "released")
+	clickHouse, err := admitting.clickHouseClient(t, c.servers[2].url)
+	require.NoError(t, err)
+	admitting.stop(t)
 	callout := h.startCallout(t, c.urls(), "held")
 	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
 	require.NoError(t, err)
 	listener := static(t, c.servers[1].url, rigListener, h.seeds[rigListener])
-	clickHouse, err := callout.clickHouseClient(t, c.servers[2].url)
-	require.NoError(t, err)
 	operator, err := operatorUserIn(t, c.servers[0].url, natslayout.JetStreamAccount)
 	require.NoError(t, err)
 	got := censusOf(t, census, c.names, accountNames(l))
@@ -283,22 +286,24 @@ func TestTheHoldCensusSeesEveryContainmentAccount(t *testing.T) {
 }
 
 // The census reads the default render on three servers, held, with Cipher's real decisions: a
-// static listener connection and a callout-admitted service connection come back in $G, the static
-// one's authorized user its nkey public key and the service's its entry's name, and a session
-// admitted through calloutd's introspection comes back in its placed account as session/<sid>; the
-// census user, which reads them, comes back in $SYS.
+// static listener connection and a service connection the callout admitted before the hold come
+// back in $G, the static one's authorized user its nkey public key and the service's its entry's
+// name, and a session admitted before the hold through calloutd's introspection comes back in its
+// placed account as session/<sid>; the census user, which reads them, comes back in $SYS.
 func TestTheCensusReadsTheDefaultRender(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
 	c := startRigCluster(t, h.text(t, natslayout.Layout{}))
-	callout := h.startCallout(t, c.urls(), "held")
+	admitting := h.startCallout(t, c.urls(), "released")
+	jsread, err := service(t, c.servers[2].url, natsgrant.KindJSRead, "", "")
+	require.NoError(t, err)
+	session, err := admitting.sessionClient(t, c.servers[0].url, "s1")
+	require.NoError(t, err)
+	admitting.stop(t)
+	h.startCallout(t, c.urls(), "held")
 	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
 	require.NoError(t, err)
 	listener := static(t, c.servers[1].url, rigListener, h.seeds[rigListener])
-	jsread, err := service(t, c.servers[2].url, natsgrant.KindJSRead, "", "")
-	require.NoError(t, err)
-	session, err := callout.sessionClient(t, c.servers[0].url, "s1")
-	require.NoError(t, err)
 	got := censusOf(t, census, c.names, nil)
 	require.Equal(t, "$SYS", connectionOf(t, got, c.names[0], census).Account)
 	static := connectionOf(t, got, c.names[1], listener)

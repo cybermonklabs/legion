@@ -1042,9 +1042,7 @@ def nats_write(step: Mapping) -> bool:
     for words in commands_of(str(step.get("run", ""))):
         if words[:2] == ["skopeo", "copy"] and any(word.startswith("docker://") for word in words):
             destinations = [word for word in words if word.startswith("docker://")]
-            writes.append(destinations == ["docker://$ref"] or all(
-                word.startswith("docker://$NATS_IMAGE:nats-hub-sha-") for word in destinations
-            ))
+            writes.append(destinations in (["docker://$ref"], ["docker://$NATS_IMAGE:$NATS_TAG"]))
         elif public_write(Mapping(run=" ".join(words))):
             return False
     return bool(writes) and all(writes)

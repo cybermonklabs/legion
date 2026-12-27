@@ -27,7 +27,7 @@ const optionalBucketMissingLine = "listener KV bucket is missing; the listener s
 
 const missingBucketLine = "listener KV bucket is missing"
 
-const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+const missingBucketRepair = "make it with `envoy-infra buckets create --nats <hub> --bucket <bucket>`, run as a listener's NATS user (NATS_NKEY_SEED_FILE) or a user granted the bucket's create, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
 
 const (
 	bucketWaitInterval       = 2 * time.Second

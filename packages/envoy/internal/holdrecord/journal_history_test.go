@@ -210,8 +210,8 @@ func TestHoldJournalRestoreChecksOtherJournals(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-cut-release"
-		held := hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		held := hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandRelease), nil); err != nil {
 			t.Fatal(err)
 		}

@@ -58,7 +58,24 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /packages/envoy/go.mod
+      # envoy-infra hold reads the release of a hub's server from the start of this tag. The release
+      # go.mod requires is the one the image's server reports: nats_hub_build archives the image only
+      # after nats_hub_image_test has compared the two.
+      - name: Name the NATS image
+        if: inputs.nats_digest != ''
+        id: nats_tag
+        run: |
+          release=$(sed -nE 's#^(require |\t)github\.com/nats-io/nats-server/v2 v##p' packages/envoy/go.mod)
+          number='(0|[1-9][0-9]*)'
+          if [[ ! $release =~ ^$number\.$number\.$number$ ]]; then
+            printf 'packages/envoy/go.mod names no nats-server release <major>.<minor>.<patch> for the image tag: "%s".\n' "$release" >&2
+            exit 1
+          fi
+          printf 'tag=%s-hub-sha-%s\n' "$release" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         if: inputs.nats_digest != ''
         with:
@@ -70,9 +87,10 @@ jobs:
         id: nats
         env:
           GH_TOKEN: ${{ github.token }}
+          NATS_TAG: ${{ steps.nats_tag.outputs.tag }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
-            "$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" release-envoy-infra.yaml "$NATS_DIGEST" --allow-unsigned)
+            "$NATS_IMAGE:$NATS_TAG" release-envoy-infra.yaml "$NATS_DIGEST" --allow-unsigned)
           if grep -qx 'signed=true' <<< "$held" ||
             gh attestation verify "oci://$NATS_IMAGE@$NATS_DIGEST" --repo "$GITHUB_REPOSITORY" \
               --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
@@ -88,8 +106,10 @@ jobs:
           path: ${{ runner.temp }}/nats-hub-oci
       - name: Push the NATS image
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
+        env:
+          NATS_TAG: ${{ steps.nats_tag.outputs.tag }}
         run: |
-          ref="$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"
+          ref="$NATS_IMAGE:$NATS_TAG"
           skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" "docker://$ref"
           stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
           if [ "$stored" != "$NATS_DIGEST" ]; then

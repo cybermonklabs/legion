@@ -333,8 +333,8 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	if stack.Callout == nil {
 		return
 	}
-	callout := h.startCallout(t, []string{s.url}, "held")
-	for _, kind := range services {
+	callout := h.startCallout(t, []string{s.url}, "released")
+	judge := func(kind string) {
 		t.Run(kind, func(t *testing.T) {
 			c, err := service(t, s.url, kind, "", "")
 			require.NoError(t, err)
@@ -348,6 +348,11 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 			succeeded(t, c, kindRequests[kind])
 		})
 	}
+	for _, kind := range services {
+		if kind != natsgrant.KindOperator {
+			judge(kind)
+		}
+	}
 	if stack.Callout.ClickHouse {
 		t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
 			c, err := callout.clickHouseClient(t, s.url)
@@ -355,6 +360,11 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 			refusedBoth(t, c)
 			succeeded(t, c, kindRequests[natsgrant.KindClickHouse])
 		})
+	}
+	if slices.Contains(services, natsgrant.KindOperator) {
+		callout.stop(t)
+		h.startCallout(t, []string{s.url}, "held")
+		judge(natsgrant.KindOperator)
 	}
 	info, err := stream.Info(rigContext(t))
 	require.NoError(t, err)

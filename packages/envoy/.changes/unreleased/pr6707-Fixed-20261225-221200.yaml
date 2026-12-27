@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The writer-hold proof checks each declared nested test case rather than accepting a passing
+  parent or sibling. Its runtime report identifies the tested checkout, using the CI checkout
+  revision before an inherited GitHub merge revision.
+
+  Forced-order tests stream partial case diagnostics and print inner timeout stacks within
+  their existing deadline. The NATS image tests load their declared pinned image into the
+  isolated test daemon instead of relying on a registry pull or another test's loaded image.
+time: 2026-12-25T22:12:00Z
+custom:
+  Issue: pr6707

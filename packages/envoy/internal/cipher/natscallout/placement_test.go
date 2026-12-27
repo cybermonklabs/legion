@@ -283,9 +283,10 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 var undecidedPlacements = []string{"static", "fanout", "catchup-store", "catchup-census", "catchup-answer"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
-// placements (natslayout/reviewed, written apart from the declaration) says: each kind config
-// admits, under its CONNECT user, each store account's operator user and the hold's census user,
-// while the hold row reads held, ClickHouse's reader and a session. The list's other occupants are
+// placements (natslayout/reviewed, written apart from the declaration) says: while the hold row
+// reads released, each kind config admits, under its CONNECT user, ClickHouse's reader and a
+// session; and while it reads held, which refuses every other client, the operator's user service,
+// each store account's operator user and the hold's census user. The list's other occupants are
 // named in undecidedPlacements, so a placement of a kind the auth service does not decide fails here
 // until it does, or the list names it. The census user's row is the system account at each step,
 // where the auth service places it with no step tag too.
@@ -308,14 +309,19 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 			}
 			require.ElementsMatch(t, undecidedPlacements, undecided, "the reviewed placements at %s this auth service decides none of", step)
 			r := newPlacementRig(t, kinds...)
-			r.setPhase(t, natsgrant.OperatorPhaseHeld)
 			for _, row := range rows {
 				if slices.Contains(undecidedPlacements, row.Kind) {
 					continue
 				}
+				phase := natsgrant.OperatorPhaseReleased
+				if row.Kind == natsgrant.KindOperator {
+					phase = natsgrant.OperatorPhaseHeld
+				}
+				r.setPhase(t, phase)
 				occupant := natslayout.Occupant{Kind: row.Kind, User: row.User}
 				require.Equal(t, row.Account, r.account(t, occupant, tag), "%+v at %s", occupant, step)
 			}
+			r.setPhase(t, natsgrant.OperatorPhaseHeld)
 			require.Equal(t, "$SYS", r.account(t, holdCensus), "the census user with no step tag")
 		})
 	}
@@ -326,9 +332,11 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 // that store account, under the operator entry's one name, with the held operator's rows of the
 // streams that account holds and its side of the step's moves (storeOperatorGrant), and expiring
 // as the operator's user does.
-// While the row reads released or prepare, or cannot be read, it is refused operator_user_not_held,
-// and so is a user of another step's store account, and every one with no step tag. A user under
-// the operator prefix that no step declares asks for no entry, and is refused as unlisted.
+// While the row reads released or prepare, or there is no row, it is refused
+// operator_user_not_held, and so is a user of another step's store account, and every one with no
+// step tag. While the read of the row itself fails, it and the census user are refused
+// hold_unknown, as the operator's user service is. A user under the operator prefix that no step
+// declares asks for no entry, and is refused as unlisted.
 func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -350,6 +358,18 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 			}
 		})
 	}
+	t.Run("failed-read", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, config.NATSOperator)
+		r.hold.set(holdAnswer{err: fmt.Errorf("natshold: read the hold row: no answer")})
+		for step, users := range storeOperatorUsers {
+			for user := range users {
+				r.refusedAs(t, "hold_unknown", natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}, stepTags[step])
+			}
+			r.refusedAs(t, "hold_unknown", holdCensus, stepTags[step])
+			r.refusedAs(t, "hold_unknown", operatorService, stepTags[step])
+		}
+	})
 	t.Run("held", func(t *testing.T) {
 		t.Parallel()
 		r := newPlacementRig(t, config.NATSOperator)
@@ -409,8 +429,8 @@ var holdCensusGrant = natsgrant.Permissions{
 // The hold's census user is admitted only while the hold row reads held, with no step tag and at
 // each step alike, into the system account alone, with exactly the census's grant
 // (holdCensusGrant): CONNZ and ACCOUNTZ of every server, the KICK of a connection, and its own
-// inbox, under the operator entry's one name. While the row reads released or prepare, or cannot be
-// read, the census user is refused operator_user_not_held, and no answer to the operator entry
+// inbox, under the operator entry's one name. While the row reads released or prepare, or there is
+// no row, the census user is refused operator_user_not_held, and no answer to the operator entry
 // holds the census's KICK (kick-outside-hold). On a server, the census user so admitted sits in
 // $SYS, asks CONNZ and is answered, may send a KICK, is refused an LDM, which its grant does not
 // name, and once the row reads released its connect gets an authorization violation that the auth
@@ -702,7 +722,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
 	r := newPlacementRig(t, kinds...)
-	r.setPhase(t, natsgrant.OperatorPhaseHeld)
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
 			require.Empty(t, ungranted(operations, grants, step), "store operations at %s that their kind's grant does not admit", step)

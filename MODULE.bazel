@@ -90,6 +90,8 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.3/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.3/go.sum",
         "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
@@ -213,6 +215,7 @@ use_repo(
     "com_github_jackc_pgx_v5",
     "com_github_jackc_puddle_v2",
     "com_github_klauspost_compress",
+    "com_github_nats_io_jsm_go",
     "com_github_nats_io_jwt_v2",
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
@@ -364,6 +367,25 @@ use_repo(firefox, "playwright_firefox_linux_amd64")
 
 webkit = use_extension("//bazel:chromium.bzl", "webkit")
 use_repo(webkit, "playwright_webkit_linux_amd64")
+
+# The nats-server releases runtime exclusion runs on, NATS's own binaries held as test data: 2.15.4,
+# the release of the nats-server this repository builds and links (//bazel/tools:nats_server_2_15_4),
+# and 2.15.3.
+nats_server_release = use_repo_rule("//bazel/nats:repositories.bzl", "nats_server_release")
+
+nats_server_release(
+    name = "nats_server_2_15_3",
+    sha256_amd64 = "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797",
+    sha256_arm64 = "4a2088b3ec7103bf79d6484f55e80ab5d10204811d9ae6f7a33e8544d98dd45d",
+    version = "2.15.3",
+)
+
+nats_server_release(
+    name = "nats_server_upstream_2_15_4",
+    sha256_amd64 = "f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85",
+    sha256_arm64 = "8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93",
+    version = "2.15.4",
+)
 
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
