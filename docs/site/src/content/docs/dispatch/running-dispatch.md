@@ -70,9 +70,9 @@ gh attestation verify dispatch-requirements.json --repo cybermonklabs/legion \
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-An image from before these lists carries none, and neither does a branch's `test-<commit>` image. An
-image that a failed push left without a tag can carry one. In every case, rely on a list only after a
-command above verifies it for the exact image that serves.
+An image from before these lists carries none, and neither does any `test-<commit>` image, whichever
+commit it was built from. An image that a failed push left without a tag can carry one. In every case,
+rely on a list only after a command above verifies it for the exact image that serves.
 
 One image's list is never enough to take a permission away. Check the verified list of every image that
 still serves, those that are stopping included, and of every image that a pending change, a rollback or a
