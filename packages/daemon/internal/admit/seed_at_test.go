@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -31,7 +32,7 @@ func seedIssueUnanswered(ctx context.Context, tx pgx.Tx, records record.Store, i
 func answerEligible(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	project := issue.Project
 	if project == "" {
-		project = testProject
+		project = claim.ProjectOfKey(issue.Key)
 	}
 	if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: project, Eligible: record.Carry(true)}); err != nil {
 		return fmt.Errorf("give %s Dispatch's answer that it is eligible: %w", issue.Key, err)

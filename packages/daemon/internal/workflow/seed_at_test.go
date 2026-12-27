@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -30,7 +31,7 @@ func seedAt(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase
 func answerEligible(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	project := issue.Project
 	if project == "" {
-		project = "LEGION"
+		project = claim.ProjectOfKey(issue.Key)
 	}
 	if err := record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: project, Eligible: record.Carry(true)}); err != nil {
 		return fmt.Errorf("give %s Dispatch's answer that it is eligible: %w", issue.Key, err)
