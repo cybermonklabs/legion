@@ -554,7 +554,7 @@ check_k1() {
 		"the header is $(shape "$K1_HEADER") and the minted token is $(shape "$github_token"), compared by SHA-256 and length"
 	k1_judge_places "the minted token"
 	local proxy_token tokens_after revokes_after proxy_status
-	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | .installations[]?.token) // empty' | head -n 1)"
+	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | objects | .installations[]?.token) // empty' | head -n 1)"
 	tokens_after="$(github_tokens)"
 	revokes_after="$(github_revokes)"
 	proxy_status="$(printf 'Authorization: Bearer %s' "$proxy_token" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$AIRLOCK_GITHUB_URL/repos/acme-org/k1")"

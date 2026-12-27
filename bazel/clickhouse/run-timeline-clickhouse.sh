@@ -42,5 +42,5 @@ if [[ -n $reason ]]; then
 fi
 
 printf 'Timeline ClickHouse: using tmpfs: %s (%s bytes free)\n' "$tmpdir" "$available_bytes" >&2
-TEST_TMPDIR="$tmpdir" "$launcher" &
+CLICKHOUSE_RUNTIME_DIR="$tmpdir" "$launcher" &
 wait "$!"
