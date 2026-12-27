@@ -160,7 +160,8 @@ func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 
 // An entry leaves once its TTL has passed. The bucket has no maximum age of its own
 // (agelessSessionBucket) and the registry reads a clock the test holds, so the entry passes its
-// deadline when the test moves that clock past it.
+// deadline when the test moves that clock past it. The expiry timer's own clock stands still, so the
+// row is still in the cache and only Get's check of its deadline can answer that it is gone.
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 2 * time.Second
@@ -186,7 +187,10 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 
 // A second write moves the entry's deadline past the first one's. The bucket has no maximum age of
 // its own and the registry reads a clock the test holds, so the entry is read at a moment computed
-// from the two writes, past the first one's deadline and before the second one's.
+// from the two writes, past the first one's deadline and before the second one's. The expiry timer
+// runs on that clock too, so it fires for the first deadline before the read, and a refresh that
+// left that deadline in force loses the entry. It removes nothing until the registry follows its
+// bucket (expireDue).
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	t.Parallel()
@@ -197,7 +201,8 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), WithSessionClock(clock.Now))
+	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), withSessionFakeClock(clock))
+	waitFollowing(t, reg)
 	kv := reg.watcher.KV().Legacy()
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
