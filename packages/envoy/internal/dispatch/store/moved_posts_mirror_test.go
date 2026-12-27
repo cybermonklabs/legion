@@ -19,12 +19,6 @@ import (
 // its release pass runs the copy (store.CopyMovedPosts). A restamp moves it with the migration.
 const mirrorTriggersMigration = 20261227170109
 
-// mirrorPairsOfTheWindows are the windows pairs, embeddings and its window states, which the window
-// tests write and compare and the step tables here leave out: a carry of a message whole writes no
-// window, and a windows mirror writes a twin only under an owner whose moved comment stands, so a
-// window fixture first gives its owner that comment, by a base write once armed or by the copy.
-var mirrorPairsOfTheWindows = []string{"embeddings", "embedding_window_states"}
-
 // mirrorPairKey names a pair of storetest.MovedPairs by its two tables, which no two pairs share.
 func mirrorPairKey(pair storetest.MovedPair) string {
 	return pair.MessageTable + " to " + pair.CommentTable
@@ -161,7 +155,7 @@ func (w *mirrorWorld) attemptEntry(t *testing.T, tx pgx.Tx, statements []string)
 }
 
 // run writes step's statements in one transaction, then holds the mirror to the step's counts, its
-// check, and every pair of storetest.MovedPairs but the windows' to its rules, row by row.
+// check, and every pair of storetest.MovedPairs to its rules, row by row.
 func (w *mirrorWorld) run(step mirrorStep) {
 	w.t.Helper()
 	w.t.Run(step.name, func(t *testing.T) {
@@ -192,9 +186,7 @@ func (w *mirrorWorld) run(step mirrorStep) {
 			step.check(t, w)
 		}
 		for _, pair := range storetest.MovedPairs {
-			if !slices.Contains(mirrorPairsOfTheWindows, pair.MessageTable) {
-				compareMovedPair(t, w.ctx, w.database, w.catalog, pair, storetest.MessageShapes{})
-			}
+			compareMovedPair(t, w.ctx, w.database, w.catalog, pair, storetest.MessageShapes{})
 		}
 	})
 }
@@ -206,7 +198,7 @@ const mirrorRequestKeysCommentSide = "a recovery point that names a comment alon
 
 // TestEveryWriteToAMovedPostReachesTheOtherSide writes, on a database migrated through every
 // migration, each insert, update and delete each build makes on each side of each pair of
-// storetest.MovedPairs (but the windows', whose tests are the window tests'), and after each write
+// storetest.MovedPairs, and after each write
 // holds every pair to its rules row by row; an audit trigger counts the rows the mirror wrote on the
 // twin's table, one, or none for a delete of a pair whose delete no trigger carries
 // (storetest.MovedPair.UncarriedDelete), and none back on the written table, no echo. It writes
@@ -234,9 +226,6 @@ func TestEveryWriteToAMovedPostReachesTheOtherSide(t *testing.T) {
 	}
 	for _, pair := range storetest.MovedPairs {
 		key := mirrorPairKey(pair)
-		if slices.Contains(mirrorPairsOfTheWindows, pair.MessageTable) {
-			continue
-		}
 		for _, side := range []string{"message", "comment"} {
 			if side == "comment" && pair.MessageTable == "request_keys" {
 				t.Logf("%s: no comment-side write: %s", key, mirrorRequestKeysCommentSide)
@@ -356,10 +345,11 @@ func mirrorMessageSideSteps() []mirrorStep {
 					from comment_block_state where comment_id = '{M1}'`, "3 sum-1 true")
 			}},
 		{name: "a base window settle", pairs: []string{mirrorPair("message_block_state", "comment_block_state")}, side: "message",
-			source: "message_block_state", twin: "comment_block_state", writes: 1,
+			source: "message_block_state", twin: "comment_block_state", writes: 0,
 			sql: []string{`update message_block_state set windows_owed_at = null where message_id = '{M1}'`},
 			check: func(t *testing.T, w *mirrorWorld) {
-				w.expect(t, "a settle bumps no revision", `select revision::text from comment_block_state where comment_id = '{M1}'`, "3")
+				w.expect(t, "a settle bumps no revision and settles no window of the comment", `select revision::text || ' ' || (windows_owed_at is not null)::text
+					from comment_block_state where comment_id = '{M1}'`, "3 true")
 			}},
 		{name: "a base delete of the block state", pairs: []string{mirrorPair("message_block_state", "comment_block_state")}, side: "message",
 			source: "message_block_state", twin: "comment_block_state", writes: 1,
@@ -603,8 +593,12 @@ func mirrorCommentSideSteps() []mirrorStep {
 			source: "comment_block_state", twin: "message_block_state", writes: 1,
 			sql: []string{`update comment_block_state set body_sha256 = 'sum-5', owed_at = null, revision = 5 where comment_id = '{M1}'`}},
 		{name: "a release-1 window settle", pairs: []string{mirrorPair("message_block_state", "comment_block_state")}, side: "comment",
-			source: "comment_block_state", twin: "message_block_state", writes: 1,
-			sql: []string{`update comment_block_state set windows_owed_at = null where comment_id = '{M1}'`}},
+			source: "comment_block_state", twin: "message_block_state", writes: 0,
+			sql: []string{`update comment_block_state set windows_owed_at = null where comment_id = '{M1}'`},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "a settle settles no window of the message", `select (windows_owed_at is not null)::text
+					from message_block_state where message_id = '{M1}'`, "true")
+			}},
 		{name: "a release-1 delete of the block state", pairs: []string{mirrorPair("message_block_state", "comment_block_state")}, side: "comment",
 			source: "comment_block_state", twin: "message_block_state", writes: 1,
 			sql: []string{`delete from comment_block_state where comment_id = '{M1}'`}},
@@ -885,7 +879,7 @@ func mirrorBeforeTheCopy(t *testing.T) *store.Store {
 // base stores as a message, migrates the database through the mirror triggers but not the copy, as
 // a deployment stands while its boot runs the copy, and has the base update each message: each
 // update carries the whole message, its attempts and its side records, so every pair of
-// storetest.MovedPairs but the windows' holds each shape's rows by its rules, as the copy would have
+// storetest.MovedPairs holds each shape's rows by its rules, as the copy would have
 // left them. Production change that fails it: a mirror that carries only the row a base write
 // changed, or that writes the comment of a message whose parent, attempts or history the comment
 // side lacks.
@@ -914,9 +908,7 @@ func TestABaseWriteToAMessageTheCopyHasNotReachedCarriesItWholeFirst(t *testing.
 	}
 	catalog := readMovedCatalog(t, database)
 	for _, pair := range storetest.MovedPairs {
-		if !slices.Contains(mirrorPairsOfTheWindows, pair.MessageTable) {
-			compareMovedPair(t, ctx, database, catalog, pair, shapes)
-		}
+		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
 }
 

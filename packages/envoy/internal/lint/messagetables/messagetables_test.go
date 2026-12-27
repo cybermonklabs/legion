@@ -32,7 +32,7 @@ func TestTheRuleRefusesEachFormThatNamesAMessageTable(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), newAnalyzer(testAllowed),
 		"github.com/sjawhar/envoy/internal/dispatch/api",
-		"github.com/sjawhar/envoy/internal/dispatch/docs",
+		"github.com/sjawhar/envoy/internal/dispatch/asof",
 		"github.com/sjawhar/envoy/internal/dispatch/store",
 		"github.com/sjawhar/envoy/internal/dispatch/store/storetest",
 		"github.com/sjawhar/envoy/internal/dispatch/store/migrations",

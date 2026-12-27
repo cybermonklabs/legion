@@ -20,8 +20,7 @@ import (
 // migrations on a database holding a moved post of each shape: a write of both sides of every pair
 // of storetest.MovedPairs, the write each owed-record and guard trigger is sorted by
 // (mirrorSortedTriggers), a base message the copy reached and one it did not, a comment, a
-// mention, a deleted reply, the embeddings writes that copy a window to moved_comment_vectors and
-// park a pending one, a changed block and block state, a pin, a window stamp and a comment's
+// mention, a deleted reply, a changed block and block state, a pin and a comment's
 // search item. Each fire runs in a transaction of its own, which it rolls back, and must commit
 // no error.
 //
@@ -201,17 +200,10 @@ func noPathPin(t *testing.T, ctx context.Context, database *store.Store, base ma
 }
 
 // noPathFire is a write that fires triggers of this release: statements of one transaction.
-// truncates says it is a truncate, whose command tag counts no row.
 type noPathFire struct {
 	name       string
 	posts      []string
 	statements []string
-	truncates  bool
-}
-
-// noPathVector is a vector of the embeddings' width, every element value.
-func noPathVector(value string) string {
-	return `('[' || array_to_string(array_fill(` + value + `::real, array[1536]), ',') || ']')::vector`
 }
 
 // noPathFires is every fire of the test, with the world's names written as their values.
@@ -233,8 +225,8 @@ func noPathFires(names *strings.Replacer) []noPathFire {
 			fires = append(fires, noPathFire{name: "the write " + name + " is sorted by", statements: []string{fire}})
 		}
 	}
-	const fresh, unreached, reply, window, pending = "00000000-0000-4000-8000-0000000000f1", "00000000-0000-4000-8000-0000000000f2",
-		"00000000-0000-4000-8000-0000000000f3", "comment/{post}#w9", "message/{post}#w8"
+	const fresh, unreached, reply = "00000000-0000-4000-8000-0000000000f1", "00000000-0000-4000-8000-0000000000f2",
+		"00000000-0000-4000-8000-0000000000f3"
 	fires = append(fires,
 		noPathFire{name: "a base message, its attempt, its edit and its soft delete", posts: []string{fresh}, statements: []string{
 			`insert into messages (id, issue_key, author, body, target) values ('` + fresh + `', 'MOVED-1', '{"kind":"user","id":"alice"}', 'A new post.', 'session:s-moved-one')`,
@@ -259,17 +251,6 @@ func noPathFires(names *strings.Replacer) []noPathFire {
 			`delete from comment_mentions where comment_id = '` + reply + `'`,
 			`update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = '` + reply + `'`,
 		}},
-		noPathFire{name: "a moved window's embed, re-embed and delete", statements: []string{
-			`insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, embedding, model, embedded_at, project_key)
-				values ('comment_block', '` + window + `', 'A window.', 'h9', array['comment/{post}#b1'], 'h9', ` + noPathVector("0.01") + `, 'test', now(), 'MOVED')`,
-			`update embeddings set embedding = ` + noPathVector("0.02") + ` where kind = 'comment_block' and id = '` + window + `'`,
-			`delete from embeddings where kind = 'comment_block' and id = '` + window + `'`,
-		}},
-		noPathFire{name: "a truncate of embeddings", statements: []string{`truncate embeddings`}, truncates: true},
-		noPathFire{name: "a pending message window, parked, and its claim renewed", statements: []string{
-			`insert into embeddings (kind, id, text_snapshot, content_hash, covers) values ('message_block', '` + pending + `', 'Pending.', 'h8', array['message/{post}#b1'])`,
-			`update embeddings set next_attempt_at = now() + interval '1 hour' where kind = 'message_block' and id = '` + pending + `'`,
-		}},
 		noPathFire{name: "a message block and its state whose text changes", statements: []string{
 			`update message_blocks set text_sha256 = 'changed-' || text_sha256 where message_id = '{cited}'`,
 			`update message_block_state set body_sha256 = 'changed' where message_id = '{cited}'`,
@@ -281,10 +262,6 @@ func noPathFires(names *strings.Replacer) []noPathFire {
 			`insert into user_issue_state (login, issue_key, dismissed) values ('alice', 'MOVED-1', '["pinned_items:message:{cited}"]')
 				on conflict (login, issue_key) do update set dismissed = excluded.dismissed`,
 			`update user_issue_state set dismissed = '["pinned_items:comment:{post}"]' where login = 'alice' and issue_key = 'MOVED-1'`,
-		}},
-		noPathFire{name: "a stamp of a moved post's windows", statements: []string{
-			`insert into embedding_window_states (kind, owner_key, block_state, written_at) values ('comment_block', 'comment/{post}', 'stamped', now())
-				on conflict (kind, owner_key) do update set block_state = excluded.block_state, written_at = excluded.written_at`,
 		}},
 		noPathFire{name: "a search item of a moved post's comment", statements: []string{
 			`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
@@ -331,7 +308,7 @@ func noPathRunOne(ctx context.Context, database *store.Store, fire noPathFire) s
 		}
 		written += tag.RowsAffected()
 	}
-	if written == 0 && !fire.truncates {
+	if written == 0 {
 		return fmt.Sprintf("%s: %q wrote no row, so it fires nothing", fire.name, fire.statements)
 	}
 	return ""

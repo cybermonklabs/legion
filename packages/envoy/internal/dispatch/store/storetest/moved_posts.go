@@ -139,8 +139,8 @@ const movedPlainPost = "a comment-only column, which a post carried from a messa
 // movedMark is why the mark of a moved post is not compared.
 const movedMark = "the comment side's mark of a moved post, which no message column holds and the mark triggers write"
 
-// movedClaim is why an embeddings window's claim and failure counters are not compared.
-const movedClaim = "the claim and the failure counters of a window: a carried park would leave the comment row parked too"
+// movedWindowsOwed is why the mark of owed windows is not compared.
+const movedWindowsOwed = "each side's embedding windows are written from its own blocks, so each side owes its own: a settle of one side's windows leaves the other's owed"
 
 // movedOwedQueues are the owed-record queues, each a same-table pair of a moved post's (message,
 // id) row and its (comment, id) row.
@@ -291,7 +291,7 @@ var MovedPairs = append([]MovedPair{
 		Columns: []MovedColumn{
 			{"body_sha256", "body_sha256", Same},
 			{"owed_at", "owed_at", Same},
-			{"windows_owed_at", "windows_owed_at", Same},
+			{"windows_owed_at", "windows_owed_at", Excluded(movedWindowsOwed)},
 			{"", "revision", Derived("the carried index's revision, at least 1 wherever the body is indexed",
 				`m.body_sha256 is null or c.revision >= 1`)},
 			{"", "next_block", Derived("one past the highest block number the post holds, removed blocks included",
@@ -422,52 +422,6 @@ var MovedPairs = append([]MovedPair{
 		Columns: []MovedColumn{
 			{"recovery", "recovery", Derived("the recovery point's comment_id beside its message_id",
 				`c.recovery->>'comment_id' is not distinct from m.recovery->>'message_id'`)},
-		},
-	},
-	{
-		MessageTable: "embeddings", CommentTable: "embeddings",
-		MessageKey: []string{"substring(id from '^message/(.*)$')"}, CommentKey: []string{"substring(id from '^comment/(.*)$')"},
-		Rows: MovedRows{
-			What:    "a moved post's windows, a message_block row and its comment_block row",
-			Message: "kind = 'message_block'",
-			Comment: "kind = 'comment_block' and substring(id from '^comment/([0-9a-f-]{36})#') in (select messages.id::text from messages)",
-		},
-		Columns: []MovedColumn{
-			movedKind("kind", "message_block", "comment_block"),
-			movedNode("id", "id"),
-			{"text_snapshot", "text_snapshot", Same},
-			{"content_hash", "content_hash", Same},
-			{"embedded_hash", "embedded_hash", Same},
-			{"model", "model", Same},
-			{"embedding", "embedding", Same},
-			{"embedded_at", "embedded_at", Same},
-			{"created_at", "created_at", Same},
-			{"dead", "dead", Same},
-			{"dead_model", "dead_model", Same},
-			{"covers", "covers", Derived("each covered block's node as a comment's",
-				`c.covers is not distinct from (select array_agg(regexp_replace(e, '^message/', 'comment/') order by o) from unnest(m.covers) with ordinality as u(e, o))`)},
-			{"project_key", "project_key", Derived("embeddings_owner_project_key of the twin's kind and id",
-				`c.project_key is not distinct from embeddings_owner_project_key(c.kind, c.id)`)},
-			{"next_attempt_at", "next_attempt_at", Excluded(movedClaim)},
-			{"attempt_count", "attempt_count", Excluded(movedClaim)},
-			{"confirmed_failures", "confirmed_failures", Excluded(movedClaim)},
-			{"pending_since", "pending_since", Excluded(movedClaim)},
-			{"", "moved", Excluded(movedMark)},
-		},
-	},
-	{
-		MessageTable: "embedding_window_states", CommentTable: "embedding_window_states",
-		MessageKey: []string{"substring(owner_key from '^message/(.*)$')"}, CommentKey: []string{"substring(owner_key from '^comment/(.*)$')"},
-		Rows: MovedRows{
-			What:    "the block state a moved post's windows were written at, a message_block row and its comment_block row",
-			Message: "kind = 'message_block'",
-			Comment: "kind = 'comment_block' and substring(owner_key from '^comment/(.*)$') in (select messages.id::text from messages)",
-		},
-		Columns: []MovedColumn{
-			movedKind("kind", "message_block", "comment_block"),
-			movedNode("owner_key", "owner_key"),
-			{"block_state", "block_state", Same},
-			{"written_at", "written_at", Same},
 		},
 	},
 	{

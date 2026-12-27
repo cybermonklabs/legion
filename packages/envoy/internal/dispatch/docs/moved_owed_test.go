@@ -3,51 +3,12 @@ package docs
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// TestTheTickWindowsNoMovedOwner migrates over a post the base indexed, windowed and embedded, so
-// its message owes no window, and runs one block-index tick and one moved posts' tick: the first
-// gives the moved post's comment no window, neither leaves any of its windows pending, and the
-// second's copy of the windows brings each with its vector.
-//
-// Production change that fails it: a tick that windows a moved owner its message does not owe
-// (the comments copy owing windows, or the window arm listing the message too), or a moved posts'
-// tick with no arm that copies the moved posts' windows.
-func TestTheTickWindowsNoMovedOwner(t *testing.T) {
-	t.Parallel()
-	database := openMovedPostsBase(t)
-	ctx := context.Background()
-	moved := movedID(71)
-	writeIndexedBaseMessage(t, database, moved, twoSections)
-	migrateMovedPosts(t, database)
-
-	service := blockIndexProcess(t, database, "")
-	tick := reconcileBlockIndex(t, service, "")
-	if tick.Windows != 0 {
-		t.Errorf("one tick after the migrations windowed %d owners, want none", tick.Windows)
-	}
-	reconcileMovedPosts(t, service)
-	var pending int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from embeddings
-		where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 and embedded_hash is distinct from content_hash`,
-		moved).Scan(&pending); err != nil {
-		t.Fatalf("count the moved post's pending windows: %v", err)
-	}
-	if pending != 0 {
-		t.Errorf("one tick after the migrations left %d of the moved post's comment windows pending, want none", pending)
-	}
-	if copied := copiedSuffixes(t, database.Pool, moved); !slices.Equal(copied, []string{"b1", "b3"}) {
-		t.Errorf("one tick after the migrations left the moved post's comment windows %v with a vector, want the base's b1 and b3", copied)
-	}
-}
 
 // countedEmbedder embeds every text and counts each text it was asked to embed.
 type countedEmbedder struct {
@@ -165,14 +126,7 @@ func TestEachMovedPostIsIndexedOnce(t *testing.T) {
 	}
 
 	embedder := &countedEmbedder{texts: map[string]int{}}
-	for batches := 1; ; batches++ {
-		succeeded, failed, _, _, err := embedqueue.ProcessBatch(ctx, embedqueue.Deps{Store: database, Embedder: embedder})
-		if err != nil || failed != 0 {
-			t.Fatalf("embed the pending windows: %d failed (%v)", failed, err)
-		}
-		if succeeded == 0 {
-			break
-		}
+	for batches := 1; embedPendingBatch(t, database, embedder) > 0; batches++ {
 		if batches == 100 {
 			t.Fatal("the embed queue never emptied")
 		}

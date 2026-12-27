@@ -44,18 +44,14 @@ func mirrorEmbeddedMigrations(t *testing.T) (map[string]int, []int) {
 
 // mirrorArmChangingWrites are the base writes of the message-side tables whose mirror returns
 // before its gate on an update that keeps the row's mirrored columns: each changes them, so the
-// trigger reaches the gate. $1 is a message: the first three point the row at it, a message the
+// trigger reaches the gate. $1 is a message each points the row at, which the
 // base wrote before (a person's pins become the one pin of it, so the row holds no pin the copy
-// alone would twin); the windows' two write its id into the row and keep the window pending, since
-// an embed takes it out of pending, which the park-and-twin statement no longer twins.
+// alone would twin).
 var mirrorArmChangingWrites = map[string]string{
 	"ask_rewrites":                  `update ask_rewrites set question_message = $1 where question_message is not null`,
 	"outbox_role_undelivered_notes": `update outbox_role_undelivered_notes set message_id = $1 where message_id is not null`,
 	"user_issue_state": `update user_issue_state set dismissed = jsonb_build_array('pinned_items:message:' || $1)
 		where dismissed::text like '%pinned_items:message:%'`,
-	"embeddings": `update embeddings set text_snapshot = 'A window the base rewrote beside ' || $1::text
-		where kind = 'message_block' and embedded_hash is distinct from content_hash`,
-	"embedding_window_states": `update embedding_window_states set block_state = 'written beside ' || $1::text where kind = 'message_block'`,
 }
 
 // mirrorArmBaseWrites writes, as the base does, a new message on MOVED-1 and, on every message-side
@@ -96,7 +92,7 @@ type mirrorArmCommentSideWrite struct {
 }
 
 // mirrorArmCommentSideWrites are the comment-side writes of row (ii): a comment reply in the moved
-// thread, and one write of each table that holds both sides of a pair, the windows' two among them.
+// thread, and one write of each table that holds both sides of a pair.
 func mirrorArmCommentSideWrites() []mirrorArmCommentSideWrite {
 	writes := []mirrorArmCommentSideWrite{
 		{"comments",
@@ -165,15 +161,7 @@ func mirrorArmCommentSideWrites() []mirrorArmCommentSideWrite {
 				on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at`,
 			`select coalesce((select enqueued_at = '2026-12-01T00:00:00Z' from ` + queue + ` where kind = 'message' and id = '{M}')::text, 'none')`, "true"})
 	}
-	return append(writes,
-		mirrorArmCommentSideWrite{"embeddings",
-			`select embeddings_enqueue_window('comment_block', 'comment/{M}#b9', 'A window the base writes.', array['b9'])`,
-			`select count(*)::text from embeddings where kind = 'message_block' and id = 'message/{M}#b9'`, "1"},
-		mirrorArmCommentSideWrite{"embedding_window_states",
-			`insert into embedding_window_states (kind, owner_key, block_state, written_at) values ('comment_block', 'comment/{M}', 'arm', '2026-12-01T00:00:00Z')
-				on conflict (kind, owner_key) do update set block_state = excluded.block_state, written_at = excluded.written_at`,
-			`select count(*)::text from embedding_window_states where kind = 'message_block' and owner_key = 'message/{M}' and block_state = 'arm'`, "1"},
-	)
+	return writes
 }
 
 // mirrorArmMessage is the new message of a pair's case: the one the selected write of messages to
@@ -184,7 +172,7 @@ const mirrorArmMessage = "00000000-0000-4000-8000-0000000000e1"
 // mirrorArmMessage, which the base then writes first, in a committed transaction of its own.
 func mirrorArmPointsAtTheMessage(pair storetest.MovedPair) bool {
 	_, changing := mirrorArmChangingWrites[pair.MessageTable]
-	return changing && !slices.Contains(mirrorPairsOfTheWindows, pair.MessageTable)
+	return changing
 }
 
 func mirrorArmSourceRows(pair storetest.MovedPair) string {
@@ -301,15 +289,6 @@ func mirrorArmCase(t *testing.T, beforeArm int, pair storetest.MovedPair) (*stor
 	return database, shapes
 }
 
-// mirrorArmCarryTheOwners has the base write every message once the mirror is armed, which carries
-// each whole, so each window's owner has the moved comment a windows mirror writes a twin under.
-func mirrorArmCarryTheOwners(t *testing.T, ctx context.Context, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update messages set id = id`); err != nil {
-		t.Fatalf("the base's write that carries every message whole: %v", err)
-	}
-}
-
 // mirrorCarryArmLockKey is the arm namespace recorded beside the other advisory lock namespaces.
 const mirrorCarryArmLockKey = store.MirrorCarryArmNamespace
 
@@ -348,8 +327,7 @@ const mirrorArmTableLocks = `select coalesce(string_agg(locktype || ' ' || mode,
 // made while the test holds the arm's key, it queues behind the key, and once the test arms and
 // commits it reads the row again and writes the twins; (iv) made once armed, it writes the twins in
 // its own transaction, holds no arm key and holds on mirror_carry_armed only the lock of a plain
-// read. A windows pair's owner first has its moved comment, since a windows mirror writes no twin
-// while the owner has none. Production change that fails it: a mirror function that carries before
+// read. Production change that fails it: a mirror function that carries before
 // the arm, or an entry point that skips the gate; a mirror trigger whose migration sorts after the
 // arm; a gate that takes no shared key (the arm then commits while the write is open, and a
 // message the write inserted has no comment after the copy), or does not read the row again
@@ -544,15 +522,6 @@ func TestNoMirrorCarriesBeforeItsArm(t *testing.T) {
 				t.Parallel()
 				ctx := context.Background()
 				database, shapes := mirrorArmCase(t, beforeArm, pair)
-				if slices.Contains(mirrorPairsOfTheWindows, pair.MessageTable) {
-					if err := database.MigrateThrough(ctx, arm); err != nil {
-						t.Fatalf("apply the migrations through the arm (%d): %v", arm, err)
-					}
-					mirrorArmCarryTheOwners(t, ctx, database)
-					if _, err := database.Pool.Exec(ctx, `update mirror_carry_armed set armed = false`); err != nil {
-						t.Fatalf("unarm the mirror again, as the arm's down migration does: %v", err)
-					}
-				}
 				catalog := readMovedCatalog(t, database)
 				writer, err := database.Pool.Acquire(ctx)
 				if err != nil {
@@ -601,9 +570,6 @@ func TestNoMirrorCarriesBeforeItsArm(t *testing.T) {
 				database, shapes := mirrorArmCase(t, beforeArm, pair)
 				if err := database.MigrateThrough(ctx, arm); err != nil {
 					t.Fatalf("apply the migrations through the arm (%d): %v", arm, err)
-				}
-				if slices.Contains(mirrorPairsOfTheWindows, pair.MessageTable) {
-					mirrorArmCarryTheOwners(t, ctx, database)
 				}
 				catalog := readMovedCatalog(t, database)
 				tx, err := database.Pool.Begin(ctx)

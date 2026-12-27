@@ -426,7 +426,6 @@ A table read without a shadow is listed with its reason in `asof.MachineryTables
 The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
 Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
-A partition of a listed table is read under its table's entry, since no list can name the partitions of `moved_comment_vectors` that a project made later gets.
 
 **Each index on `events` built for a read at a cut is a migration of its own.**
 It is marked `-- pgmigrate:non-transactional` and holds one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
@@ -741,7 +740,7 @@ A writer whose trigger reads the row unarmed takes the arm's key, the advisory l
 The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and every batch of the copy reads every write the mirror skipped.
 
 The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) then carries each message, its attempts and every side record to the comment side, as the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
-Its steps run in order, each to its end before the next: the messages, by depth in their threads, roots first, since `reply_to` and `answers` are foreign keys that cannot be deferred; the park and twins of the pending windows; then each other pair, the block states before the blocks.
+Its steps run in order, each to its end before the next: the messages, by depth in their threads, roots first, since `reply_to` and `answers` are foreign keys that cannot be deferred; then each other pair, the block states before the blocks.
 Each step reads its source rows in key order, in batches that commit on their own, `for share` (or `for update`, where it writes them), and writes a row only where a mapped column differs, so a row a trigger carried first is made equal, an equal one is left, and a batch that runs again changes nothing.
 A base write to a row that a batch holds waits for that batch's commit and then reaches the comment side through the mirror; a base write to a row no batch has reached yet is carried by the mirror, a message whole with its thread first.
 Each batch runs under the mirroring guard, takes the copy's one record, `moved_posts_copy`, `for update` before any base row, and records its last key there in its own transaction, so two runs take turns and a stopped run goes on from the last commit.
@@ -754,7 +753,7 @@ Readiness holds this build until then (`readiness.PassMovedPostsCopy`), so no pr
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 
 The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
-This build's Go code reads and writes no message table and no column that names a message, but the copy of the moved posts, which ends before any process of this build serves, and the vector copy below (`docs.CopyMovedEmbeddings`); otherwise only the triggers touch them (`internal/lint/messagetables`).
+This build's Go code reads and writes no message table and no column that names a message, but the copy of the moved posts, which ends before any process of this build serves; otherwise only the triggers touch them (`internal/lint/messagetables`).
 Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
 [The post mirror model](postmirror/README.md) holds the mirror's rules against a model of its two directions and replays its traces on Postgres.
 
@@ -766,18 +765,16 @@ It restates the parties of each comment whose owner the mirror moved for a base 
 And it gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
 
-**The moved posts' windows and block texts reach their comments after the migrations.**
-Every stored message is a comment with the same id, and the copy and the mirror triggers carry each message-side row to its comment, but for two kinds of row.
-The moved posts' `embeddings` rows are copied by a background pass, `docs.CopyMovedEmbeddings`, since a migration that copied them would take one shared advisory key per owner through `meaning_vectors_sync` until it commits, out of the lock table every session needs.
-The pass and the texts arm below are the two arms of the moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace under a lease of its own, `moved-posts`, that the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold both arms back for as long as it serves.
-Each batch copies at most three `message_block` rows that hold a vector, in (owner, window suffix) order from the cursor in `embeddings_copy`, in a transaction of its own, and fills the twins that the copy's park step (`embeddings_park_and_twin`) gave the windows pending then.
-A batch only tries, and never waits for, each post's owner lock (`store.TryLockOwners`) and then the post's comment-side and message-side `meaning_vectors_sync` keys (`pg_try_advisory_xact_lock`): a writer that holds either ends the batch, which writes nothing and runs again on the next tick, and a writer that arrives later waits in its key trigger until the batch commits.
-The tick gives the pass 5 s, and a tick that leaves rows is full.
-The pass records its end in `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` then sets `embeddings_copy.done` once no project of `moved_comment_vectors` holding more copies than the search reads exactly still owes its partition's index (Meaning vectors, below).
-That record, read with `select done from embeddings_copy`, beside each build's record in `server_build_announcements`, is what the build that deletes the message tables reads to know that release 1 has copied every moved post's windows and that the search by meaning finds them through their copies.
-Once `done` is set, each run of the pass reads that row and sends nothing else.
-Until it is set, the index pass settles the copy too, each minute, so an index that a pass outlived and that ends valid still sets `done`.
-SQL cannot split a body as `itemblocks.Split` does, so the copy and the mirror queue each revision they make of a moved post's blocks in `comment_block_texts_owed`, and the tick's texts arm records the texts of those blocks in `comment_block_texts` from the body of that revision: the comment's current body, or a body that `post_body_history` keeps.
+**A moved post's windows are its comment's own, and its block texts are recorded after the migrations.**
+The copy and the mirror carry no embedding window: each side's windows (`embeddings`, `embedding_window_states`) are written from that side's own blocks, the message's by the build before release 1 and the comment's by the block-index tick of either build, so `windows_owed_at` is no carried column.
+A side owes its windows from its first carry, but for a post the copy carried, and again from each carried change of its text, while the post stands on an issue (`mirror_message_block_state_to_comment`, `mirror_comment_block_state_to_message`).
+The statement that carries a delete deletes the other side's windows of the post and their stamp, so no window of either side keeps a deleted text.
+A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector from either build.
+The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, has two arms, the marks of the copied posts' windows and the texts arm.
+It runs under a lease of its own, `moved-posts`, that the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold both arms back for as long as it serves.
+The first marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order (`movedWindowsOwed`), only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
+
+SQL cannot split a body as `itemblocks.Split` does, so the copy and the mirror queue each revision they make of a moved post's blocks in `comment_block_texts_owed`, and the texts arm records the texts of those blocks in `comment_block_texts` from the body of that revision: the comment's current body, or a body that `post_body_history` keeps.
 The arm reads the queue only while the catalog holds it, and reads an `undefined_table` error as an empty queue, since the deletion build drops the queue once it is empty.
 It drains at most 200 posts and for at most 2 s a tick, each post in one transaction under its owner lock.
 It deletes the queued rows of a deleted post and records no text for them, and it deletes a revision whose body matches none and logs it at WARN.
@@ -933,7 +930,6 @@ On an older schema without `meaning_vectors`, it skips the pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
 Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
 No search reads this table yet.
-`moved_comment_vectors`, below, is the table the search by meaning of the moved posts reads.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
@@ -1050,15 +1046,3 @@ Neither the fill nor initial index builds block server startup.
 Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup prewarming are in place.
 Its pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
 In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
-
-**The moved posts' copies.**
-`moved_comment_vectors` holds a copy of each `comment_block` window of a moved post (`comments.moved`) that holds a vector and a project, kept equal to `embeddings` by the triggers `embeddings_moved_copy_*` in the writer's own transaction.
-The search by meaning of the moved posts reads it, at the present, at a cut and in the related-item check, and reads no `embeddings` window and no `meaning_vectors` graph.
-It is list-partitioned by project as `meaning_vectors` is, and its migration makes only the default partition, as `meaning_vectors`' does.
-`EnsureMovedCommentVectorPartitions` gives each project with no partition its own: `envoy-dispatch migrate`, or a step-off boot, right after the migrations and before this build serves, so the vector copy writes each project's copies into its own partition, and the index pass first on each pass, for a project made later.
-Each project's is made in a transaction of its own under `lock_timeout = '500ms'` and a try-lock, moving the project's rows out of the default partition; a lock timeout is logged at INFO and tried again on the next pass.
-Each attach queues the moved project's comments in `moved_comment_vector_repairs`, and the maintenance pass writes their copies again from `embeddings` once older transactions end (`RepairMovedCommentVectors`), each batch under the posts' message-side `meaning_vectors_sync` keys taken by a try: it deletes the posts' copies from every partition, the default among them, so a write planned against the old partition map leaves no stale copy.
-A search reads each project apart: a project holding at most `MovedCommentVectorExactWindows` (10,000) copies exactly, and a larger one through its partition's HNSW index, which the index pass builds once `embeddings_copy.ended` is set (`BuildMovedCommentVectorIndexes`), concurrently, on `embedding` with cosine distance and `meaning_vectors`' `m = 48` and `ef_construction = 400`, under the key of `meaning_vectors`' index builds; until that index is valid the search skips the project and marks its answer `meaning_partial`.
-The default partition never gets an index: a project still in it is read exactly, whatever its size.
-The partitions, their indexes and the triggers read no message table, so the build that deletes the message tables keeps them.
-

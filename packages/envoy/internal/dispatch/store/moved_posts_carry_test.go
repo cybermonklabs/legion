@@ -10,34 +10,23 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-// movedPairsCopiedLater are the pairs the copy (store.CopyMovedPosts) does not carry: the moved
-// posts' windows are carried by the background vector copy (docs.CopyMovedEmbeddings), so their
-// pair is compared once that copy has run here to its end.
-var movedPairsCopiedLater = []string{"embeddings"}
-
-// movedCopyRuns bounds the runs of the vector copy the carry test makes before it gives up: each
-// run copies for its time budget, and the seeded shapes hold a few dozen windows at most.
-const movedCopyRuns = 100
 
 // TestEachMessageShapeIsCarriedIntoItsComment writes one post of each shape a base build stores as
 // a message (storetest.SeedMessageShapes) into a database migrated through the base's newest
 // migration, applies this release's migrations and runs the copy (store.CopyMovedPosts) as the
 // next release does, and compares each pair of storetest.MovedPairs row by row and column by
 // column by its rule, naming the shape, the table and the column of each difference, and each
-// comment-side table or column the catalog lacks; the moved posts' windows it compares once the
-// vector copy has run until embeddings_copy.done. Each direct post (no issue) then holds its
+// comment-side table or column the catalog lacks. Each direct post (no issue) then holds its
 // reference queue rows on the comment side alone (refs_grammar_owed, refs_forms_owed, and
 // block_grammar_owed where its body holds a block ref), since main queues a message's references
 // only on an issue; so does a direct post the base writes after the copy, which the mirror carries.
 // The one-source queues of a direct post are owed on the comment side alone too: the base's seed
 // owes its comment, and a settle of its forms row relays into refs_one_source_owed, also under the
 // mirroring guard, as a mirrored or copied write of it owes (20261227170105).
-// Production changes that fail it: a migration of this release, the copy, or the vector copy, that
+// Production changes that fail it: a migration of this release, or the copy, that
 // leaves a moved post, or a row that names one, without its comment-side twin, or writes a twin
 // whose column breaks its rule; queue owes that return under the guard for every comment, so a
 // direct post's comment owes no reference queue; and a relay that returns under the guard for every
@@ -67,12 +56,7 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	storetest.CopyMovedPosts(t, database)
 
 	catalog := readMovedCatalog(t, database)
-	var later []storetest.MovedPair
 	for _, pair := range storetest.MovedPairs {
-		if slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
-			later = append(later, pair)
-			continue
-		}
 		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
 
@@ -122,21 +106,6 @@ func TestEachMessageShapeIsCarriedIntoItsComment(t *testing.T) {
 	directQueues("the copied direct post", direct...)
 	directOneSource("the copied direct post", direct...)
 
-	for runs := 1; ; runs++ {
-		done, err := docs.CopyMovedEmbeddings(ctx, database.Pool)
-		if err != nil {
-			t.Fatalf("copy the moved posts' windows: %v", err)
-		}
-		if done {
-			break
-		}
-		if runs == movedCopyRuns {
-			t.Fatalf("the copy of the moved posts' windows is not done after %d runs", movedCopyRuns)
-		}
-	}
-	for _, pair := range later {
-		compareMovedPair(t, ctx, database, catalog, pair, shapes)
-	}
 	written := queryOne[string](t, ctx, database, "the direct post the base writes after the copy", `
 		insert into messages (author, body, target)
 		values ('{"kind":"user","id":"alice"}', 'After the copy, see dispatch://MOVED-1/message/'||$1||'#b-1.', 'session:s-moved-one')

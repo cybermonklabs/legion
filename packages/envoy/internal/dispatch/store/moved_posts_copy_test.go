@@ -115,7 +115,7 @@ func queryOne[T any](t *testing.T, ctx context.Context, database *store.Store, w
 // of its target in an earlier mode, a block state and a block of an earlier index with a block
 // reference that index held, and a queue's comment row whose message row a settle deleted. After
 // the copy each is equal to its message side, the rows the message side no longer holds are gone,
-// a mention the pair does not map stands, and every pair but the windows compares equal by its
+// a mention the pair does not map stands, and every pair compares equal by its
 // rule. The changed index takes the next revision, and the copy owes the texts of its changed
 // blocks at it. Production change that fails it: a copy whose conflict clause leaves a stored
 // twin as it is, or that deletes no comment-side row.
@@ -254,9 +254,6 @@ func TestTheCopyMakesARowAnEarlierTriggerCarriedEqual(t *testing.T) {
 
 	catalog := readMovedCatalog(t, database)
 	for _, pair := range storetest.MovedPairs {
-		if slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
-			continue
-		}
 		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
 }
@@ -633,29 +630,19 @@ var movedMessageSideAudits = []struct{ table, events, when string }{
 	{"word_questions", "update", "old.answers like 'message:%' or new.answers like 'message:%'"},
 	{"embeddings", "insert", "new.kind in ('message_block', 'message')"},
 	{"embeddings", "delete", "old.kind in ('message_block', 'message')"},
-	{"embeddings", "update", `old.kind in ('message_block', 'message') and
-		(old.text_snapshot, old.content_hash, old.covers, old.embedding, old.model, old.embedded_hash, old.embedded_at, old.dead, old.dead_model)
-		is distinct from
-		(new.text_snapshot, new.content_hash, new.covers, new.embedding, new.model, new.embedded_hash, new.embedded_at, new.dead, new.dead_model)`},
+	{"embeddings", "update", "old.kind in ('message_block', 'message')"},
 	{"embedding_window_states", "insert", "new.kind = 'message_block'"},
 	{"embedding_window_states", "delete", "old.kind = 'message_block'"},
 	{"embedding_window_states", "update", "old.kind = 'message_block' or new.kind = 'message_block'"},
 }
 
-// movedKeyRecorders are the tables TestTheCopyWritesNoMessageSideRow reads pg_locks from at the
-// commit of each batch of the copy that writes them: the comments copy, the park-and-twin step and
-// the copy of the window states.
-var movedKeyRecorders = []string{"comments", "embeddings", "embedding_window_states"}
-
 // TestTheCopyWritesNoMessageSideRow counts, with an audit trigger on each message-side table of
 // storetest.MovedPairs, every write of a message-side row the copy (store.CopyMovedPosts) makes,
 // and finds none but the one-time fill of an original attempt's witness with its frozen target and
 // its own number, which changes no other column: each batch runs under the mirroring guard, so no
-// pair function carries its comment-side writes back, and the park-and-twin step changes only the
-// claim of a parked row, which no pair maps. At the commit of each batch that writes comments,
-// embeddings or window states, it reads from pg_locks the message-side meaning_vectors keys the
-// batch's backend holds, and finds none: the key triggers return under the guard, so the copy takes
-// no key per moved owner. Production change that fails it: a copy that runs with the guard off, that
+// pair function carries its comment-side writes back, and it leaves the message's windows, the
+// pending ones the base's queue embeds among them, as they stand. Production change that fails it:
+// a copy that runs with the guard off, that
 // rewrites a message-side payload, or that writes a witness other than the frozen original address.
 func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 	t.Parallel()
@@ -706,17 +693,6 @@ func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 		end $$`,
 		`create trigger moved_copy_witness_audit after update on message_deliveries
 			for each row execute function moved_copy_witness_audit()`,
-		`create table moved_copy_keys (tbl text not null, held integer not null)`,
-		`create function moved_copy_keys() returns trigger language plpgsql as $$
-		begin
-			insert into moved_copy_keys
-			select tg_table_name, count(*)::integer
-			from pg_locks l
-			join (select hashtextextended('meaning_vectors:message_block/message/' || id::text, 0) as k from messages) m
-			  on l.classid::bigint = ((m.k >> 32) & 4294967295) and l.objid::bigint = (m.k & 4294967295) and l.objsubid = 1
-			where l.locktype = 'advisory' and l.pid = pg_backend_pid();
-			return null;
-		end $$`,
 	}
 	for index, audit := range movedMessageSideAudits {
 		when := ""
@@ -725,10 +701,6 @@ func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 		}
 		setup = append(setup, fmt.Sprintf(`create trigger moved_copy_audit_%d after %s on %s for each row %s execute function moved_copy_audit()`,
 			index, audit.events, audit.table, when))
-	}
-	for _, table := range movedKeyRecorders {
-		setup = append(setup, fmt.Sprintf(`create constraint trigger moved_copy_keys_%[1]s after insert or update on %[1]s
-			deferrable initially deferred for each row execute function moved_copy_keys()`, table))
 	}
 	for _, statement := range setup {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -752,19 +724,6 @@ func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 	}
 	for _, write := range written {
 		t.Errorf("the copy wrote a message-side row: %s", write)
-	}
-
-	for _, table := range movedKeyRecorders {
-		var recorded, held int
-		if err := database.Pool.QueryRow(ctx, `select count(*), coalesce(max(held), 0) from moved_copy_keys where tbl = $1`, table).Scan(&recorded, &held); err != nil {
-			t.Fatalf("read the keys held at the commit of the copy of %s: %v", table, err)
-		}
-		if recorded == 0 {
-			t.Errorf("no batch of the copy wrote %s, so pg_locks was never read at its commit", table)
-		}
-		if held != 0 {
-			t.Errorf("at the commit of a batch of the copy that wrote %s, its backend held %d message-side meaning_vectors keys, want none: a key trigger took its key under the guard", table, held)
-		}
 	}
 }
 
@@ -1126,7 +1085,7 @@ type movedBatch struct {
 // which that batch holds `for update`: a lock cycle, which the batch's lock_timeout ends as a lock
 // timeout (55P03) before either deadlock_timeout runs out. The probe then commits, and the batch
 // runs again from the copy's last commit and commits: AfterBatch receives 2 attempts for that
-// batch and 1 for every other, and each pair of storetest.MovedPairs but the windows compares
+// batch and 1 for every other, and each pair of storetest.MovedPairs compares
 // equal, the oldest root's two sides holding the probe's body. Production change that fails it: a
 // batch whose lock timeout or deadlock fails the copy instead of running the batch again.
 func TestACopyBatchRetriesALockCycle(t *testing.T) {
@@ -1194,9 +1153,7 @@ func TestACopyBatchRetriesALockCycle(t *testing.T) {
 	}
 	catalog := readMovedCatalog(t, database)
 	for _, pair := range storetest.MovedPairs {
-		if !slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
-			compareMovedPair(t, ctx, database, catalog, pair, shapes)
-		}
+		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
 }
 
@@ -1213,8 +1170,8 @@ const movedTwoRunnersKey = 7073
 // about 9.3 s). Neither runner fails, every batch of either commits in its first attempt, the two
 // take different batches (the same trigger records each comment a committed batch offered to
 // insert, and none is offered twice; no comment-side row of post_body_history or
-// going_request_posts, whose steps insert where none stands, is written twice), and each pair but
-// the windows compares equal. Production changes that fail it: a batch that sets its lock_timeout
+// going_request_posts, whose steps insert where none stands, is written twice), and each pair
+// compares equal. Production changes that fail it: a batch that sets its lock_timeout
 // before it takes the record, so the second runner's wait for it times out at each attempt and
 // fails past copyBatchRetries; and a batch that reads the record without its lock, so both runners
 // take the batch past one cursor and offer its comment twice.
@@ -1331,9 +1288,7 @@ func TestTwoCopyRunnersTakeDifferentBatches(t *testing.T) {
 	}
 	catalog := readMovedCatalog(t, database)
 	for _, pair := range storetest.MovedPairs {
-		if !slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
-			compareMovedPair(t, ctx, database, catalog, pair, shapes)
-		}
+		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
 }
 
@@ -1342,7 +1297,7 @@ func TestTwoCopyRunnersTakeDifferentBatches(t *testing.T) {
 // again: the record names that step and the first post of its order, and the second run starts at
 // the step's second batch, the first batch it commits recording the second post, then each later
 // post in order. The second run inserts the comment of each post the first batch did not reach
-// once and none of that post, and once the copy has ended each pair but the windows compares
+// once and none of that post, and once the copy has ended each pair compares
 // equal. Production change that fails it: a run that starts its step again from the first batch,
 // so the second run's first batch copies the first post again.
 func TestACopyRunResumesWhereItStopped(t *testing.T) {
@@ -1412,9 +1367,7 @@ func TestACopyRunResumesWhereItStopped(t *testing.T) {
 	storetest.CopyMovedPosts(t, database)
 	catalog := readMovedCatalog(t, database)
 	for _, pair := range storetest.MovedPairs {
-		if !slices.Contains(movedPairsCopiedLater, pair.MessageTable) {
-			compareMovedPair(t, ctx, database, catalog, pair, shapes)
-		}
+		compareMovedPair(t, ctx, database, catalog, pair, shapes)
 	}
 }
 

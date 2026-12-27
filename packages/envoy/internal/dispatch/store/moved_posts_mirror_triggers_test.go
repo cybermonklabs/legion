@@ -54,8 +54,7 @@ const (
 	mirrorFireComment     = `insert into comments (issue_key, author, body) values ('MOVED-1', '{"kind":"user","id":"alice"}', 'Fresh #b-1.')`
 	mirrorFireMessage     = `insert into messages (issue_key, author, body) values ('MOVED-1', '{"kind":"user","id":"alice"}', 'Fresh #b-1.')`
 	mirrorFireMessageEdit = `update messages set body = body || ' #b-1' where id = '{post}'`
-	mirrorKeepsAMark      = "it marks a moved post's comment or window at its insert, which the mirror's insert needs as the writer's does"
-	mirrorKeepsACopy      = "it keeps moved_comment_vectors equal to the marked windows, whichever write, the mirror's among them, changes a window"
+	mirrorKeepsAMark      = "it marks a moved post's comment at its insert, which the mirror's insert needs as the writer's does"
 	mirrorKeepsSearch     = "a moved post's twin is searched as the post itself is, so its search rows and words follow the mirror's write"
 	mirrorKeepsVectors    = "meaning_vectors follows each window and owner, the mirror's writes among them"
 	mirrorKeepsWatermark  = "the comment lists' watermarks move on every write of a comment, the mirror's among them"
@@ -102,8 +101,6 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"refs_one_source_owed.refs_one_source_owed_mirror":                               {sort: sortedMirror},
 	"refs_one_source_seed_owed.refs_one_source_seed_owed_mirror":                     {sort: sortedMirror},
 	"item_person_mentions.item_person_mentions_mirror":                               {sort: sortedMirror},
-	"embeddings.embeddings_mirror":                                                   {sort: sortedMirror},
-	"embedding_window_states.embedding_window_states_mirror":                         {sort: sortedMirror},
 
 	"comments.comments_item_blocks_owed":         {sort: sortedOwed, fire: mirrorFireCommentEdit, owes: []string{"comment_block_state"}},
 	"comments.comments_block_grammar_owed":       {sort: sortedOwed, fire: mirrorFireCommentEdit, owes: []string{"block_grammar_owed"}},
@@ -140,30 +137,12 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"comments.user_agent_comment_thread_dismissed_clear": {sort: sortedReturns,
 		fire:   `insert into comments (author, body, reply_to, answers, direct_session_id, send_key_form) values ('{"kind":"session","id":"s-moved-two"}', 'Back.', '{dismissed}', '{dismissed}', 's-moved-two', 'message')`,
 		effect: `select count(*)::text from user_agent_comment_thread_dismissed where comment_id = '{dismissed}'`},
-	"embeddings.embeddings_owner_key": {sort: sortedReturns,
-		fire:   `update embeddings set text_snapshot = text_snapshot where kind = 'message_block' and id like 'message/{cited}#%'`,
-		effect: `select count(*)::text from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`},
-	"embeddings.embeddings_owner_key_delete": {sort: sortedReturns,
-		fire:   `delete from embeddings where kind = 'message_block' and id like 'message/{cited}#%'`,
-		effect: `select count(*)::text from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`},
-	"embedding_window_states.embedding_window_states_owner_key": {sort: sortedReturns,
-		fire:   `update embedding_window_states set block_state = block_state where kind = 'message_block' and owner_key = 'message/{cited}'`,
-		effect: `select count(*)::text from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`},
-	"embedding_window_states.embedding_window_states_owner_key_delete": {sort: sortedReturns,
-		fire:   `delete from embedding_window_states where kind = 'message_block' and owner_key = 'message/{cited}'`,
-		effect: `select count(*)::text from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`},
 
 	"message_deliveries.message_deliveries_attempt_pair":           {sort: sortedKept, reason: mirrorKeepsAddress},
 	"comment_deliveries.comment_deliveries_attempt_pair":           {sort: sortedKept, reason: mirrorKeepsAddress},
 	"comments.comments_moved_mark":                                 {sort: sortedKept, reason: mirrorKeepsAMark},
 	"comments.comments_attempt_import_metadata":                    {sort: sortedKept, reason: "frozen original ranges must remain immutable under the mirror's echo guard"},
-	"embeddings.embeddings_moved_mark":                             {sort: sortedKept, reason: mirrorKeepsAMark},
-	"embeddings.embeddings_moved_copy_insert":                      {sort: sortedKept, reason: mirrorKeepsACopy},
-	"embeddings.embeddings_moved_copy_update":                      {sort: sortedKept, reason: mirrorKeepsACopy},
-	"embeddings.embeddings_moved_copy_delete":                      {sort: sortedKept, reason: mirrorKeepsACopy},
-	"embeddings.embeddings_moved_copy_truncate":                    {sort: sortedKept, reason: mirrorKeepsACopy},
-	"comments.comments_moved_delete_key":                           {sort: sortedKept, reason: "its key-taking returns under the guard, and its hard-delete branch removes a mirrored delete's copies from moved_comment_vectors"},
-	"embeddings.embeddings_park_message":                           {sort: sortedKept, reason: "a pending message_block window is parked whichever write leaves it pending, the mirror's among them, so only its comment twin is claimed"},
+	"comment_block_state.comment_block_state_owner":                {sort: sortedKept, reason: "a comment of no issue and no document owes no window, whichever write marks it, the mirror's among them"},
 	"comments.user_threads_comment":                                {sort: sortedKept, reason: "the Inbox needs a moved thread's record, which it keeps under the guard with p_reply false (20261227170022)"},
 	"messages.user_threads_message":                                {sort: sortedKept, reason: "the Inbox needs a moved thread's record, which it keeps under the guard with p_reply false (20261227170022)"},
 	"comments.comments_search_items_queue":                         {sort: sortedKept, reason: mirrorKeepsSearch},
@@ -229,7 +208,10 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 // of storetest.MovedPairs, the owed-record tables among them, and the tables the mirror writes
 // beside its pairs.
 func mirrorWrittenTables() []string {
-	tables := map[string]bool{"comment_acceptances": true, "comment_block_texts": true, "comment_block_texts_owed": true, "comment_owner_moves": true}
+	tables := map[string]bool{
+		"comment_acceptances": true, "comment_block_texts": true, "comment_block_texts_owed": true, "comment_owner_moves": true,
+		"embeddings": true, "embedding_window_states": true,
+	}
 	for _, pair := range storetest.MovedPairs {
 		tables[pair.MessageTable], tables[pair.CommentTable] = true, true
 	}
@@ -477,9 +459,9 @@ var mirrorOwedExclusions = map[string]string{
 }
 
 // TestEveryOwedRecordTableIsAPair finds every debt table, a table with an owed_at or an
-// enqueued_at column or one an owed-record trigger writes, beside embedding_window_states and
-// embeddings, and holds each whose rows can name a message (a message_* table, or one whose kind
-// admits message or message_block) to a mirror trigger and a pair of storetest.MovedPairs; a debt
+// enqueued_at column or one an owed-record trigger writes, and holds each whose rows can name a
+// message (a message_* table, or one whose kind admits message or message_block) to a mirror
+// trigger and a pair of storetest.MovedPairs; a debt
 // table on the comment side of a pair needs its mirror too, and every other is excluded with its
 // reason. Production change that fails it: a debt table that can name a message added with no pair
 // and no mirror, so a moved post owes on one side alone and both builds index it.
@@ -487,7 +469,7 @@ func TestEveryOwedRecordTableIsAPair(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := store.OpenLatestMigratedTestStore(t)
-	debts := map[string]bool{"embedding_window_states": true, "embeddings": true}
+	debts := map[string]bool{}
 	rows, err := database.Pool.Query(ctx, `
 		select distinct c.table_name from information_schema.columns c
 		join information_schema.tables b on b.table_schema = c.table_schema and b.table_name = c.table_name

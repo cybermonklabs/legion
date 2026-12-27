@@ -1,0 +1,340 @@
+package docs
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// movedWindowsProcess is a process of this build over database, with the embedder its queue calls.
+type movedWindowsProcess struct {
+	database *store.Store
+	service  *Service
+	embedder *countedEmbedder
+}
+
+func newMovedWindowsProcess(t *testing.T, database *store.Store) movedWindowsProcess {
+	t.Helper()
+	return movedWindowsProcess{database, blockIndexProcess(t, database, ""), &countedEmbedder{texts: map[string]int{}}}
+}
+
+// settle runs the queue, the moved posts' tick and the block index, in the order that lets each
+// see what the one before it left, until none has work.
+func (p movedWindowsProcess) settle(t *testing.T) {
+	t.Helper()
+	for range 30 {
+		embedded := 0
+		for {
+			batch := embedPendingBatch(t, p.database, p.embedder)
+			if batch == 0 {
+				break
+			}
+			embedded += batch
+		}
+		moved := reconcileMovedPosts(t, p.service)
+		index := reconcileBlockIndex(t, p.service, "")
+		if embedded == 0 && moved.Windows == 0 && index.Windows == 0 && index.ItemBlocks == 0 && index.Items == 0 {
+			return
+		}
+	}
+	t.Fatal("30 rounds of the ticks and the queue left work")
+}
+
+// requireWindows fails t, naming what, unless post id holds on kind's side a window that starts at
+// each of suffixes and no other, each embedded at its text, the last holding word.
+func (p movedWindowsProcess) requireWindows(t *testing.T, what, kind, id, word string, suffixes ...string) {
+	t.Helper()
+	windows := postWindowsOf(t, p.database.Pool, kind, id)
+	var held []string
+	for _, window := range windows {
+		held = append(held, window.Suffix)
+		if !window.Embedded {
+			t.Errorf("%s: %s window %s holds no vector of its text", what, kind, window.Suffix)
+		}
+	}
+	if strings.Join(held, " ") != strings.Join(suffixes, " ") {
+		t.Errorf("%s: the %s side holds the windows %v, want %v", what, kind, held, suffixes)
+	} else if last := windows[len(windows)-1]; !strings.Contains(last.Text, word) {
+		t.Errorf("%s: the last %s window reads %q, want it to hold %q", what, kind, last.Text, word)
+	}
+}
+
+// owesWindows is whether post id's block state on kind's side marks its windows owed.
+func (p movedWindowsProcess) owesWindows(t *testing.T, kind, id string) bool {
+	t.Helper()
+	var owed bool
+	if err := p.database.Pool.QueryRow(context.Background(),
+		`select windows_owed_at is not null from `+kind+`_block_state where `+kind+`_id = $1`, id).Scan(&owed); err != nil {
+		t.Fatalf("read whether %s %s owes windows: %v", kind, id, err)
+	}
+	return owed
+}
+
+// If this test fails because it is brittle, delete it.
+//
+// TestAMovedPostIsWindowedAsAnyCommentIs holds that each side of a moved post has windows of its
+// own. A post the base indexed, windowed and embedded gives its comment no window and no mark, also
+// where a tick runs between two steps of the copy; the ticks and the queue then window and embed
+// the comment under the message's block ids. An edit by the base, which windows its own side at
+// once, leaves the comment owed and its windows renewed; an edit by this release leaves the message
+// owed for the base; and a reply this release writes in the moved thread owes windows on both.
+//
+// Production changes that fail it: the moved posts' tick marking no post; the mirror carrying the
+// mark, so the base's settle of its own windows leaves the comment's old ones standing; the copy
+// marking a post before its blocks are copied, which a tick then indexes under other ids.
+func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMovedPostsBase(t)
+	moved := movedID(71)
+	writeIndexedBaseMessage(t, database, moved, twoSections)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
+	}
+	process := newMovedWindowsProcess(t, database)
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyBlockStates, 0, 0)
+	if tick := reconcileBlockIndex(t, process.service, ""); tick.Windows != 0 || tick.ItemBlocks != 0 {
+		t.Errorf("a tick between the copy's steps windowed %d owners and indexed %d, want none", tick.Windows, tick.ItemBlocks)
+	}
+	storetest.CopyMovedPosts(t, database)
+	if windows := postWindowsOf(t, database.Pool, "comment", moved); len(windows) != 0 || process.owesWindows(t, "comment", moved) {
+		t.Errorf("the copy left the comment the windows %v, owed %t, want none and no mark", windows, process.owesWindows(t, "comment", moved))
+	}
+
+	process.settle(t)
+	process.requireWindows(t, "after the copy", "comment", moved, "second section", "b1", "b3")
+	process.requireWindows(t, "after the copy", "message", moved, "second section", "b1", "b3")
+
+	writeBaseEdit(t, database, moved, twoSections+"\n\n# Three\n\nThe base adds a third section.")
+	indexBaseMessage(t, database, moved, true)
+	if !process.owesWindows(t, "comment", moved) {
+		t.Error("the base's edit, whose own windows it wrote, leaves the comment owed no window")
+	}
+	process.settle(t)
+	process.requireWindows(t, "after the base's edit", "comment", moved, "third section", "b1", "b3", "b5")
+
+	movedExec(t, database.Pool, `update comments set body = $2, edited_at = now() where id = $1`, moved, "# One\n\nThis release rewrites it.")
+	process.settle(t)
+	process.requireWindows(t, "after this release's edit", "comment", moved, "rewrites", "b1")
+	if !process.owesWindows(t, "message", moved) {
+		t.Error("this release's edit leaves the message owed no window, so the base finds it by its old text")
+	}
+
+	var reply string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body, reply_to) values ($1, '{"kind":"user","id":"bob"}', 'A reply.', $2)
+		returning id::text`, movedIssue, moved).Scan(&reply); err != nil {
+		t.Fatalf("write a reply in the moved thread: %v", err)
+	}
+	for _, side := range []string{"comment", "message"} {
+		if !process.owesWindows(t, side, reply) {
+			t.Errorf("a reply in the moved thread owes no window on its %s side", side)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+// TestNewTextGoesBeforeTheOldPostsWindows holds that the text written now waits behind one group of
+// old posts at most. Over more copied posts than one call of the embedder takes, the ticks run three
+// times while no embedding is made; a comment and an issue written then have their window and row
+// within the next tick, and the queue's next batch embeds both. The ticks and the queue then window
+// every old post and stop.
+//
+// Production change that fails it: marking the next group while the last one waits (movedWindowsOwed
+// without its tests of the queue and of the owed comments), or every old post at once.
+func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMovedPostsBase(t)
+	process := newMovedWindowsProcess(t, database)
+	old := process.embedder.Limits().MaxBatchTexts + 8
+	for n := range old {
+		writeBaseMessage(t, database, movedID(n+1), fmt.Sprintf("Old post %d.", n))
+		indexBaseMessage(t, database, movedID(n+1), false)
+	}
+	migrateMovedPosts(t, database)
+	if tick := reconcileMovedPosts(t, process.service); tick.Windows != 0 {
+		t.Errorf("a tick marked %d old posts while issue %s waits for its vector, want none", tick.Windows, movedIssue)
+	}
+	embedPendingBatch(t, database, process.embedder)
+	for range 3 {
+		reconcileMovedPosts(t, process.service)
+		reconcileBlockIndex(t, process.service, "")
+	}
+
+	var comment string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"bob"}', 'A new comment.') returning id::text`,
+		movedIssue).Scan(&comment); err != nil {
+		t.Fatalf("write a new comment: %v", err)
+	}
+	movedExec(t, database.Pool, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('MOVED-2', 'MOVED', 2, 'A new issue', '{"kind":"user","id":"bob"}', 'U0002')`)
+	reconcileBlockIndex(t, process.service, "")
+	embedPendingBatch(t, database, process.embedder)
+	process.requireWindows(t, "one tick and one batch after the write", "comment", comment, "A new comment.", "b1")
+	var embedded bool
+	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = 'issue' and id = 'MOVED-2'`).Scan(&embedded); err != nil {
+		t.Fatalf("read the new issue's embedding: %v", err)
+	}
+	if !embedded {
+		t.Error("the queue's next batch leaves the new issue without a vector, behind the old posts")
+	}
+
+	process.settle(t)
+	var windowed int
+	var reached bool
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from embeddings e join comments c on e.id = 'comment/' || c.id || '#b1'
+		        where e.kind = 'comment_block' and c.moved and e.embedding is not null),
+		       (select windows_cursor is null from moved_posts_copy)`).Scan(&windowed, &reached); err != nil {
+		t.Fatalf("count the old posts' windows: %v", err)
+	}
+	if windowed != old || !reached {
+		t.Errorf("the ticks windowed %d of %d old posts and ended %t, want every one", windowed, old, reached)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+// TestAPostOfNoIssueGetsNoWindow holds that a comment with no issue and no document has no window,
+// no window stamp and no mark that would give it one, whichever build's pass runs, since both list a
+// comment by that mark: a direct message, a broadcast's copy and a message to a role, each written
+// by the base before the copy and after it, and a direct post of this release. It holds after the
+// ticks and the queue, and after a rebuild, which marks every comment. A post of an issue beside
+// them has its window. The window the base made of its own direct message stays.
+//
+// Production change that fails it: comment_block_state_owner (20261227170031) dropped.
+func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMovedPostsBase(t)
+	posts := map[string]string{}
+	base := func(what string, n int) {
+		t.Helper()
+		movedExec(t, database.Pool, `insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"alice"}', 'Hidden.', 'session:s')`, movedID(n))
+		movedExec(t, database.Pool, `insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"alice"}', 'Hidden.', 'role:r')`, movedID(n+1))
+		movedExec(t, database.Pool, `
+			with sent as (insert into broadcasts (author, body, delivery) values ('{"kind":"user","id":"alice"}', 'Hidden.', 'steer') returning id)
+			insert into messages (id, author, body, target, broadcast_id, broadcast_position)
+			select $1, '{"kind":"user","id":"alice"}', 'Hidden.', 'session:s', id, 0 from sent`, movedID(n+2))
+		posts[what+" direct message"], posts[what+" message to a role"], posts[what+" broadcast copy"] = movedID(n), movedID(n+1), movedID(n+2)
+		for _, id := range []string{movedID(n), movedID(n + 1), movedID(n + 2)} {
+			indexBaseMessage(t, database, id, true)
+		}
+	}
+	base("an old", 1)
+	issuePost := movedID(9)
+	writeBaseMessage(t, database, issuePost, "A post of an issue.")
+	migrateMovedPosts(t, database)
+	base("a new", 11)
+	posts["a direct post of this release"] = movedID(21)
+	movedExec(t, database.Pool, `
+		insert into comments (id, direct_session_id, author, body, send_key_form)
+		values ($1, 's', '{"kind":"user","id":"alice"}', 'Hidden.', 'message')`, movedID(21))
+
+	process := newMovedWindowsProcess(t, database)
+	require := func(when string) {
+		t.Helper()
+		process.settle(t)
+		for what, id := range posts {
+			var windows, stamps int
+			if err := database.Pool.QueryRow(ctx, `
+				select (select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1),
+				       (select count(*) from embedding_window_states where kind = 'comment_block' and owner_key = 'comment/' || $1)`, id).
+				Scan(&windows, &stamps); err != nil {
+				t.Fatalf("read the windows of %s: %v", what, err)
+			}
+			if windows != 0 || stamps != 0 || process.owesWindows(t, "comment", id) {
+				t.Errorf("%s, %s holds %d windows and %d stamps, owed %t, want none", when, what, windows, stamps, process.owesWindows(t, "comment", id))
+			}
+		}
+		process.requireWindows(t, when, "comment", issuePost, "A post of an issue.", "b1")
+	}
+	require("after the ticks and the queue")
+	if _, err := refs.RebuildAll(ctx, database.Pool, testOrigins); err != nil {
+		t.Fatalf("rebuild the references: %v", err)
+	}
+	require("after a rebuild")
+	process.requireWindows(t, "the base's own window", "message", posts["an old direct message"], "Hidden.", "b1")
+}
+
+// If this test fails because it is brittle, delete it.
+//
+// TestADeleteOnEitherSideLeavesNoWindowOfThePost holds that no window of a deleted post's text
+// stays, on either side, once the delete commits. Both sides of two posts hold their windows, whose
+// text is the posts': the base deletes one and this release the other. Neither side then holds a
+// window or owes one, and the side the delete was carried to holds no stamp of them either. A post
+// the base deleted before the copy gets no window from the ticks.
+//
+// Production change that fails it: the mirror carrying a delete and leaving the other side's
+// windows, or marking a carried index of a deleted post; the moved posts' tick taking a deleted post.
+func TestADeleteOnEitherSideLeavesNoWindowOfThePost(t *testing.T) {
+	t.Parallel()
+	database := openMovedPostsBase(t)
+	before, byBase, byThisRelease := movedID(1), movedID(2), movedID(3)
+	for _, id := range []string{before, byBase, byThisRelease} {
+		writeIndexedBaseMessage(t, database, id, "A post.")
+	}
+	deleteOnTheBase := func(id string) {
+		t.Helper()
+		inMovedTransaction(t, database, func(ctx context.Context, tx pgx.Tx) error {
+			deleteBaseMessage(t, tx, id)
+			if err := storetest.IndexBaseMessage(ctx, tx, id, time.Now(), testOrigins); err != nil {
+				return err
+			}
+			return storetest.TombstoneBaseMessage(ctx, tx, id)
+		})
+	}
+	deleteOnTheBase(before)
+	migrateMovedPosts(t, database)
+	process := newMovedWindowsProcess(t, database)
+	process.settle(t)
+	for _, id := range []string{byBase, byThisRelease} {
+		for _, side := range []string{"comment", "message"} {
+			process.requireWindows(t, "before the delete", side, id, "A post.", "b1")
+		}
+	}
+
+	deleteOnTheBase(byBase)
+	inMovedTransaction(t, database, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, byThisRelease); err != nil {
+			return err
+		}
+		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, byThisRelease, "", testOrigins, time.Now(), nil, nil); err != nil {
+			return err
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { return refs.TombstoneItem(b, refs.ItemComment, byThisRelease) })
+	})
+	for _, post := range []struct{ what, id, carriedTo string }{
+		{"before the copy", before, "comment"},
+		{"by the base", byBase, "comment"},
+		{"by this release", byThisRelease, "message"},
+	} {
+		for _, side := range []string{"comment", "message"} {
+			if windows := postWindowsOf(t, database.Pool, side, post.id); len(windows) != 0 || process.owesWindows(t, side, post.id) {
+				t.Errorf("a post deleted %s has the %s windows %v, owed %t, want none", post.what, side, windows, process.owesWindows(t, side, post.id))
+			}
+		}
+		var stamped bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select exists (select from embedding_window_states where kind = $1 || '_block' and owner_key = $1 || '/' || $2)`,
+			post.carriedTo, post.id).Scan(&stamped); err != nil {
+			t.Fatalf("read the window stamp of the post deleted %s: %v", post.what, err)
+		}
+		if stamped {
+			t.Errorf("a post deleted %s keeps the stamp of its %s windows", post.what, post.carriedTo)
+		}
+	}
+}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -312,29 +311,14 @@ func (p *mirrorPosts) expectNoCopyOfTheDeletedText(t *testing.T, id string) {
 // text, window or search row. The rows: a base delete of a post release 1 had recorded the texts
 // of; a release-1 delete; a release-1 edit, then a base edit, then a base delete, so the base
 // edit's queued revision is gone with the delete and no revision is left for release 1's texts arm
-// to record the deleted text at; a release-1 edit then a base delete; and a post the base deleted
-// before release 1's vector pass reached its windows, which the pass then brings back on neither
-// side. Production change that fails it: a mirror of a base delete that keeps the comment's recorded
-// block texts or its queued revisions, or a delete on either side that leaves its twin's body.
+// to record the deleted text at; and a release-1 edit then a base delete. Production change that
+// fails it: a mirror of a base delete that keeps the comment's recorded block texts or its queued
+// revisions, or a delete on either side that leaves its twin's body.
 func TestADeleteOnEitherSideLeavesNoCopyOfTheDeletedText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 	p := newMirrorPosts(t, database)
-	const unreached = "00000000-0000-4000-8000-0000000000b0"
-	p.write("a message whose window the vector pass has not reached", func(tx pgx.Tx) error {
-		body := "A message about " + mirrorDeletedWord + "."
-		if _, err := tx.Exec(ctx, `insert into messages (id, issue_key, author, body) values ($1, 'MIRROR-1', $2, $3)`, unreached, mirrorAlice, body); err != nil {
-			return err
-		}
-		if err := storetest.IndexBaseMessage(ctx, tx, unreached, time.Now(), mirrorOrigins); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding, embedded_at)
-			values ('message_block', 'message/' || $1::text || '#b1', $2, 'hash-b0', array['message/' || $1::text || '#b1'], 'hash-b0', 'model-a',
-			        array_fill(0.25::real, array[1536])::vector, now())`, unreached, body)
-		return err
-	})
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
@@ -374,18 +358,6 @@ func TestADeleteOnEitherSideLeavesNoCopyOfTheDeletedText(t *testing.T) {
 			p.basePost(id, body(id))
 			p.releaseOneEdit(id, body(id)+"\n\nRelease 1 adds "+mirrorDeletedWord+" again.")
 			p.deleteOn(refs.ItemMessage, id)
-		}},
-		{"a base delete of a post the vector pass has not reached", unreached, func(id string) {
-			p.deleteOn(refs.ItemMessage, id)
-			for {
-				done, err := docs.CopyMovedEmbeddings(ctx, database.Pool)
-				if err != nil {
-					t.Fatalf("run the vector pass: %v", err)
-				}
-				if done {
-					break
-				}
-			}
 		}},
 	}
 	for _, row := range rows {

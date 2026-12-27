@@ -20,8 +20,6 @@ drop trigger if exists comment_deliveries_mirror on comment_deliveries;
 drop trigger if exists comment_mentions_mirror on comment_mentions;
 drop trigger if exists comment_send_request_keys_mirror on comment_send_request_keys;
 drop trigger if exists comments_mirror on comments;
-drop trigger if exists embedding_window_states_mirror on embedding_window_states;
-drop trigger if exists embeddings_mirror on embeddings;
 drop trigger if exists going_request_posts_mirror on going_request_posts;
 drop trigger if exists item_person_mentions_mirror on item_person_mentions;
 drop trigger if exists kept_delivery_expiries_mirror on kept_delivery_expiries;
@@ -398,8 +396,7 @@ alter table ask_rewrites drop column question_message;
 alter table outbox_role_undelivered_notes drop column message_id;
 alter table item_person_mentions drop column message_id;
 
--- The mirror's functions, and every function that served only the message side. The mirror's
--- enter, leave and window helpers stay: the comment side's key triggers call them.
+-- The mirror's functions, and every function that served only the message side.
 drop function if exists ask_rewrites_mirror();
 drop function if exists comment_block_refs_mirror();
 drop function if exists comment_block_state_mirror();
@@ -408,8 +405,6 @@ drop function if exists comment_deliveries_mirror();
 drop function if exists comment_mentions_mirror();
 drop function if exists comment_send_request_keys_mirror();
 drop function if exists comments_mirror();
-drop function if exists embedding_window_states_mirror();
-drop function if exists embeddings_mirror();
 drop function if exists going_request_posts_mirror();
 drop function if exists item_person_mentions_mirror();
 drop function if exists kept_delivery_expiries_mirror();
@@ -445,9 +440,11 @@ drop function if exists mirror_comment_ref_to_message(uuid, text, text);
 drop function if exists mirror_comment_send_key_to_message(uuid);
 drop function if exists mirror_comment_target(uuid);
 drop function if exists mirror_comment_to_message(uuid);
+drop function if exists mirror_enter();
 drop function if exists mirror_going_post(uuid, uuid, text);
 drop function if exists mirror_issue_pins(text, text, jsonb, jsonb);
 drop function if exists mirror_kept_expiry(text, text, text, uuid);
+drop function if exists mirror_leave(text);
 drop function if exists mirror_message_block_ref_to_comment(uuid, text, text, text, text);
 drop function if exists mirror_message_block_state_to_comment(uuid);
 drop function if exists mirror_message_block_to_comment(uuid, text);
