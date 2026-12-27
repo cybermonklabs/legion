@@ -211,6 +211,9 @@ func privateNamesBranchEndpoint(parsed ghArgs, readBranch func() (string, error)
 		return "", nil
 	}
 	branch, err := readBranch()
+	if errors.As(err, new(*NotStarted)) {
+		return "", err
+	}
 	if err != nil {
 		return "", errors.New("cannot resolve the branch placeholder in the GitHub API endpoint. Name the branch or repository explicitly")
 	}

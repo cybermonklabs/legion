@@ -48,15 +48,17 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr io.Writer
-	cache  *ghRelayCache
-	call   *ghCallRecord
-	writes *ghKeyedWrites
+	stderr   io.Writer
+	cache    *ghRelayCache
+	call     *ghCallRecord
+	writes   *ghKeyedWrites
+	deadline time.Time
 
 	mu       sync.Mutex
 	dir      string
 	children []*ghRelay
 	closed   bool
+	spent    bool
 	failures []string
 }
 
@@ -76,6 +78,16 @@ type ghRelay struct {
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
 	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
+}
+
+func (r *ghRelays) setBudget(deadline time.Time) {
+	r.deadline = deadline
+	r.cache.finalizeContext = func(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithDeadline(parent, deadline)
+	}
+	if r.writes != nil {
+		r.writes.deadline = deadline
+	}
 }
 
 func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
@@ -113,7 +125,7 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := ghRelayBase(r.deadline)
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
@@ -141,6 +153,13 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 func (r *ghRelay) environment() []string {
 	return append(slices.Clone(r.environ),
 		ghRoutedDirVar+"="+envValue(r.environ, "GH_CONFIG_DIR"), "GH_CONFIG_DIR="+r.configDir)
+}
+
+func ghRelayBase(deadline time.Time) (context.Context, context.CancelFunc) {
+	if deadline.IsZero() {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), deadline)
 }
 
 func ghRelayDirectory() (string, error) {
@@ -216,19 +235,32 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 }
 
 func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	answered := false
+	defer func() { r.owner.noteSpent(request, answered) }()
 	upstream := request.Clone(request.Context())
 	upstream.RequestURI = ""
 	upstream.URL.Scheme, upstream.URL.Host = "https", request.Host
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
+	controller := http.NewResponseController(w)
+	if !r.owner.deadline.IsZero() {
+		if err := controller.SetReadDeadline(r.owner.deadline); err != nil {
+			r.failed(upstream, fmt.Errorf("bound gh's incoming request body: %w", err))
+			panic(http.ErrAbortHandler)
+		}
+		if err := controller.SetWriteDeadline(r.owner.deadline); err != nil {
+			r.failed(upstream, fmt.Errorf("bound gh's response writes: %w", err))
+			panic(http.ErrAbortHandler)
+		}
+	}
 	if err := ghRelayReplayable(upstream); err != nil {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
 	}
 	write := r.owner.writes.prepare(r, upstream)
 	defer write.done()
-	if write.recover(r, w, upstream) {
+	if write.recover(r, w, upstream, &answered) {
 		return
 	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
@@ -259,7 +291,6 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	w.WriteHeader(response.StatusCode)
 	streaming := response.ContentLength < 0 || strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")
-	controller := http.NewResponseController(w)
 	if streaming {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
@@ -290,17 +321,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			break
 		}
 	}
-	if write != nil {
-		if err := controller.Flush(); err != nil {
-			panic(http.ErrAbortHandler)
-		}
-		write.answered(upstream.Context(), response.StatusCode)
-	}
-	if capture != nil && !streaming {
+	if write != nil || capture != nil && !streaming || !r.owner.deadline.IsZero() {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}
+	write.answered(upstream.Context(), response.StatusCode)
+	answered = true
 	capture.store()
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
@@ -365,7 +392,11 @@ func (r *ghRelay) failed(request *http.Request, err error) {
 		return
 	}
 	if tlstimeout.IsTimeout(err) {
-		ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
+		if r.owner.deadline.IsZero() {
+			ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
+		} else {
+			fmt.Fprintln(r.owner.stderr, "legion gh: TLS handshake timeout; neither optional diagnostic probe was run under the caller's cooperative budget")
+		}
 	}
 	if r.kind == ghKindGuardRead {
 		return
@@ -435,6 +466,30 @@ func (r *ghRelays) close() {
 	if dir != "" {
 		_ = os.RemoveAll(dir)
 	}
+}
+
+func (r *ghRelays) noteSpent(request *http.Request, answered bool) {
+	err := request.Context().Err()
+	if answered || r.deadline.IsZero() || errors.Is(err, context.Canceled) {
+		return
+	}
+	if !errors.Is(err, context.DeadlineExceeded) && time.Now().Before(r.deadline) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.spent {
+		return
+	}
+	r.spent = true
+	outcome := "a read, so gh's answer is incomplete"
+	switch {
+	case request.Method == http.MethodPost && request.URL.Path == "/graphql":
+		outcome = "a GraphQL request; if it was a mutation it may or may not have taken effect"
+	case request.Method != http.MethodGet && request.Method != http.MethodHead:
+		outcome = "a write, so gh's answer is incomplete, and it may or may not have taken effect"
+	}
+	r.failures = append(r.failures, fmt.Sprintf("legion gh: %s passed during a request to %s: %s", ghDeadlineVar, request.Host, outcome))
 }
 
 func (r *ghRelays) reportFailures() {

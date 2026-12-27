@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    Prepare explicitly selected cooperative reads and relay deadlines without enabling them for
+    existing callers. Started local reads return their own answer; later reads preserve a
+    not-started refusal. The relay preparation includes request-body and response-write deadlines,
+    one cut-answer report, and disclosure when both optional TLS diagnostic probes are omitted.
+    Journal lock waits and cache finalization can take the original budget context. Add a
+    canonical-command qualification check for callers that select this behavior separately.
+time: 2026-12-27T02:36:00Z
+custom:
+    Issue: LINUX-2713

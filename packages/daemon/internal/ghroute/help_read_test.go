@@ -107,3 +107,35 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 }
 
 var helpTimedOutStopped = regexp.MustCompile(`^gh did not answer its help within \S+, and its process group was stopped$`)
+
+func TestRoutingPreservesAReadThatCouldNotStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		read func(*NotStarted) error
+	}{
+		{"the working directory's remotes", func(refusal *NotStarted) error {
+			sel := &selectors{}
+			return sel.fromWorkingDirectory(func() ([]Remote, error) { return nil, refusal }, false)
+		}},
+		{"gh's help", func(refusal *NotStarted) error {
+			_, err := readGhCommand([]string{"api"}, "gh api", func([]string) (string, error) { return "", refusal })
+			return err
+		}},
+		{"the private-name branch placeholder", func(refusal *NotStarted) error {
+			parsed := ghArgs{positionals: []string{"repos/acme/widgets/contents/{branch}"}, values: map[string][]string{"method": {"PUT"}}}
+			_, err := privateNamesBranchEndpoint(parsed, func() (string, error) { return "", refusal })
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			refusal := &NotStarted{What: tc.name, Cause: context.DeadlineExceeded}
+			err := tc.read(refusal)
+			var got *NotStarted
+			if !errors.As(err, &got) || got != refusal || err.Error() != refusal.Error() {
+				t.Fatalf("routing refusal = %v, want the unchanged not-started refusal %v", err, refusal)
+			}
+		})
+	}
+}

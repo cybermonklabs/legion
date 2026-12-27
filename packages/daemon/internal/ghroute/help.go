@@ -1,6 +1,7 @@
 package ghroute
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -48,6 +49,9 @@ var ghRunsAnotherProgram = map[string]bool{"copilot": true, "extension exec": tr
 
 func readGhCommand(path []string, what string, help func(path []string) (string, error)) (ghCommand, error) {
 	text, err := help(path)
+	if errors.As(err, new(*NotStarted)) {
+		return ghCommand{}, err
+	}
 	if err != nil {
 		return ghCommand{}, fmt.Errorf("cannot read %s: %w; run gh's own command, and pass -R <owner>/<repo> to name its repository", what, err)
 	}
