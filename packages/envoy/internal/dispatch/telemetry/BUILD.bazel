@@ -507,7 +507,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_issue_prs_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_lane_private_rows_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
+    "telemetry_containers_linear_views_claims_test": ("clickhouse_claims_migrated", 3000),
     "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,

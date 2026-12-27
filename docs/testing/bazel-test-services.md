@@ -87,8 +87,8 @@ Keep `one-collection.sh`'s checks before and after writes so a limit that forces
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
-`clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
-The two `volume` services cap the server at 1.6 GiB of memory, and the other two at 819 MiB.
+`clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_claims_migrated` use `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
+`clickhouse_claims_migrated` caps the server at 3.2 GiB of memory, the two `volume` services at 1.6 GiB, and the other two at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies every migration again.
 So a test that starts a migrated store saves that time only in a target of its own, or where its tests share one store.
