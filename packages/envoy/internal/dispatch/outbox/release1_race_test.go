@@ -306,6 +306,77 @@ func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *
 	}
 }
 
+// TestARelayThatCannotReadAPostLeavesAnAttemptTheLaterReleaseTook: past its window, an intent whose
+// rows this build cannot decode ends with its attempt, and neither is sent. Where an intent of the
+// other kind comes to name that attempt between the pass's due read and the relay, the attempt is
+// the later release's to send: it stays pending under its claim, and so does the intent.
+func TestARelayThatCannotReadAPostLeavesAnAttemptTheLaterReleaseTook(t *testing.T) {
+	t.Parallel()
+	const spoilMessage = `update message_deliveries set requested_by = '5' where message_id = $1 and attempt = 2`
+	for _, row := range []struct {
+		name  string
+		seed  laterRaceSeed
+		spoil string
+		race  laterRace
+		taken bool
+	}{
+		{"a comment's mention, taken", laterCommentIntentOfTheMirror, unreadableResolver, laterRetryCommits, true},
+		{"a comment's mention", laterCommentIntentOfTheMirror, unreadableResolver, laterNoRace, false},
+		{"a message, taken", laterMessageIntentOfAMirroredRetry, spoilMessage, laterCommentRetryCommits, true},
+		{"a message", laterMessageIntentOfAMirroredRetry, spoilMessage, laterNoRace, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			run := newLaterRaceRun(t, row.seed)
+			ageIntent(t, run.rig.database, run.read.ID, model.IntentSendWindow)
+			run.commits.Arm(func() {
+				row.race(ctx, t, run)
+				laterExec(t, run.rig.database, "a value of the post that no build decodes", row.spoil, run.post)
+				run.before = run.rows(t)
+			})
+			if _, _, fenced, _ := run.outbox.relayDueIntents(ctx, unfenced{}, false); fenced || !run.commits.Fired() {
+				t.Fatalf("the relay pass was fenced (%t) or ran no due read (%t)", fenced, !run.commits.Fired())
+			}
+			if row.taken {
+				laterNeitherClaimedNorSent(t, run)
+				return
+			}
+			if now, sends := intentByID(t, run.rig.database, run.read.ID), run.rig.listener.allSends(); now.State != model.IntentFailed || len(sends) > 0 {
+				t.Errorf("the %s intent past its window whose rows cannot be read is %+v, the stand-in taking %v, want it failed and nothing sent",
+					run.read.PostKind, now, sends)
+			}
+			if after := run.rows(t); maps.Equal(after, run.before) {
+				t.Errorf("the end of the %s intent changed none of the post's rows, want its attempt failed", run.read.PostKind)
+			}
+		})
+	}
+}
+
+// TestTheCommentRelayLeavesACopiedMessageWithNoCreatedEvent: a message that the later release copied
+// into comments has no comment.created. A relay handed that release's comment intent of the copy
+// sends nothing and changes no row: the attempt is that release's to send.
+func TestTheCommentRelayLeavesACopiedMessageWithNoCreatedEvent(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored}, nil))
+	post := seedLaterCarriedMessageOwed(t, rig.database)
+	laterCommentIntentOfTheOwedCopy(t, rig, post)
+	intent := intentsOfPost(t, rig.database, post)[0]
+	reads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
+	before := storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...)
+
+	outcome, err := rig.relay(testwait.Context(t), intent, nil, model.Fence{})
+	if err != nil || outcome.Settled {
+		t.Errorf("the relay of the copy's comment intent answered %+v (error %v), want it left as it was", outcome, err)
+	}
+	if sends := rig.listener.allSends(); len(sends) > 0 {
+		t.Errorf("the stand-in took %v, want nothing: the later release sends the copy", sends)
+	}
+	if after := storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...); !maps.Equal(after, before) {
+		t.Errorf("the relay of the copy's comment intent changed the post's rows:\n%s", storetest.LaterReleaseDiff(before, after))
+	}
+}
+
 // TestTheIntentPassSendsTheIntentBehindALaterReleasesIntentInItsNextPass: behind the later
 // release's comment intent of the mirrored attempt that TestTheOutboxLeavesARelease1PostAlone's
 // race relays, on its lane (T-1's, to s-raced), goes a comment of this build that mentions s-raced,
