@@ -64,7 +64,9 @@ func (r *guardRig) requireOpenCheck(t *testing.T) {
 	require.True(t, r.guard.HeldOpen(), "a check that found nothing restricted")
 }
 
-func isRequiredRead(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, RequiredSQL) }
+func isRequiredRead(data pgx.TraceQueryStartData) bool {
+	return strings.Contains(data.SQL, RequiredSQL)
+}
 
 // A build that restricts access takes this lock and waits 35 seconds for answers of 30. With another lock the two builds
 // order nothing, and a longer answer outlives the wait, so both values are part of what builds agree on.

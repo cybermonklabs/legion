@@ -191,14 +191,18 @@ var relations = map[string]relation{
 		select repo, n, commit, 'main', array['file-' || n], '', at from s`),
 }
 
-// storedLast are the relations whose rows take their keys from the pull requests, each after the ones that it names.
-var storedLast = func() []string {
-	first := []string{"ci_check_maps", "ci_workflow_runs", "delivery_runs", "merge_window_merge_groups", "merge_bot_groups", "merge_bot_stagings"}
-	rest := slices.DeleteFunc(slices.Sorted(maps.Keys(relations)), func(name string) bool {
-		return slices.Contains(first, name) || slices.Contains([]string{"pull_request_heads", "delivery_pull_requests", "pull_request_former_heads"}, name)
-	})
-	return append(first, rest...)
-}()
+var (
+	storedPullRequests = []string{"pull_request_heads", "delivery_pull_requests", "pull_request_former_heads"}
+
+	// storedAfterClaims are the other relations. Those of a group are stored at once, after the groups before it, from whose
+	// rows and from the claims of the pull requests they take their keys.
+	storedAfterClaims = func() [][]string {
+		first := []string{"ci_check_maps", "ci_workflow_runs", "delivery_runs", "merge_bot_groups", "merge_window_merge_groups"}
+		second := []string{"merge_bot_stagings"}
+		earlier := slices.Concat(storedPullRequests, first, second)
+		return [][]string{first, second, slices.DeleteFunc(Relations(), func(name string) bool { return slices.Contains(earlier, name) })}
+	}()
+)
 
 // Relations are the names of the relations that hold rows of the world.
 func Relations() []string { return slices.Sorted(maps.Keys(relations)) }

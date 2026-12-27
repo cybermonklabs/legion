@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -107,7 +108,7 @@ type link struct {
 	URL   string `json:"url"`
 }
 
-// DB is the owner of the tables.
+// DB is a pool of connections as the owner of the tables.
 type DB interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -334,8 +335,12 @@ func (w *World) As(kinds map[int]Kind, standings map[string]Standing) *World {
 }
 
 // SettleClaims gives the pull requests that a statement marked their claims, as the end of a request does.
-const SettleClaims = `with marked as materialized (select distinct repo, number from public.pull_request_item_claim_marks order by repo, number)
-	select public.settle_pull_request_item_claim_marks(repo, number) from marked`
+var SettleClaims = settleClaims("")
+
+func settleClaims(where string) string {
+	return `with marked as materialized (select distinct repo, number from public.pull_request_item_claim_marks ` + where + ` order by repo, number)
+		select public.settle_pull_request_item_claim_marks(repo, number) from marked`
+}
 
 const projectsSQL = `
 	insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
@@ -373,7 +378,19 @@ const shippedSQL = `
 	update delivery_pull_requests set deploy_id = (select id from deploys where repo = '` + SharedRepo + `' and commit_sha = $2)
 	where repo = '` + SharedRepo + `' and number = $1`
 
-// Seed stores the world in the empty database of db, the owner of the tables.
+// storedAtOnce is how many connections Seed takes.
+const storedAtOnce = 4
+
+func atOnce(ctx context.Context, count int, do func(ctx context.Context, place int) error) error {
+	group, ctx := errgroup.WithContext(ctx)
+	group.SetLimit(storedAtOnce)
+	for place := range count {
+		group.Go(func() error { return do(ctx, place) })
+	}
+	return group.Wait()
+}
+
+// Seed stores the world in a database that holds none of its rows.
 func Seed(ctx context.Context, db DB) (*World, error) {
 	w := build()
 	run := func(what, sql string, args ...any) error {
@@ -399,7 +416,7 @@ func Seed(ctx context.Context, db DB) (*World, error) {
 	if err := run("the links", linksSQL, encode(w.links)); err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"pull_request_heads", "delivery_pull_requests", "pull_request_former_heads"} {
+	for _, name := range storedPullRequests {
 		if err := w.store(ctx, db, name); err != nil {
 			return nil, err
 		}
@@ -410,11 +427,14 @@ func Seed(ctx context.Context, db DB) (*World, error) {
 	if err := run("the links of other rows", linkRowsSQL); err != nil {
 		return nil, err
 	}
-	if err := run("the claims", SettleClaims); err != nil {
-		return nil, err
+	if err := atOnce(ctx, storedAtOnce, func(ctx context.Context, share int) error {
+		_, err := db.Exec(ctx, settleClaims("where number % $1 = $2"), storedAtOnce, share)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("store the claims: %w", err)
 	}
-	for _, name := range storedLast {
-		if err := w.store(ctx, db, name); err != nil {
+	for _, names := range storedAfterClaims {
+		if err := atOnce(ctx, len(names), func(ctx context.Context, place int) error { return w.store(ctx, db, names[place]) }); err != nil {
 			return nil, err
 		}
 	}

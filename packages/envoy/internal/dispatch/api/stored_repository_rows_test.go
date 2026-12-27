@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -493,6 +495,9 @@ func testStoredRowsDryRuns(t *testing.T, f *storedRowsFixture) {
 	}
 }
 
+// storedRowsSenders is how many of the declared reads are sent at once.
+const storedRowsSenders = 8
+
 var storedRowsRelationRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:public\.)?(` + strings.Join(append(storedrowstest.Relations(),
 	"ci_repair_needs", "merge_window_current_file_lists", "pull_request_serving_window_checks"), "|") + `)\b`)
 
@@ -511,20 +516,41 @@ func requireEveryReadHasItsDrive(t *testing.T, f *storedRowsFixture) {
 		}
 	}
 	rows, drives := drivenRows(t, readWritesNothing)
+	rows = slices.DeleteFunc(rows, func(name string) bool { return slices.Contains(driven, name) })
+	targets := map[string]string{}
 	for _, name := range rows {
-		if slices.Contains(driven, name) {
-			continue
-		}
-		target := f.drive.fill(t, drives[name].target)
-		f.drive.tracer.settle(t, "before "+name)
-		statements := f.drive.tracer.window(t, name, 0, func() {
-			f.drive.rig.serve(drivenRequest(newDispatchRequest(t, http.MethodGet, target, nil, drivePerson)))
+		targets[name] = f.drive.fill(t, drives[name].target)
+	}
+	readsOf := func(names ...string) (reads []string) {
+		f.drive.tracer.settle(t, "before "+names[0])
+		statements := f.drive.tracer.window(t, names[0], 0, func() {
+			var sending sync.WaitGroup
+			for part := range slices.Chunk(names, len(names)/storedRowsSenders+1) {
+				sending.Go(func() {
+					for _, name := range part {
+						f.drive.rig.serve(drivenRequest(newDispatchRequest(t, http.MethodGet, targets[name], nil, drivePerson)))
+					}
+				})
+			}
+			sending.Wait()
 		})
 		for _, statement := range statements {
 			if read := storedRowsRelationRead.FindStringSubmatch(statement.sql); read != nil && statement.marked {
-				t.Errorf("%s reads %s, and storedRowsDrives holds no request of it: %s", name, read[1], oneLine(statement.sql))
+				reads = append(reads, read[1]+": "+oneLine(statement.sql))
 			}
 		}
+		return reads
+	}
+	if len(readsOf(rows...)) == 0 {
+		return
+	}
+	for _, name := range rows {
+		for _, read := range readsOf(name) {
+			t.Errorf("storedRowsDrives holds no request of %s, which reads %s", name, read)
+		}
+	}
+	if !t.Failed() {
+		t.Error("the declared reads together read a relation of the world, and none does alone")
 	}
 }
 
@@ -581,6 +607,29 @@ func TestStoredRepositoryRowsReadAsTheirCasesSay(t *testing.T) {
 		t.Run("events", func(t *testing.T) { testStoredRowsEvents(t, f) })
 		t.Run("covered repositories", func(t *testing.T) { testStoredRowsCoveredRepositories(t, f) })
 	})
+	t.Run("a deploy is written where the lookup closes no repository", testDeployWhereNothingIsClosed)
+}
+
+// testDeployWhereNothingIsClosed is the control of TestDeployPostRefusesClosedRepositoryBeforeReadingDeploysOrGitHub.
+func testDeployWhereNothingIsClosed(t *testing.T) {
+	rig := newDeployReplayRig(t)
+	seedExec(t, rig.database, "name the closed repository on the hidden issue", `update issues set repo = $1 where key = $2`, closedDeployRepo, rig.hidden)
+	rig.makePrivate(t, "ITEMHIDE")
+	body := map[string]any{"repo": closedDeployRepo, "program": "unused", "commit": strings.Repeat("d", 40)}
+	post := func(what string, status int) (wrote bool) {
+		t.Helper()
+		before := rig.stored(t).rows
+		wantStatus(t, what, dispatchRequest(t, rig.served, http.MethodPost, "/api/v2/deploys", body, accessFull), status)
+		return rig.stored(t).rows != before
+	}
+	if post("record a deploy in a closed repository", http.StatusConflict) {
+		t.Error("the refused deploy is written")
+	}
+	seedExec(t, rig.database, "close no repository", `create or replace function public.dispatch_viewer_closed_repositories() returns text[]
+		language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$ select '{}'::text[] $$`)
+	if !post("record a deploy where the lookup closes no repository", http.StatusCreated) {
+		t.Error("the taken deploy is not written")
+	}
 }
 
 // eventLogBounds are the ids of the world's own events in the log.
@@ -771,58 +820,47 @@ func testStoredRowsCoveredRepositories(t *testing.T, f *storedRowsFixture) {
 	}
 }
 
+// storedRowsTouched is whether a change of the rows of repo, or of each repository where repo is empty, can change the answer.
+func storedRowsTouched(sent storedRowsRequest, repo string) bool {
+	switch issue := storedRowsIssueOf(sent); {
+	case strings.Contains(sent.target, "repo="):
+		named := sent.target[strings.LastIndex(sent.target, "=")+1:]
+		return named == repo || repo == "" && slices.Contains([]string{storedrowstest.SharedRepo, storedrowstest.OldName, "acme/opened-by-issue"}, named)
+	case issue != "":
+		return (repo == "" || repo == storedrowstest.SharedRepo) &&
+			(slices.Contains([]string{"OPEN-2", "HUSH-2"}, issue) || strings.Contains(sent.target, storedrowstest.OpenIssue+"/events"))
+	default:
+		return true
+	}
+}
+
+type storedRowsKept struct {
+	reader storedrowstest.Reader
+	target string
+}
+
 // testStoredRowsAreFollowed reads again after each change of a link, an attribution and the visibility of HUSH. Each read
 // names the validator of the last one, so an answer that was kept shows as a 304 with the rows of before the change.
 func testStoredRowsAreFollowed(t *testing.T, f *storedRowsFixture) {
-	var drives []storedRowsDrive
-	for _, drive := range storedRowsDrives() {
-		var changing []storedRowsRequest
-		for _, sent := range drive.requests {
-			if slices.ContainsFunc([]string{storedrowstest.SharedRepo, storedrowstest.OldName, "acme/opened-by-issue", "/issues/OPEN-", "/issues/HUSH-2"},
-				func(part string) bool { return strings.Contains(sent.target, part) }) {
-				changing = append(changing, sent)
-			}
-		}
-		if len(changing) != 0 {
-			drive.requests = changing
-			drives = append(drives, drive)
-		}
+	drives := slices.DeleteFunc(storedRowsDrives(), func(drive storedRowsDrive) bool { return drive.empty })
+	kept := make([]map[storedRowsKept]storedRowsAnswer, len(drives))
+	for index := range kept {
+		kept[index] = map[storedRowsKept]storedRowsAnswer{}
 	}
-	type read struct {
-		reader storedrowstest.Reader
-		target string
-	}
-	kept := map[read]storedRowsAnswer{}
-	readers := slices.DeleteFunc(slices.Clone(storedrowstest.Sights), func(reader storedrowstest.Reader) bool { return reader == storedrowstest.NoViewer })
-	stale := 0
+	var stale atomic.Int64
 	check := func(what, repo string, world *storedrowstest.World) {
-		t.Helper()
-		for _, drive := range drives {
-			for _, sent := range drive.requests {
-				if repo != "" && strings.Contains(sent.target, "repo=") && !strings.HasSuffix(sent.target, "repo="+repo) ||
-					repo != "" && repo != storedrowstest.SharedRepo && strings.Contains(sent.target, "/issues/") {
-					continue
-				}
-				ofMember := f.answer(t, storedrowstest.MemberOfHidden, sent)
-				for _, reader := range readers {
-					at := read{reader, sent.target}
-					before, found := kept[at]
-					again := sent
-					again.etag = before.etag
-					answer := f.answer(t, reader, again)
-					if answer.status == http.StatusNotModified {
-						answer = before
+		t.Run(what, func(t *testing.T) {
+			for index, drive := range drives {
+				t.Run(drive.route, func(t *testing.T) {
+					t.Parallel()
+					for _, sent := range drive.requests {
+						if storedRowsTouched(sent, repo) {
+							stale.Add(f.follows(t, world, drive, sent, kept[index]))
+						}
 					}
-					for _, problem := range f.problems(t, world, reader, drive, sent, answer, ofMember) {
-						t.Errorf("once %s: %s", what, problem)
-					}
-					if found && len(f.problems(t, world, reader, drive, sent, before, ofMember)) != 0 {
-						stale++
-					}
-					kept[at] = answer
-				}
+				})
 			}
-		}
+		})
 	}
 	check("nothing has changed", "", f.world)
 	for _, step := range slices.Concat(f.world.Changes()...) {
@@ -835,7 +873,36 @@ func testStoredRowsAreFollowed(t *testing.T, f *storedRowsFixture) {
 		f.public = step.Public
 		check(step.Name, step.Repo, step.World)
 	}
-	if stale == 0 {
+	if stale.Load() == 0 {
 		t.Error("the check finds no problem in any answer that was kept over a change, so it would pass a kept answer")
 	}
+}
+
+// follows sends a request again for a reader of each sight, and counts the kept answers that the cases of world refuse.
+func (f *storedRowsFixture) follows(
+	t *testing.T, world *storedrowstest.World, drive storedRowsDrive, sent storedRowsRequest, kept map[storedRowsKept]storedRowsAnswer,
+) (stale int64) {
+	t.Helper()
+	ofMember := f.answer(t, storedrowstest.MemberOfHidden, sent)
+	for _, reader := range storedrowstest.Sights {
+		if reader == storedrowstest.NoViewer {
+			continue
+		}
+		at := storedRowsKept{reader, sent.target}
+		before, found := kept[at]
+		again := sent
+		again.etag = before.etag
+		answer := f.answer(t, reader, again)
+		if answer.status == http.StatusNotModified {
+			answer = before
+		}
+		for _, problem := range f.problems(t, world, reader, drive, sent, answer, ofMember) {
+			t.Error(problem)
+		}
+		if found && len(f.problems(t, world, reader, drive, sent, before, ofMember)) != 0 {
+			stale++
+		}
+		kept[at] = answer
+	}
+	return stale
 }

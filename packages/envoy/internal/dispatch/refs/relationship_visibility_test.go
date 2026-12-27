@@ -284,6 +284,46 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 	}
 }
 
+func TestAReaderOfEveryRowFindsTheReservedNodesByTheirIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `set local session_replication_role = replica;
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'comment', gen_random_uuid()::text, 'comment', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0
+			from generate_series(1, 2000)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database)
+	read := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true})
+	for _, test := range []struct {
+		name, predicate string
+		want            bool
+	}{
+		{"for a caller who sees every row", MayBeRefusedRowSeeingAll("comment", "held"), true},
+		{"for every caller", MayBeRefusedRow("comment", "held"), false},
+	} {
+		rows, err := request.Pool.Query(read, `explain select held.id from graph_nodes held where held.kind = 'comment' and `+test.predicate)
+		if err != nil {
+			t.Fatalf("plan the predicate %s: %v", test.name, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("plan the predicate %s: %v", test.name, err)
+		}
+		plan := strings.Join(lines, "\n")
+		if strings.Contains(plan, "graph_nodes_hidden") != test.want {
+			t.Errorf("the predicate %s reads graph_nodes_hidden=%t, want %t:\n%s", test.name, !test.want, test.want, plan)
+		}
+	}
+}
+
 // Removing a document deletes its row and keeps its node, whose own keys decide who may learn that it is gone.
 func TestAGoneDocumentsNodeIsReadWithoutTheDocumentsRow(t *testing.T) {
 	t.Parallel()
@@ -378,5 +418,109 @@ func TestANeedFindsTheBlockOfAProjectsDocument(t *testing.T) {
 	}
 	if target, disclosed := found["HIDE/handbook#build"]; disclosed {
 		t.Errorf("the task of the hidden project's document = %+v, want it answered as one that no document holds", target)
+	}
+}
+
+// The view and VisibleKind hold a session to its node's own row alone, since no table of the graph's items holds it.
+func TestAHiddenAgentIsReadAsOneThatNobodyHas(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	for _, project := range []string{"OPEN", "AGENT", "OTHER"} {
+		createReferenceProject(t, seed, project)
+	}
+	createReferenceIssue(t, seed, "OPEN-1", "OPEN")
+	ask := uuid.NewString()
+	insertItemWithID(t, seed, ItemAsk, ask, "OPEN-1")
+	const shown, hidden, unrecorded, nobody = "agent-shown", "agent-hidden", "agent-unrecorded", "agent-nobody"
+	for _, row := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, 'OPEN', true, 'alice'), ($2, 'AGENT', true, 'alice'), ($3, 'AGENT', true, 'alice')`,
+			[]any{shown, hidden, unrecorded}},
+		{`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'session', id, 'session', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0 from unnest($1::text[]) id`,
+			[]any{[]string{shown, hidden}}},
+		{`insert into ask_followers (ask_id, session_id) select $1::uuid, unnest($2::text[])`, []any{ask, []string{shown, hidden, unrecorded}}},
+		{`update projects set visibility = 'private', owner = 'alice' where key in ('AGENT', 'OTHER')`, nil},
+	} {
+		if _, err := seed.Exec(ctx, row.sql, row.args...); err != nil {
+			t.Fatalf("%s: %v", row.sql, err)
+		}
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database)
+	listed := func(read context.Context, session string) (edge bool) {
+		t.Helper()
+		if err := request.Pool.QueryRow(read, `select exists (select 1 from graph_edges
+			where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_kind = 'session' and to_id = $2)`, ask, session).Scan(&edge); err != nil {
+			t.Fatalf("read the edge to %s: %v", session, err)
+		}
+		return edge
+	}
+	outsider := store.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}}
+	for _, reader := range []struct {
+		name             string
+		viewer           store.Viewer
+		sees, everything bool
+	}{
+		{"a reader of every project", store.Viewer{Person: "bob", Open: true, Sees: []string{"AGENT", "OPEN", "OTHER"}}, true, true},
+		{"a member of the agent's project", store.Viewer{Person: "bob", Open: true, Sees: []string{"AGENT", "OPEN"}}, true, false},
+		{"an outsider", outsider, false, false},
+		{"a member of another private project", store.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN", "OTHER"}}, false, false},
+		{"a limited member", store.Viewer{Person: "bob", Sees: []string{"OPEN"}}, false, false},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			read, who := store.WithViewer(ctx, reader.viewer), model.Actor{Kind: "user", ID: "bob"}
+			want := []string{shown}
+			if reader.sees {
+				want = []string{hidden, shown}
+			}
+			edges, err := Edges(read, request.Pool, who, Query{Direction: "out", Kind: "ask", ID: ask, Kinds: []string{"followed_by"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ends []string
+			for _, edge := range edges {
+				ends = append(ends, edge.Node.ID)
+			}
+			slices.Sort(ends)
+			if !slices.Equal(ends, want) {
+				t.Errorf("the question's followers are read as %v, want %v: an agent without a node is an end to nobody, as main answers", ends, want)
+			}
+			for session, wanted := range map[string]bool{shown: true, hidden: reader.sees, unrecorded: false, nobody: false} {
+				_, found, err := Node(read, request.Pool, who, "session", session, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				counts, err := BacklinkCounts(read, request.Pool, who, "session", []string{session}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if found != wanted || (counts[session] != 0) != wanted {
+					t.Errorf("%s is found=%t with %d backlinks, want it %t", session, found, counts[session], wanted)
+				}
+			}
+			for session, wanted := range map[string]bool{shown: true, hidden: reader.sees, unrecorded: reader.everything} {
+				if edge := listed(read, session); edge != wanted {
+					t.Errorf("the view lists the edge to %s=%t, want %t", session, edge, wanted)
+				}
+			}
+		})
+	}
+
+	if _, err := database.Pool.Exec(ctx, `create policy sessions_unprotected on graph_nodes for select to dispatch_app using (kind = 'session')`); err != nil {
+		t.Fatal(err)
+	}
+	if !listed(store.WithViewer(ctx, outsider), hidden) {
+		t.Error("without the policy on sessions the view still leaves the hidden agent out, so another rule than its node's row decides")
 	}
 }

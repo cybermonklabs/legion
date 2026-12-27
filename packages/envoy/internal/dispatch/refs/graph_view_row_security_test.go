@@ -332,6 +332,9 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 					t.Fatalf("read the edge to %s %s: %v", target.kind, target.id, err)
 				}
 				predicate, args := VisibleKind(target.kind, "$1::text", "$2"), []any{target.id}
+				if _, held := registered(target.kind); !held {
+					predicate = visibleWhere(`'`+target.kind+`'`, "$1::text", "true")
+				}
 				if strings.Contains(predicate, "$2") {
 					args = append(args, who)
 				}
@@ -339,7 +342,7 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 					t.Fatalf("read the visibility of %s %s: %v", target.kind, target.id, err)
 				}
 				if want := reader.sees[target.standing]; edge != want || node != want {
-					t.Errorf("%s %s: the view lists it=%t and VisibleKind answers %t, want %t of both", target.kind, target.id, edge, node, want)
+					t.Errorf("%s %s: the view lists it=%t and the statement's predicate answers %t, want %t of both", target.kind, target.id, edge, node, want)
 				}
 			}
 		})

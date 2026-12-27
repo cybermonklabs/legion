@@ -371,7 +371,9 @@ func TestTheFillGivesARowThatAWritePassedOverTheSameKeys(t *testing.T) {
 	}
 	first, filledAfter, pull := newKeyedPullRequest(t, true, "")
 	emptyStoredKeys(t, first.ctx, first.pool)
-	keyWrites[0].write(first, pull, movedToProject)
+	// A write that stamps a run twice reaches the rows below it at the second stamp, when the keys are not its first ones.
+	write := keyWrites[2].write
+	write(first, pull, movedToProject)
 	left := unfilledTables(t, first.ctx, first.pool)
 	for _, name := range []string{"delivery_changes", "delivery_run_jobs", "delivery_run_warnings", "events"} {
 		if !slices.Contains(left, name) {
@@ -383,7 +385,7 @@ func TestTheFillGivesARowThatAWritePassedOverTheSameKeys(t *testing.T) {
 	second, filledBefore, pull := newKeyedPullRequest(t, true, "")
 	emptyStoredKeys(t, second.ctx, second.pool)
 	fill(second, filledBefore)
-	keyWrites[0].write(second, pull, movedToProject)
+	write(second, pull, movedToProject)
 
 	after, before := storedKeys(t, first.ctx, first.pool), storedKeys(t, second.ctx, second.pool)
 	for _, name := range sourceRuledTables() {

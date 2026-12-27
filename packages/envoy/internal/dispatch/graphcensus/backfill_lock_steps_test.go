@@ -322,6 +322,9 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 	t.Run("writeAskBatch takes both owner locks ascending, then its asks rows", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedAskBatchAsks(t, database)
+		if _, err := backfillObjectNodes(context.Background(), database); err != nil {
+			t.Fatalf("write the nodes of the two asks, whose rows the object pass locks as their sources: %v", err)
+		}
 		holds := ownerHolds(t, database, "asks", "graph_tuples")
 		for _, ask := range []string{coreAskID, acmeAskID} {
 			holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{

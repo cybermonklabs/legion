@@ -955,11 +955,10 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	if err := store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, refs.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
-	return err
+	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", refs.PullRequestHeadLock, repo, number)
+	batch.Queue(refs.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
