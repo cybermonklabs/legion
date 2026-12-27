@@ -68,6 +68,7 @@ else
         <snapshot_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_SNAPSHOTS"/>
         <coordination_settings>
             <force_sync>false</force_sync>
+            <max_log_file_size>0</max_log_file_size>
         </coordination_settings>
         <raft_configuration>
             <server><port replace="1" from_env="CLICKHOUSE_RAFT_PORT"/></server>

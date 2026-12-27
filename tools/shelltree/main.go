@@ -63,8 +63,6 @@ func answer(text string) []byte {
 
 var positionType = reflect.TypeFor[syntax.Pos]()
 
-// writeValue writes what typedjson.Encode writes, without the positions that no reader of the scan
-// uses: typedjson makes a new struct type for each node, which took most of the scan's time.
 func writeValue(line *bytes.Buffer, value reflect.Value, typed bool) {
 	switch value.Kind() {
 	case reflect.Interface:
