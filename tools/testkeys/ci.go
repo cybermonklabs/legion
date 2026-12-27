@@ -146,6 +146,7 @@ func (c *common) builtBy(ctx context.Context, st store.Store, root, target strin
 		return nil, err
 	}
 	differ := view.mismatches(root, bin)
+	view.named = append(view.named, view.readAsText(bin)...)
 	contents, unread := view.contents(root, run.bazel)
 	if unread != "" {
 		differ[ownPackage] = cmp.Or(differ[ownPackage], unread)
@@ -254,9 +255,11 @@ var (
 	harmlessOptions = regexp.MustCompile(`^--(no)?(build_runfile_links|config|enable_platform_specific_config|repo_env|build_metadata|symlink_prefix|downloader_config|lockfile_mode|` +
 		`keep_going|jobs|local_resources|verbose_failures|rewind_lost_inputs|skip_incompatible_explicit_targets|target_pattern_file|build_tests_only|` +
 		`(build|test)_tag_filters|test_size_filters|test_output|cache_test_results|experimental_ui_\w+|(show|build_event|bes|execution_log|remote|experimental_remote)_\w+)(=|$)`)
-	runOptions = regexp.MustCompile(`^--(no)?(test_env|test_arg|test_filter|test_timeout|test_sharding_strategy|flaky_test_attempts|runs_per_test|run_under|` +
+	// The program of --run_under is put before every test, and Bazel's list of what a test gets leaves it out.
+	// Every key holds the files of bazel/sh, so it can be one of those and no other.
+	runOptions = regexp.MustCompile(`^--((no)?(test_env|test_arg|test_filter|test_timeout|test_sharding_strategy|flaky_test_attempts|runs_per_test|` +
 		`sandbox_\w+|spawn_strategy|color|repository_cache|repo_contents_cache|experimental_circuit_breaker_strategy|` +
-		`incompatible_strict_action_env|incompatible_remote_local_fallback_for_remote_cache)(=|$)`)
+		`incompatible_strict_action_env|incompatible_remote_local_fallback_for_remote_cache)(=|$)|run_under=//bazel/sh:[\w.-]+$)`)
 	harmlessFlags = regexp.MustCompile(`^--@@?rules_itest\+?//:allow_configuring_tmpdir(=|$)`)
 	// linkFlags change how rules_go links a test binary and not which files it compiles, so they join
 	// the key with their values and leave the analysis as it is.

@@ -44,7 +44,9 @@ events='
   else empty end'
 
 # shellcheck disable=SC2016 # awk's fields
-list='{split($3, repo, "//")} $1 != "source" || repo[1] == "@@" || ++held[repo[1]] <= 4'
+list='FNR == NR {compared[$0]; next}
+  $1 == "option" {if ($2 == "define" || $2 in compared) print; next}
+  {split($3, repo, "//")} $1 != "source" || repo[1] == "@@" || ++held[repo[1]] <= 4'
 
 # shellcheck disable=SC2016 # jq's variables
 graph='
@@ -73,7 +75,8 @@ capture() {
   bazel cquery "${options[@]}" --output=starlark --starlark:file=tools/testkeys/runfiles.bzl "$target" > "$work/runfiles"
   jq -c "$events" "$work/bep" > "$out/$name.bep.json"
   jq -r --arg held "$held" "$graph" "$work/cquery" > "$out/$name.cquery.json"
-  awk -F'\t' "$list" "$work/runfiles" > "$out/$name.runfiles.txt"
+  jq -r '[.configurations[].fragmentOptions[].options[].name] | unique[]' "$out/$name.cquery.json" > "$work/compared"
+  awk -F'\t' "$list" "$work/compared" "$work/runfiles" > "$out/$name.runfiles.txt"
 }
 
 # Neither embed nor importpath, and libraries of this repository.

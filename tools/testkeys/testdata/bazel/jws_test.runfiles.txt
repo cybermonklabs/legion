@@ -1,4 +1,23 @@
 target	@@//packages/envoy/internal/cipher/jws:jws_test
+option	allow_local_tests	true
+option	coverage_support	@@bazel_tools//tools/test:coverage_support
+option	default_test_resources	[]
+option	define	[]
+option	experimental_fetch_all_coverage_outputs	false
+option	experimental_retain_test_configuration_across_testonly	true
+option	experimental_split_coverage_postprocessing	false
+option	incompatible_check_sharding_support	true
+option	incompatible_exclusive_test_sandboxed	true
+option	runs_per_test_detects_flakes	false
+option	test_arg	[]
+option	test_filter	null
+option	test_result_expiration	-1
+option	test_runner_fail_fast	false
+option	trim_test_configuration	true
+option	use_target_platform_for_tests	false
+option	zip_undeclared_test_outputs	false
+option	@@rules_go+//go/config:gc_linkopts	[-extldflags, -nostdlib++]
+option	@@rules_itest+//:allow_configuring_tmpdir	true
 made	file	@@//packages/envoy/internal/cipher/jws:jws_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/cipher/jws/jws_test	
 made	file	@@//packages/envoy/internal/cipher/jws:jws_test_inner	bazel-out/k8-fastbuild/bin/packages/envoy/internal/cipher/jws/jws_test_inner_/jws_test_inner	
 source	file	@@//packages/envoy/internal/cipher/jws:testdata/provenance.json	packages/envoy/internal/cipher/jws/testdata/provenance.json	
