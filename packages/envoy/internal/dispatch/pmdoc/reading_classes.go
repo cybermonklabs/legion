@@ -155,3 +155,47 @@ func (s *readingSearch) foldCopies() {
 		s.copyRoot[at] = -1
 	}
 }
+
+func (s *readingSearch) readTwins() bool {
+	s.twin = s.twin[:0]
+	if !s.shortens {
+		return true
+	}
+	live, free := s.r.live, s.part.live
+	if !s.charge(len(free)) {
+		return false
+	}
+	s.twin = slices.Grow(s.twin, len(free))[:len(free)]
+	for at, i := range free {
+		s.twin[at] = at > 0 && free[at-1] == i-1 && live.end[i-1] == i && live.end[i] == i+1 && live.parent[i-1] == live.parent[i] &&
+			live.key[i-1] == live.key[i] && !live.claimed[i-1] && !live.claimed[i]
+	}
+	return true
+}
+
+func (s *readingSearch) foldTwins() {
+	if !s.shortens || !s.charge(len(s.twin)) {
+		return
+	}
+	set, free := &s.set, s.part.live
+	for from := 0; from < len(free); {
+		to, matched := from+1, 0
+		for to < len(free) && s.twin[to] {
+			to++
+		}
+		for _, i := range free[from:to] {
+			if s.match[i] >= 0 {
+				matched++
+			}
+		}
+		if matched > 0 && matched < to-from {
+			for at := from; at < to; at++ {
+				set.agreed[at] = readingDisagree
+				if !s.order.edits {
+					set.keptUnchanged[at] = true
+				}
+			}
+		}
+		from = to
+	}
+}

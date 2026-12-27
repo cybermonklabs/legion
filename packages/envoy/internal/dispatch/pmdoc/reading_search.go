@@ -36,6 +36,11 @@ type readingSearch struct {
 	copyKept           []bool
 	copyTouched        []int
 	want               []int
+	shortens           bool
+	twin               []bool
+	mostUnchanged      int
+	mostEdits          int
+	settled            bool
 }
 
 const readingUndecided = -2
@@ -87,9 +92,12 @@ func (r *readings) searchFrom(part *readingPart, order *readingFree, candidates,
 			return nil, false
 		}
 	}
-	if !s.readCopies() || !s.readPreference() || !s.readCross() {
+	s.shortens = order != nil && !r.exhaustive && !r.noShortcuts
+	if !s.readCopies() || !s.readPreference() || !s.readCross() || !s.readTwins() {
 		return nil, false
 	}
+	s.settled = false
+	s.mostUnchanged, s.mostEdits = unchanged+s.pairable, edits+min(s.liveCount, s.nextCount)-s.pairable
 	s.visit(0, unchanged, edits, 0)
 	if s.spent {
 		return nil, false
@@ -234,7 +242,7 @@ func (s *readingSearch) drop(i, j int) {
 }
 
 func (s *readingSearch) visit(at, unchanged, edits, away int) {
-	if s.spent {
+	if s.spent || s.settled {
 		return
 	}
 	free := s.part.live
@@ -268,6 +276,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	i := free[at]
 	size := live.end[i] - i
 	want := s.preferred(at)
+	mirrored := s.shortens && s.twin[at] && s.match[free[at-1]] < 0
 	if !s.charge(len(live.children[i])) {
 		return
 	}
@@ -283,7 +292,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	if needed && need < 0 {
 		return
 	}
-	if !live.idKey[i] {
+	if !live.idKey[i] && !mirrored {
 		candidates := s.nextOf[live.key[i]]
 		if !s.chargeProduct(len(candidates)+1, size) {
 			return
@@ -334,7 +343,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 				s.drop(i+offset, j+offset)
 			}
 			s.took = s.took[:mark]
-			if s.spent {
+			if s.spent || s.settled {
 				return
 			}
 		}
@@ -342,7 +351,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	var siblings []int
 	host := -2
 	switch parent := live.parent[i]; {
-	case !s.ranksEdits() && len(live.children[i]) == 0:
+	case mirrored, !s.ranksEdits() && len(live.children[i]) == 0:
 	case parent < 0:
 		siblings, host = next.roots, -1
 	case s.match[parent] >= 0:
@@ -357,18 +366,20 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	case want == -1:
 		leftOutFirst = true
 	case want >= 0 && !s.r.same(i, want):
-		leftOutFirst = false
+		leftOutFirst = pooling && s.shortens && len(next.children[want]) == 0 && s.order.liveRun[i] == s.order.nextRun[want]
 	}
 	for phase := range 2 {
 		if (phase == 0) != leftOutFirst {
-			for k := -1; k < len(siblings); k++ {
+			lo, hi := s.gapOf(i, host, unchanged, len(siblings))
+			span := siblings[lo:hi]
+			for k := -1; k < len(span); k++ {
 				var j int
 				if k < 0 {
-					if want < 0 || s.r.same(i, want) || next.parent[want] != host {
+					if want < 0 || s.r.same(i, want) || next.parent[want] != host || next.sibling[want] < lo || next.sibling[want] >= hi {
 						continue
 					}
 					j = want
-				} else if j = siblings[k]; j == want {
+				} else if j = span[k]; j == want {
 					continue
 				}
 				if needed && j != need || s.inverse[j] >= 0 || !s.r.editable(i, j) || !s.ranksEdits() && len(live.children[i]) == 0 {
@@ -393,7 +404,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 				s.take(i, j, true)
 				s.visit(at+1, unchanged, edits+1, away)
 				s.drop(i, j)
-				if s.spent {
+				if s.spent || s.settled {
 					return
 				}
 			}
@@ -418,7 +429,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 		s.count(live.key[i], 1, false)
 		s.invalidate(i)
 		s.settle(i, readingUndecided)
-		if s.spent {
+		if s.spent || s.settled {
 			return
 		}
 	}
@@ -497,6 +508,29 @@ func (s *readingSearch) pinFits(i, j int) (fits, ok bool) {
 		}
 	}
 	return true, true
+}
+
+func (s *readingSearch) gapOf(i, host, unchanged, count int) (lo, hi int) {
+	set, live, next := &s.set, s.r.live, s.r.next
+	if !s.shortens || !s.order.edits || live.text[i] < 0 || !set.found || set.moves > 0 || unchanged+s.pairable > set.unchanged {
+		return 0, count
+	}
+	lo, hi = 0, count
+	siblings, at := live.siblingsOf(live.parent[i]), live.sibling[i]
+	for _, step := range [2]int{-1, 1} {
+		if at+step < 0 || at+step >= len(siblings) {
+			continue
+		}
+		u := siblings[at+step]
+		if v := s.match[u]; v >= 0 && !s.changed[u] && s.r.scope[u] == s.part.id && next.parent[v] == host {
+			if step < 0 {
+				lo = next.sibling[v] + 1
+			} else {
+				hi = next.sibling[v]
+			}
+		}
+	}
+	return lo, max(lo, hi)
 }
 
 func (s *readingSearch) ranksEdits() bool {
@@ -594,9 +628,11 @@ func (s *readingSearch) fold() {
 		}
 	}
 	if s.order != nil {
+		s.foldTwins()
 		if !s.order.edits {
 			s.foldCopies()
 		}
+		s.settled = s.cannotChange()
 		return
 	}
 	if !s.chargeProduct(4, len(s.part.live)) || !s.charge(len(s.candidates)) || !s.charge(len(s.groups)) {
@@ -659,6 +695,19 @@ func (s *readingSearch) fold() {
 	for at, i := range s.part.live {
 		set.chosen[at] = s.match[i]
 	}
+}
+
+func (s *readingSearch) cannotChange() bool {
+	set := &s.set
+	if !s.shortens || set.unchanged != s.mostUnchanged || set.moves > 0 || s.order.edits && set.edits != s.mostEdits || !s.charge(len(set.agreed)) {
+		return false
+	}
+	for at, j := range set.agreed {
+		if j != readingDisagree || !s.order.edits && !set.keptUnchanged[at] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *readingSearch) less(chosen []int) bool {

@@ -157,6 +157,7 @@ type readings struct {
 	anchors                [][2]int
 	linkIndex              readingLinkIndex
 	exhaustive             bool
+	noShortcuts            bool
 	unrestricted           bool
 	reverseParts           bool
 	trace                  func(*readings, readingEvent)
