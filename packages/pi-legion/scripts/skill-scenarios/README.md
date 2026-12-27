@@ -21,6 +21,8 @@ Each target selects one case and keeps a 60-second deadline.
 T38 sends no prompt and keeps its 3000 ms startup cap.
 `:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
 The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
+`:bun_test_controller_p0_api_fields` refuses a text field or query parameter of either API that the credential judge's lists do not sort.
+It is small because a pull request's `ci` runs only small tests: the pull request that adds the field then fails, and not `main` after it.
 
 `:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
 The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
@@ -31,7 +33,7 @@ T36 and T38 share the scored-case input set; T37 has the capture input set.
 `:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
 The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
 Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
-The capture's process-readiness loops use the row deadline, with the shared wait's margin, instead of waiting through the target's limit.
+The capture's process-readiness loops end 1 s before the row stops the shell that runs them, so a loop that gives up still names what it waited for.
 
 ## RPC evidence
 
