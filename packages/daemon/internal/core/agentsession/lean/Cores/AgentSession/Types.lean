@@ -1,11 +1,3 @@
-/-!
-# `AgentSession.Types`: the types of `internal/core/agentsession/types.go`
-
-Each enum is its Go constants in their order; each structure is its Go struct's fields in their
-order. An `Event` and an `Effect` are the Go structs of the same name, one constructor each, in the
-order `leancopy` numbers them.
--/
-
 namespace AgentSession
 
 inductive Phase where
@@ -16,10 +8,6 @@ inductive CancelState where
   | none | cancelling | cancelled
 deriving DecidableEq, Repr, Inhabited
 
-/-- Go's `SessionOpen` is `active` here: `open` is a keyword. -/
-inductive SessionState where
-  | active | closing | ending | publishing | closed
-deriving DecidableEq, Repr, Inhabited
 
 inductive CallStatus where
   | planning | planned | started | marking | done
@@ -35,7 +23,7 @@ deriving DecidableEq, Repr, Inhabited
 
 inductive TurnCode where
   | done | cancelled | costLimit | contextOverflow | modelRefused | providerError | refusedLoop
-  | closed | outputLimit | stepLimit | historyRefused
+  | outputLimit | stepLimit | historyRefused
 deriving DecidableEq, Repr, Inhabited
 
 inductive Fault where
@@ -43,7 +31,6 @@ inductive Fault where
   | stepLimit | historyRefused
 deriving DecidableEq, Repr, Inhabited
 
-/-- Go's `Fault.Code`: the turn code a failed model call ends its turn with. -/
 def Fault.code : Fault → TurnCode
   | .costLimit => .costLimit
   | .contextOverflow => .contextOverflow
@@ -73,6 +60,34 @@ structure ToolCall where
   placement : Placement
 deriving DecidableEq, Repr, Inhabited
 
+structure Stop where
+  seq : Int64
+  asked : Bool
+  completing : Bool
+  settled : List Int64
+deriving DecidableEq, Repr, Inhabited
+
+structure ChildAsk where
+  child : String
+  request : Int64
+deriving DecidableEq, Repr, Inhabited
+
+structure Incarnation where
+  executor : String
+  id : String
+deriving DecidableEq, Repr, Inhabited
+
+structure EvidenceWait where
+  incarnation : Incarnation
+  lastStarted : Int64
+  covered : Int64
+  lost : Bool
+deriving DecidableEq, Repr, Inhabited
+
+inductive EvidenceScope where
+  | generation | sessionCgroup
+deriving DecidableEq, Repr, Inhabited
+
 structure State where
   seq : Int64
   parent : String
@@ -92,8 +107,12 @@ structure State where
   compacting : Bool
   method : String
   coversTo : Int64
-  session : SessionState
-  endCode : TurnCode
+  stops : List Stop
+  awaiting : List ChildAsk
+  held : List String
+  awaitingEvidence : List EvidenceWait
+  asking : Int64
+  evidenceRound : Int64
   lost : Bool
   shown : Int64
 deriving DecidableEq, Repr, Inhabited
@@ -104,20 +123,31 @@ inductive Event where
   | turnStarted (seq turn : Int64)
   | reply (seq turn step requestSeq : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
   | toolPlanned (seq : Int64) (call : String) (endsTurn : Bool)
-  | toolStarted (seq : Int64) (call : String)
+  | toolStarted (seq : Int64) (call : String) (incarnation : Incarnation)
   | toolResult (seq : Int64) (call : String) (status : ResultStatus)
   | cancelRequested (seq : Int64)
   | cancelApplied (seq turn : Int64) (code : TurnCode)
   | turnEnded (seq turn : Int64) (code : TurnCode)
   | checkpoint (seq coversTo : Int64)
-  | sessionEnded (seq : Int64) (code : TurnCode)
-  | childEndPublished (seq : Int64)
   | leaseLost
   | recovered (live exited missing : List String)
   | contextFull (method : String)
-  | compactFailed (historyRefused : Bool)
-  | closeRequested (seq : Int64)
+  | compactFailed (historyRefused stopping interrupted : Bool)
   | limitReached (turn : Int64)
+  | stopRequested (seq : Int64) (origins : List String)
+  | childrenStopping (seq request : Int64) (children : List ChildAsk)
+  | childStopped (seq : Int64) (child : String) (request : Int64)
+  | stopComplete (seq request : Int64)
+  | holdSet (seq : Int64) (origins : List String)
+  | holdReleased (seq : Int64) (origin : String)
+  | processesEnded (seq : Int64) (incarnation : Incarnation) (generation cutoff : Int64)
+      (scope : EvidenceScope)
+  | processesLost (seq : Int64) (incarnation : Incarnation)
+  | callsFenced (seq : Int64) (incarnation : Incarnation)
+  | evidenceAsked (seq request : Int64) (unresolved : List Incarnation)
+  | completeRefused (request : Int64)
+  | retryStops
+  | launchReserved (seq : Int64) (incarnation : Incarnation)
 deriving DecidableEq, Repr, Inhabited
 
 inductive Effect where
@@ -131,9 +161,9 @@ inductive Effect where
   | attach (call : String)
   | endTurn (code : TurnCode) (inputs : List Int64) (endedBy : String)
   | compact (method : String) (coversTo : Int64)
-  | endSession (code : TurnCode)
-  | publishChildEnd (parent : String)
   | compactSkipped (reason : String)
+  | endProcesses (request : Int64) (incarnations : List Incarnation)
+  | completeStop (request : Int64) (settled : List Int64)
 deriving DecidableEq, Repr, Inhabited
 
 structure Head where

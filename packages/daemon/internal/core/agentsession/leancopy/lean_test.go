@@ -3,31 +3,121 @@
 package leancopy_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
-var proofs = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs",
-	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
-	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
-	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput")
+var secondRunProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.SecondRun", "AgentSession.noSecondRun")
+var checkpointProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Checkpoint", "AgentSession.checkpointKeepsPairs")
+var cancelProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Cancel", "AgentSession.cancelKillsRunning")
+var turnEndProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.TurnEnd", "AgentSession.endsTurnAfterAllResults")
+var limitProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Limit", "AgentSession.limitKillsRunning")
+var accountingProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Accounting", "AgentSession.noLostInput")
+var stopCompletionProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.StopCompletion", "AgentSession.stopAfterWork")
+var stoppingProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Stopping",
+	"AgentSession.noWorkWhileStopping", "AgentSession.noCompactWhileStopping")
 
-func TestLean_noSecondRun(t *testing.T) { proofs.Check(t, "AgentSession.noSecondRun") }
+var refusalProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Refusal", "AgentSession.refusedStopRetries")
+var invariantProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Invariant", "AgentSession.stopInv")
+var evidenceProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Evidence", "AgentSession.noStaleEvidence")
+var inputProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Input", "AgentSession.inputStartsIdleSession")
+var leaseProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Lease", "AgentSession.noEffectAfterLeaseLost")
+var acknowledgementProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Acknowledgement", "AgentSession.ackAfterCommit")
+var fencingProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Fencing", "AgentSession.noStaleWrite")
+var continuationProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Continuation", "AgentSession.continuesAfterStop")
+
+func TestLean_noSecondRun(t *testing.T) { secondRunProof.Check(t, "AgentSession.noSecondRun") }
 func TestLean_noEffectAfterLeaseLost(t *testing.T) {
-	proofs.Check(t, "AgentSession.noEffectAfterLeaseLost")
+	leaseProof.Check(t, "AgentSession.noEffectAfterLeaseLost")
 }
 func TestLean_checkpointKeepsPairs(t *testing.T) {
-	proofs.Check(t, "AgentSession.checkpointKeepsPairs")
+	checkpointProof.Check(t, "AgentSession.checkpointKeepsPairs")
 }
-func TestLean_cancelKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.cancelKillsRunning") }
-func TestLean_ackAfterCommit(t *testing.T)     { proofs.Check(t, "AgentSession.ackAfterCommit") }
-func TestLean_noStaleWrite(t *testing.T)       { proofs.Check(t, "AgentSession.noStaleWrite") }
+func TestLean_cancelKillsRunning(t *testing.T) {
+	cancelProof.Check(t, "AgentSession.cancelKillsRunning")
+}
+func TestLean_ackAfterCommit(t *testing.T) {
+	acknowledgementProof.Check(t, "AgentSession.ackAfterCommit")
+}
+func TestLean_noStaleWrite(t *testing.T) { fencingProof.Check(t, "AgentSession.noStaleWrite") }
 func TestLean_endsTurnAfterAllResults(t *testing.T) {
-	proofs.Check(t, "AgentSession.endsTurnAfterAllResults")
+	turnEndProof.Check(t, "AgentSession.endsTurnAfterAllResults")
 }
-func TestLean_limitKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.limitKillsRunning") }
-func TestLean_noLostInput(t *testing.T)       { proofs.Check(t, "AgentSession.noLostInput") }
+func TestLean_limitKillsRunning(t *testing.T) { limitProof.Check(t, "AgentSession.limitKillsRunning") }
+func TestLean_noLostInput(t *testing.T)       { accountingProof.Check(t, "AgentSession.noLostInput") }
+
+func TestLean_stopInv(t *testing.T)       { invariantProof.Check(t, "AgentSession.stopInv") }
+func TestLean_stopAfterWork(t *testing.T) { stopCompletionProof.Check(t, "AgentSession.stopAfterWork") }
+func TestLean_refusedStopRetries(t *testing.T) {
+	refusalProof.Check(t, "AgentSession.refusedStopRetries")
+}
+func TestLean_noStaleEvidence(t *testing.T) { evidenceProof.Check(t, "AgentSession.noStaleEvidence") }
+func TestLean_noWorkWhileStopping(t *testing.T) {
+	stoppingProof.Check(t, "AgentSession.noWorkWhileStopping")
+}
+func TestLean_noCompactWhileStopping(t *testing.T) {
+	stoppingProof.Check(t, "AgentSession.noCompactWhileStopping")
+}
+func TestLean_inputStartsIdleSession(t *testing.T) {
+	inputProof.Check(t, "AgentSession.inputStartsIdleSession")
+}
+func TestLean_continuesAfterStop(t *testing.T) {
+	continuationProof.Check(t, "AgentSession.continuesAfterStop")
+}
+
+func TestAxiomOutputRequiresEachTheorem(t *testing.T) {
+	const first = "AgentSession.stopInv"
+	const second = "AgentSession.stopAfterWork"
+	for _, tc := range []struct {
+		name    string
+		output  string
+		missing bool
+	}{
+		{"both listed", "'AgentSession.stopInv' does not depend on any axioms\n'AgentSession.stopAfterWork' does not depend on any axioms\n", false},
+		{"axiom-output-dropped", "'AgentSession.stopInv' does not depend on any axioms\n'AgentSession.stopInv' does not depend on any axioms\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "lean"), []byte("#!/bin/sh\nprintf '%b' "+strconv.Quote(tc.output)+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "Fixture.lean"), []byte("-- fixture\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			lib := filepath.Join(dir, ".lake", "build", "lib", "lean")
+			if err := os.MkdirAll(lib, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(lib, "Fixture.olean"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			t.Setenv("LEGION_LEAN_BUILT", dir)
+			th := leanlink.NewTheorems(dir, "Fixture", first, second)
+			if err := th.Verify(context.Background(), first); err != nil {
+				t.Fatalf("first theorem: %v", err)
+			}
+			err := th.Verify(context.Background(), second)
+			if tc.missing {
+				if err == nil || !strings.Contains(err.Error(), second) {
+					t.Fatalf("missing theorem: got %v, want a refusal naming %s", err, second)
+				}
+			} else if err != nil {
+				t.Fatalf("second theorem: %v", err)
+			}
+		})
+	}
+}
 
 var wire = leanlink.NewTheorems("../lean", "Cores.AgentSession.Wire",
 	"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put")

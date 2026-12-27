@@ -1,0 +1,5 @@
+hold_set 1 "a" "b"
+input 2 wake
+hold_released 3 "a"
+hold_released 4 "b"
+turn_started 5 1

@@ -1,0 +1,7 @@
+stop_requested 1
+children_stopping 2 1
+stop_complete 3 1
+input 4 wake
+turn_started 5 1
+reply 6 1 1 5 final none
+turn_ended 7 1 done

@@ -37,6 +37,9 @@ func TestRegistryListsEveryTheorem(t *testing.T) {
 		"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 		"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
 		"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput",
+		"AgentSession.stopInv", "AgentSession.stopAfterWork", "AgentSession.refusedStopRetries",
+		"AgentSession.noStaleEvidence", "AgentSession.noWorkWhileStopping", "AgentSession.noCompactWhileStopping",
+		"AgentSession.inputStartsIdleSession", "AgentSession.continuesAfterStop",
 		"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put",
 		"Codec.decode_encode", "Codec.getCount_putCount", "Codec.getU64_putU64", "Codec.getList_put",
 		"Codec.int64_get_put", "Codec.bool_get_put", "Codec.string_get_put", "Codec.list_get_put",
@@ -151,8 +154,6 @@ func testFuncs(t *testing.T) []string {
 	return names
 }
 
-// Every test the entry names is a test function of this package. The same check fails on an entry
-// that names a test nobody wrote.
 func TestEntryNamesOnlyTestsThatExist(t *testing.T) {
 	funcs := testFuncs(t)
 	if len(funcs) == 0 {
@@ -180,7 +181,11 @@ func TestEntryNamesOnlyTestsThatExist(t *testing.T) {
 	}
 }
 
-func declared(t *testing.T) (theorems []string, sorries []string) {
+const lemmaNamespace = "AgentSession.Lemmas."
+
+var lemmaDir = filepath.Join(copyDir, "AgentSession", "Proofs", "Lemmas")
+
+func declared(t *testing.T) (theorems, lemmas, misplaced, sorries []string) {
 	t.Helper()
 	files := 0
 	err := filepath.WalkDir(copyDir, func(path string, d fs.DirEntry, err error) error {
@@ -204,7 +209,15 @@ func declared(t *testing.T) (theorems []string, sorries []string) {
 				namespaces[len(namespaces)-1] == m[1] {
 				namespaces = namespaces[:len(namespaces)-1]
 			} else if m := theoremRe.FindStringSubmatch(line); m != nil && !strings.Contains(m[1], "private") {
-				theorems = append(theorems, strings.Join(append(slices.Clone(namespaces), m[2]), "."))
+				name := strings.Join(append(slices.Clone(namespaces), m[2]), ".")
+				switch {
+				case !strings.HasPrefix(name, lemmaNamespace):
+					theorems = append(theorems, name)
+				case filepath.Dir(path) == lemmaDir:
+					lemmas = append(lemmas, name)
+				default:
+					misplaced = append(misplaced, path+": "+name)
+				}
 			}
 		}
 		return nil
@@ -215,13 +228,17 @@ func declared(t *testing.T) (theorems []string, sorries []string) {
 	if files == 0 {
 		t.Fatalf("UNKNOWN: %s holds no .lean file, so nothing was checked", copyDir)
 	}
-	return theorems, sorries
+	return theorems, lemmas, misplaced, sorries
 }
 
-// The Lean copy holds no sorry, every theorem it declares is registered in its entry (so its
-// TestLean_ test holds it to Lean's standard axioms), and every registered name is declared.
 func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
-	theorems, sorries := declared(t)
+	theorems, lemmas, misplaced, sorries := declared(t)
+	for _, entry := range misplaced {
+		t.Errorf("%s: a theorem in %s outside %s", entry, lemmaNamespace, lemmaDir)
+	}
+	if len(lemmas) == 0 {
+		t.Errorf("UNKNOWN: %s holds no shared lemma, so the namespace rule was not exercised", lemmaDir)
+	}
 	for _, file := range sorries {
 		t.Errorf("%s holds sorry", file)
 	}
@@ -232,7 +249,9 @@ func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
 		}
 	}
 	for _, name := range names {
-		if !slices.Contains(theorems, name) {
+		if strings.HasPrefix(name, lemmaNamespace) {
+			t.Errorf("%s registers the shared lemma %s as a theorem", entryFile, name)
+		} else if !slices.Contains(theorems, name) {
 			t.Errorf("%s registers %s, and the copy declares no such theorem", entryFile, name)
 		}
 	}

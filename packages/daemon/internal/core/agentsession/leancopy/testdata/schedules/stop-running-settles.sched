@@ -1,0 +1,9 @@
+input 1 wake
+turn_started 2 1
+stop_requested 3
+children_stopping 4 3
+input 5 wake
+cancel_applied 6 1 cancelled
+turn_ended 7 1 cancelled
+stop_complete 8 3
+turn_started 9 2

@@ -1,0 +1,10 @@
+hold_set 1 "parent"
+input 2 wake
+stop_requested 3
+children_stopping 4 3
+input 5 wake
+stop_requested 6
+children_stopping 7 6
+stop_complete 8 3
+stop_complete 9 6
+hold_released 10 "parent"
