@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `@legion/contracts/going` exports the Going words, bounds and event types without loading the root barrel.
-  `@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and `readAgentInterruptNoAnswerCause`, which reads a Stop refusal's cause without loading the API schemas.
-time: 2026-12-26T22:00:00Z
-custom:
-  Issue: INFRA-7301

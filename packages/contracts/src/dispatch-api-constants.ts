@@ -740,7 +740,9 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. An answer already marked for its meaning half keeps that mark. */
+ *  across kinds. In a process that moves its database to BM25, the built-in read answers instead
+ *  and orders eligible candidates its own way. An answer already marked for its meaning half
+ *  keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
@@ -1058,23 +1060,19 @@ export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
 
+/** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;
 
+/** Reads a known Stop no-answer cause without loading the response schema. */
 export function readAgentInterruptNoAnswerCause(
   payload: unknown
 ): (typeof AGENT_INTERRUPT_NO_ANSWER_CAUSES)[number] | undefined {
-  if (
-    typeof payload !== "object" ||
-    payload === null ||
-    Array.isArray(payload) ||
-    Reflect.get(payload, "code") !== "AGENT_NO_ANSWER" ||
-    typeof Reflect.get(payload, "error") !== "string"
-  ) {
-    return undefined;
-  }
-  const cause: unknown = Reflect.get(payload, "cause");
-  for (const knownCause of AGENT_INTERRUPT_NO_ANSWER_CAUSES) {
-    if (cause === knownCause) return knownCause;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const response = payload as { code?: unknown; error?: unknown; cause?: unknown };
+  if (response.code !== "AGENT_NO_ANSWER" || typeof response.error !== "string") return undefined;
+  const responseCause = response.cause;
+  for (const cause of AGENT_INTERRUPT_NO_ANSWER_CAUSES) {
+    if (responseCause === cause) return cause;
   }
   return undefined;
 }

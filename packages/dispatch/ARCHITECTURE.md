@@ -12,6 +12,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes `e2e/README.md` lists, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+  Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
+  The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.

@@ -1517,10 +1517,10 @@ func compareBothBuildsOnShared(
 	t.Helper()
 	withHiddenDocuments(t, citingRefKey, func() {
 		t.Run(stage, func(group *testing.T) {
-			for _, target := range targets {
+			for index, target := range targets {
 				query := url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}}
 				for _, login := range []string{dispatchTestLogin, excerptHiddenReader} {
-					group.Run(target+"/"+login, func(t *testing.T) {
+					group.Run(fmt.Sprintf("target %d/%s", index+1, login), func(t *testing.T) {
 						t.Parallel()
 						prevAns := readBothReferencesRoutes(t, stage+" / "+prevName+" / "+target, prev, login, query)
 						currAns := readBothReferencesRoutes(t, stage+" / "+currName+" / "+target, curr, login, query)
