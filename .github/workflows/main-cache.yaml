@@ -652,7 +652,7 @@ jobs:
           cquery="$RUNNER_TEMP/testkeys-cquery.json"
           bazel --noblock_for_lock cquery "${options[@]}" --transitions=lite --notool_deps --noimplicit_deps \
             --noproto:default_values --noproto:locations --noproto:rule_inputs_and_outputs --output=jsonproto \
-            "kind(rule, deps($target))" > "$cquery"
+            "kind(rule, deps($target)" > "$cquery"
           store="$RUNNER_TEMP/testkeys-store"
           if [[ -f "$RUNNER_TEMP/bazel-remote.pid" ]]; then
             store=http://127.0.0.1:9093
