@@ -22,8 +22,12 @@ var (
 	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
 )
 
+func presentDocument(id string) string {
+	return `(select scope_present.id from artifacts scope_present where scope_present.id = ` + id + `)`
+}
+
 func commentOwnScopeOf(askDocument string) string {
-	return commentOwnScopeUsing(askDocument, nil)
+	return commentOwnScopeUsing(askDocument, presentDocument)
 }
 
 func commentOwnScopeUsing(askDocument string, document func(string) string) string {
@@ -65,7 +69,7 @@ func askDocumentsUsing(ask string, document func(string) string) string {
 }
 
 func AskScopeColumn(ask, spec string) string {
-	return askScopeUsing(ask, spec, nil)
+	return askScopeUsing(ask, spec, presentDocument)
 }
 
 func askScopeUsing(ask, spec string, document func(string) string) string {
