@@ -19,6 +19,9 @@ import (
 // the name itself for a free-form role under a project, the listener's claim of that project and
 // another destination; and subject itself for every other name. An issue's two forms are two
 // destinations of its event, each stored under its own name, so neither is the other's old form.
+//
+// A copy sent on a session's or a role's project form keeps the old form's publication id, so the
+// stream drops the second of the two copies that two builds send while a release rolls.
 func OldForm(subject string) string {
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		if twin, ok := contracts.LegacyTwin(subject); ok {
