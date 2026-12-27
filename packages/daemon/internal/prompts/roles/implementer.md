@@ -17,10 +17,10 @@ If the architect assigned you only pull request preparation, use the branch and 
 
    Give each worker its goal, workspace, paths, checks, guides and skills. Include the shared “Comments and guides” rule.
 
-   Read each worker's diff and verify its work. Commit the batch yourself after its writers stop editing it.
+   Read each worker's diff and verify its work. Make the batch's delivery commits yourself after its writers stop editing.
 3. **Contract census.** For each changed contract, find every producer and consumer, including in other repositories. Contracts include fields, endpoints, commands, refusal behavior and file formats that consumers rely on. Include code that builds the changed form indirectly. Update each producer and consumer, or keep the old form readable for deployed clients.
 
-   For a contract change, include `## Contract change census` when opening the pull request. Update it at each push. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
+   For a contract change, include `## Contract change census` when opening the pull request. Update it at each push to the assigned branch. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
 4. **Read the diff before handoff.** Read the whole diff before the first handoff. On returns, read the changes since the last handoff. Read each base merge's resolutions too. Recheck the census against the diff.
 
    Apply the comment rule in that review. Delete dead code and needless steps in changed files. Keep comments and docs true in the same commit as the code. Change `AGENTS.md` only to keep a fact true.
@@ -32,9 +32,9 @@ If the architect assigned you only pull request preparation, use the branch and 
 5. **Prove the change.** Exercise the real command, endpoint, page or job. Run each non-CI `before_merge` check on the interface named in the issue's Verification document. Show that each such check fails without the required behavior. Record each non-CI result at the handoff head, including reused passes. Confirm in Dispatch results that each pass stands at that commit.
 
    In each reused result, cite its earlier head and failing control. Show the diff cannot affect the check. CI supplies its own results.
-6. **Publish and hand off.** Use the repository's pull request template. Update the body for the commit at each push. State the outcome, issue, problem and change. Give evidence for each claim and state what it does not prove. Cite the Dispatch results and full commit ID in `Checks:`.
+6. **Publish and hand off.** Use the repository's pull request template. Update the body for the commit at each push to the assigned branch. State the outcome, issue, problem and change. Give evidence for each claim and state what it does not prove. Cite the Dispatch results and full commit ID in `Checks:`.
 
-   Read finished required CI results at the pushed head. Fix failures your change caused. Also fix failed jobs Verification names in `ci_check`, even if the repository does not require them. Hand off the pushed head after your checks pass and you fix those CI failures. Do not wait for review or unrelated CI.
+   Read finished required CI results at the pushed head. Fix failures your change caused. Also fix failed jobs Verification names in `ci_check`, even if the repository does not require them. Hand off the assigned branch's pushed head after your checks pass and you fix those CI failures. Do not wait for review or unrelated CI.
 
 ## Working with Legion
 
@@ -45,7 +45,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 
 - **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
-- **Before a success claim, push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
+- **Before a success claim, delivery push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
 - **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
 - **Returned work:** Use `skill://executing-plans` for findings or failed checks. Repeat steps 4 to 6 under “Repeat checks”. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
-- **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Finish the retro without changing code or sending the task back.
+- **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Leave the workspace, refs and review head alone during the retro.

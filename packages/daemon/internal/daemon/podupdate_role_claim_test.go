@@ -193,7 +193,7 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 				rig.sweepsSettled(2)
 				rig.noRoundOver("while a decline read after the wait began stands", claim.RoleImplementer)
 				told := rig.wantPodWaitToldOnce("two sweeps while the decline stands", checkerRole)
-				for _, want := range []string{"work that no branch or tag on origin holds", "starts or runs a turn"} {
+				for _, want := range []string{"work that no branch or tag on origin holds", "starts or runs a turn", "save your own work on a new recovery branch"} {
 					if !strings.Contains(told, want) {
 						t.Errorf("the notice %q does not name %q", told, want)
 					}

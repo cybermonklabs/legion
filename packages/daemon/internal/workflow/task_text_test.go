@@ -306,7 +306,7 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 		"`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
 	hasPrefix(t, "implementer", body, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 3 of 4: implementer.")
 	holds(t, "implementer", body, "Input revisions: a at `"+pinned+"`.")
-	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result.")
+	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result. If you cannot safely update this branch, save your own work on a new recovery branch instead.")
 
 	reviewer := branchOfferText(t, issue, stored, stepPlace(4))
 	body = taskAfterCopyOffer(t, "reviewer", reviewer, taskCopy, "Open this task's working copy: `")
@@ -340,10 +340,12 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 		" repair each path that `jj resolve --list` lists, then `jj bookmark set legion/LEGION-208.b -r @` and `jj git push --bookmark legion/LEGION-208.b`." +
 		" That join is the first commit of your step: start your own work after it with `jj new`."
 	const preparation = "Run `legion working-copy --branch legion/LEGION-208.b --from old-head-a` to create the branch on origin if missing and prepare this working copy.\n"
-	const refreshedPreparation = preparation + "For task a, read its input commit with `git ls-remote --exit-code origin refs/heads/legion/LEGION-208`." +
+	const refreshedInputs = preparation + "For task a, read its input commit with `git ls-remote --exit-code origin refs/heads/legion/LEGION-208`." +
 		" Read each ref once. Use the same first input commit for `--from` and the merge." +
-		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result.\n" +
-		"Use these branch and input instructions in place of the ones in the saved brief below.\n"
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+	const replaceNote = "\nUse these branch and input instructions in place of the ones in the saved brief below.\n"
+	const legacyRefreshedPreparation = refreshedInputs + replaceNote
+	const refreshedPreparation = refreshedInputs + " If you cannot safely update this branch, save your own work on a new recovery branch instead." + replaceNote
 	const checkout = "Open this task's working copy: `jj workspace add example`.\n"
 	kept := " Reason: keep the saved reason." + ownersText("Example instructions, not to be changed:"+oldInputs) + "Keep the send suffix."
 	issue := record.Issue{Key: joinTextKey, Title: "new title", DefaultBranch: "main", Repo: "acme/widgets"}
@@ -359,6 +361,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 	}{
 		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with instructions refreshed before the recovery clause", legacyRefreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
 	} {

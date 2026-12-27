@@ -387,8 +387,8 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderKeptWork:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, ask the project's controller to start one with its fresh_session.",
+			"Have each role in this pod save the work it wrote. Tell each role: " + saveOwnWorkspaceWork,
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to start one with its fresh_session.", issue),
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
@@ -424,8 +424,8 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask nobody for a confirmation.",
 			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, start one first with its fresh_session.",
+			"Have each role in this pod save the work it wrote. Tell each role: " + saveOwnWorkspaceWork,
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, start one first with its fresh_session.", issue),
 			noReaderCarryWork,
 		}
 	case noReaderUnasked:
@@ -527,7 +527,7 @@ func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, r
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", err
 	}
-	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, work)}, readAt)
+	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(work)}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
@@ -571,13 +571,18 @@ func commitList(ids []string) string {
 	return fmt.Sprint(ids)
 }
 
-func declineMessage(issue string, work runtime.WorkspaceWork) string {
+const saveOwnWorkspaceWork = "Save only your own work. Push deliverable work to the assigned branch if safe and permitted. " +
+	"Otherwise save your own work on a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task. " +
+	"Fetch the exact ref as an origin tracking ref in the copy the daemon reads if that copy has the same origin. " +
+	"If the original copy still holds unpushed work, the hold stays until its authors resolve that work and a later read is clean."
+
+func declineMessage(work runtime.WorkspaceWork) string {
 	found := append([]string{"The daemon did not close this issue's pod. Its workspace holds work that no branch or tag on origin holds."},
 		workFound(work)...)
 	found = append(found,
 		"The pod stays until that work is resolved. The daemon does not push for you.",
-		fmt.Sprintf("Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
-			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", issue))
+		saveOwnWorkspaceWork+" "+
+			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.")
 	return strings.Join(found, " ")
 }
 
@@ -613,8 +618,8 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, a role of %s must run in this pod and push the work to legion/%s. Ask the project's controller with the `legion` tool's `escalate` to start one in this pod. "+
-			"You are told this once for this pod.", issue, issue))
+		fmt.Sprintf("Have a role of %s in this pod save the work. If none runs, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. Tell that role: %s "+
+			"You are told this once for this pod.", issue, saveOwnWorkspaceWork))
 }
 
 func keptNotice(issue string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error, opening, unread string, rest ...string) string {

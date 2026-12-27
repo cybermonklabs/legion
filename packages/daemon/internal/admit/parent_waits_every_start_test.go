@@ -244,7 +244,7 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 }
 
 const (
-	pwCommitAndPush    = "Commit and push what you have to your task's branch, and do no more work on %s."
+	pwSaveWork         = "Stop work on %s. Push deliverable work to your assigned branch if safe and permitted. Save the rest of your own work on a new recovery branch."
 	pwNextTask         = "The daemon gives the issue its next task once its children are finished."
 	pwLeaveUncommitted = "leave whatever you have uncommitted"
 )
@@ -260,7 +260,7 @@ func pwToldR10(t *testing.T, ended []record.PhaseEnded, role claim.Role, from ph
 	want := []string{
 		"the daemon ended your " + string(from) + " phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows.",
 		"A completion of " + string(from) + " is refused (HANDOFF_NOT_CURRENT_PHASE).",
-		fmt.Sprintf(pwCommitAndPush, from),
+		fmt.Sprintf(pwSaveWork, from),
 	}
 	for _, said := range append(want, pwNextTask, spChild+" (todo)") {
 		if !strings.Contains(message, said) {
