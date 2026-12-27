@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -239,7 +240,7 @@ func scaleCorpus(n int) storetest.From {
 			return fmt.Errorf("open the template of %s: %w", profile, err)
 		}
 		defer template.Pool.Close()
-		if err := template.Migrate(ctx); err != nil {
+		if err := testdb.RepeatStatementTimeouts(ctx, template.Migrate); err != nil {
 			return fmt.Errorf("migrate the template of %s: %w", profile, err)
 		}
 		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
