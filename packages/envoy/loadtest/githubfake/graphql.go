@@ -93,15 +93,10 @@ func (c *call) graphQL() answer {
 	if err != nil {
 		return unhandledAnswer("a query it cannot answer: " + err.Error())
 	}
-	c.fake.mu.Lock()
-	if price.Kind == "" {
-		c.fake.graphQLPricing.Unpriced[fingerprint]++
-	} else {
-		c.fake.graphQLPricing.Priced[price.Kind]++
-	}
-	c.fake.mu.Unlock()
 	answer := jsonAnswer(http.StatusOK, map[string]any{"data": data})
 	answer.cost = price.Cost
+	answer.graphQLKind = price.Kind
+	answer.graphQLFingerprint = fingerprint
 	return answer
 }
 

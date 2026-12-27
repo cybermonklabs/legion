@@ -316,8 +316,9 @@ func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
 	if len(sent) == 0 || len(sent)%copies != 0 {
 		t.Fatalf("the phase sent %d deliveries, which is no whole multiple of its %d copies", len(sent), copies)
 	}
-	if rec.Deliveries != len(sent) || rec.Answered["200"] != len(sent) {
-		t.Errorf("the record holds %d deliveries answered %v, and the listener took %d", rec.Deliveries, rec.Answered, len(sent))
+	if rec.Attempts != len(sent) || rec.Deliveries != len(sent) || rec.Acked != len(sent) || rec.Answered["200"] != len(sent) {
+		t.Errorf("the record holds %d attempts, %d writes and %d acknowledgements, answered %v, and the listener took %d",
+			rec.Attempts, rec.Deliveries, rec.Acked, rec.Answered, len(sent))
 	}
 	guids, ids := map[string]bool{}, map[string]bool{}
 	for _, s := range sent {
@@ -359,8 +360,6 @@ func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
 	}
 }
 
-// The sender's last_sent is the instant it sent its last delivery, not that delivery's place in
-// the schedule: a schedule of the past, sent at once, is recorded at the time it went out.
 func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -404,6 +403,9 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 		if ans != "200" || rec.LastSent == nil || !rec.LastSent.Equal(t0.Add(2*time.Second)) {
 			t.Errorf("after answered write at +2s (started at +0s), answer=%q last_sent=%v, want 200 and %s", ans, rec.LastSent, t0.Add(2*time.Second).Format(time.RFC3339Nano))
 		}
+		if rec.Attempts != 1 || rec.Deliveries != 1 || rec.Acked != 1 {
+			t.Errorf("answered write counts: %+v, want one attempt, write and acknowledgement", rec)
+		}
 
 		time.Sleep(3 * time.Second)
 		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
@@ -440,6 +442,13 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 		if rec.LastSent == nil || !rec.LastSent.Equal(want) {
 			t.Errorf("after written-but-unanswered at +6s and unsent at +10s/+11s, last_sent=%v, want %s", rec.LastSent, want.Format(time.RFC3339Nano))
 		}
+		if rec.Attempts != 4 || rec.Deliveries != 2 || rec.Acked != 1 || rec.Answered["200"] != 1 || rec.Answered["error"] != 3 {
+			t.Errorf("mixed transport counts: %+v, want four attempts, two writes, one acknowledgement and three errors", rec)
+		}
+		event := rec.statuses["check_run completed"]
+		if event == nil || event.Attempts != 4 || event.Sent != 2 || event.Acked != 1 || event.Answered["200"] != 1 || event.Answered["error"] != 3 {
+			t.Errorf("event transport counts: %+v, want four attempts, two writes, one acknowledgement and three errors", event)
+		}
 
 		unsent := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
 		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
@@ -448,6 +457,34 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 		unsent.add(d.event, d.action, ans, sent)
 		if unsent.LastSent != nil {
 			t.Errorf("a sender that wrote no delivery recorded last_sent=%v, want nil", unsent.LastSent)
+		}
+		if unsent.Attempts != 1 || unsent.Deliveries != 0 || unsent.Acked != 0 || unsent.Answered["error"] != 1 {
+			t.Errorf("refused dial counts: %+v, want one attempt, no write or acknowledgement and one error", unsent)
+		}
+		body, err := json.Marshal(unsent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var counts struct {
+			Attempts   *int `json:"attempts"`
+			Deliveries int  `json:"deliveries"`
+			Acked      *int `json:"acked"`
+		}
+		if err := json.Unmarshal(body, &counts); err != nil {
+			t.Fatal(err)
+		}
+		if counts.Attempts == nil || *counts.Attempts != 1 || counts.Deliveries != 0 || counts.Acked == nil || *counts.Acked != 0 {
+			t.Errorf("refused dial JSON is %s, want one attempt and explicit zero writes and acknowledgements", body)
+		}
+		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		})
+		rec.add(d.event, d.action, ans, sent)
+		if rec.Attempts != 5 || rec.Deliveries != 3 || rec.Acked != 1 || rec.Answered["503"] != 1 {
+			t.Errorf("refused HTTP response counts: %+v, want five attempts, three writes, one acknowledgement and one 503", rec)
 		}
 	})
 
@@ -465,6 +502,18 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 	if ans != "error" || sent.IsZero() || sent.Before(beforeReset) || sent.After(afterReset) {
 		t.Errorf("real transport written-but-reset delivery: answer=%q sent=%v, want error and instant in [%s, %s]",
 			ans, sent, beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
+	}
+	reset := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+	reset.add(d.event, d.action, ans, sent)
+	if reset.Attempts != 1 || reset.Deliveries != 1 || reset.Acked != 0 || reset.Answered["error"] != 1 {
+		t.Errorf("real written-but-reset counts: %+v, want one attempt, one write, no acknowledgement and one error", reset)
+	}
+	resetSrv.Close()
+	ans, refused := (webhookPoster{client: resetSrv.Client(), listener: resetSrv.URL, secret: "s"}).post(t.Context(), d)
+	reset.add(d.event, d.action, ans, refused)
+	if reset.Attempts != 2 || reset.Deliveries != 1 || reset.Acked != 0 || reset.Answered["error"] != 2 ||
+		reset.LastSent == nil || !reset.LastSent.Equal(sent) {
+		t.Errorf("real refused-dial tail counts: %+v, want two attempts, one write, no acknowledgement, two errors and unchanged last_sent", reset)
 	}
 }
 

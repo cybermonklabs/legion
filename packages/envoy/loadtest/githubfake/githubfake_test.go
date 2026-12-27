@@ -16,11 +16,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -60,6 +62,12 @@ func sampleOf(times map[string]time.Duration, checkRuns ...int) *githubfake.Samp
 
 func serve(t *testing.T, options githubfake.Options) string {
 	t.Helper()
+	_, base := serveFake(t, options)
+	return base
+}
+
+func serveFake(t *testing.T, options githubfake.Options) (*githubfake.Fake, string) {
+	t.Helper()
 	if options.Repositories == nil {
 		options.Repositories = repositories
 	}
@@ -69,7 +77,37 @@ func serve(t *testing.T, options githubfake.Options) string {
 	}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	return server.URL
+	return fake, server.URL
+}
+
+func heldAfterAnswer(t *testing.T, fake *githubfake.Fake, request *http.Request) func() *httptest.ResponseRecorder {
+	t.Helper()
+	ready, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	recorder := httptest.NewRecorder()
+	request = githubfake.AfterAnswerForTest(request, func() {
+		close(ready)
+		<-release
+	})
+	go func() {
+		defer close(done)
+		fake.ServeHTTP(recorder, request)
+	}()
+	finish := func() *httptest.ResponseRecorder {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-done
+		return recorder
+	}
+	t.Cleanup(func() { finish() })
+	select {
+	case <-ready:
+	case <-done:
+		t.Fatalf("%s %s finished before constructing its answer: %d %s", request.Method, request.URL.Path, recorder.Code, recorder.Body)
+	}
+	return finish
 }
 
 var testTransport = http.DefaultTransport.(*http.Transport).Clone()
@@ -1197,7 +1235,7 @@ func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.
 // counter's.
 func TestTheFakeAnswersTheHeadersTheServersCounterCounts(t *testing.T) {
 	t.Parallel()
-	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 1)})
+	fake, base := serveFake(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 1)})
 	installation := mint(t, base, "acme/widgets")
 	counter := githubrate.NewCounter()
 	counter.Register(installation, "acme")
@@ -1270,9 +1308,111 @@ func TestTheFakeAnswersTheHeadersTheServersCounterCounts(t *testing.T) {
 	if budgets.Core.Charged != 2 || budgets.GraphQL.Charged != 1 || budgets.Core.Limit != 15000 || budgets.GraphQL.Limit != 12500 {
 		t.Errorf("the fake charged inst-1 %+v; want 2 core of 15000 and 1 graphql of 12500, as the counter counted", budgets)
 	}
-	if len(budgets.Core.Windows) != 1 || budgets.Core.Windows[0].Used != 2 || !budgets.Core.Windows[0].Reset.Equal(started.Add(time.Hour)) {
-		t.Errorf("inst-1's core windows are %+v; want one window of an hour from the start, with 2 used", budgets.Core.Windows)
+	windowStart := started.Truncate(time.Second)
+	if len(budgets.Core.Windows) != 1 || budgets.Core.Windows[0].Used != 2 ||
+		!budgets.Core.Windows[0].Start.Equal(windowStart) || !budgets.Core.Windows[0].Reset.Equal(windowStart.Add(time.Hour)) {
+		t.Errorf("inst-1's core windows are %+v; want one whole-second window of an hour from %s, with 2 used", budgets.Core.Windows, windowStart)
 	}
+	for _, row := range []struct {
+		name, path, class, etag string
+		status, points          int
+	}{
+		{"charged REST", "/repos/acme/widgets/pulls/7", "GET /repos/{owner}/{repo}/pulls/{number}", "", http.StatusOK, 1},
+		{"uncharged 304", "/repos/acme/widgets", "GET /repos/{owner}/{repo}", etag, http.StatusNotModified, 0},
+		{"free rate-limit read", "/rate_limit", "GET /rate_limit", "", http.StatusOK, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := countsOf(t, base)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, row.path, nil)
+			request.Header.Set("Authorization", "Bearer "+installation)
+			if row.etag != "" {
+				request.Header.Set("If-None-Match", row.etag)
+			}
+			finish := heldAfterAnswer(t, fake, request)
+			if during := countsOf(t, base); !reflect.DeepEqual(during, before) {
+				t.Errorf("an uncommitted answer changed its snapshot from %+v to %+v", before, during)
+			}
+			answer := finish()
+			after := countsOf(t, base)
+			budget := after.Installations["inst-1"].Core
+			if answer.Code != row.status || total(after)-total(before) != 1 ||
+				after.Requests[row.class][githubfake.TokenInstallation]-before.Requests[row.class][githubfake.TokenInstallation] != 1 ||
+				budget.Charged-before.Installations["inst-1"].Core.Charged != row.points ||
+				len(budget.Windows) != 1 || budget.Windows[0].Used != budget.Charged ||
+				answer.Header().Get("X-RateLimit-Used") != strconv.Itoa(budget.Charged) ||
+				answer.Header().Get("X-RateLimit-Resource") != "core" ||
+				answer.Header().Get("X-RateLimit-Limit") != strconv.Itoa(githubfake.CoreLimit) ||
+				answer.Header().Get("X-RateLimit-Remaining") != strconv.Itoa(githubfake.CoreLimit-budget.Charged) ||
+				answer.Header().Get("X-RateLimit-Reset") != strconv.FormatInt(budget.Windows[0].Reset.Unix(), 10) ||
+				after.Unhandled != before.Unhandled || !maps.Equal(after.Apps, before.Apps) ||
+				!reflect.DeepEqual(after.GraphQLPricing, before.GraphQLPricing) ||
+				!reflect.DeepEqual(after.Installations["inst-1"].GraphQL, before.Installations["inst-1"].GraphQL) ||
+				!after.Started.Equal(before.Started) {
+				t.Errorf("REST answer %d %v changed counts from %+v to %+v; want one request and %d points together", answer.Code, answer.Header(), before, after, row.points)
+			}
+		})
+	}
+	t.Run("replacement within the same second", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			newCounts := func() githubfake.Counts {
+				t.Helper()
+				fake, err := githubfake.New(githubfake.Options{
+					Repositories: repositories, Latency: githubfake.LatencyNone, Sample: sampleOf(nil, 1),
+					Heads: []githubfake.Head{mergedHead},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				minted := httptest.NewRecorder()
+				mintRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/app/installations/101/access_tokens", nil)
+				mintRequest.Header.Set("Authorization", "Bearer "+appJWT)
+				fake.ServeHTTP(minted, mintRequest)
+				if minted.Code != http.StatusCreated {
+					t.Fatalf("mint answered %d %s", minted.Code, minted.Body)
+				}
+				token := decode[struct{ Token string }](t, minted.Body.Bytes()).Token
+				read := httptest.NewRecorder()
+				readRequest := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/repos/acme/widgets", nil)
+				readRequest.Header.Set("Authorization", "Bearer "+token)
+				fake.ServeHTTP(read, readRequest)
+				if read.Code != http.StatusOK {
+					t.Fatalf("repository read answered %d %s", read.Code, read.Body)
+				}
+				recorder := httptest.NewRecorder()
+				fake.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, githubfake.CountsPath, nil))
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("counts answered %d %s", recorder.Code, recorder.Body)
+				}
+				counts := decode[githubfake.Counts](t, recorder.Body.Bytes())
+				budget := counts.Installations["inst-1"].Core
+				windowStart := counts.Started.Truncate(time.Second)
+				if budget.Charged != 1 || len(budget.Windows) != 1 || budget.Windows[0].Used != 1 ||
+					!budget.Windows[0].Start.Equal(windowStart) || !budget.Windows[0].Reset.Equal(windowStart.Add(time.Hour)) ||
+					read.Header().Get("X-RateLimit-Reset") != strconv.FormatInt(windowStart.Add(time.Hour).Unix(), 10) {
+					t.Errorf("budget %+v, headers %v; want one charged point in the unchanged whole-second window", budget, read.Header())
+				}
+				pull := httptest.NewRecorder()
+				fake.ServeHTTP(pull, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/repos/acme/widgets/pulls/4", nil))
+				if pull.Code != http.StatusOK {
+					t.Fatalf("merged pull request answered %d %s", pull.Code, pull.Body)
+				}
+				if merged := decode[pullAnswer](t, pull.Body.Bytes()); merged.MergedAt == nil || merged.MergedAt.Nanosecond() != 0 {
+					t.Errorf("seeded merge time %v; want unchanged whole-second GitHub facts", merged.MergedAt)
+				}
+				return counts
+			}
+			first := newCounts()
+			timer := time.NewTimer(time.Nanosecond)
+			defer timer.Stop()
+			<-timer.C
+			second := newCounts()
+			if !second.Started.Equal(first.Started.Add(time.Nanosecond)) ||
+				first.Started.Unix() != second.Started.Unix() {
+				t.Errorf("replacement starts %s and %s; want distinct process starts one nanosecond apart within one second",
+					first.Started.Format(time.RFC3339Nano), second.Started.Format(time.RFC3339Nano))
+			}
+		})
+	})
 }
 
 // A head's check runs are drawn from the sample's check-run counts with the head's sha as the

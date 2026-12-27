@@ -425,7 +425,9 @@ type webhooksRecord struct {
 	Sent          []webhooksSent      `json:"sent"`
 	Dropped       int                 `json:"dropped"`
 	LeftOut       []webhookLeft       `json:"left_out,omitempty"`
+	Attempts      int                 `json:"attempts"`
 	Deliveries    int                 `json:"deliveries"`
+	Acked         int                 `json:"acked"`
 	Answered      map[string]int      `json:"answered"`
 	MergeState    *webhooksMergeState `json:"merge_state,omitempty"`
 	PhaseReceipts *phaseReceiptLedger `json:"phase_receipts,omitempty"`
@@ -444,7 +446,9 @@ type webhooksMergeState struct {
 type webhooksSent struct {
 	Event    string         `json:"event"`
 	Action   string         `json:"action"`
+	Attempts int            `json:"attempts"`
 	Sent     int            `json:"sent"`
+	Acked    int            `json:"acked"`
 	Answered map[string]int `json:"answered"`
 }
 
@@ -457,12 +461,20 @@ func (r *webhooksRecord) add(event, action, answer string, sent time.Time) {
 		s = &webhooksSent{Event: event, Action: action, Answered: map[string]int{}}
 		r.statuses[key] = s
 	}
-	s.Sent++
+	s.Attempts++
+	r.Attempts++
 	s.Answered[answer]++
 	r.Answered[answer]++
-	r.Deliveries++
-	if !sent.IsZero() && (r.LastSent == nil || sent.After(*r.LastSent)) {
-		r.LastSent = &sent
+	if !sent.IsZero() {
+		s.Sent++
+		r.Deliveries++
+		if r.LastSent == nil || sent.After(*r.LastSent) {
+			r.LastSent = &sent
+		}
+	}
+	if len(answer) == 3 && answer[0] == '2' {
+		s.Acked++
+		r.Acked++
 	}
 }
 
@@ -654,8 +666,10 @@ func runWebhooks(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","attempts","sent","acked","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"attempts","deliveries","acked","answered",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
+		_, _ = fmt.Fprintln(fs.Output(), "attempts includes failed dials and writes; deliveries and each event's sent count complete HTTP writes, including a lost reply; acked counts 2xx answers. answered preserves every status and transport error.")
+		_, _ = fmt.Fprintln(fs.Output(), "merge_state subscribed_triggers and base_pushes count attempted deliveries. last_sent is the latest complete transport write, not a consumer receipt. Records without attempts use the older attempt counts for deliveries and sent.")
 		_, _ = fmt.Fprintln(fs.Output(), "Events: "+strings.Join(slices.Sorted(maps.Keys(webhookBodies)), ", ")+". Left out, with the reason in the record: "+strings.Join(slices.Sorted(maps.Keys(webhookLeftOut)), ", ")+".")
 		fs.PrintDefaults()
 	}
@@ -782,9 +796,10 @@ func runWebhooks(args []string) error {
 		return err
 	}
 	lg := newLogger("webhooks")
-	lg.Printf("wrote %s: %d deliveries (%d copies each, rate multiple %g, hour %s), answered %v, %d dropped", *out, record.Deliveries, sends, *rateMultiple, *hour, record.Answered, record.Dropped)
-	if record.Deliveries > 0 && record.Answered["200"] == 0 {
-		return fmt.Errorf("the listener answered none of %d deliveries 200 (%v): see its log", record.Deliveries, record.Answered)
+	lg.Printf("wrote %s: %d attempts, %d complete delivery writes, %d acknowledged (%d copies each, rate multiple %g, hour %s), answered %v, %d dropped",
+		*out, record.Attempts, record.Deliveries, record.Acked, sends, *rateMultiple, *hour, record.Answered, record.Dropped)
+	if record.Attempts > 0 && record.Answered["200"] == 0 {
+		return fmt.Errorf("the listener answered none of %d delivery attempts 200 (%v): see its log", record.Attempts, record.Answered)
 	}
 	return nil
 }

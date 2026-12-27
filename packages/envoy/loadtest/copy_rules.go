@@ -1848,6 +1848,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:          []string{"attributes"},
 		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
 		PKCols:            []string{"kind", "id"},
+		ReplicaWhere:      `t.kind <> 'interaction'`,
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
 		KeptJSONFields: map[string]copyKeptField{
 			"source": {Why: "an interaction's source, the table that projects the run (graphstore.AttributeSource), by which the hour's sweep removes a run (api's goRunGone)", Values: copyInteractionSources},
@@ -1860,6 +1861,7 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"from_kind", "kind", "to_kind", "who"},
 		PKCols:        []string{"seq"},
 		ValueTuplesOf: "graph_nodes",
+		ReplicaWhere:  `t.from_kind <> 'interaction'`,
 	},
 	"priority_tuples": {
 		Table:         copyRuleReplicate,

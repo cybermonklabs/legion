@@ -128,7 +128,7 @@ func (s *mixSetup) planHoles() {
 				h.rest = s.pools.docRoutes[e.Route].tail
 			}
 			if e.correlation == correlateDoc && hole == "slug" {
-				h.poolRest = true
+				h.rest, h.poolRest = s.pools.docSlugs[e.Route].tail, true
 			}
 			if pool := s.pools.targets[e.Method+" "+e.Route]; pool != nil && hole == correlatedPoolHole(e) {
 				h.rest, h.poolRest = pool.sources.tail, true
@@ -525,7 +525,7 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 	if len(docs) == 0 {
 		return nil, nil, 0, ""
 	}
-	slugs := s.pools.docSlugs[e.Route][owner]
+	slugs := s.pools.docSlugs[e.Route]
 	sourceSlug := ""
 	if h := s.holeOf(e, "slug"); h != nil {
 		sourceSlug, _ = h.draw(r)
@@ -534,15 +534,8 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 	if stand, ok := slugs.stand[slug]; ok {
 		slug = stand
 		remapped++
-	} else if !slices.Contains(slugs.list, slug) {
-		available := slugs.tail
-		if len(available) == 0 {
-			available = slugs.list
-		}
-		if len(available) > 0 {
-			slug = available[r.IntN(len(available))]
-		}
-		remapped++
+	} else if slug == "" && len(slugs.list) > 0 {
+		slug = slugs.list[r.IntN(len(slugs.list))]
 	}
 	var doc mixDoc
 	for _, held := range docs {
@@ -550,6 +543,9 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 			doc = held
 			break
 		}
+	}
+	if doc.slug == "" {
+		return nil, nil, 0, ""
 	}
 	key := owner
 	if project {

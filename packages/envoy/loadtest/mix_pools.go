@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -27,7 +29,7 @@ type mixPools struct {
 	words         []string
 	docs          map[string][]mixDoc
 	docRoutes     map[string]mixSources
-	docSlugs      map[string]map[string]mixSources
+	docSlugs      map[string]mixSources
 	docIssues     []string
 	docProjects   []string
 	phases        map[string][]string
@@ -49,6 +51,7 @@ type mixPools struct {
 	openIssues    map[string]bool
 	visibleIssues map[string]bool
 	openSources   map[string][]string
+	personalOwner string
 	dry           bool
 	read          bool
 }
@@ -113,13 +116,23 @@ const mixPoolLimit = 50000
 
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{},
-		docRoutes: map[string]mixSources{}, docSlugs: map[string]map[string]mixSources{},
+		docRoutes: map[string]mixSources{}, docSlugs: map[string]mixSources{},
 		phases: map[string][]string{}, handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, read: true}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, copyProgressDDL); err != nil {
+		return p, fmt.Errorf("mix pools: target family records: %w", err)
+	}
+	if credential := s.credentials[accesslog.KindToken]; credential != nil {
+		hash := sha256.Sum256([]byte(credential.token))
+		if err := conn.QueryRow(ctx, `select coalesce((select owner from public.agent_tokens
+			where token_hash = $1 and revoked_at is null and expires_at > now() and 'person' = any(scopes)), '')`, hash[:]).Scan(&p.personalOwner); err != nil {
+			return p, fmt.Errorf("mix pools: the personal token's owner: %w", err)
+		}
+	}
 	strs := func(q string, args ...any) ([]string, error) {
 		rows, err := conn.Query(ctx, q, args...)
 		if err != nil {
@@ -524,16 +537,37 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, 
 		population := mixSources{list: owners}
 		population.spread(holeSpread(route.Keys, "key"))
 		p.docRoutes[route.Route] = population
-		p.docSlugs[route.Route] = map[string]mixSources{}
+		counts := map[string]int{}
 		for _, owner := range owners {
-			var slugs []string
 			for _, doc := range p.docs[owner] {
-				slugs = append(slugs, doc.slug)
+				counts[doc.slug]++
 			}
-			available := mixSources{list: slugs}
-			available.spread(holeSpread(route.Keys, "slug"))
-			p.docSlugs[route.Route][owner] = available
 		}
+		slugs := sortedKeys(counts)
+		slices.SortStableFunc(slugs, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
+		spread := holeSpread(route.Keys, "slug")
+		available := mixSources{list: slugs, stand: map[string]string{}}
+		named := map[string]bool{}
+		for _, kw := range spread.Top {
+			named[kw.Key] = true
+		}
+		var others []string
+		for _, slug := range slugs {
+			if !named[slug] {
+				others = append(others, slug)
+			}
+		}
+		next := 0
+		for _, kw := range spread.Top {
+			if !slices.Contains(slugs, kw.Key) && next < len(others) {
+				available.stand[kw.Key] = others[next]
+				next++
+			}
+		}
+		if rest := spreadRest(spread); rest > 0 {
+			available.tail = others[next:min(len(others), next+rest)]
+		}
+		p.docSlugs[route.Route] = available
 	}
 	return nil
 }

@@ -95,6 +95,9 @@ type mixRun struct {
 	winEnd                 int64
 	scheduleOnce           sync.Once
 	scheduleLedger         *mixScheduleLedger
+	targetRecordMu         sync.Mutex
+	targetRecordFailures   int64
+	targetRecordError      string
 	lg                     *log.Logger
 }
 
@@ -144,6 +147,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 		return err
 	}
 	planned.credentials = s.credentials
+	if err := planned.validateCredentials(); err != nil {
+		return err
+	}
 	planned.edits = newMixEditWalks(st.cfg.ep.pg)
 	if pool := planned.pools.targets["POST /api/v1/artifacts/{id}/edits"]; pool != nil {
 		pool.mu.Lock()
@@ -233,7 +239,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 				st.inflight.Add(1)
 				wg.Go(func() {
 					defer st.inflight.Add(-1)
-					mr.send(ctx, a, req, in, load.recs)
+					mr.send(ctx, a, req, in, load)
 				})
 			}
 		})
@@ -241,7 +247,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 	return load, closed
 }
 
-func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
+func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, load *requestLoad) {
 	opts := sendOptions{anonymous: req.anonymous, credential: mr.setup.credentials[req.credentialKey()]}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
@@ -266,9 +272,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	} else {
 		res = call(req.body)
 	}
-	if c := mr.counts[req.entry.Name]; c != nil && in && res.wrote != 0 {
-		c.sent.Add(1)
-	}
+	mr.recordSend(req.entry, req.scheduleMinute, in, res.wrote, load)
 	if mr.phaseReceipts != nil && begin != 0 {
 		end := res.wrote
 		if end == 0 {
@@ -298,10 +302,14 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		}
 	}
 	if req.landed != nil && res.err == nil && res.status/100 == 2 {
-		req.landed()
-	}
-	if req.scheduleMinute != nil && res.wrote != 0 {
-		req.scheduleMinute.sent.Add(1)
+		if err := req.landed(ctx); err != nil {
+			mr.targetRecordMu.Lock()
+			mr.targetRecordFailures++
+			if mr.targetRecordError == "" {
+				mr.targetRecordError = req.entry.Name + ": " + err.Error()
+			}
+			mr.targetRecordMu.Unlock()
+		}
 	}
 	if up, ok := req.body.(mixUpload); ok && in {
 		mr.uploads.Add(1)
@@ -324,15 +332,26 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	}
 	mr.remapped.Add(int64(req.remapped))
 	mr.presented(req).Add(1)
-	recs.add(reqRec{
+	load.recs.add(reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
 		transport: res.err != nil,
 		tolerated: res.err == nil && res.status == http.StatusNotModified,
 		at:        res.start,
-		wrote:     res.wrote,
 		latency:   time.Duration(res.end - res.arrival()),
 		connWait:  res.connWait,
 	})
+}
+
+func (mr *mixRun) recordSend(entry *mixEntry, minute *mixMinuteCounts, in bool, wrote int64, load *requestLoad) {
+	if !in || !load.sends.record(wrote) {
+		return
+	}
+	if c := mr.counts[entry.Name]; c != nil {
+		c.sent.Add(1)
+	}
+	if minute != nil {
+		minute.sent.Add(1)
+	}
 }
 
 const mixRefillEvery = 10 * time.Second
@@ -539,7 +558,7 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 
 const mixLiveOpenStream = 0x6c6976
 
-func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collector[reqRec]) <-chan struct{} {
+func (st *step) startLiveOpens(ctx context.Context, d *dashboard, load *requestLoad) <-chan struct{} {
 	mr := st.mix
 	mr.live = d.sockets
 	mr.scheduleWindow(st.winStart, st.winEnd)
@@ -562,23 +581,18 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 					minute.offered.Add(1)
 				}
 			}
-			d.sockets.replace(ctx, &d.done, func() {
-				if in {
-					c.sent.Add(1)
-				}
-				if minute != nil {
-					minute.sent.Add(1)
-				}
+			d.sockets.replace(ctx, &d.done, func(wrote int64) {
+				mr.recordSend(e, minute, in, wrote, load)
 			}, func(start, end int64, status int, err error) {
 				if !in {
 					return
 				}
-				rec := reqRec{route: e.Name, status: status, at: start, wrote: 0, latency: time.Duration(end - start),
+				rec := reqRec{route: e.Name, status: status, at: start, latency: time.Duration(end - start),
 					transport: status == 0, tolerated: status == http.StatusSwitchingProtocols}
 				if rec.transport {
 					rec.connFailure = connFailureOf(err, nil, false)
 				}
-				recs.add(rec)
+				load.recs.add(rec)
 			}, func(closed int) {
 				if in {
 					mr.liveOpened.Add(1)
@@ -769,6 +783,9 @@ type mixRecord struct {
 	LeftOut           []mixLeftOut       `json:"left_out,omitempty"`
 	Frames            mixFrames          `json:"frames"`
 	Schedule          *mixScheduleRecord `json:"schedule,omitempty"`
+
+	TargetRecordFailures int64  `json:"target_record_failures,omitempty"`
+	TargetRecordError    string `json:"target_record_error,omitempty"`
 }
 
 type mixFrames struct {
@@ -817,6 +834,9 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
+	mr.targetRecordMu.Lock()
+	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError
+	mr.targetRecordMu.Unlock()
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
 			out.Presented[presented] = n.Load()

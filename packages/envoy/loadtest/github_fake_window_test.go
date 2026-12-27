@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,5 +65,133 @@ func TestTheRunReadsTheFakesCountsAtTheWindowsStartAndEnd(t *testing.T) {
 	failed := readGitHubFakeWindow(context.Background(), client, server.URL, from, to, func(context.Context, time.Time) bool { return true })
 	if failed.Error == "" || failed.From != nil {
 		t.Errorf("a fake that does not answer gave %+v, want the read's error and no counts", failed)
+	}
+}
+
+func TestFakeDeltasRequireOneProcess(t *testing.T) {
+	t.Parallel()
+	started := winStart.Add(-time.Hour)
+	for _, tc := range []struct {
+		name     string
+		from, to time.Time
+		measured bool
+		smaller  bool
+	}{
+		{name: "same process", from: started, to: started, measured: true},
+		{name: "replacement in the same second", from: started, to: started.Add(time.Nanosecond)},
+		{name: "replacement with larger counters", from: started, to: winStart},
+		{name: "replacement with smaller counters", from: started, to: winStart, smaller: true},
+		{name: "missing start identity", to: started},
+		{name: "missing end identity", from: started},
+		{name: "missing both identities"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counts := func(at time.Time, n int) *githubfake.Counts {
+				return &githubfake.Counts{
+					Started: at,
+					Requests: map[string]map[string]int{
+						mintClass: {githubfake.TokenAppJWT: n},
+					},
+					Unhandled: n,
+					Installations: map[string]githubfake.InstallationCounts{
+						"inst-1": {
+							Core:    githubfake.Budget{Limit: 15000, Charged: n},
+							GraphQL: githubfake.Budget{Limit: 12500, Charged: n},
+						},
+					},
+					GraphQLPricing: &githubfake.GraphQLPricing{
+						TableSHA256: syntheticPricingHash,
+						Priced:      map[string]int{"synthetic.query": n},
+						Unpriced:    map[string]int{},
+					},
+				}
+			}
+			fake := &githubFakeWindow{From: counts(tc.from, 100), To: counts(tc.to, 200)}
+			if tc.smaller {
+				fake.To = counts(tc.to, 50)
+			}
+			measures := githubBudgetMeasures(fake, reportWindow{From: winStart, To: winStart.Add(time.Hour)})
+			for _, id := range []string{
+				"github.inst-1.core.calls_per_hour", "github.inst-1.core.busiest_hour", "github.inst-1.core.f349",
+				"github.inst-1.graphql.calls_per_hour", "github.inst-1.graphql.busiest_hour", "github.inst-1.graphql.f349",
+				measureGitHubApp, measureFakeUnhandled,
+			} {
+				m := measureByID(t, measures, id)
+				if tc.measured {
+					want := 100.0
+					if id == measureFakeUnhandled {
+						want = 200
+					}
+					if m.Value == nil || *m.Value != want || m.State == measureUnmeasured {
+						t.Errorf("%s = %+v, want %g from the same process", id, m, want)
+					}
+				} else if m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "process") {
+					t.Errorf("%s = %+v, want unmeasured process identity", id, m)
+				}
+			}
+			hub := hubGitHubPerChangedHead(fake, &mergesRecord{Merges: 1})
+			if tc.measured {
+				if hub.Value == nil || *hub.Value != 100 || hub.State != measurePass {
+					t.Errorf("same-process per-merge requests = %+v, want 100", hub)
+				}
+			} else if hub.Value != nil || hub.State != measureUnmeasured || !strings.Contains(hub.Reason, "process") {
+				t.Errorf("cross-process per-merge requests = %+v, want unmeasured process identity", hub)
+			}
+			pricing, reason := graphQLPricingWindow(fake.From, fake.To)
+			if tc.measured {
+				if reason != "" || pricing == nil || pricing.Priced["synthetic.query"] != 100 {
+					t.Errorf("same-process pricing = %+v, %q, want 100 priced queries", pricing, reason)
+				}
+			} else if pricing != nil || !strings.Contains(reason, "process") {
+				t.Errorf("cross-process pricing = %+v, %q, want no priced delta", pricing, reason)
+			}
+		})
+	}
+}
+
+func TestFakeUnhandledPreservesTheWholeProcessGate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		to    int
+		want  float64
+		state measureState
+	}{
+		{name: "warmup only", to: 7, want: 7, state: measureFail},
+		{name: "inside window", to: 8, want: 8, state: measureFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &githubFakeWindow{
+				From: &githubfake.Counts{Started: winStart.Add(-time.Hour), Unhandled: 7},
+				To:   &githubfake.Counts{Started: winStart.Add(-time.Hour), Unhandled: tc.to},
+			}
+			m := measureByID(t, githubBudgetMeasures(fake, reportWindow{From: winStart, To: winStart.Add(time.Hour)}), measureFakeUnhandled)
+			if m.Value == nil || *m.Value != tc.want || m.State != tc.state || !m.Gated {
+				t.Errorf("unhandled = %+v, want %g, %s, gated", m, tc.want, tc.state)
+			}
+		})
+	}
+}
+
+func TestFakeReplacementCannotHideAnInstallation(t *testing.T) {
+	t.Parallel()
+	fake := &githubFakeWindow{
+		From: &githubfake.Counts{
+			Started: winStart.Add(-time.Hour),
+			Installations: map[string]githubfake.InstallationCounts{
+				"gone": {
+					Core:    githubfake.Budget{Limit: 15000, Charged: 100},
+					GraphQL: githubfake.Budget{Limit: 12500, Charged: 100},
+				},
+			},
+		},
+		To: &githubfake.Counts{Started: winStart},
+	}
+	measures := githubBudgetMeasures(fake, reportWindow{From: winStart, To: winStart.Add(30 * time.Minute)})
+	for _, id := range []string{"github.gone.core.calls_per_hour", "github.gone.graphql.calls_per_hour", "github.gone.core.busiest_hour", "github.gone.graphql.busiest_hour"} {
+		m := measureByID(t, measures, id)
+		if m.State != measureUnmeasured || m.Value != nil || m.Limit == nil || *m.Limit <= 0 || !strings.Contains(m.Reason, "process") {
+			t.Errorf("%s = %+v, want unmeasured process replacement with the installation's limit", id, m)
+		}
 	}
 }

@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Count transport-confirmed logical requests independently of completed outcomes, preserving
+  failed-dial diagnostics and the actual latest write across cancelled live upgrades.
+  Keep copied protocol fields, actor proof, role/session joins and global projections consistent;
+  bound private identifier allocation and resume linked rewrites without remapping twice.
+  Preserve replay caller cohorts, eligible transitions, slug weights and durable generated families.
+  Qualify background comparisons with run-wide receipt origins, bounded disappearance observations,
+  joined asynchronous publisher lifetimes and a compact base record that retains uncertainty.
+  Separate attempted, written and acknowledged asynchronous traffic; preserve the embedding floor.
+  Measure each event's publication acknowledgement, actual database backends and bounded commit-stamp
+  delivery; preserve server identity on oversized responses.
+  Commit fake pricing and request counters atomically, reject cross-process deltas, and exclude
+  uncertain histogram-edge observations from hard sample floors.
+  Detect the selected build's CI spacing hook and record harness provenance separately from Dispatch.
+time: 2026-12-27T07:15:00Z
+custom:
+  Issue: INFRA-7159

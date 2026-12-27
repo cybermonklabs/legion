@@ -153,6 +153,10 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 		if out, ok := kept.value(field, x); ok {
 			return out
 		}
+		top, _, _ := strings.Cut(path, ".")
+		if kept.paths[top] {
+			return x
+		}
 		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
 			return x
 		}
@@ -195,8 +199,35 @@ func issueReferencesKept(table, col, eventType string) map[string]bool {
 	if table == "events" && col == "payload" && slices.Contains(copyIssueStateTypes, eventType) {
 		return copyIssueReferences
 	}
+	if (table == "legion_current" || table == "legion_observations") && eventType == legion.FieldTree {
+		return map[string]bool{"": true}
+	}
 	return nil
 }
+
+var copyEventPaths = func() map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for eventType, names := range map[string][]string{
+		"check.state_changed":        {"repo", "head", "checks", "check", "results", "reason", "ci_case"},
+		"step.recorded":              {"changed"},
+		"plan.recorded":              {"changed"},
+		"issue.role_holders_changed": {"holders", "previous_holders"},
+	} {
+		paths := make(map[string]bool, len(names))
+		for _, name := range names {
+			paths[name] = true
+		}
+		out[eventType] = paths
+	}
+	for _, eventType := range []string{"step.recorded", "plan.recorded"} {
+		for name, attribute := range copyStoreAttributes["workflow_nodes"] {
+			if !attribute.Prose {
+				out[eventType][name] = true
+			}
+		}
+	}
+	return out
+}()
 
 var (
 	scrubIssueKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]+$`)
@@ -232,6 +263,7 @@ var (
 type copyKept struct {
 	fields map[string]copyKeptField
 	seed   uint64
+	paths  map[string]bool
 }
 
 func (k copyKept) value(field, s string) (string, bool) {
@@ -337,23 +369,23 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		if len(rule.TextCols) == 0 {
 			continue
 		}
-		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase); err != nil {
+		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase, checkpoint); err != nil {
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
 	}
-	if err := keepPrivateKeptCols(ctx, database.Pool, privateProjects, seedBase); err != nil {
+	if err := keepPrivateKeptCols(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
-	if err := keepPrivateRoleNames(ctx, database.Pool, privateProjects, seedBase); err != nil {
+	if err := keepPrivateRoleNames(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
-	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects, seedBase); err != nil {
+	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
-	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase); err != nil {
+	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
-	repoNames, err := scrubPrivateRepositories(ctx, database, privateProjects, seedBase)
+	repoNames, err := scrubPrivateRepositories(ctx, database, privateProjects, seedBase, checkpoint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("replace private repositories: %w", err)
 	}
@@ -396,7 +428,11 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 	return nil
 }
 
-func keepPrivateKeptCols(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
+func keepPrivateKeptCols(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	const stage = "kept"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -482,10 +518,14 @@ func keepPrivateKeptCols(ctx context.Context, pool *store.Pool, privateProjects 
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 
-func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
+func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	const stage = "roles"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	kept := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seedBase}
 	role := func(name string) string {
 		out, _ := kept.value("role", name)
@@ -540,12 +580,14 @@ func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects
 		}
 		return nil
 	}
-	claim := func(field string) (string, error) {
-		return legion.ClaimFieldPrefix + role(strings.TrimPrefix(field, legion.ClaimFieldPrefix)), nil
-	}
-	for _, table := range []string{"legion_current", "legion_observations"} {
-		if err := rename(table, "field", "starts_with(t.field, "+sqlLiteral(legion.ClaimFieldPrefix)+")", claim); err != nil {
-			return err
+	for _, prefix := range []string{legion.ClaimFieldPrefix, legion.InTurnFieldPrefix} {
+		field := func(held string) (string, error) {
+			return prefix + role(strings.TrimPrefix(held, prefix)), nil
+		}
+		for _, table := range []string{"legion_current", "legion_observations"} {
+			if err := rename(table, "field", "starts_with(t.field, "+sqlLiteral(prefix)+")", field); err != nil {
+				return err
+			}
 		}
 	}
 	for _, col := range []string{"idle_by_role", "bars", "growth"} {
@@ -613,7 +655,7 @@ func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 
 func privateArgs(where string, privateProjects []string) []any {
@@ -709,7 +751,11 @@ func quoteIdent(name string) string {
 	return pgx.Identifier{name}.Sanitize()
 }
 
-func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rule copyTableRule, types map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
+func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rule copyTableRule, types map[string]colTypeInfo, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	stage := "text:" + table
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	where, err := scrubWhereClause(rule)
 	if err != nil {
 		return err
@@ -827,6 +873,9 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 			kind, _ = rawVals[len(rule.PKCols)+len(rule.TextCols)].(string)
 		}
 		rowKept := kept
+		if discriminator == "type" {
+			rowKept.paths = copyEventPaths[kind]
+		}
 		if discriminator == "field" {
 			switch {
 			case kind == legion.FieldStepRole:
@@ -864,7 +913,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	if err := flush(); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 
 func hashScrubSeed(base uint64, table, col string, rowIdx uint64) uint64 {

@@ -381,3 +381,56 @@ func TestVersionDrawKeepsMissingDomainSemantics(t *testing.T) {
 		t.Errorf("an all-missing recorded domain drew %q, want its only held stand-in", got)
 	}
 }
+
+func TestAnonymizedDocumentSlugsKeepOneRouteWideMarginal(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	for _, key := range []string{"ED-1", "ED-2"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", "alice",
+			map[string]any{"name": "hot.md", "content": "# Shared\n\nA shared document.\n"})
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "alice",
+		map[string]any{"name": "alpha.md", "content": "# Extra\n\nOnly the first owner holds it.\n"})
+	const route = "/api/v1/issues/{key}/artifacts/{slug}"
+	slugs := mixKeySpread{Hole: "slug", Top: []mixKeyWeight{{Key: "slug-1", Weight: 0.9}, {Key: "slug-2", Weight: 0.1}}, Distinct: 2}
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{
+		readRoute(http.MethodGet, route, 1000, spreadOf("key", []string{"ED-1", "ED-2"}), slugs),
+	}}
+	_, d := c.drawerOn(t, doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}})
+	r := rand.New(rand.NewPCG(7159, 2))
+	images := map[string]string{}
+	counts := map[string]int{}
+	for i := range 4000 {
+		req, ok := d.draw(r)
+		if !ok {
+			t.Fatalf("shared document draw %d was unavailable", i)
+		}
+		slug := strings.Split(req.path, "/")[6]
+		source := req.sources[1]
+		if previous, held := images[source]; held && previous != slug {
+			t.Fatalf("anonymized slug %s mapped to both %s and %s", source, previous, slug)
+		}
+		images[source] = slug
+		counts[slug]++
+		if i < 10 {
+			if answer := sendAsTheReplay(t, context.Background(), c.handler, req); answer.Code/100 != 2 {
+				t.Fatalf("mapped document read answered %d: %s", answer.Code, answer.Body.String())
+			}
+		}
+	}
+	reloaded, err := loadMixPools(context.Background(), c.url, d.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for source, image := range images {
+		if got := reloaded.docSlugs[route].stand[source]; got != image {
+			t.Fatalf("reload changed slug %s from %s to %s", source, image, got)
+		}
+	}
+	if len(counts) != 2 || images["slug-1"] == images["slug-2"] {
+		t.Fatalf("two anonymized slugs became %v through %v", counts, images)
+	}
+	if share := float64(counts[images["slug-1"]]) / 4000; share < 0.87 || share > 0.93 {
+		t.Fatalf("the recorded 90%% slug drew %.3f: %v", share, counts)
+	}
+}

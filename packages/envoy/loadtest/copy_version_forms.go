@@ -11,7 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
+func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	const stage = "version-forms"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	where, err := scrubWhereClause(copyRules["artifact_versions"])
 	if err != nil {
 		return err
@@ -38,7 +42,7 @@ func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privatePro
 	if err := versions.MapInserts(ctx, tx, documents, scrub); err != nil {
 		return fmt.Errorf("replace the inserts of the private documents' delta versions: %w", err)
 	}
-	return tx.Commit(ctx)
+	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 
 var copyDeltaSearchSQL = `

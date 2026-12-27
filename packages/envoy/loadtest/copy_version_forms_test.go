@@ -216,10 +216,10 @@ func TestTheScrubRecordsEveryVersionOfAPrivateDocumentWhoseLaterVersionIsADelta(
 	if err != nil {
 		t.Fatalf("loadColumnTypes: %v", err)
 	}
-	if err := scrubTableTextCols(ctx, database.Pool, "artifact_versions", copyRules["artifact_versions"], types["artifact_versions"], private, 7); err != nil {
+	if err := scrubTableTextCols(ctx, database.Pool, "artifact_versions", copyRules["artifact_versions"], types["artifact_versions"], private, 7, nil); err != nil {
 		t.Fatalf("scrub the private version rows: %v", err)
 	}
-	if err := rehashPrivateVersionForms(ctx, database.Pool, private, 7); err != nil {
+	if err := rehashPrivateVersionForms(ctx, database.Pool, private, 7, nil); err != nil {
 		t.Fatalf("rehashPrivateVersionForms: %v", err)
 	}
 

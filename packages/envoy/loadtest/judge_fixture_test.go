@@ -96,7 +96,7 @@ func judgeInputFixture(t *testing.T) string {
 
 	write("meta.json", metaFile{
 		Step: "tenfold", WindowStart: winStart, WindowEnd: windowEnd,
-		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
+		DispatchCommit: "servercommit", BuildCommit: "servercommit", HarnessCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
 	})
 
 	first := map[string]float64{}
@@ -105,8 +105,8 @@ func judgeInputFixture(t *testing.T) string {
 	httpObs(last, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 200)...)
 	last["envoy_dispatch_outbox_oldest_unsent_seconds"] = 3
 	rec := judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{
-		{At: winStart, Series: first},
-		{At: winStart.Add(judgeScrapeInterval), Series: last},
+		{At: winStart, CompletedAt: winStart, Series: first},
+		{At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: last},
 	}}
 	line, err := json.Marshal(rec)
 	if err != nil {
@@ -141,7 +141,7 @@ func judgeInputFixture(t *testing.T) string {
 	}
 	write(probeFile, probe.measures())
 
-	logLine := `time=2026-11-30T12:00:04.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=%d bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`
+	logLine := `time=2026-12-01T12:00:04.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=%d bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`
 	var log strings.Builder
 	for _, ms := range []int{10, 20, 22, 25, 30} {
 		fmt.Fprintf(&log, logLine+"\n", ms)

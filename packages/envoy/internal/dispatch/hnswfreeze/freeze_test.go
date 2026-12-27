@@ -107,6 +107,13 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		}
 		return fmt.Sprintf("queued=%t", queued), queued
 	})
+	var actual int64
+	if err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database() and backend_type='client backend'`).Scan(&actual); err != nil {
+		t.Fatal(err)
+	}
+	if count, measured := db.Pool.BackendConnections(); !measured || count != actual {
+		t.Fatalf("the blocked freeze pass has %d measured backends (measured=%t), PostgreSQL has %d", count, measured, actual)
+	}
 	cancel()
 	<-ended
 	first := output.String()
@@ -143,6 +150,10 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("freeze sessions left=%d", left), left == 0
+	})
+	testwait.Until(t, "the canceled freeze connection's cleanup to leave the actual backend count", func() (int64, bool) {
+		count, measured := db.Pool.BackendConnections()
+		return count, measured && count == actual-1
 	})
 	w.Pass(ctx)
 	ran := false

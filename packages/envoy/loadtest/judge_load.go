@@ -213,7 +213,7 @@ func artifactsRouteMeasures(in judgeInput) []measure {
 	if in.Window.Unmeasured {
 		return nil
 	}
-	h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepRoute(artifactsRouteMethod, artifactsRoutePattern))
+	h := in.Window.histogram(httpDurationMetric, keepRoute(artifactsRouteMethod, artifactsRoutePattern))
 	if h.Count <= 0 && in.ArtifactsLargestBytes == nil {
 		return nil
 	}
@@ -226,6 +226,9 @@ func artifactsRouteMeasures(in judgeInput) []measure {
 		if v, ok := h.interpolatedPercentile(p.quantile); ok {
 			m := diagnostic(base+"."+p.stat, v, unitSeconds)
 			m.ValueKind, m.Reason = valueInterpolated, artifactsReason
+			if edges := h.edgeReason(); edges != "" {
+				m.Reason += "; " + edges
+			}
 			out = append(out, m)
 		}
 	}

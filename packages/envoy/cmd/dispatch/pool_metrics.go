@@ -37,6 +37,10 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 		"Configured maximum connections of each open Postgres pool.",
 		sample((*pgxpool.Stat).MaxConns),
 	)
+	registry.NewOptionalGaugeFunc(store.BackendConnectionsMetric,
+		"Successful Postgres connections whose client cleanup has not finished, pooled or direct, counted once.",
+		pool.BackendConnections,
+	)
 }
 
 func collectPoolStats(pool *store.Pool, registration *processes.Registration) []store.PoolStats {

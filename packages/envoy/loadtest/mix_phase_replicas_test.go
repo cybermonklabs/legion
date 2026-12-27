@@ -4,21 +4,31 @@ import (
 	"context"
 	"io"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func planPhaseAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec copyRecord, copies int) *mixSetup {
 	t.Helper()
 	ctx := context.Background()
+	doc.Routes = slices.Clone(doc.Routes)
+	for i := range doc.Routes {
+		route := &doc.Routes[i]
+		if route.CallerKinds[accesslog.KindSession] > 0 && len(route.Peers.Credentials) == 0 {
+			route.Peers.Credentials = map[string]mixCount{accesslog.KindSharedToken: {Requests: route.CallerKinds[accesslog.KindSession]}}
+		}
+	}
 	first, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7, phaseCopies: copies}, doc, "", rec, "", mixPools{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	first.credentials = mixCredentials{accesslog.KindSharedToken: nil}
 	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
 	if err := st.prepareMix(ctx); err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
@@ -26,7 +27,7 @@ type mixRequest struct {
 	remapped           int
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
-	landed             func()
+	landed             func(context.Context) error
 }
 
 type mixDrawer struct {
@@ -141,6 +142,9 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 	default:
 		cvals, csrcs, crem, issueKey = d.correlate(r, e)
+		if e.correlation == correlateDoc && cvals == nil {
+			return req, false
+		}
 	}
 	req.remapped += crem
 	for _, seg := range e.segments {
@@ -232,7 +236,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session string) {
 	switch {
 	case t == nil || t.refused:
-	case t.person != "":
+	case t.person != "" && req.caller == mixPersonKind:
 		req.who, req.reader = who{person: t.person}, t.person
 		req.conditional = false
 	}

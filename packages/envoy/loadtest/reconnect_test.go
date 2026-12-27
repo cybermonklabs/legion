@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -72,18 +73,27 @@ func TestSocketJitterRepeatsNoScheduleDraws(t *testing.T) {
 	}
 }
 
-// TestALiveOpenIsSentOnceItsUpgradeIsWritten: an open whose upgrade request the server reads and
-// holds unanswered until a later open of its viewer slot has subscribed, which cancels it, counts
-// as sent once and records no request outcome, and the later open counts as sent once and records
-// its 101; an open whose dial is refused before it writes the request counts as not sent and
-// records its failure. Neither set of sockets is given a dialer that marks the write.
 func TestALiveOpenIsSentOnceItsUpgradeIsWritten(t *testing.T) {
 	t.Parallel()
-	type openCalls struct{ sent, dialed, status atomic.Int64 }
+	type openCalls struct {
+		sent, dialed, status atomic.Int64
+		writeAfter, readAt   atomic.Int64
+		load                 *requestLoad
+	}
 	replace := func(ctx context.Context, s *liveSockets, wg *sync.WaitGroup, c *openCalls) {
-		s.replace(ctx, wg, func() { c.sent.Add(1) }, func(_, _ int64, status int, _ error) {
+		c.load = &requestLoad{recs: newCollector[reqRec](1)}
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn:              func(httptrace.GotConnInfo) { c.writeAfter.Store(time.Now().UnixNano()) },
+			GotFirstResponseByte: func() { c.readAt.Store(time.Now().UnixNano()) },
+		})
+		s.replace(ctx, wg, func(wrote int64) {
+			c.sent.Add(1)
+			c.load.sends.record(wrote)
+		}, func(start, end int64, status int, _ error) {
 			c.dialed.Add(1)
 			c.status.Store(int64(status))
+			c.load.recs.add(reqRec{route: "GET /ws/live", at: start, latency: time.Duration(end - start),
+				status: status, transport: status == 0, tolerated: status == http.StatusSwitchingProtocols})
 		}, func(int) {})
 	}
 	ended := func(t *testing.T, what string, wg *sync.WaitGroup) {
@@ -158,6 +168,24 @@ func TestALiveOpenIsSentOnceItsUpgradeIsWritten(t *testing.T) {
 			t.Errorf("the later open counts as sent %d times and recorded %d outcomes, the last %d; want once, one and 101",
 				later.sent.Load(), later.dialed.Load(), later.status.Load())
 		}
+		cancelledSends, laterSends := cancelled.load.sends.snapshot(), later.load.sends.snapshot()
+		if cancelledSends.latest < cancelled.writeAfter.Load() || cancelledSends.latest >= cancelled.readAt.Load() {
+			t.Errorf("held upgrade write %d, want within [%d, %d] despite cancellation before its delayed answer",
+				cancelledSends.latest, cancelled.writeAfter.Load(), cancelled.readAt.Load())
+		}
+		if laterSends.latest < later.writeAfter.Load() || laterSends.latest > later.readAt.Load() {
+			t.Errorf("replacing upgrade write %d, want within [%d, %d], before the subscription and later frames",
+				laterSends.latest, later.writeAfter.Load(), later.readAt.Load())
+		}
+		outcomes := append(cancelled.load.recs.snapshot(), later.load.recs.snapshot()...)
+		sends := requestSendSnapshot{count: cancelledSends.count + laterSends.count, latest: max(cancelledSends.latest, laterSends.latest)}
+		sum := summarizeRequests(outcomes, sends, 0, nil, 2, 1)
+		if sum.Sent != 2 || sum.Answered != 1 || sum.OK2xx != 0 || sum.Routes["GET /ws/live"].Tolerated != 1 {
+			t.Errorf("held and replacing opens summarized %+v, want two sends, one answered/tolerated 101 and no 2xx", sum)
+		}
+		if sum.LastSent == nil || sum.LastSent.UnixNano() != laterSends.latest {
+			t.Errorf("both opens' last send %v, want the replacing upgrade's actual write %d", sum.LastSent, laterSends.latest)
+		}
 	})
 
 	t.Run("a dial refused before it writes", func(t *testing.T) {
@@ -181,6 +209,10 @@ func TestALiveOpenIsSentOnceItsUpgradeIsWritten(t *testing.T) {
 		if refused.sent.Load() != 0 || refused.dialed.Load() != 1 || refused.status.Load() != 0 {
 			t.Errorf("the refused open counts as sent %d times and recorded %d outcomes, the last %d; want none, one and no status",
 				refused.sent.Load(), refused.dialed.Load(), refused.status.Load())
+		}
+		sum := summarizeRequests(refused.load.recs.snapshot(), refused.load.sends.snapshot(), 0, nil, 1, 1)
+		if sum.Sent != 0 || sum.LastSent != nil || sum.Answered != 0 || sum.Routes["GET /ws/live"].TransportErrors != 1 || sum.LatencyMs.N != 1 {
+			t.Errorf("refused open summarized %+v, want no send or last-write time and one transport outcome/latency", sum)
 		}
 	})
 }

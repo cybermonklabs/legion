@@ -468,6 +468,34 @@ func TestMixOnlyRunsAtItsOwnEntrysPeak(t *testing.T) {
 		added.tenfold.Hour != 14 || !within(added.tenfold.PerSecond, 2, 1e-9) {
 		t.Errorf("the added entry's peak: hour %d, entries %+v, tenfold %+v; want hour 14 at 2/s", added.hour, added.entries, added.tenfold)
 	}
+	busy.CallerKinds = map[string]float64{mixPersonKind: busy.RequestsPerDay}
+	quiet = readRoute(http.MethodGet, "/api/v2/issues/{key}", 25*3600, spreadOf("key", []string{"FIXT-1"}))
+	quiet.RequestsPerHour = peakAt(3, 3600)
+	doc.Routes = []mixRoute{busy, quiet}
+	o.changes = []string{
+		"add GET /api/v2/issues/{key} like GET /api/v1/issues/{key} callers=user share=1.0",
+		"add GET /api/v2/issues/{key}?exclude=artifacts like GET /api/v2/issues/{key} callers=user share=1.0",
+	}
+	chained, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chained.hour != 14 || !within(chained.entries[0].total, 2, 1e-9) || chained.entries[0].rates[mixPersonKind] != 2 {
+		t.Fatalf("chained user-only entry selected hour %d at %g/s: %+v, want hour 14 at 2 user requests/s",
+			chained.hour, chained.entries[0].total, chained.entries[0].rates)
+	}
+	o.changes = []string{
+		"move 0.5 GET /api/v1/issues/{key} -> GET /api/v2/issues/{key} callers=user",
+		"move 1.0 GET /api/v2/issues/{key} -> GET /api/v2/issues/{key}?exclude=artifacts callers=user",
+	}
+	chained, err = planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chained.hour != 14 || chained.entries[0].rates[mixPersonKind] != 1 || chained.entries[0].perDay != 25*1800 {
+		t.Fatalf("chained moved user cohort selected hour %d at %+v, per day %g; want hour 14, 1/s and 45000/day",
+			chained.hour, chained.entries[0].rates, chained.entries[0].perDay)
+	}
 }
 
 // TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay: a copy of a dump moves every
@@ -620,7 +648,7 @@ func TestAPollSendsItsReadersLastTag(t *testing.T) {
 	step := func(entry *mixEntry, reader, p string, conditional bool, wantAsked string, wantStatus int) {
 		t.Helper()
 		before := len(recs.snapshot())
-		mr.send(context.Background(), a, mixRequest{entry: entry, method: "GET", path: p, reader: reader, conditional: conditional}, true, recs)
+		mr.send(context.Background(), a, mixRequest{entry: entry, method: "GET", path: p, reader: reader, conditional: conditional}, true, &requestLoad{recs: recs})
 		mu.Lock()
 		got := asked
 		mu.Unlock()
@@ -899,7 +927,7 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 		d.wait()
 	}()
 	recs := newCollector[reqRec](64)
-	testwait.Receive(t, "the opens' schedule to end with the window", st.startLiveOpens(ctx, d, recs))
+	testwait.Receive(t, "the opens' schedule to end with the window", st.startLiveOpens(ctx, d, &requestLoad{recs: recs}))
 	testwait.Until(t, "every socket started or closed, the standing count open at both ends", func() (string, bool) {
 		lives := d.sockets.lives()
 		settled := !slices.ContainsFunc(lives, func(l liveLife) bool { return l.subscribed == 0 && l.closed == 0 })
@@ -1506,7 +1534,7 @@ func TestAReplayedHandoffIsCommittedOnce(t *testing.T) {
 	body, _ := mixBodyGens[route](mr.setup, entry, rand.New(rand.NewPCG(1, 1)), mixBodyIn{marker: markerTag(nonce, 1), session: traceSession})
 	recs := newCollector[reqRec](1)
 	mr.send(ctx, newAPI(server.URL, mixAgentToken, 1), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues/" + traceIssue + "/handoffs/implement",
-		caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: 1, body: body}, true, recs)
+		caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: 1, body: body}, true, &requestLoad{recs: recs})
 	if sent := recs.snapshot(); len(sent) != 1 || sent[0].status != http.StatusCreated {
 		t.Fatalf("the replayed handoff was answered %+v, want 201", sent)
 	}
@@ -1532,5 +1560,31 @@ func TestEveryMixWriteRouteHasAnEventTypeEntry(t *testing.T) {
 		if _, ok := mixWriteEventType[route]; !ok {
 			t.Errorf("mix write route %q has no mixWriteEventType entry; map it to its primary event, or to %q with the reason it appends none", route, "")
 		}
+	}
+}
+
+func TestFinalTargetReplanValidatesItsNewPeakCredentials(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	token := readRoute(http.MethodGet, "/api/v1/issues/{key}", 90, spreadOf("key", []string{"ED-1"}))
+	token.CallerKinds = map[string]float64{accesslog.KindToken: 90}
+	token.RequestsPerHour[14] = 90
+	deploy := targetRoute("POST /api/v1/deploys", accesslog.KindSharedToken, landing)
+	deploy.RequestsPerDay = 100
+	deploy.RequestsPerHour[3] = 100
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{token, deploy}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}}
+	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourPeak}
+	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil || s.hour != 3 {
+		t.Fatalf("initial peak = %+v, %v; want hour 3", s, err)
+	}
+	s.credentials = mixCredentials{accesslog.KindSharedToken: nil}
+	if err := s.credentialGaps(s.credentials); err != nil {
+		t.Fatalf("dormant personal-token cohort failed initial preflight: %v", err)
+	}
+	st := &step{cfg: runConfig{mixReplay: s, ep: endpoints{pg: c.url}}, lg: newLogger("test", io.Discard)}
+	if err := st.prepareMix(context.Background()); err == nil || !strings.Contains(err.Error(), "-personal-token-file") {
+		t.Fatalf("final real-target peak accepted missing personal credentials: %v", err)
 	}
 }

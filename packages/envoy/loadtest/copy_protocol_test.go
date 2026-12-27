@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,12 @@ import (
 )
 
 func copyProtocolDaemon(t *testing.T, database *store.Store, project string) func(method, path string, body any) {
+	t.Helper()
+	send := copyProtocolWriter(t, database, project, true)
+	return func(method, path string, body any) { send(method, path, body) }
+}
+
+func copyProtocolWriter(t *testing.T, database *store.Store, project string, daemonOnly bool) func(method, path string, body any) []byte {
 	t.Helper()
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "credentials")
@@ -77,7 +84,14 @@ func copyProtocolDaemon(t *testing.T, database *store.Store, project string) fun
 	if daemon == nil {
 		t.Fatal("the credential fixture minted no project daemon")
 	}
-	return func(method, path string, body any) {
+	if !daemonOnly {
+		token, err := os.ReadFile(filepath.Join(dir, "broker-token"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemon = &callerCredential{token: strings.TrimSpace(string(token)), key: daemon.key}
+	}
+	return func(method, path string, body any) []byte {
 		t.Helper()
 		raw, err := json.Marshal(body)
 		if err != nil {
@@ -103,6 +117,7 @@ func copyProtocolDaemon(t *testing.T, database *store.Store, project string) fun
 		if response.StatusCode/100 != 2 {
 			t.Fatalf("%s %s -> %d: %s", method, path, response.StatusCode, answer)
 		}
+		return answer
 	}
 }
 
@@ -250,7 +265,7 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	handler := newCopyTestServer(t, database)
@@ -328,8 +343,8 @@ func TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity(t *testing.T) {
 		t.FailNow()
 	}
 	state := legion.State{Issues: map[string]legion.Issue{issue: {
-		Key: issue, Phase: legion.PhaseStep, StepRole: role,
-		Workers: map[string]legion.Worker{role: {Claim: legion.Claim{State: "working"}}},
+		Key: issue, Phase: legion.PhaseStep, StepRole: role, Tree: new(issue),
+		Workers: map[string]legion.Worker{role: {Claim: legion.Claim{State: "running", InTurn: new(true)}}},
 	}}}
 	for _, observed := range state.Observations() {
 		if observed.IssueKey != issue {
@@ -416,6 +431,9 @@ func TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity(t *testing.T) {
 	if observed == nil {
 		t.Fatalf("the metrics population holds no issue %s", key)
 	}
+	if observed.Tree != key {
+		t.Errorf("the copied tree names %q, want %s", observed.Tree, key)
+	}
 	phases, _ := population.Phases(observed)
 	if !slices.ContainsFunc(phases, func(span metrics.PhaseSpan) bool { return span.Phase == legion.PhaseStep && span.Role == image }) {
 		t.Errorf("the timeline of %s holds %+v, want a step span of role %s", key, phases, image)
@@ -443,9 +461,10 @@ func TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity(t *testing.T) {
 	}
 
 	var stored []string
+	var storedHead, storedCheck string
 	var storedResultRole string
 	var eventRaw []byte
-	if err := database.Pool.QueryRow(ctx, `select roles from check_states where issue_key = $1`, key).Scan(&stored); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select roles, head_sha, check_block_id from check_states where issue_key = $1`, key).Scan(&stored, &storedHead, &storedCheck); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select role from check_results where id = $1::uuid`, result).Scan(&storedResultRole); err != nil {
@@ -457,6 +476,53 @@ func TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity(t *testing.T) {
 	var event model.CheckStateChangedEventPayload
 	if err := json.Unmarshal(eventRaw, &event); err != nil {
 		t.Fatal(err)
+	}
+	if event.Issue != key || event.Repo == "" || event.Reason != "" || event.CICase != "" || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(event.Head) ||
+		event.Head != storedHead || event.Check == nil || *event.Check != storedCheck ||
+		!slices.Equal(event.Checks, []string{storedCheck}) || !slices.Equal(event.Results, []string{result}) {
+		t.Errorf("the copied check event lost its decoder envelope: %s", eventRaw)
+	}
+	var nodeTask, nodeStep string
+	if err := database.Pool.QueryRow(ctx, `select attributes->>'task', attributes->'tasks'->0->'steps'->>0 from workflow_nodes where id = $1`, plan).Scan(&nodeTask, &nodeStep); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.Pool.Query(ctx, `select type, payload from events where payload->>'issue' = $1 and type in ('step.recorded', 'plan.recorded')`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plans, runs int
+	var eventType string
+	var payload []byte
+	if _, err := pgx.ForEachRow(rows, []any{&eventType, &payload}, func() error {
+		switch eventType {
+		case "step.recorded":
+			var recorded model.StepRecordedEventPayload
+			if err := json.Unmarshal(payload, &recorded); err != nil {
+				return err
+			}
+			runs++
+			if recorded.Result != "passed" || !slices.Contains(recorded.Changed, "result") || recorded.Role != image ||
+				recorded.Task != nodeTask || recorded.Issue != key || recorded.ID != run {
+				t.Errorf("the copied step event changed the recorded run: %s", payload)
+			}
+		case "plan.recorded":
+			var recorded model.PlanRecordedEventPayload
+			if err := json.Unmarshal(payload, &recorded); err != nil {
+				return err
+			}
+			plans++
+			if recorded.Source != "default" || !slices.Contains(recorded.Changed, "source") ||
+				len(recorded.Tasks) != 1 || recorded.Tasks[0].ID != nodeTask || recorded.Tasks[0].Steps[0] != nodeStep ||
+				!strings.HasPrefix(nodeStep, image+":") || !strings.HasSuffix(nodeStep, "+tester") {
+				t.Errorf("the copied plan event changed the recorded plan: %s", payload)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if plans != 1 || runs != 1 {
+		t.Fatalf("copied record events: %d plans, %d runs; want one each", plans, runs)
 	}
 	want := []string{image, "tester"}
 	if !slices.Equal(stored, want) || !slices.Equal(event.Roles, want) || storedResultRole != image {
@@ -499,9 +565,28 @@ func TestH26HolderCopiesKeepTheCompleteProvedSessionSet(t *testing.T) {
 					{"role": "release", "session": "ses-winner", "claim": "legion-hld-hld-1-release", "works_step": true},
 					{"role": "release", "session": "ses-other", "claim": "legion-hld-hld-1-assistant"},
 				}})
+				send(http.MethodPut, "/api/v1/issues/HLD-1/plans/7b7308f7-dc61-4423-a01d-81fe0ce140ed", map[string]any{
+					"generation": 1, "source": "default", "tasks": []workflowstore.PlanTask{{ID: "work", Steps: []string{"release"}}},
+				})
+				send(http.MethodPut, "/api/v1/issues/HLD-1/steps/945415f6-fd52-4a6a-a74d-294f73f1e8ad", map[string]any{
+					"generation": 1, "task": "work", "step": 1, "kind": "step", "role": "release", "type": "testing",
+					"session": "ses-winner", "started_at": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano),
+				})
 			})
 			if t.Failed() {
 				t.FailNow()
+			}
+			t.Run("record the testing role's result", func(t *testing.T) {
+				copyTestPost(t, newCopyTestServer(t, database), "/api/v1/issues/HLD-1/artifacts",
+					`{"name":"verification.md","content":":::check{#holder-check surface=\"cli\" run=\"go test\" negative_control=\"Break the check.\"}\nThe testing role verifies this behavior.\n:::\n"}`)
+			})
+			if _, err := database.Pool.Exec(ctx, `insert into check_results
+				(issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role,
+				 commit_sha, verdict, actor, check_subject, check_program, session, ci_absent)
+				select 'HLD-1', 'HLD-1', a.id, 'holder-check', 1, 'digest', 'release',
+					repeat('a', 40), 'pass', '{"kind":"session","id":"ses-winner"}', '', '', 'ses-winner', true
+				from artifacts a where a.issue_key = 'HLD-1' and a.role = 'verification'`); err != nil {
+				t.Fatal(err)
 			}
 			record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
 			if err != nil {
@@ -572,8 +657,49 @@ func TestH26HolderCopiesKeepTheCompleteProvedSessionSet(t *testing.T) {
 					Holders []json.RawMessage `json:"holders"`
 				}
 				copyProtocolRead(t, newCopyTestServer(t, database), "/api/v2/issues/"+key+"/role-holder-session-set", owner, &read)
+				var steps model.IssueSteps
+				copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+key+"/steps", owner, &steps)
+				if len(steps.Tasks) != 1 || len(steps.Tasks[0].Steps) != 1 || steps.Tasks[0].Steps[0].Session != held[0].session {
+					t.Errorf("%s's step session differs from its holder: %+v, holders %+v", key, steps, held)
+				}
+				var results struct {
+					Checks []struct {
+						Results []struct {
+							Session    string `json:"session"`
+							Role       string `json:"role"`
+							NotCounted string `json:"not_counted"`
+						} `json:"results"`
+					} `json:"checks"`
+				}
+				copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+key+"/results", owner, &results)
+				if len(results.Checks) != 1 || len(results.Checks[0].Results) != 1 ||
+					results.Checks[0].Results[0].Session != held[0].session ||
+					results.Checks[0].Results[0].Role != sourceRole || results.Checks[0].Results[0].NotCounted != "" {
+					t.Errorf("%s's custom testing result lost its recording step: %+v", key, results)
+				}
 				if len(read.Holders) != 2 {
 					t.Errorf("%s's role-holder-session-set answers %d holders, want 2", key, len(read.Holders))
+				}
+				var collaborators struct {
+					Agents []struct {
+						SessionID string `json:"session_id"`
+						Legion    *struct {
+							ReplacedBy *string `json:"replaced_by"`
+						} `json:"legion"`
+					} `json:"agents"`
+				}
+				copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+key+"/collaborators", owner, &collaborators)
+				if len(collaborators.Agents) != 2 {
+					t.Errorf("%s's collaborators invents a historical session: %+v", key, collaborators.Agents)
+				}
+				for _, agent := range collaborators.Agents {
+					if agent.SessionID == "" {
+						t.Fatal("the collaborator has no session id")
+					}
+					if !slices.ContainsFunc(held, func(h holder) bool { return h.session == agent.SessionID }) ||
+						agent.Legion == nil || agent.Legion.ReplacedBy != nil {
+						t.Errorf("%s's current collaborator lost its holder/history identity: %+v", key, agent)
+					}
 				}
 			}
 		})
@@ -597,7 +723,7 @@ func TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := keepPrivateKeptCols(ctx, database.Pool, []string{"PRM"}, 17); err != nil {
+	if err := keepPrivateKeptCols(ctx, database.Pool, []string{"PRM"}, 17, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, read := range []struct{ table, key, source string }{
@@ -629,6 +755,99 @@ func TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation(t *testing.T) {
 		}
 		if len(images) != 26 {
 			t.Errorf("%s's %ss read as %d distinct words after the rename, want 26", read.table, read.key, len(images))
+		}
+	}
+}
+
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport.
+func TestPrivateActorOriginsAreScrubbedWithoutLosingIdentity(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const prose = "production data loss"
+	writeSmallCopySource(t, database, "ORIG", 1)
+	writeSmallCopySource(t, database, "OPEN", 1)
+	var comments []string
+	t.Run("write the session origins", func(t *testing.T) {
+		send := copyProtocolWriter(t, database, "ORIG", false)
+		for _, issue := range []string{"ORIG-1", "OPEN-1"} {
+			var made struct {
+				ID string `json:"id"`
+			}
+			raw := send(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "A private session's comment.",
+				"actor": model.Actor{Kind: "session", ID: "ses_loadgen_replay", Origin: &model.ActorOrigin{
+					Host: prose, Machine: prose, Cwd: prose, Tmux: prose, Pane: prose, SessionTitle: prose,
+				}},
+			})
+			if err := json.Unmarshal(raw, &made); err != nil {
+				t.Fatal(err)
+			}
+			comments = append(comments, made.ID)
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'ORIG'`); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `update graph_nodes set visibility = 'author' where kind = 'issue' and id = 'OPEN-1'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make OPEN-1 author-only: %v, %d rows", err, tag.RowsAffected())
+	}
+	var before int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comments c join events e on e.payload->>'id' = c.id::text
+		where c.id = any($1::uuid[]) and e.type = 'comment.created'
+		  and c.author->'origin'->>'session_title' = $2 and e.actor->'origin'->>'session_title' = $2`, comments, prose).Scan(&before); err != nil || before != 2 {
+		t.Fatalf("the real writer did not store both origins: count=%d, %v", before, err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.Pool.Query(ctx, `select c.issue_key, c.author, e.actor from comments c
+		join events e on e.payload->>'id' = c.id::text
+		where c.id = any($1::uuid[]) and e.type = 'comment.created' order by c.issue_key`, comments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type storedOrigin struct {
+		issue         string
+		author, actor []byte
+	}
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedOrigin, error) {
+		var value storedOrigin
+		err := row.Scan(&value.issue, &value.author, &value.actor)
+		return value, err
+	})
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("copied actor records = %d, %v; want two", len(stored), err)
+	}
+	for _, value := range stored {
+		for _, raw := range [][]byte{value.author, value.actor} {
+			var actor model.Actor
+			if err := json.Unmarshal(raw, &actor); err != nil {
+				t.Fatal(err)
+			}
+			if actor.Kind != "session" || actor.ID == "" || !actor.Proven || actor.Origin == nil {
+				t.Errorf("the copied actor lost its identity or proof: %s", raw)
+			}
+			for _, word := range strings.Fields(prose) {
+				if strings.Contains(string(raw), word) {
+					t.Errorf("the copied actor of %s keeps the private origin word %q: %s", value.issue, word, raw)
+				}
+			}
+		}
+		var owner string
+		if err := database.Pool.QueryRow(ctx, `select p.owner from projects p join issues i on i.project_key = p.key where i.key = $1`, value.issue).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		var served []struct {
+			Author model.Actor `json:"author"`
+		}
+		copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+value.issue+"/comments", owner, &served)
+		for _, comment := range served {
+			if comment.Author.Origin != nil && strings.Contains(comment.Author.Origin.SessionTitle+comment.Author.Origin.Cwd, "production") {
+				t.Errorf("the comments reader discloses the private origin on %s: %+v", value.issue, comment.Author.Origin)
+			}
 		}
 	}
 }

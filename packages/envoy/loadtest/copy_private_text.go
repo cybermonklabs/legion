@@ -198,11 +198,17 @@ func nodeTuples() map[string]string {
 	return out
 }
 
-func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
+func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
 	base := `select a.kind from (values ` + graphstore.BaseAttributeValues() + `) as a(bit, ordinal, kind)`
 	tuplesOf := nodeTuples()
 	for _, nodes := range slices.Sorted(maps.Keys(tuplesOf)) {
 		table := tuplesOf[nodes]
+		stage := "tuples:" + table
+		if done, err := checkpoint.stage(ctx, stage, nil); err != nil {
+			return err
+		} else if done {
+			continue
+		}
 		rule := copyRules[table]
 		kept := copyKept{fields: copyRules[nodes].KeptJSONFields, seed: seedBase}
 		if len(rule.PKCols) != 1 {
@@ -291,15 +297,21 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 				return fmt.Errorf("replace the private values of %s: %w", table, err)
 			}
 		}
-		if err := tx.Commit(ctx); err != nil {
+		if err := checkpoint.commitStage(ctx, tx, stage, nil); err != nil {
 			return err
 		}
 	}
-	return scrubPrivateNodeAttributes(ctx, pool, types, tuplesOf, privateProjects, seedBase)
+	return scrubPrivateNodeAttributes(ctx, pool, types, tuplesOf, privateProjects, seedBase, checkpoint)
 }
 
-func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, tuplesOf map[string]string, privateProjects []string, seedBase uint64) error {
+func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, tuplesOf map[string]string, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
 	for _, nodes := range slices.Sorted(maps.Keys(copyStoreAttributes)) {
+		stage := "attributes:" + nodes
+		if done, err := checkpoint.stage(ctx, stage, nil); err != nil {
+			return err
+		} else if done {
+			continue
+		}
 		tuples, ok := tuplesOf[nodes]
 		if !ok {
 			return fmt.Errorf("copyStoreAttributes classifies %s, and no rule names it as a tuple table's nodes (ValueTuplesOf)", nodes)
@@ -382,7 +394,7 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 				return fmt.Errorf("replace the private attributes of %s: %w", nodes, err)
 			}
 		}
-		if err := tx.Commit(ctx); err != nil {
+		if err := checkpoint.commitStage(ctx, tx, stage, nil); err != nil {
 			return err
 		}
 	}
@@ -452,7 +464,17 @@ select f.repo from forks f where not exists (select 1 from named n where n.repo 
 order by 1`
 }
 
-func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64) ([]string, error) {
+func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]string, error) {
+	const stage = "repositories"
+	var saved struct {
+		Names  []string `json:"names"`
+		Reseed []string `json:"reseed"`
+	}
+	if done, err := checkpoint.stage(ctx, stage, &saved); err != nil {
+		return nil, err
+	} else if done {
+		return saved.Names, reseedDocuments(ctx, database, saved.Reseed)
+	}
 	pool := database.Pool
 	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
 	if err != nil {
@@ -486,7 +508,8 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err := blankUnnamedRepoValues(ctx, tx, privateProjects); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	saved.Names, saved.Reseed = names, reseed
+	if err := checkpoint.commitStage(ctx, tx, stage, saved); err != nil {
 		return nil, err
 	}
 	return names, reseedDocuments(ctx, database, reseed)

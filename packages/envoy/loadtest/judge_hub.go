@@ -42,10 +42,10 @@ func hubMeasures(in judgeInput) []measure {
 		}
 	}
 	unacked := atMostMeasure(measureHubMergesUnacked, float64(in.Merges.Unacked), 0, unitCount)
-	unacked.Reason = fmt.Sprintf("%d merges, %d envelopes, %d acknowledged", in.Merges.Merges, in.Merges.Envelopes, in.Merges.Acked)
+	unacked.Reason = fmt.Sprintf("%d merge attempts, %d notified to the fake, %d planned envelopes, %d transport publication writes (including retransmissions), %d stream acknowledgements", in.Merges.Attempts, in.Merges.Merges, in.Merges.Envelopes, in.Merges.Written, in.Merges.Acked)
 	if in.Merges.Envelopes == 0 {
 		unacked.Value, unacked.State = nil, measureUnmeasured
-		unacked.Reason = fmt.Sprintf("the run published no envelope (%d merges), so no acknowledgement was asked of the stream", in.Merges.Merges)
+		unacked.Reason = fmt.Sprintf("the run planned no envelope (%d notified merges), so no acknowledgement was asked of the stream", in.Merges.Merges)
 	}
 	views := diagnostic(measureHubViews, float64(in.Merges.Views), unitCount)
 	views.Reason = fmt.Sprintf("%d of them answered with a snapshot", in.Merges.ViewsAnswered)
@@ -62,9 +62,12 @@ func hubPercentile(window windowSeries, metric, id string, quantile, limit float
 		m.Reason = window.Reason
 		return m
 	}
-	h := aggregateHistogram(window.Delta, metric, keepAll)
-	if h.Count < hubObservationsJudged {
-		m.Reason = fmt.Sprintf("the hub recomputed %d views in the window, under %d", int64(h.Count), hubObservationsJudged)
+	h := window.histogram(metric, keepAll)
+	if h.guaranteedCount() < hubObservationsJudged {
+		m.Reason = fmt.Sprintf("the hub recomputed at least %d views in the window, under %d", int64(h.guaranteedCount()), hubObservationsJudged)
+		if edges := h.edgeReason(); edges != "" {
+			m.Reason += "; " + edges
+		}
 		return m
 	}
 	return percentileMeasure(id, h, quantile, limit)
@@ -80,7 +83,11 @@ func hubGitHubPerChangedHead(fake *githubFakeWindow, merges *mergesRecord) measu
 		m.Reason = "the run read the GitHub fake's counts at only one end of the window: " + fake.Error
 		return m
 	case merges.Merges == 0:
-		m.Reason = "the run published no merge"
+		m.Reason = "the run notified the fake of no merge"
+		return m
+	}
+	if reason := githubFakeProcessReason(fake.From, fake.To); reason != "" {
+		m.Reason = reason
 		return m
 	}
 	requests := 0
@@ -96,6 +103,6 @@ func hubGitHubPerChangedHead(fake *githubFakeWindow, merges *mergesRecord) measu
 	}
 	value := float64(requests) / float64(merges.Merges)
 	m.Value, m.State = &value, measurePass
-	m.Reason = fmt.Sprintf("%d requests of the GitHub fake over %d merges", requests, merges.Merges)
+	m.Reason = fmt.Sprintf("%d requests of the GitHub fake over %d notified merges", requests, merges.Merges)
 	return m
 }

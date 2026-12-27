@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +21,76 @@ const PoolAcquireMetric = "envoy_dispatch_db_pool_acquire_seconds"
 // SharedPoolName is the shared pool's name in PoolAcquireMetric.
 const SharedPoolName = "shared"
 
+// BackendConnectionsMetric counts successful PostgreSQL connections until their cleanup finishes,
+// including connections copied from Config or hijacked out of a pool.
+const BackendConnectionsMetric = "dispatch_db_pool_backend_conns"
+
+type backendConnections struct {
+	mu   sync.Mutex
+	live map[<-chan struct{}]struct{}
+}
+
+func (b *backendConnections) purgeLocked() {
+	for done := range b.live {
+		select {
+		case <-done:
+			delete(b.live, done)
+		default:
+		}
+	}
+}
+
+type backendTracer struct {
+	*multitracer.Tracer
+	backends *backendConnections
+}
+
+func (t *backendTracer) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEndData) {
+	t.Tracer.TraceConnectEnd(ctx, data)
+	if data.Err != nil || data.Conn == nil {
+		return
+	}
+	t.backends.mu.Lock()
+	defer t.backends.mu.Unlock()
+	t.backends.purgeLocked()
+	if t.backends.live == nil {
+		t.backends.live = make(map[<-chan struct{}]struct{})
+	}
+	t.backends.live[data.Conn.PgConn().CleanupDone()] = struct{}{}
+}
+
+func backendConnectionsOf(tracer pgx.QueryTracer) *backendConnections {
+	switch tracer := tracer.(type) {
+	case *backendTracer:
+		return tracer.backends
+	case *poolTracer:
+		return backendConnectionsOf(tracer.inner)
+	case *multitracer.Tracer:
+		for _, inner := range tracer.QueryTracers {
+			if backends := backendConnectionsOf(inner); backends != nil {
+				return backends
+			}
+		}
+	}
+	return nil
+}
+
+// BackendConnections reports each live PostgreSQL connection lifecycle once, regardless of pool
+// ownership. A false measured means the pool was opened without the store's connect tracer.
+func (p *Pool) BackendConnections() (count int64, measured bool) {
+	p.backendOnce.Do(func() {
+		p.backends = backendConnectionsOf(p.pool.Config().ConnConfig.Tracer)
+	})
+	backends := p.backends
+	if backends == nil {
+		return 0, false
+	}
+	backends.mu.Lock()
+	defer backends.mu.Unlock()
+	backends.purgeLocked()
+	return int64(len(backends.live)), true
+}
+
 type acquireTimes struct {
 	histogram atomic.Pointer[metrics.Histogram]
 }
@@ -32,10 +103,16 @@ type poolTracer struct {
 
 func namedPool(tracer pgx.QueryTracer, pool string, times *acquireTimes) pgx.QueryTracer {
 	inner := unnamedPool(tracer)
-	timer := acquireTimer{times: times, pool: pool, series: new(atomic.Pointer[metrics.HistogramSeries])}
-	if inner == nil {
-		return &poolTracer{Tracer: multitracer.New(timer), timer: timer}
+	if backendConnectionsOf(inner) == nil {
+		var tracers *multitracer.Tracer
+		if inner == nil {
+			tracers = multitracer.New()
+		} else {
+			tracers = multitracer.New(inner)
+		}
+		inner = &backendTracer{Tracer: tracers, backends: &backendConnections{}}
 	}
+	timer := acquireTimer{times: times, pool: pool, series: new(atomic.Pointer[metrics.HistogramSeries])}
 	return &poolTracer{Tracer: multitracer.New(inner, timer), inner: inner, timer: timer}
 }
 
@@ -102,11 +179,8 @@ func (t acquireTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pg
 	series.Observe(time.Since(started).Seconds())
 }
 
-// ObserveAcquires registers PoolAcquireMetric on registry, with metrics.LimitBuckets, and has
-// every pool of this store observe each wait for a connection into it from now on: the shared
-// pool and each separate pool, whether opened already or later. A pool opened from Config, as
-// processes.Register opens the registry's, observes nothing. cmd/dispatch calls it once, before
-// the process serves.
+// ObserveAcquires registers every store pool's acquisition waits, including pools opened later
+// and a registry opened from NamedConfig. It does not time an unnamed Config copy.
 func (p *Pool) ObserveAcquires(registry *metrics.Registry) {
 	tracer, ok := p.pool.Config().ConnConfig.Tracer.(*poolTracer)
 	if !ok {

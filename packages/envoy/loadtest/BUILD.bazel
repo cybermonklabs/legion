@@ -10,6 +10,7 @@ _COPY_PROTOCOL_CASES = [
     "TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity",
     "TestH26HolderCopiesKeepTheCompleteProvedSessionSet",
     "TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation",
+    "TestPrivateActorOriginsAreScrubbedWithoutLosingIdentity",
 ]
 
 _MIX_TARGET_IDENTITY_CASES = [
@@ -27,6 +28,7 @@ _MIX_TARGET_IDENTITY_CASES = [
     "TestReplayPinnedArrivalDoesNotRedrawAfterItsOnlyMemberIsSpent",
     "TestReplayBrokerAuthorMismatchKeepsItsWireCredential",
     "TestReplayFedRetroFamiliesSurviveReload",
+    "TestReplayGeneratedFamilyPersistenceFailureDoesNotFeedARating",
 ]
 
 _SEED_CASES = [

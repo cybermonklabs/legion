@@ -323,17 +323,49 @@ type stubLegionPublishing struct {
 	For    time.Duration `json:"-"`
 }
 
+type stubLegionTransport struct {
+	publish func(context.Context, *nats.Msg) error
+	close   func()
+	trace   *publicationTrace
+}
+
+type stubLegionPublisher struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	transport stubLegionTransport
+	loops     sync.WaitGroup
+	receipts  *phaseReceiptCollector
+	tail      uint64
+	openError error
+}
+
+type stubLegionProjectPublisher struct {
+	day                      stubLegionProject
+	state                    *stubLegionState
+	schedule                 stubLegionSchedule
+	changes                  *mathrand.Rand
+	phaseDraws, phaseChanges uint64
+}
+
 type stubLegion struct {
-	opts      stubLegionOptions
-	states    map[string]*stubLegionState
-	byToken   map[string]string
-	lg        *log.Logger
-	counts    *standInCounts
-	publishMu sync.Mutex
+	opts       stubLegionOptions
+	states     map[string]*stubLegionState
+	byToken    map[string]string
+	lg         *log.Logger
+	counts     *standInCounts
+	publishMu  sync.Mutex
+	publishCtx context.Context
+	open       func(context.Context) (stubLegionTransport, error)
+	publisher  *stubLegionPublisher
+	projects   []stubLegionProjectPublisher
+	readyOnce  sync.Once
+	ready      chan struct{}
 
 	mu         sync.Mutex
 	publishing stubLegionPublishing
 	changed    chan struct{}
+	receipts   *phaseReceiptCollector
+	phaseTrace *publicationTrace
 
 	published   atomic.Int64
 	lastFailure atomic.Value
@@ -341,7 +373,8 @@ type stubLegion struct {
 
 func newStubLegion(opts stubLegionOptions, lg *log.Logger) *stubLegion {
 	s := &stubLegion{opts: opts, states: map[string]*stubLegionState{}, byToken: map[string]string{}, lg: lg,
-		publishing: stubLegionPublishing{Mode: stubLegionWindow}, changed: make(chan struct{})}
+		ready: make(chan struct{}), publishing: stubLegionPublishing{Mode: stubLegionWindow}, changed: make(chan struct{}),
+		receipts: newPhaseReceiptCollector("legion")}
 	for _, p := range opts.projects {
 		s.states[p.Project] = newStubLegionState(p.Project, p.Issues)
 	}
@@ -357,8 +390,42 @@ func newStubLegion(opts stubLegionOptions, lg *log.Logger) *stubLegion {
 func (s *stubLegion) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(stubLegionPublishingRoute, s.control)
+	mux.HandleFunc("/loadgen/phase-events", s.servePhaseEvents)
+	mux.HandleFunc("/loadgen/phase-receipts", s.servePhaseReceipts)
 	mux.Handle("/", s.counts)
 	return mux
+}
+
+func (s *stubLegion) servePhaseEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "phase events are read with GET", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = fmt.Fprintln(w, phaseEvents.Load())
+}
+
+func (s *stubLegion) servePhaseReceipts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "phase receipts are read with GET", http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.Lock()
+	receipts, trace := s.receipts, s.phaseTrace
+	s.mu.Unlock()
+	ledger := receipts.snapshot()
+	attempts := len(ledger.Attempts)
+	if attempts > 0 && ledger.Attempts[0].Correlation == phasePublisherTail {
+		attempts--
+	}
+	var lastSent *time.Time
+	if trace != nil {
+		_, lastSent = trace.snapshot()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(phaseWriterRecord{PhaseReceipts: &ledger, Attempts: attempts, LastSent: lastSent})
 }
 
 func (s *stubLegion) control(w http.ResponseWriter, r *http.Request) {
@@ -411,11 +478,17 @@ func (p stubLegionPublishing) says() string {
 func (s *stubLegion) setPublishing(p stubLegionPublishing) {
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
+	s.stopPublisher()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if p.Mode == stubLegionPhase {
+		s.receipts = newPhaseReceiptCollector("legion")
+		s.phaseTrace = nil
+	}
 	s.publishing = p
 	close(s.changed)
 	s.changed = make(chan struct{})
+	s.mu.Unlock()
+	s.startPublisher(p)
 }
 
 func (s *stubLegion) serveState(w http.ResponseWriter, r *http.Request) {
@@ -455,11 +528,25 @@ func (s *stubLegion) serveState(w http.ResponseWriter, r *http.Request) {
 	s.lg.Printf("%s %s: %s's state, %d bytes after %s", r.Method, r.URL.Path, project, len(body), answer.took)
 }
 
-func (s *stubLegion) publishOne(publish func(*nats.Msg) error, state *stubLegionState, i, copies int, gap bool) {
+func (s *stubLegion) publishOne(ctx context.Context, publish func(context.Context, *nats.Msg) error, receipts *phaseReceiptCollector, state *stubLegionState, i, copies int, gap bool) {
 	for range copies {
+		if ctx.Err() != nil {
+			return
+		}
 		msg, err := state.change(i, time.Now().UTC(), gap).natsMsg()
+		var receipt uint64
+		if receipts != nil {
+			correlation := state.project
+			if msg != nil {
+				correlation = msg.Header.Get(nats.MsgIdHdr)
+			}
+			receipt = receipts.begin("legion", "nats", "", correlation, time.Now().UTC())
+		}
 		if err == nil {
-			err = publish(msg)
+			err = publish(ctx, msg)
+		}
+		if receipts != nil {
+			receipts.finish(receipt, time.Now().UTC(), err)
 		}
 		if err != nil {
 			s.counts.failedPublish(stubLegionKey)
@@ -470,102 +557,145 @@ func (s *stubLegion) publishOne(publish func(*nats.Msg) error, state *stubLegion
 	}
 }
 
-func (s *stubLegion) publish(ctx context.Context, publish func(*nats.Msg) error) {
-	type project struct {
-		day                      stubLegionProject
-		state                    *stubLegionState
-		schedule                 stubLegionSchedule
-		changes                  *mathrand.Rand
-		phaseDraws, phaseChanges uint64
+func (s *stubLegion) startPublisher(publishing stubLegionPublishing) {
+	if s.publishCtx == nil || s.publishCtx.Err() != nil || publishing.Mode == stubLegionHold {
+		return
 	}
-	projects := make([]project, len(s.opts.projects))
+	run := &stubLegionPublisher{}
+	if publishing.Mode == stubLegionPhase {
+		run.ctx, run.cancel = context.WithTimeout(s.publishCtx, publishing.For)
+		s.mu.Lock()
+		run.receipts = s.receipts
+		s.mu.Unlock()
+		run.tail = run.receipts.begin("legion", "nats", "", phasePublisherTail, time.Now().UTC())
+	} else {
+		run.ctx, run.cancel = context.WithCancel(s.publishCtx)
+	}
+	s.publisher = run
+	var opening uint64
+	if run.receipts != nil {
+		opening = run.receipts.begin("legion", "nats", "", "publisher-open", time.Now().UTC())
+	}
+	run.transport, run.openError = s.open(run.ctx)
+	if run.openError != nil && run.transport.close != nil {
+		run.transport.close()
+		run.transport = stubLegionTransport{}
+	}
+	if run.receipts != nil {
+		run.receipts.finish(opening, time.Now().UTC(), run.openError)
+		s.mu.Lock()
+		s.phaseTrace = run.transport.trace
+		s.mu.Unlock()
+	}
+	publish := run.transport.publish
+	if run.openError != nil {
+		publish = func(context.Context, *nats.Msg) error { return run.openError }
+	}
+	for i := range s.projects {
+		p := &s.projects[i]
+		schedule, changes, copies := &p.schedule, p.changes, 1
+		if publishing.Mode == stubLegionPhase {
+			phase := stubLegionScheduleOf(p.day, 1, mathrand.New(mathrand.NewPCG(stubSampleDraws, p.phaseDraws)))
+			schedule, changes, copies = &phase, mathrand.New(mathrand.NewPCG(stubSampleDraws, p.phaseChanges)), publishing.Copies
+		}
+		run.loops.Go(func() {
+			next := time.Now()
+			for {
+				wait, gap := schedule.next()
+				next = next.Add(wait)
+				if !sleepUntil(run.ctx, next) {
+					return
+				}
+				s.publishOne(run.ctx, publish, run.receipts, p.state, changes.IntN(len(p.state.phases)), copies, gap)
+			}
+		})
+	}
+}
+
+func (s *stubLegion) stopPublisher() {
+	run := s.publisher
+	if run == nil {
+		return
+	}
+	run.cancel()
+	if run.transport.close != nil {
+		run.transport.close()
+	}
+	run.loops.Wait()
+	if run.receipts != nil {
+		run.receipts.finish(run.tail, time.Now().UTC(), run.openError)
+	}
+	s.publisher = nil
+}
+
+func (s *stubLegion) publish(ctx context.Context, open func(context.Context) (stubLegionTransport, error)) {
+	s.publishMu.Lock()
+	s.publishCtx, s.open = ctx, open
+	s.projects = make([]stubLegionProjectPublisher, len(s.opts.projects))
 	for i, p := range s.opts.projects {
-		projects[i] = project{day: p, state: s.states[p.Project],
+		s.projects[i] = stubLegionProjectPublisher{day: p, state: s.states[p.Project],
 			schedule: stubLegionScheduleOf(p, s.opts.multiple, mathrand.New(mathrand.NewPCG(stubSampleDraws, uint64(4*i+1)))),
 			changes:  mathrand.New(mathrand.NewPCG(stubSampleDraws, uint64(4*i+2))), phaseDraws: uint64(4*i + 3), phaseChanges: uint64(4*i + 4)}
 	}
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		tick := time.NewTicker(time.Minute)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				last, _ := s.lastFailure.Load().(string)
-				s.lg.Printf("published %d state messages, %d failed (the last failure: %s)", s.published.Load(),
-					s.counts.of(stubLegionKey).failedPublishes.Load(), cmp.Or(last, "none"))
-			}
-		}
-	})
-	defer wg.Wait()
+	s.mu.Lock()
+	publishing := s.publishing
+	s.mu.Unlock()
+	s.startPublisher(publishing)
+	s.readyOnce.Do(func() { close(s.ready) })
+	s.publishMu.Unlock()
+	defer func() {
+		s.publishMu.Lock()
+		defer s.publishMu.Unlock()
+		s.stopPublisher()
+		s.publishCtx = nil
+	}()
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
 	for {
+		s.publishMu.Lock()
+		var ended <-chan struct{}
+		if s.publisher != nil {
+			ended = s.publisher.ctx.Done()
+		}
 		s.mu.Lock()
 		publishing, changed := s.publishing, s.changed
 		s.mu.Unlock()
-		var run context.Context
-		var stop context.CancelFunc
-		if publishing.Mode == stubLegionPhase {
-			run, stop = context.WithTimeout(ctx, publishing.For)
-		} else {
-			run, stop = context.WithCancel(ctx)
-		}
-		var loops sync.WaitGroup
-		for i := range projects {
-			p := &projects[i]
-			schedule, changes, copies := &p.schedule, p.changes, 1
-			switch publishing.Mode {
-			case stubLegionHold:
-				continue
-			case stubLegionPhase:
-				phase := stubLegionScheduleOf(p.day, 1, mathrand.New(mathrand.NewPCG(stubSampleDraws, p.phaseDraws)))
-				schedule, changes, copies = &phase, mathrand.New(mathrand.NewPCG(stubSampleDraws, p.phaseChanges)), publishing.Copies
-			}
-			loops.Go(func() {
-				next := time.Now()
-				for {
-					wait, gap := schedule.next()
-					next = next.Add(wait)
-					if !sleepUntil(run, next) {
-						return
-					}
-					s.publishMu.Lock()
-					s.mu.Lock()
-					active := s.changed == changed
-					s.mu.Unlock()
-					if active && run.Err() == nil {
-						s.publishOne(publish, p.state, changes.IntN(len(p.state.phases)), copies, gap)
-					}
-					s.publishMu.Unlock()
-				}
-			})
-		}
+		s.publishMu.Unlock()
 		select {
-		case <-changed:
-		case <-run.Done():
-		}
-		stop()
-		loops.Wait()
-		if ctx.Err() != nil {
+		case <-ctx.Done():
 			return
-		}
-		if publishing.Mode == stubLegionPhase && errors.Is(run.Err(), context.DeadlineExceeded) {
-			s.holdAfter(changed, publishing)
+		case <-changed:
+		case <-ended:
+			if ctx.Err() != nil {
+				return
+			}
+			if publishing.Mode == stubLegionPhase {
+				s.holdAfter(changed, publishing)
+			}
+		case <-tick.C:
+			last, _ := s.lastFailure.Load().(string)
+			s.lg.Printf("published %d state messages, %d failed (the last failure: %s)", s.published.Load(),
+				s.counts.of(stubLegionKey).failedPublishes.Load(), cmp.Or(last, "none"))
 		}
 	}
 }
 
 func (s *stubLegion) holdAfter(changed chan struct{}, phase stubLegionPublishing) {
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.changed != changed {
+	active := s.changed == changed
+	s.mu.Unlock()
+	if !active {
 		return
 	}
+	s.stopPublisher()
+	s.mu.Lock()
 	s.publishing = stubLegionPublishing{Mode: stubLegionHold}
 	close(s.changed)
 	s.changed = make(chan struct{})
-	s.lg.Printf("publishing: the phase's %s is up, so %s", phase.For, s.publishing.says())
+	s.mu.Unlock()
+	s.lg.Printf("publishing: the phase's %s is up, so %s", phase.For, (stubLegionPublishing{Mode: stubLegionHold}).says())
 }
 
 type stubLegionOptions struct {
@@ -656,6 +786,51 @@ type stubLegionDescription struct {
 	Projects []stubLegionProject `json:"projects"`
 }
 
+func openStubLegionPublisher(ctx context.Context, url string, options ...nats.Option) (stubLegionTransport, error) {
+	if err := ctx.Err(); err != nil {
+		return stubLegionTransport{}, err
+	}
+	trace := &publicationTrace{}
+	opts, err := publicationOptions(url, trace, append([]nats.Option{nats.Name("loadgen-stub-legion"), nats.MaxReconnects(-1)}, options...))
+	if err != nil {
+		return stubLegionTransport{}, fmt.Errorf("nats options: %w", natsconn.ConnectionError(err))
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining <= 0 {
+			return stubLegionTransport{}, context.DeadlineExceeded
+		} else if remaining < opts.Timeout {
+			opts.Timeout = remaining
+		}
+	}
+	nc, err := opts.Connect()
+	if err != nil {
+		return stubLegionTransport{}, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+	}
+	js, err := nc.JetStream()
+	if err != nil {
+		nc.Close()
+		return stubLegionTransport{}, fmt.Errorf("jetstream: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		nc.Close()
+		return stubLegionTransport{}, err
+	}
+	var closed sync.Once
+	return stubLegionTransport{
+		publish: func(callCtx context.Context, msg *nats.Msg) error {
+			if nc.IsClosed() {
+				return nats.ErrConnectionClosed
+			}
+			call, cancel := context.WithTimeout(callCtx, 5*time.Second)
+			defer cancel()
+			_, err := js.PublishMsg(msg, nats.Context(call))
+			return err
+		},
+		close: func() { closed.Do(nc.Close) },
+		trace: trace,
+	}, nil
+}
+
 func runStubLegion(args []string) error {
 	opts, err := stubLegionArgs(args)
 	if err != nil {
@@ -665,35 +840,51 @@ func runStubLegion(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(stubLegionDescription{Legion: opts.answerTime, Projects: opts.projects})
 	}
 	lg := newLogger("stub-legion")
-	nc, err := nats.Connect(opts.natsURL, nats.Name("loadgen-stub-legion"), nats.MaxReconnects(-1))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	initial, err := openStubLegionPublisher(ctx, opts.natsURL)
 	if err != nil {
-		return fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
+		return err
 	}
-	defer nc.Close()
-	js, err := nc.JetStream()
-	if err != nil {
-		return fmt.Errorf("jetstream: %w", err)
-	}
+	defer initial.close()
 	ln, err := net.Listen("tcp", opts.listen)
 	if err != nil {
 		return err
 	}
+	defer ln.Close()
 	stand := newStubLegion(opts, lg)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	publisherDone := make(chan struct{})
 	server := &http.Server{Handler: stand.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		_ = server.Close()
 	}()
-	go stand.publish(ctx, func(msg *nats.Msg) error { _, err := js.PublishMsg(msg); return err })
+	go func() {
+		first := true
+		stand.publish(ctx, func(openCtx context.Context) (stubLegionTransport, error) {
+			if first {
+				first = false
+				return initial, nil
+			}
+			return openStubLegionPublisher(openCtx, opts.natsURL)
+		})
+		close(publisherDone)
+	}()
+	select {
+	case <-stand.ready:
+	case <-publisherDone:
+		return ctx.Err()
+	}
 	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("the Legion daemons of %d projects; %s", len(opts.projects), opts.answerTime.says()))
 	for _, p := range opts.projects {
 		lg.Printf("%s: %d issues; of production's day %g events and %d whole reads, which it publishes %g times as events and gaps",
 			p.Project, p.Issues, p.EventsPerDay, p.WholeReadsPerDay, opts.multiple)
 	}
-	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	serveErr := server.Serve(ln)
+	stop()
+	<-publisherDone
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		return serveErr
 	}
 	return nil
 }

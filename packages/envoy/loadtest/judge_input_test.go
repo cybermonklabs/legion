@@ -55,7 +55,7 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if _, has := j.RequestLineP95[familyIssueRead]; !has {
 		t.Errorf("request_line_p95 = %+v, want an issue-read p95 from the pod logs", j.RequestLineP95)
 	}
-	if j.Run.RunID != "tenfold" || j.Run.ServerCommit != "servercommit" || j.Run.MixSHA256 != "mixsha" || j.Run.Multiples.Corpus != 10 {
+	if j.Run.RunID != "tenfold" || j.Run.ServerCommit != "servercommit" || j.Run.HarnessCommit != "harnesscommit" || j.Run.MixSHA256 != "mixsha" || j.Run.Multiples.Corpus != 10 {
 		t.Errorf("run identity = %+v, want it from meta.json and summary.json's mix block", j.Run)
 	}
 	if len(j.Run.MixChanges) != 1 || !strings.HasPrefix(j.Run.MixChanges[0], "move 0.5 GET /api/v1/issues/{key}") {
@@ -445,7 +445,7 @@ func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
 	windowEnd := winStart.Add(30 * time.Minute)
 	writeJudgeStepJSON(t, dir, "meta.json", metaFile{
 		Step: "tenfold", Start: winStart.Add(-30 * time.Second), WindowStart: winStart, WindowEnd: windowEnd,
-		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
+		DispatchCommit: "servercommit", BuildCommit: "servercommit", HarnessCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
 	})
 	at := func(d time.Duration) *time.Time {
 		v := winStart.Add(d)

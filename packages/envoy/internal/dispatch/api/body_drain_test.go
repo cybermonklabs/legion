@@ -368,17 +368,11 @@ func (b repeatedByte) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// INFRA-258. An early answer drains at most the route's own limit and one byte
-// more (routeBody): a body that runs past it is answered as the limit answers it, 413 with the
-// route's refusal and none of the early answer's headers, and the rest is never read. A body inside
-// the limit is read to its end and the early answer stands, whichever layer gave it: the keyed
-// layer's KEY_IN_FLIGHT, the closed-issue refusal of an upload, LOGIN_CHANGED on a JSON route. A
-// 401 stands past the limit too: a caller that resolves to nobody is refused before any limit is
-// judged. A client that asked to be told to continue before sending its body is answered with none
-// of it read.
 func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	process := documentProcessOf(t, deps.Docs)
+	handler = nameDocumentSocketProcess(process, handler.ServeHTTP)
 	open := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 	const uploadPattern = "/api/v1/issues/{key}/artifacts"
@@ -451,6 +445,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		t.Run(early.name, func(t *testing.T) {
 			sent := endlessBody(early.size)
 			request := httptest.NewRequest(http.MethodPost, early.target, sent)
+			request.Header.Set("X-Dispatch-Process", "caller-supplied-process")
 			if !early.anonymous {
 				request.Header.Set("X-Dispatch-User", "alice")
 			}
@@ -461,6 +456,9 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			if code, _ := refusalOf(t, response); response.Code != early.status || (early.code != "" && code != early.code) {
 				t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), early.status, early.code)
+			}
+			if named := response.Header().Values("X-Dispatch-Process"); !slices.Equal(named, []string{process}) {
+				t.Errorf("the answer names processes %q, want exactly [%s]", named, process)
 			}
 			if read := sent.read.Load(); read != early.wantRead {
 				t.Fatalf("read %d bytes of the %d-byte body, want %d", read, early.size, early.wantRead)
@@ -630,37 +628,16 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 	}
 }
 
-// INFRA-258. A drain is bounded in time as well as in bytes: a body that stops arriving is waited
-// for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
-// after it, rather than the request held open for as long as its client cares to. Both drains: the
-// one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
-// message pressed by another login, and the keyed layer's reading of a repeat found in flight.
-//
-// The drain's deadline stays on the connection once a drain ends short of the body's end, whether
-// its read failed or the body ran past the route's limit: net/http itself reads on after the
-// answer, up to 256 KiB more of a body whose Content-Length leaves that little unread (its discard
-// before the answer's header, and its Close of the body once the handler returns), and a deadline
-// lifted there let a client that stalled hold the connection open after its answer - with the
-// answer withheld too, where the body ran past the limit. So a 100 KB body that stalls is closed as
-// soon as its answer is out, and a body that stalls just past the limit is answered 413 within the
-// deadline and closed after it, as a 4 MiB body, of which net/http reads nothing more, always was.
-//
-// The drain's bound is judged by value, not by how long the answer took. The drain's clock is a
-// fake that stands at start, so a drain sets its read deadline bodyDrainLimit past start, and the
-// connection keeps that deadline off its socket until the test reaches it (deadlineConn). Before
-// the test does, a read of the server's must wait on the socket under exactly that deadline, with
-// every byte the client sent read and none of the answer written (awaitWaitingAt): an answer that
-// did not wait for the drain's deadline, a drain that chose another bound or read another clock,
-// and a deadline replaced after the drain set it each fail however loaded the machine is, and a
-// right drain passes however long the machine took. Reached, the deadline goes on the socket as
-// one already passed and the waiting read ends at once; every read that ended at a deadline must
-// have ended under the drain's (judge). Since the socket reads with no deadline until then, a row
-// that sends a megabyte past the JSON limit is answered 413 however slowly the drain reads it.
+// net/http can read another 256 KiB after the handler answers, while discarding unread bytes or
+// closing the body. An incomplete drain must leave its read deadline on the connection so that
+// a stalled client cannot withhold the answer or keep the connection open through those reads.
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	drainDeadline := start.Add(bodyDrainLimit)
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), bodyDrainClock: clocktest.New(start)})
+	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory(), bodyDrainClock: clocktest.New(start)})
+	process := documentProcessOf(t, deps.Docs)
+	handler = nameDocumentSocketProcess(process, handler.ServeHTTP)
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}
 	server.Listener = listener
@@ -715,6 +692,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 			header := http.Header{}
 			header.Set("Content-Type", stalled.contentType)
 			header.Set("X-Dispatch-User", "alice")
+			header.Set("X-Dispatch-Process", "caller-supplied-process")
 			if stalled.key != "" {
 				header.Set(contracts.IdempotencyKeyHeader, stalled.key)
 			}
@@ -728,6 +706,9 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 			response, answer := body.answer()
 			if response.StatusCode != stalled.status || refusalCode(answer) != stalled.code {
 				t.Fatalf("status=%d body=%s, want %d %s", response.StatusCode, answer, stalled.status, stalled.code)
+			}
+			if named := response.Header.Values("X-Dispatch-Process"); !slices.Equal(named, []string{process}) {
+				t.Errorf("the answer names processes %q, want exactly [%s]", named, process)
 			}
 			if !response.Close {
 				t.Fatal("the answer to a stalled body did not say Connection: close")

@@ -59,12 +59,15 @@ func deployMeasures(in judgeInput) []measure {
 		return measure{ID: id, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
 	}
 	var out []measure
-	writes := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepDeploys)
+	writes := in.Window.histogram(httpDurationMetric, keepDeploys)
 	switch {
 	case in.Window.Unmeasured:
 		out = append(out, unmeasured(measureDeployP95, deployP95Limit, in.Window.Reason), unmeasured(measureDeployP99, deployP99Limit, in.Window.Reason))
-	case writes.Count < deployWritesJudged:
-		reason := fmt.Sprintf("the run sent %d deploy writes in the window, under %d", int64(writes.Count), deployWritesJudged)
+	case writes.guaranteedCount() < deployWritesJudged:
+		reason := fmt.Sprintf("the run sent at least %d deploy writes in the window, under %d", int64(writes.guaranteedCount()), deployWritesJudged)
+		if edges := writes.edgeReason(); edges != "" {
+			reason += "; " + edges
+		}
 		out = append(out, unmeasured(measureDeployP95, deployP95Limit, reason), unmeasured(measureDeployP99, deployP99Limit, reason))
 	default:
 		out = append(out, percentileMeasure(measureDeployP95, writes, 0.95, deployP95Limit), percentileMeasure(measureDeployP99, writes, 0.99, deployP99Limit))
