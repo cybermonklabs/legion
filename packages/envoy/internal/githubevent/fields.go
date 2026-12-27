@@ -1,15 +1,12 @@
 package githubevent
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
-)
 
-// BOM is the byte order mark a writer may put before a frame's JSON. The plugins' shared
-// transport reads a frame through TextDecoder, which drops it, so the listener reads past it too.
-var BOM = []byte("\xef\xbb\xbf")
+	"github.com/sjawhar/envoy/internal/roleframe"
+)
 
 // ErrAmbiguousKey is ExactField's answer for a field that a frame names under more than
 // one top-level key, or under a key that differs from the field's name only in case.
@@ -27,19 +24,19 @@ var ErrPrototypeKey = errors.New(`a frame holds a "__proto__" key, whose fields 
 // (json.Valid). A frame it is not is either text JSON.parse refuses too, such as an object with
 // text after it or a misspelt literal, or a document nested deeper than 10,000. The edge withholds
 // such a frame on an agent subject unless the relay's read tells it a role message whose topic is
-// a role lane or an agent subject, which is judged by its role (cmd/listener's readRoleFrame and
-// roleFrameVerdict), and names no repository for such a GitHub event, as it did when it read both
-// with encoding/json; on any other subject it judges such a frame by the topic cmd/listener's
-// exactFrameTopic reads, or by its subject when it names none, as it judged it then.
+// a role lane or an agent subject, which is judged by its role (roleframe.Read and cmd/listener's
+// roleFrameVerdict), and names no repository for such a GitHub event; on any other subject it
+// judges such a frame by the topic cmd/listener's exactFrameTopic reads, or by its subject when it
+// names none.
 func IsJSON(data []byte) bool {
-	return json.Valid(bytes.TrimPrefix(data, BOM))
+	return json.Valid(roleframe.TrimBOM(data))
 }
 
 // ExactField is the string value of the top-level field key of the JSON object that data
 // holds past one leading byte order mark, as the plugins read a frame, and whether data names it
 // (ExactString).
 func ExactField(data []byte, key string) (string, bool, error) {
-	return ExactString(bytes.TrimPrefix(data, BOM), key)
+	return ExactString(roleframe.TrimBOM(data), key)
 }
 
 // ExactPayload is the JSON document a frame's payload holds: the string under its exact
@@ -77,8 +74,8 @@ func ExactString(doc []byte, key string) (string, bool, error) {
 
 // ExactJSONField is the raw value of the top-level field key of the JSON object doc, read by its
 // exact key as JSON.parse reads one, and whether doc names it: false for a doc that is no JSON
-// object (TopLevelFields, the reader cmd/listener's readRoleFrame reads through too) or that has
-// no key. It reads the fields of an object with text after it, which IsJSON judges. A doc
+// object (roleframe.TopLevelJSONFields, which the relay's read of a role frame uses too) or that
+// has no key. It reads the fields of an object with text after it, which IsJSON judges. A doc
 // whose top-level keys hold key more than once, or hold a key that equals key ignoring case as
 // encoding/json matches a key into a struct field (strings.EqualFold) and is not key, is
 // ErrAmbiguousKey whatever its values: JSON.parse takes the last key, encoding/json the last
@@ -88,8 +85,8 @@ func ExactString(doc []byte, key string) (string, bool, error) {
 func ExactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 	var value json.RawMessage
 	found, ambiguous, prototype := false, false, false
-	_, err := TopLevelFields(doc, func(token, raw []byte) {
-		name := Key(token)
+	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := roleframe.JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return

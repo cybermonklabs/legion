@@ -438,7 +438,7 @@ func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passV
 	return set.Record, false, nil
 }
 
-// GitHubWithheldSeries counts the GitHub copies a stored read holds back, by reason.
+// GitHubWithheldSeries counts the GitHub copies a read holds back, by reason.
 const GitHubWithheldSeries = "envoy_catchup_github_withheld_total"
 
 // The reasons GitHubWithheldSeries counts a copy under, the edge's words for the same cases
@@ -449,7 +449,7 @@ const (
 	withheldPrototypeKey = "prototype_key"
 )
 
-// repositoryVisible reports whether a stored read keeps a GitHub copy stored on subject whose
+// repositoryVisible reports whether a read keeps a GitHub copy stored on subject whose
 // stored envelope is data: when repositories, each owner/name, name the repository the event itself
 // names (githubevent.Repository, githubevent.Named). A subject writes a dot in a name as an
 // underscore, so acme/a.b and acme/a_b publish on one subject under one key, and the event, not its

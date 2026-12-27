@@ -425,6 +425,7 @@ _LONG_CASES = [
     "TestAContextStoresAtMostBPlusCTimesItsWindow",
     "TestAContextWrittenEveryFewMinutesStillLosesItsDueText",
     "TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge",
+    "TestACountedSightingsReplacementIsNeverDropped",
     "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue",
     "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit",
     "TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce",
@@ -446,6 +447,7 @@ _LONG_CASES = [
     "TestAQuietContextReadingPastTheTTLHasNoRetentionGap",
     "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSAhead",
     "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSBehind",
+    "TestAReadWhoseReadersServerIsKilledReachesItsTail",
     "TestARefusedServerOnOneConnectionAloneStopsServing",
     "TestARenewalDecidesTheHeldSendAgainPart1Of2",
     "TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours",
@@ -515,6 +517,7 @@ _LONG_CASES = [
     "TestTheTransferGateAnswersEachState",
     "TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits",
     "TestTwentyHeldAttemptsRunAtOnceWithinTheirBound",
+    "TestTwoCreatesOfOneSlotNeverCoverTogether",
     "TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce",
 ]
 

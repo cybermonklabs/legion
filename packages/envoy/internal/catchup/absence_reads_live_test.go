@@ -222,6 +222,74 @@ func TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable(t *testing.T) {
 	}
 }
 
+// A mailbox's newest item that one read answers "no message" for and the second read finds (R1): the
+// read goes on to every copy through its captured tail, and envoy_catchup_read_misses_total counts
+// the healed miss of reader mailbox once. An item that the second read finds above the captured tail
+// may have been stored between the two reads, so the read counts nothing for it.
+func TestAReaderWhoseNewestItemMissesOnceCountsItHealedUpToItsTail(t *testing.T) {
+	for _, mergedRead := range []bool{false, true} {
+		for _, late := range []bool{false, true} {
+			name, want := "own", linkMisses{healed: 1}
+			if mergedRead {
+				name = "merged"
+			}
+			if late {
+				name, want = name+"/an item stored after the capture", linkMisses{}
+			}
+			t.Run(name, func(t *testing.T) {
+				var v *viewCase
+				var cid string
+				var store, miss atomic.Bool
+				var stored atomic.Uint64
+				v = newViewCase(t, replicaConfig{hooks: catchup.Hooks{Captured: func(context.Context, listenerwire.CatchupQueuedRequest, uint64) {
+					if store.Swap(false) {
+						stored.Store(v.copyIn(cid, catchuptest.SessionCopy{SourceSeq: v.cut + 1}))
+					}
+				}}})
+				cid = v.n
+				filter, err := native.SessionMailboxSubject(rigSession, v.n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mergedRead {
+					cid, filter = v.x, native.SessionMailboxPrefix+rigSession+".*"
+				}
+				var copies []uint64
+				for range 2 {
+					copies = append(copies, v.copyIn(cid, catchuptest.SessionCopy{SourceSeq: v.cut + 1}))
+				}
+				t.Cleanup(catchup.AnswerStoreReadsForTest(v.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+					if read.Stream == native.MailboxStream && read.Subject == filter && read.Seq == 0 && miss.Swap(false) {
+						return bus.SubjectMessage{}, bus.ErrNoMessage
+					}
+					return leader()
+				}))
+				before := mailboxMisses(t, v.a.service)
+				store.Store(late)
+				miss.Store(true)
+				request := own(newRequestID(), 0)
+				if mergedRead {
+					request = merged(newRequestID(), v.identity, 0)
+				}
+				v.c.send(request)
+				answer, end := v.c.answerOf(request.RequestID)
+				resultOf(t, "the read whose newest item missed once", request.RequestID, answer)
+				var served []uint64
+				for _, d := range v.c.framesOf(request.RequestID, end) {
+					served = append(served, d.frame.Sequence)
+				}
+				if miss.Load() || late && stored.Load() == 0 {
+					t.Fatalf("control: the newest item's read missed %t, and the item after the capture is at %d", !miss.Load(), stored.Load())
+				}
+				if !slices.Equal(served, copies) {
+					t.Errorf("the read whose newest item missed once served %v, want the copies %v through its tail", served, copies)
+				}
+				requireMisses(t, "the read whose newest item missed once", v.a.service, before, want)
+			})
+		}
+	}
+}
+
 func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing.T) {
 	for _, mergedRead := range []bool{false, true} {
 		name := "own"

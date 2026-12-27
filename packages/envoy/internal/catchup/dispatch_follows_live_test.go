@@ -515,6 +515,60 @@ func TestTenFollowersReadsOfUnprovedHeadsShareOneSync(t *testing.T) {
 	}
 }
 
+// One followers read of ten unproved heads on one topic stores its replica's shared sync though a
+// sibling candidate's failure ends the read: the sync's put is held until the read has canceled its
+// candidates, the one that puts the sync among them. The read is refused unavailable, and once the
+// source copies the sync the next read answers.
+func TestAFollowersReadThatEndsWhileItPutsTheSharedSyncStoresIt(t *testing.T) {
+	const topic = "notifications.quiet.shared"
+	sessions := make([]string, 10)
+	for n := range sessions {
+		sessions[n] = fmt.Sprintf("ses_quiet_%d", n)
+	}
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}, sessions: sessions})
+	for _, sid := range sessions {
+		c := r.contextOf(1, sid, 0)
+		acceptingRegistration(t, r, c, topic+".>")
+		writeFollowsIndexes(t, r, c.sid, c.ctx, topic+".>")
+	}
+	state := resolutionState{expireThrough: r.streamInfo(bus.Stream).State.LastSeq}
+	state.expireRecords(t, r)
+	pauseHeadSource(t, r, 1)
+	var mu sync.Mutex
+	var reading []context.Context
+	d := startDispatchCase(t, r, tailLandingConfig(catchup.Hooks{LandingReading: func(ctx context.Context, _ string, _ uint64) {
+		mu.Lock()
+		defer mu.Unlock()
+		reading = append(reading, ctx)
+	}}))
+	ended := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(reading) > 1 && !slices.ContainsFunc(reading, func(ctx context.Context) bool { return ctx.Err() == nil })
+	}
+	var once sync.Once
+	var canceled atomic.Bool
+	t.Cleanup(catchup.PinnedClientForTest(d.a.service).HoldStoresForTest(func(write bus.StoredWrite) {
+		if write.Subject != native.ContextSyncKeySubject {
+			return
+		}
+		once.Do(func() { canceled.Store(testwait.HeldBeforeGiveUp(t, ended)) })
+	}))
+	followsUnavailable(t, followers(t, d, followsRequest(topic)))
+	if !testwait.HeldBeforeGiveUp(t, canceled.Load) {
+		t.Fatal("control: the followers read canceled no candidate while its shared sync was held")
+	}
+	if n := syncPuts(t, d.a); n > 1 {
+		t.Fatalf("a followers read of ten unproved heads put %d syncs, want one", n)
+	}
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return syncPut(t, r) != 0 }) {
+		t.Fatal("the followers read stored no shared sync, and the replica puts no other for landing_wait")
+	}
+	resumeHeadSource(t, r, 1)
+	awaitSyncLanded(t, r)
+	followsPage(t, followers(t, d, followsRequest(topic)))
+}
+
 func TestAFollowersReadPagesAtMost524288Bytes(t *testing.T) {
 	d, forms, want := largeFollowersCase(t, replicaConfig{env: []string{catchup.FollowsRateSetting + "=1000"}})
 	var got []string

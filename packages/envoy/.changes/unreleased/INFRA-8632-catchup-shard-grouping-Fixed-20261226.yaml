@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Runs the catch-up natslive suite in separate targets for 99 long cases and
+  Runs the catch-up natslive suite in separate targets for 102 long cases and
   shards for the others. The thousand-cycle head case books 2 CPUs, and the
   thousand-cycle collection case books 4 CPUs and dials the servers directly.
   Eight other heavy cases book their measured use rounded up to whole CPUs.

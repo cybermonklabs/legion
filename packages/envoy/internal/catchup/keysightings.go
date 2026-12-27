@@ -196,21 +196,23 @@ func (s *Service) startKeySightings(ctx context.Context) {
 
 func (s *Service) followKeySightings(ctx context.Context) {
 	for {
-		sid, sg, dropped, next := s.takeKeySighting(time.Now())
+		now := time.Now()
+		sid, sg, dropped, next := s.takeKeySighting(now)
 		switch {
 		case sg == nil:
 			if !s.awaitKeySightings(ctx, next) {
 				return
 			}
 		case dropped:
-			s.reportKeySighting(sid, sg, keyDropped, keyReading{}, nil)
+			s.reportKeySighting(sid, sg, keyDropped, keyReading{}, nil, now)
 		default:
 			read := s.readKeySighting(ctx, sid, sg)
 			if ctx.Err() != nil {
 				return
 			}
-			outcome, successor := s.settleKeySighting(sid, sg, read, time.Now())
-			s.reportKeySighting(sid, sg, outcome, read, successor)
+			settled := time.Now()
+			outcome, successor := s.settleKeySighting(sid, sg, read, settled)
+			s.reportKeySighting(sid, sg, outcome, read, successor, settled)
 		}
 	}
 }
@@ -263,7 +265,7 @@ func (s *Service) awaitKeySightings(ctx context.Context, next time.Time) bool {
 	return true
 }
 
-func (s *Service) reportKeySighting(sid string, sg *keySighting, outcome keyOutcome, read keyReading, successor *keySighting) {
+func (s *Service) reportKeySighting(sid string, sg *keySighting, outcome keyOutcome, read keyReading, successor *keySighting, at time.Time) {
 	switch outcome {
 	case keyDropped:
 		s.logger.Warn("catch-up dropped a missing-key sighting that no confirming read answered within the drop window", "session", sid, "transfer_id", sg.move.transferID, "place", sg.move.place)
@@ -284,7 +286,7 @@ func (s *Service) reportKeySighting(sid string, sg *keySighting, outcome keyOutc
 	if successor != nil {
 		s.logSighting(sid, successor.move, successor.seen)
 	}
-	s.hooks.keySightingSettled(sid, outcome)
+	s.hooks.keySightingSettled(sid, outcome, at)
 }
 
 type keyReading struct {

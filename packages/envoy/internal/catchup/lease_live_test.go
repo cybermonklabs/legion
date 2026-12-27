@@ -208,7 +208,8 @@ func servingStopsUntilTheCalloutAnswers(t *testing.T, mode testnats.CatchupAnswe
 	if mode == testnats.AnswerRefused {
 		initial = mode
 	}
-	r := newSendingRig(t, initial, catchup.Hooks{}, nil)
+	logs := &logtest.Buffer{}
+	r := newSendingRigLogged(t, initial, catchup.Hooks{}, nil, leaseLife, slog.New(slog.NewJSONHandler(logs, nil)))
 	if mode == testnats.AnswerSilent {
 		r.sender(t)
 		testwait.Until(t, "the replica to serve", func() (bool, bool) { got := catchup.ServingForTest(r.p.service); return got, got })
@@ -268,6 +269,22 @@ func servingStopsUntilTheCalloutAnswers(t *testing.T, mode testnats.CatchupAnswe
 			if dial.Admitted && !closedBeforeExp(dial) {
 				t.Errorf("admitted sender %s has no local socket close before exp %s", dial.Connection, dial.Expires)
 			}
+		}
+		loggedEnd := func() bool {
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				if line["msg"] != "catch-up's sending connection in use ended" {
+					continue
+				}
+				conn, _ := line["connection"].(string)
+				_, hasErr := line["last_error"]
+				if conn != "" && line["reason"] == "its planned end came" && hasErr {
+					return true
+				}
+			}
+			return false
+		}
+		if !testwait.Holds(2*time.Second, 20*time.Millisecond, loggedEnd) {
+			t.Errorf("the replica did not log why its sending connection in use ended:\n%s", logs.String())
 		}
 	}
 	restored := len(r.dials())

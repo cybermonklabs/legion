@@ -113,8 +113,8 @@ func startSightingsWith(t *testing.T, r *rig, drop time.Duration, config replica
 	config.histories, config.logger = histories, slog.New(slog.NewJSONHandler(logs, nil))
 	config.configure = func(c *catchup.Config) {
 		catchup.SetKeySightingTimes(c, sightingWindow, drop)
-		catchup.SetKeySightingReads(c, func(sid string, outcome catchup.KeySightingOutcome) {
-			reads.add(sightingRead{sid: sid, outcome: outcome, at: time.Now()})
+		catchup.SetKeySightingReads(c, func(sid string, outcome catchup.KeySightingOutcome, at time.Time) {
+			reads.add(sightingRead{sid: sid, outcome: outcome, at: at})
 		})
 		if configure != nil {
 			configure(c)

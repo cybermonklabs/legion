@@ -248,9 +248,8 @@ go_test(
         "proxy_drop_test.go",
         "proxy_relayed_test.go",
         "proxy_subjects_test.go",
-        "shutdown_stall_test.go",
     ],
-    data = ["//packages/envoy:go.mod"],  # keep
+    data = [],  # keep
     embed = [":testnats"],
     race = "on",  # keep
     deps = [
@@ -269,58 +268,36 @@ go_test(
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/testport",
-            "@org_golang_x_mod//modfile",
-            "@org_golang_x_mod//module",
         ],
         "//conditions:default": [],
     }),

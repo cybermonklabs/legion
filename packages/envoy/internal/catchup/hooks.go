@@ -282,7 +282,7 @@ type hooks struct {
 
 	keyWindow       time.Duration
 	keyDrop         time.Duration
-	keySightingRead func(sid string, outcome keyOutcome)
+	keySightingRead func(sid string, outcome keyOutcome, at time.Time)
 
 	transferKeyReadFails func(ctx context.Context, sid string) error
 
@@ -512,9 +512,9 @@ func (h hooks) conditional(ctx context.Context, kind writeKind, subject string, 
 	return nil
 }
 
-func (h hooks) keySightingSettled(sid string, outcome keyOutcome) {
+func (h hooks) keySightingSettled(sid string, outcome keyOutcome, at time.Time) {
 	if h.keySightingRead != nil {
-		h.keySightingRead(sid, outcome)
+		h.keySightingRead(sid, outcome, at)
 	}
 }
 
