@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { surfacePreparation } from "../../model";
-import { type Bindings, iso } from "../../selection";
+import { type Bindings, iso, keptRead } from "../../selection";
 import type { Experiment } from "./contract";
 import { gradesSurface } from "./grades";
+import { experimentRepositories } from "./merges";
 
 type Graded = Experiment["graded"];
 type Grade = NonNullable<Graded["repositories"][number]["before"]>;
@@ -12,6 +13,7 @@ interface Row {
   commit: string;
   pushedAt: number;
   gradedAt: number;
+  registered: number;
   functions: number | null;
   proofs: number | null;
   links: number | null;
@@ -44,27 +46,32 @@ const difference = (newest: number | null, start: number | null) =>
 /**
  * The grades of each repository experiment over the window [from, to), by push time: the last
  * grade pushed before it, each grade pushed in it, and the change from the last grade before the
- * window (or else the first in it) to the newest in it.
+ * window (or else the first in it) to the newest in it. A grade whose run the grade registry
+ * does not admit shows no count, and leaves unknown each change and total it would be in. The
+ * totals are unknown while an experiment of the scope names no repository or the registry names
+ * no grade of a repository.
  */
 export function readGraded(
   db: Database,
-  repositories: readonly string[],
+  experiments: readonly string[],
   from: number,
   to: number
 ): Graded {
-  if (repositories.length === 0)
-    return unknownOf("the experiment has no repository of its own, so no grade of it is known");
   const preparation = surfacePreparation(db, gradesSurface);
-  if (preparation?.generation == null)
+  if (keptRead(preparation) === null)
     return unknownOf(
       preparation?.reason
         ? `the grades were not read: ${preparation.reason}`
         : "the grades have not been read yet"
     );
+  const { repositories, unnamed } = experimentRepositories(experiments);
   const rows = db
     .query<Row, Bindings>(
-      `SELECT repo, commit_sha AS "commit", pushed_at AS pushedAt, graded_at AS gradedAt,
-         functions, proofs, links, points
+      `SELECT repo, commit_sha AS "commit", pushed_at AS pushedAt, graded_at AS gradedAt, registered,
+         CASE WHEN registered = 1 THEN functions END AS functions,
+         CASE WHEN registered = 1 THEN proofs END AS proofs,
+         CASE WHEN registered = 1 THEN links END AS links,
+         CASE WHEN registered = 1 THEN points END AS points
        FROM experiment_grades
        WHERE substr(repo, instr(repo, '/') + 1) IN (SELECT value FROM json_each($repositories))
          AND pushed_at < $to
@@ -75,9 +82,11 @@ export function readGraded(
   for (const row of rows) byRepo.set(row.repo, [...(byRepo.get(row.repo) ?? []), row]);
   const found = [...byRepo.keys()].map((repo) => repo.slice(repo.indexOf("/") + 1));
   const missing = repositories.filter((name) => !found.includes(name));
-  let functionsAdded: number | null = missing.length > 0 ? null : 0;
-  let pointsAdded: number | null = missing.length > 0 ? null : 0;
-  let coversWindow = missing.length === 0;
+  const known = unnamed === null && missing.length === 0;
+  let functionsAdded: number | null = known ? 0 : null;
+  let pointsAdded: number | null = known ? 0 : null;
+  let coversWindow = known;
+  let unregistered = 0;
   const listed = [...byRepo].map(([repo, kept]) => {
     const before = kept.filter((row) => row.pushedAt < from).at(-1) ?? null;
     const grades = kept.filter((row) => row.pushedAt >= from);
@@ -97,6 +106,8 @@ export function readGraded(
       functionsAdded === null || added?.functions == null ? null : functionsAdded + added.functions;
     pointsAdded = pointsAdded === null || added?.points == null ? null : pointsAdded + added.points;
     coversWindow = coversWindow && added?.coversWindow === true;
+    for (const row of before === null ? grades : [before, ...grades])
+      if (row.registered !== 1) unregistered += 1;
     return {
       repo,
       before: before === null ? null : gradeOf(before),
@@ -104,11 +115,23 @@ export function readGraded(
       added,
     };
   });
-  const reason =
-    missing.length > 0
-      ? `the telemetry pipeline holds no grade of ${missing.join(", ")}: its grade loader does not read these runs yet (LINUX-4116)`
-      : listed.some((repository) => repository.added === null)
-        ? "no grade was pushed in the window"
-        : null;
-  return { repositories: listed, functionsAdded, pointsAdded, coversWindow, reason };
+  const reasons = [
+    unnamed,
+    missing.length > 0 ? `the grade registry names no grade of ${missing.join(", ")} yet` : null,
+    unregistered === 0
+      ? null
+      : unregistered === 1
+        ? "the run of 1 grade is not registered or not signed, so the grade registry does not vouch for it"
+        : `the runs of ${unregistered} grades are not registered or not signed, so the grade registry does not vouch for them`,
+    missing.length === 0 && listed.some((repository) => repository.added === null)
+      ? "no grade was pushed in the window"
+      : null,
+  ].filter((reason) => reason !== null);
+  return {
+    repositories: listed,
+    functionsAdded,
+    pointsAdded,
+    coversWindow,
+    reason: reasons.length === 0 ? null : reasons.join("; "),
+  };
 }

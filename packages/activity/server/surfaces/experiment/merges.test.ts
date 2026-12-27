@@ -1,14 +1,22 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mergeFactsSurface, mergeMigrations, proofsMergedIn, readMerges } from "./merges";
+import { migrations as pullsMigrations } from "../pulls/schema";
+import type { MergeKind } from "./contract";
+import {
+  dropHiddenMerges,
+  mergeFactsSurface,
+  mergeMigrations,
+  proofsMergedIn,
+  readMerges,
+} from "./merges";
 
 const at = (isoTime: string) => Date.parse(isoTime);
-const hour = 3_600_000;
 const from = at("2026-12-25T00:00:00Z");
 const to = at("2026-12-27T00:00:00Z");
 const generation = "g2";
 const repo = "acme/linux-exp-one";
-const repositories = ["linux-exp-one"];
+const experiments = ["linux-exp-one"];
+const word = (value: number) => new RegExp(`\\b${value}\\b`);
 
 const prepared = (
   db: Database,
@@ -32,36 +40,97 @@ function model() {
   const db = new Database(":memory:");
   db.run(`CREATE TABLE surface_preparations (surface TEXT PRIMARY KEY, generation_id TEXT,
     observed_at INTEGER, complete_from INTEGER, failed_at INTEGER, reason TEXT) WITHOUT ROWID, STRICT`);
-  db.run(`CREATE TABLE pulls_pull (repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT,
-    merged_at INTEGER, loaded INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (repo, number)) WITHOUT ROWID, STRICT`);
-  db.run(`CREATE TABLE pulls_credit (issue_key TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
-    project TEXT NOT NULL, terminal TEXT, terminal_at INTEGER, PRIMARY KEY (issue_key, repo, number)) WITHOUT ROWID, STRICT`);
-  for (const migration of mergeMigrations) db.run(migration.sql);
+  for (const migration of [...pullsMigrations, ...mergeMigrations]) db.run(migration.sql);
   prepared(db, "pulls", generation, to);
   return db;
 }
 
-const merge = (db: Database, number: number, mergedAt: string | number, pullRepo = repo) =>
-  db.run("INSERT INTO pulls_pull (repo, number, title, merged_at) VALUES (?, ?, ?, ?)", [
-    pullRepo,
-    number,
-    `PR ${number}`,
-    typeof mergedAt === "number" ? mergedAt : at(mergedAt),
-  ]);
+const pull = (
+  db: Database,
+  number: number,
+  mergedAt: string | number | null,
+  { pullRepo = repo, loaded = 1 }: { pullRepo?: string; loaded?: number } = {}
+) =>
+  db.run(
+    `INSERT INTO pulls_pull (repo, number, title, search, state, merged_at, github_state, changed_at, loaded)
+     VALUES (?, ?, ?, '', ?, ?, ?, 0, ?)`,
+    [
+      pullRepo,
+      number,
+      `PR ${number}`,
+      mergedAt === null ? "open" : "merged",
+      typeof mergedAt === "string" ? at(mergedAt) : mergedAt,
+      mergedAt === null ? "open" : "merged",
+      loaded,
+    ]
+  );
 
-const filesRow = (db: Database, number: number, addsProof: boolean, paths: string) =>
-  db.run("INSERT INTO experiment_merge_files VALUES (?, ?, ?, ?)", [
+const merge = (db: Database, number: number, mergedAt: string | number, pullRepo = repo) =>
+  pull(db, number, mergedAt, { pullRepo });
+
+interface File {
+  oldPath: string | null;
+  newPath: string | null;
+  status: string;
+  before: number | null;
+  after: number | null;
+}
+const modified = (path: string, before: number | null, after: number | null): File => ({
+  oldPath: path,
+  newPath: path,
+  status: "modified",
+  before,
+  after,
+});
+const added = (path: string, after: number | null): File => ({
+  oldPath: null,
+  newPath: path,
+  status: "added",
+  before: null,
+  after,
+});
+const removed = (path: string, before: number | null): File => ({
+  oldPath: path,
+  newPath: null,
+  status: "removed",
+  before,
+  after: null,
+});
+const renamed = (oldPath: string, newPath: string, before: number, after: number): File => ({
+  oldPath,
+  newPath,
+  status: "renamed",
+  before,
+  after,
+});
+
+function facts(db: Database, number: number, files: readonly File[]) {
+  db.run("INSERT INTO experiment_merge_facts VALUES (?, ?, ?, ?)", [
     repo,
     number,
-    addsProof ? 1 : 0,
-    paths,
+    `sha-${number}`,
+    from,
   ]);
+  for (const file of files)
+    db.run("INSERT INTO experiment_merge_files VALUES (?, ?, ?, ?, ?, ?, ?)", [
+      repo,
+      number,
+      file.oldPath,
+      file.newPath,
+      file.status,
+      file.before,
+      file.after,
+    ]);
+}
 
-const files = (db: Database, number: number, addsProof: boolean, paths: string[]) =>
-  filesRow(db, number, addsProof, JSON.stringify(paths));
-
-const read = (db: Database, names: readonly string[] = repositories) =>
+const read = (db: Database, names: readonly string[] = experiments) =>
   readMerges(db, names, from, to, generation);
+
+function withFacts() {
+  const db = model();
+  prepared(db, mergeFactsSurface, generation, to);
+  return db;
+}
 
 describe("the merges of an experiment's repositories over a window", () => {
   test("with no changed files kept, every merge is unknown and no count is shown", () => {
@@ -86,68 +155,139 @@ describe("the merges of an experiment's repositories over a window", () => {
     ]);
   });
 
-  test("a merge that adds a proof is a delivered proof, with the paths it changed", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
-    merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, true, ["kernel/sched/Proof.lean", "kernel/sched/Spec.lean"]);
-    const { delivered } = read(db);
-    expect(delivered.pulls[0]).toMatchObject({
-      repo,
-      number: 1,
+  const kinds: { change: string; files: File[]; kind: MergeKind }[] = [
+    {
+      change: "lowers the count of a proof file",
+      files: [modified("kernel/sched/Proof.lean", 3, 1)],
       kind: "proof",
-      changedPaths: ["kernel/sched/Proof.lean", "kernel/sched/Spec.lean"],
+    },
+    {
+      change: "renames another file to a proof file with fewer placeholders",
+      files: [renamed("kernel/sched/Draft.lean", "kernel/sched/Proof.lean", 2, 0)],
+      kind: "proof",
+    },
+    {
+      change: "adds a proof file with no placeholder",
+      files: [added("kernel/sched/Proof.lean", 0)],
+      kind: "proof",
+    },
+    {
+      change: "renames a proof file and lowers the old path's count",
+      files: [renamed("kernel/old/Proof.lean", "kernel/sched/Proof.lean", 2, 1)],
+      kind: "proof",
+    },
+    {
+      change: "adds a proof file with placeholders",
+      files: [added("kernel/sched/Proof.lean", 2)],
+      kind: "proofChange",
+    },
+    {
+      change: "raises the count of a proof file",
+      files: [modified("kernel/sched/Proof.lean", 1, 2)],
+      kind: "proofChange",
+    },
+    {
+      change: "rewrites a proof file and keeps its count",
+      files: [modified("kernel/sched/Proof.lean", 0, 0)],
+      kind: "proofChange",
+    },
+    {
+      change: "removes a proof file",
+      files: [removed("kernel/sched/Proof.lean", 0)],
+      kind: "proofChange",
+    },
+    {
+      change: "renames a proof file and keeps its count",
+      files: [renamed("kernel/old/Proof.lean", "kernel/sched/Proof.lean", 2, 2)],
+      kind: "proofChange",
+    },
+    {
+      change: "changes only files that are no proof file, which hold no counts",
+      files: [modified("README.md", null, null), added("scripts/run.sh", null)],
+      kind: "other",
+    },
+    {
+      change: "changes files whose names only end in Proof.lean",
+      files: [modified("kernel/NotProof.lean", 2, 0), added("kernel/sched/Proof.lean.bak", 0)],
+      kind: "other",
+    },
+    {
+      change: "holds no count after for a proof file that exists after",
+      files: [modified("kernel/sched/Proof.lean", 2, null)],
+      kind: "unknown",
+    },
+    {
+      change: "holds no count before for a proof file that existed before",
+      files: [modified("kernel/sched/Proof.lean", null, 0)],
+      kind: "unknown",
+    },
+    {
+      change: "holds no count before for a removed proof file",
+      files: [removed("kernel/sched/Proof.lean", null)],
+      kind: "unknown",
+    },
+    {
+      change: "holds no file at all",
+      files: [],
+      kind: "unknown",
+    },
+  ];
+  for (const { change, files, kind } of kinds)
+    test(`a merge that ${change} has kind ${kind}`, () => {
+      const db = withFacts();
+      merge(db, 1, "2026-12-25T10:00:00Z");
+      facts(db, 1, files);
+      expect(read(db).delivered.pulls.map((pull) => pull.kind)).toEqual([kind]);
     });
+
+  test("a merge with no facts row has kind unknown, beside a merge with facts", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
+    merge(db, 2, "2026-12-25T11:00:00Z");
+    expect(read(db).delivered.pulls.map((pull) => pull.kind)).toEqual(["proof", "unknown"]);
+  });
+
+  test("a delivered proof counts once, however many proof files it lowers", () => {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [
+      modified("kernel/sched/Proof.lean", 1, 0),
+      modified("kernel/mm/Proof.lean", 2, 0),
+      modified("kernel/fs/Proof.lean", 0, 1),
+    ]);
+    const { delivered } = read(db);
     expect({
+      merges: delivered.merges,
       proofs: delivered.proofs,
       proofChanges: delivered.proofChanges,
       unknown: delivered.unknown,
       reason: delivered.reason,
-    }).toEqual({ proofs: 1, proofChanges: 0, unknown: 0, reason: null });
+    }).toEqual({ merges: 1, proofs: 1, proofChanges: 0, unknown: 0, reason: null });
   });
 
-  test("a merge that changes a proof file and proves nothing new changes a proof", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
+  test("a merge lists the paths it changed, the old path of a removed file", () => {
+    const db = withFacts();
     merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, false, ["kernel/sched/Proof.lean"]);
-    const { delivered } = read(db);
-    expect(delivered.pulls[0]?.kind).toBe("proofChange");
-    expect({ proofs: delivered.proofs, proofChanges: delivered.proofChanges }).toEqual({
-      proofs: 0,
-      proofChanges: 1,
-    });
+    facts(db, 1, [
+      renamed("kernel/old/Proof.lean", "kernel/sched/Proof.lean", 1, 0),
+      removed("kernel/gone/Proof.lean", 0),
+      added("kernel/sched/Spec.lean", null),
+    ]);
+    expect(read(db).delivered.pulls[0]?.changedPaths).toEqual([
+      "kernel/gone/Proof.lean",
+      "kernel/sched/Proof.lean",
+      "kernel/sched/Spec.lean",
+    ]);
   });
 
-  test("a merge that changes no proof file is another change", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
+  test("merges whose evidence is not complete leave the counts unknown and say how many", () => {
+    const db = withFacts();
     merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, false, ["README.md", "scripts/run.sh"]);
-    const { delivered } = read(db);
-    expect(delivered.pulls[0]?.kind).toBe("other");
-    expect({ proofs: delivered.proofs, proofChanges: delivered.proofChanges }).toEqual({
-      proofs: 0,
-      proofChanges: 0,
-    });
-  });
-
-  test("a file whose name only ends in Proof.lean is no function's proof file", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
-    merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, false, ["kernel/NotProof.lean", "kernel/sched/Proof.lean.bak"]);
-    const { delivered } = read(db);
-    expect(delivered.pulls[0]?.kind).toBe("other");
-  });
-
-  test("merges the pipeline holds no files of leave the counts unknown and say how many", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
-    merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, true, ["kernel/sched/Proof.lean"]);
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
     merge(db, 2, "2026-12-25T11:00:00Z");
     merge(db, 3, "2026-12-25T12:00:00Z");
+    facts(db, 3, [modified("kernel/mm/Proof.lean", 1, null)]);
     const { delivered } = read(db);
     expect({
       merges: delivered.merges,
@@ -155,51 +295,18 @@ describe("the merges of an experiment's repositories over a window", () => {
       proofChanges: delivered.proofChanges,
       unknown: delivered.unknown,
     }).toEqual({ merges: 3, proofs: null, proofChanges: null, unknown: 2 });
-    expect(delivered.reason).toContain("2");
+    expect(delivered.reason).toMatch(word(2));
     expect(delivered.pulls.map((pull) => pull.kind)).toEqual(["proof", "unknown", "unknown"]);
-
-    const none = model();
-    merge(none, 1, "2026-12-25T10:00:00Z");
-    merge(none, 2, "2026-12-25T11:00:00Z");
-    expect(read(none).delivered.reason).not.toBe(delivered.reason);
-  });
-
-  test("a changed-files row that is not a JSON array of paths is no record of its merge", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
-    const rows = ["not json", '{"paths": ["kernel/sched/Proof.lean"]}', "[1]", '[""]'];
-    rows.forEach((paths, index) => {
-      merge(db, index + 1, at("2026-12-25T10:00:00Z") + index * hour);
-      filesRow(db, index + 1, true, paths);
-    });
-    merge(db, 9, "2026-12-26T10:00:00Z");
-    files(db, 9, true, ["kernel/sched/Proof.lean"]);
-    const { delivered } = read(db);
-    expect(
-      delivered.pulls.map((pull) => ({
-        number: pull.number,
-        kind: pull.kind,
-        paths: pull.changedPaths,
-      }))
-    ).toEqual([
-      ...rows.map((_, index) => ({ number: index + 1, kind: "unknown" as const, paths: null })),
-      { number: 9, kind: "proof", paths: ["kernel/sched/Proof.lean"] },
-    ]);
-    expect({ unknown: delivered.unknown, proofs: delivered.proofs }).toEqual({
-      unknown: rows.length,
-      proofs: null,
-    });
   });
 
   test("each UTC day counts its own merges, and a day with an unknown merge shows no count", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
+    const db = withFacts();
     merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, true, ["kernel/sched/Proof.lean"]);
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
     merge(db, 2, "2026-12-25T20:00:00Z");
-    files(db, 2, false, ["kernel/mm/Proof.lean"]);
+    facts(db, 2, [modified("kernel/mm/Proof.lean", 0, 0)]);
     merge(db, 3, "2026-12-26T09:00:00Z");
-    files(db, 3, false, ["docs/README.md"]);
+    facts(db, 3, [modified("docs/README.md", null, null)]);
     merge(db, 4, "2026-12-26T10:00:00Z");
     const { delivered } = read(db);
     expect(delivered.days).toEqual([
@@ -209,111 +316,126 @@ describe("the merges of an experiment's repositories over a window", () => {
   });
 
   test("a merge of another repository, or outside the window, is not counted", () => {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
-    merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, true, ["kernel/sched/Proof.lean"]);
+    const db = withFacts();
+    merge(db, 1, from);
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
     merge(db, 2, "2026-12-25T11:00:00Z", "acme/linux-exp-two");
-    merge(db, 3, "2026-12-24T23:00:00Z");
-    merge(db, 4, "2026-12-27T01:00:00Z");
+    merge(db, 3, from - 1);
+    merge(db, 4, to);
     const { delivered } = read(db);
     expect(delivered.pulls.map((pull) => pull.number)).toEqual([1]);
     expect(delivered.merges).toBe(1);
   });
+});
 
-  test("the rule counts a merge that removes the last sorry of a proof", () => {
-    expect(read(model()).delivered.rule).toContain("removes the last `sorry`");
+describe("credited pull requests the Pulls surface has not loaded yet", () => {
+  function withOneProof() {
+    const db = withFacts();
+    merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
+    return db;
+  }
+
+  test("are counted beside counts that are kept", () => {
+    const db = withOneProof();
+    pull(db, 7, null, { loaded: 0 });
+    pull(db, 8, null, { loaded: 0 });
+    const { delivered } = read(db);
+    expect({
+      merges: delivered.merges,
+      proofs: delivered.proofs,
+      notLoaded: delivered.notLoaded,
+    }).toEqual({ merges: 1, proofs: 1, notLoaded: 2 });
+  });
+
+  test("its control: loaded pull requests, and those of another repository, are not", () => {
+    const db = withOneProof();
+    pull(db, 7, null);
+    pull(db, 8, null, { pullRepo: "acme/linux-exp-two", loaded: 0 });
+    expect(read(db).delivered.notLoaded).toBe(0);
+  });
+
+  test("one whose merge time the store holds is a merge of its window, not a gap", () => {
+    const db = withOneProof();
+    pull(db, 7, "2026-12-26T10:00:00Z", { loaded: 0 });
+    const { delivered } = read(db);
+    expect({ merges: delivered.merges, notLoaded: delivered.notLoaded }).toEqual({
+      merges: 2,
+      notLoaded: 0,
+    });
+  });
+
+  test("are unknown while the merges are", () => {
+    const db = withOneProof();
+    pull(db, 7, null, { loaded: 0 });
+    db.run("DELETE FROM surface_preparations WHERE surface = 'pulls'");
+    expect(read(db).delivered.notLoaded).toBeNull();
   });
 });
 
-const notLoaded = (db: Database, terminal: string | null, terminalAt: number | null) => {
-  db.run(
-    "INSERT INTO pulls_pull (repo, number, title, merged_at, loaded) VALUES (?, 9, NULL, NULL, 0)",
-    [repo]
-  );
-  db.run("INSERT INTO pulls_credit VALUES ('X-1', ?, 9, 'X', ?, ?)", [repo, terminal, terminalAt]);
-};
 describe("merges the pull requests do not cover over the whole window", () => {
   const states: {
     state: string;
     uncovered: (db: Database) => readonly string[];
     covered: (db: Database) => readonly string[];
     carries?: string;
+    omits?: string;
   }[] = [
     {
       state: "the experiment names no repository of its own",
-      uncovered: () => [],
-      covered: () => repositories,
+      uncovered: () => ["pine-two"],
+      covered: () => experiments,
+      carries: "pine-two",
+    },
+    {
+      state: "one experiment of the scope names no repository of its own",
+      uncovered: () => ["linux-exp-one", "pine-two"],
+      covered: () => ["linux-exp-one", "linux-exp-two"],
+      carries: "pine-two",
+      omits: "linux-exp-one",
     },
     {
       state: "the pull requests have no preparation",
       uncovered: (db) => {
         db.run("DELETE FROM surface_preparations WHERE surface = 'pulls'");
-        return repositories;
+        return experiments;
       },
-      covered: () => repositories,
+      covered: () => experiments,
     },
     {
       state: "the pull requests never kept a write",
       uncovered: (db) => {
         prepared(db, "pulls", null, null, { reason: "its refresh took longer than 60 s" });
-        return repositories;
+        return experiments;
       },
       covered: (db) => {
         prepared(db, "pulls", "g1", to, { reason: "its refresh took longer than 60 s" });
-        return repositories;
+        return experiments;
       },
       carries: "its refresh took longer than 60 s",
-    },
-    {
-      state:
-        "a pull request of the repository that its credit says merged in the window is not loaded yet",
-      uncovered: (db) => {
-        notLoaded(db, "merged", from + hour);
-        return repositories;
-      },
-      covered: (db) => {
-        notLoaded(db, null, null);
-        return repositories;
-      },
-      carries: "1",
-    },
-    {
-      state:
-        "a pull request of the repository that its credit says merged at an unknown time is not loaded yet",
-      uncovered: (db) => {
-        notLoaded(db, "merged", null);
-        return repositories;
-      },
-      covered: (db) => {
-        notLoaded(db, "merged", to);
-        return repositories;
-      },
-      carries: "1",
     },
     {
       state: "the pull requests were read at the window's start",
       uncovered: (db) => {
         prepared(db, "pulls", "g1", from);
-        return repositories;
+        return experiments;
       },
       covered: (db) => {
         prepared(db, "pulls", "g1", from + 1);
-        return repositories;
+        return experiments;
       },
       carries: new Date(from).toISOString(),
     },
   ];
 
   function withOneProof() {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
+    const db = withFacts();
     merge(db, 1, from);
-    files(db, 1, true, ["kernel/sched/Proof.lean"]);
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
     return db;
   }
 
-  for (const { state, uncovered, covered, carries } of states) {
+  for (const { state, uncovered, covered, carries, omits } of states) {
     test(`${state}: every count is unknown, with a reason`, () => {
       const db = withOneProof();
       const { delivered } = read(db, uncovered(db));
@@ -322,18 +444,21 @@ describe("merges the pull requests do not cover over the whole window", () => {
         proofs: delivered.proofs,
         proofChanges: delivered.proofChanges,
         unknown: delivered.unknown,
+        notLoaded: delivered.notLoaded,
         days: delivered.days,
         pulls: delivered.pulls,
       }).toEqual({
         merges: null,
         proofs: null,
         proofChanges: null,
-        unknown: 0,
+        unknown: null,
+        notLoaded: null,
         days: [],
         pulls: [],
       });
       expect(delivered.reason).not.toBeNull();
       if (carries !== undefined) expect(delivered.reason).toContain(carries);
+      if (omits !== undefined) expect(delivered.reason).not.toContain(omits);
     });
 
     test(`${state}, its control: a window the pull requests cover has its counts`, () => {
@@ -350,16 +475,15 @@ describe("merges the pull requests do not cover over the whole window", () => {
 
 describe("the delivered proofs merged in part of the window", () => {
   function withMerges() {
-    const db = model();
-    prepared(db, mergeFactsSurface, generation, to);
+    const db = withFacts();
     merge(db, 1, "2026-12-25T09:30:00Z");
-    files(db, 1, true, ["kernel/sched/Proof.lean"]);
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
     merge(db, 2, "2026-12-25T10:00:00Z");
-    files(db, 2, true, ["kernel/mm/Proof.lean"]);
+    facts(db, 2, [added("kernel/mm/Proof.lean", 0)]);
     merge(db, 3, "2026-12-25T10:59:59Z");
-    files(db, 3, false, ["kernel/fs/Proof.lean"]);
+    facts(db, 3, [modified("kernel/fs/Proof.lean", 0, 0)]);
     merge(db, 4, "2026-12-25T11:00:00Z");
-    files(db, 4, true, ["kernel/net/Proof.lean"]);
+    facts(db, 4, [modified("kernel/net/Proof.lean", 2, 1)]);
     merge(db, 5, "2026-12-25T12:00:00Z");
     return db;
   }
@@ -420,7 +544,7 @@ describe("the age of the merges the page shows", () => {
     const observed = at("2026-12-26T06:00:00Z");
     prepared(db, mergeFactsSurface, "g1", observed, { reason: "the changed files were not read" });
     merge(db, 1, "2026-12-25T10:00:00Z");
-    files(db, 1, true, ["kernel/sched/Proof.lean"]);
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
     const { source } = read(db);
     expect(source).toEqual({
       observedAt: new Date(observed).toISOString(),
@@ -441,8 +565,36 @@ describe("the age of the merges the page shows", () => {
     const db = model();
     prepared(db, mergeFactsSurface, null, null, { reason: "its refresh failed" });
     merge(db, 1, "2026-12-25T10:00:00Z");
+    facts(db, 1, [modified("kernel/sched/Proof.lean", 1, 0)]);
     const { source, delivered } = read(db);
     expect(source).toEqual({ observedAt: new Date(to).toISOString(), reason: null });
     expect(delivered.unknown).toBe(1);
   });
+});
+
+test("dropping hidden repositories deletes their merge facts and files, and keeps a listed repository's", () => {
+  const db = model();
+  db.run("CREATE TABLE hidden_repositories (repository TEXT PRIMARY KEY) STRICT");
+  db.run("INSERT INTO hidden_repositories VALUES ('Acme/Linux-Exp-Two')");
+  for (const [factsRepo, number] of [
+    [repo, 1],
+    ["acme/linux-exp-two", 2],
+  ] as const) {
+    db.run("INSERT INTO experiment_merge_facts VALUES (?, ?, ?, ?)", [
+      factsRepo,
+      number,
+      `sha-${number}`,
+      from,
+    ]);
+    db.run(
+      "INSERT INTO experiment_merge_files VALUES (?, ?, 'Proof.lean', 'Proof.lean', 'modified', 1, 0)",
+      [factsRepo, number]
+    );
+  }
+  dropHiddenMerges(db);
+  const left = (table: string) => db.query(`SELECT repo, number FROM ${table}`).all();
+  expect([left("experiment_merge_facts"), left("experiment_merge_files")]).toEqual([
+    [{ repo, number: 1 }],
+    [{ repo, number: 1 }],
+  ]);
 });

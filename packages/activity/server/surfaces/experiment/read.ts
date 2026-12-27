@@ -7,22 +7,23 @@ import {
   type Bindings,
   experimentScopeSql,
   iso,
+  keptRead,
   readHostCoverage,
   type SelectionRead,
+  surfaceSource,
+  workNotMeasuredKnownSql,
+  workNotMeasuredSql,
 } from "../../selection";
 import type { Experiment, ExperimentList } from "./contract";
 import { readGraded } from "./graded";
 import { gradesSurface } from "./grades";
-import { type MergesRead, proofsMergedIn, readMerges } from "./merges";
-import { surfaceSource } from "./sources";
+import { type MergesRead, namesRepository, proofsMergedIn, readMerges } from "./merges";
 import { experimentSurface, hourMs } from "./storage";
 
 /** The sessions of each role that the page lists, most agent work first. */
 const topSessions = 8;
 /** The classes of tool call each listed session shows. */
 const topClasses = 3;
-/** A Linux experiment's repository is named for it: `<owner>/linux-exp-…`. */
-const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
 
 function rounded(parts: TimeParts | null): TimeParts | null {
   if (parts === null) return null;
@@ -44,8 +45,8 @@ export function costedHours(
   to: number,
   preparation: SurfacePreparation | null
 ): { from: number; to: number; through: number } | null {
-  if (preparation?.generation == null || preparation.observedAt === null) return null;
-  const observed = preparation.observedAt;
+  const observed = keptRead(preparation);
+  if (preparation === null || observed === null) return null;
   const firstHour = Math.ceil(from / hourMs) * hourMs;
   const start =
     preparation.completeFrom === null
@@ -58,9 +59,10 @@ export function costedHours(
 
 /**
  * Agent work over the window divided by the delivered proofs merged in it, and the model cost of
- * `hours` divided by the delivered proofs merged in those hours. Each is null while its total or
- * its proofs are unknown, including a pull request read that stopped inside its span, or with no
- * such proof.
+ * `hours` divided by the delivered proofs merged in those hours, with each count of proofs. A
+ * count is null while it is unknown, including a pull request read that stopped inside its span;
+ * the cost's count is null without `hours`. Each quotient is null while its total or its count is
+ * unknown, or with no such proof.
  */
 export function perProofOf(
   merges: Pick<MergesRead, "delivered" | "readAt">,
@@ -71,10 +73,14 @@ export function perProofOf(
 ): Experiment["perProof"] {
   const per = (total: number | null, proofs: number | null) =>
     total === null || proofs === null || proofs === 0 ? null : total / proofs;
-  const work = per(workMs, proofsMergedIn(merges, window.from, window.to));
+  const proofs = proofsMergedIn(merges, window.from, window.to);
+  const costedProofs = hours === null ? null : proofsMergedIn(merges, hours.from, hours.through);
+  const work = per(workMs, proofs);
   return {
     workMs: work === null ? null : Math.round(work),
-    usd: hours === null ? null : per(usd, proofsMergedIn(merges, hours.from, hours.through)),
+    usd: per(usd, costedProofs),
+    proofs,
+    costedProofs,
   };
 }
 
@@ -124,15 +130,13 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         `${sessions} SELECT count(DISTINCT host || char(0) || session_id) AS n FROM sessions`
       )
       .get(bindings)?.n ?? 0;
+  const unmeasuredKnown =
+    db.query<{ known: number }, []>(`SELECT ${workNotMeasuredKnownSql} AS known`).get()?.known ===
+    1;
   const unmeasured = db
     .query<{ role: string; host: string; sessionId: string }, Bindings>(
       `${sessions} SELECT DISTINCT s.role, s.host, s.session_id AS sessionId
-       FROM sessions s CROSS JOIN generation g
-       WHERE (g.work_sums_generation_id IS g.id AND NOT EXISTS (
-           SELECT 1 FROM session_work_coverage w WHERE (w.host, w.session_id) = (s.host, s.session_id)
-         )) OR (g.uncounted_work_generation_id IS g.id AND EXISTS (
-           SELECT 1 FROM uncounted_work u WHERE (u.host, u.session_id) = (s.host, s.session_id)
-         ))`
+       FROM sessions s WHERE ${workNotMeasuredSql("s")}`
     )
     .all(bindings);
   const unmeasuredByRole = new Map<string, number>();
@@ -251,8 +255,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   }
   for (const role of counts.keys()) if (!roles.has(role)) roles.set(role, { rows: [], top: [] });
 
-  const repositories = scope.ids.filter((id) => repositoryExperiment.test(id));
-  const merges = readMerges(db, repositories, read.from, read.to, read.receipt.generation);
+  const merges = readMerges(db, scope.ids, read.from, read.to, read.receipt.generation);
 
   const totalParts = workTimeParts(work);
   const roleList = [...roles]
@@ -266,7 +269,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         states,
         top: top.sort((a, b) => b.workMs - a.workMs).slice(0, topSessions),
         usd: hours ? (roleUsd.get(role) ?? (roleUsd.has(role) ? null : 0)) : null,
-        unmeasured: unmeasuredByRole.get(role) ?? 0,
+        unmeasured: unmeasuredKnown ? (unmeasuredByRole.get(role) ?? 0) : null,
       };
     })
     .sort((a, b) => (b.parts?.work ?? 0) - (a.parts?.work ?? 0) || a.role.localeCompare(b.role));
@@ -311,7 +314,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     uncosted.size > 0 || unpriced > 0
       ? null
       : [...costs.values()].reduce((sum, value) => sum + value.usd, 0);
-  const graded = readGraded(db, repositories, read.from, read.to);
+  const graded = readGraded(db, scope.ids, read.from, read.to);
 
   // Sessions on the same hosts that belong to no experiment, over the same hours.
   let others: Experiment["others"] = null;
@@ -374,10 +377,15 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.push(
       "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
     );
+  const firstHour = Math.ceil(read.from / hourMs) * hourMs;
   if (hours === null)
-    notes.push("Tool time and model cost have not been read for this window yet.");
+    notes.push(
+      keptRead(preparation) !== null && firstHour + hourMs > read.to
+        ? "The window holds no whole UTC hour, and tool time and model cost are read by whole hours, so they are not shown."
+        : "Tool time and model cost have not been read for this window yet."
+    );
   else {
-    if (hours.from > Math.ceil(read.from / hourMs) * hourMs)
+    if (hours.from > firstHour)
       notes.push(
         `Tool time and model cost are read only from ${iso(hours.from)} so far; the earlier days are still loading.`
       );
@@ -417,7 +425,9 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     total: {
       sessions: totalSessions,
       parts: rounded(totalParts),
-      unmeasured: new Set(unmeasured.map((row) => `${row.host}\u0000${row.sessionId}`)).size,
+      unmeasured: unmeasuredKnown
+        ? new Set(unmeasured.map((row) => `${row.host}\u0000${row.sessionId}`)).size
+        : null,
     },
     perProof: perProofOf(merges, read, totalParts === null ? null : totalParts.work, usd, hours),
     tools: hours
@@ -432,7 +442,10 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     cost: hours ? { usd, unpriced, uncosted: uncosted.size } : null,
     others,
     sources: {
-      sessions: { observedAt: iso(read.observedAt), reason: read.receipt.refreshError },
+      sessions: {
+        observedAt: read.receipt.dataThrough ?? read.receipt.publishedAt,
+        reason: read.receipt.refreshError,
+      },
       calls: surfaceSource(preparation, read.receipt.generation),
       merges: merges.source,
       grades: surfaceSource(surfacePreparation(db, gradesSurface), read.receipt.generation),
@@ -453,6 +466,6 @@ export function readExperimentList(db: Database, read: SelectionRead): Experimen
     .all({ from: read.from, to: read.to });
   return {
     receipt: read.receipt,
-    experiments: rows.map((row) => ({ ...row, repository: repositoryExperiment.test(row.id) })),
+    experiments: rows.map((row) => ({ ...row, repository: namesRepository(row.id) })),
   };
 }

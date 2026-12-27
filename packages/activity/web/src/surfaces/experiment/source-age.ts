@@ -1,13 +1,6 @@
 import type { ExperimentSource } from "../../../../server/surfaces/experiment/contract";
 import { ageAgainstLimit } from "../../data-age";
-
-const readTime = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
+import { receiptTime } from "../../receipt";
 
 /**
  * The words shown beside a number that this source feeds: that the source was never read, with
@@ -26,6 +19,6 @@ export function sourceAge(
   if (ageLimitSeconds === undefined) return null;
   const { ageMinutes, old } = ageAgainstLimit(source.observedAt, ageLimitSeconds, now);
   if (!old) return null;
-  const read = readTime.format(new Date(source.observedAt));
+  const read = receiptTime.format(new Date(source.observedAt));
   return `${label} as of ${read} UTC, ${ageMinutes} min old${why}.`;
 }

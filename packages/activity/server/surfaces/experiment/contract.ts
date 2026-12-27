@@ -12,10 +12,10 @@ const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds })
 const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 
 /**
- * What a merged pull request did, by the framework's rule: `proof` when it raises the number of
- * proved functions (a delivered proof), `proofChange` when it changes a function's proof file
- * and proves no new function, `other` for any other change, and `unknown` when the store holds
- * no changed files of it.
+ * What a merged pull request did, by the framework's rule: `proof` when it lowers the count of
+ * placeholders in a function's proof file or adds a proof file with none (a delivered proof),
+ * `proofChange` when it changes a proof file in any other way, `other` for any other change, and
+ * `unknown` when the store does not hold its evidence in full.
  */
 export type MergeKind = (typeof mergeKinds)[number];
 
@@ -54,7 +54,9 @@ const gradeSchema = z.strictObject({
   gradedAt: timestampSchema,
   /**
    * The functions whose proof and link both built, each of the two counts alone, and the boot
-   * points proved; null where the grader checked none.
+   * points proved; each null where the grade holds no such count, and all null when the grade
+   * registry does not admit the grade's run (the run is not registered or not signed). A grade
+   * counts what was proved; it says nothing of a function it does not count.
    */
   functions: count.nullable(),
   proofs: count.nullable(),
@@ -87,7 +89,10 @@ export const experimentSchema = z.strictObject({
           .nullable(),
       })
     ),
-    /** Over every repository; null where any repository's count is unknown. */
+    /**
+     * Over every repository; null where any repository's count is unknown, while an experiment
+     * of the scope names no repository, or while the registry names no grade of a repository.
+     */
     functionsAdded: z.int().nullable(),
     pointsAdded: z.int().nullable(),
     /** True when every repository's change starts before the window. */
@@ -98,26 +103,33 @@ export const experimentSchema = z.strictObject({
   /**
    * The merged pull requests of the experiments' repositories in the window, each with its kind
    * by the framework's rule. A delivered proof is a merge of kind `proof`, counted once however
-   * many functions it proves. A count is null while a merge it would hold has kind `unknown`, and
-   * every count is null while the merges are.
+   * many files it changes. A count is null while a merge it would hold has kind `unknown`; every
+   * count, `unknown` and `notLoaded` included, is null while the merges are unknown.
    */
   delivered: z.strictObject({
     /** The framework's rule for a delivered proof, in words. */
     rule: z.string().min(1),
-    /** The experiments' repositories; with none, the merges are unknown. */
+    /** The repositories the experiments name. */
     repositories: z.array(z.string().min(1)),
-    /** Null when the merges were not read for the whole window, as `reason` says. */
+    /**
+     * Null while the merges are unknown, as `reason` says: an experiment of the scope names no
+     * repository, or the pull requests were never read or were last read at or before the
+     * window's start. A pull request read that ended inside the window counts the merges up to
+     * that read, and `sources.merges` gives its time.
+     */
     merges: count.nullable(),
     /** Delivered proofs: merges of kind `proof`. */
     proofs: count.nullable(),
     /** Merges of kind `proofChange`. */
     proofChanges: count.nullable(),
-    /** Merges whose changed files the store does not hold. */
-    unknown: count,
+    /** Merges whose evidence the store does not hold in full. */
+    unknown: count.nullable(),
     /**
-     * Why counts are unknown, where any is: the merges were not read for the whole window, or
-     * some merges' kinds are unknown.
+     * Credited pull requests of the repositories that the Pulls surface has not loaded yet and
+     * whose merge time the store does not hold: a merge of any of them is in no count here.
      */
+    notLoaded: count.nullable(),
+    /** Why counts are unknown, where any is: the merges are unknown, or some merges' kinds are. */
     reason: z.string().min(1).nullable(),
     /** Each UTC day of the window with a merge, by the day it merged. */
     days: z.array(
@@ -151,27 +163,49 @@ export const experimentSchema = z.strictObject({
       top: z.array(sessionSchema),
       /** Null when model cost was not read. */
       usd: dollars.nullable(),
-      /** The role's sessions whose work is not measured; their work is not in `parts`. */
-      unmeasured: count,
+      /**
+       * The role's sessions whose work is not measured: each has an uncounted-work record and no
+       * work coverage, so none of its work is in `parts`. Null while either record is not of
+       * this generation.
+       */
+      unmeasured: count.nullable(),
     })
   ),
   total: z.strictObject({
     sessions: count,
     parts: timePartsSchema.nullable(),
-    /** Sessions whose work is not measured; their work is not in `parts`. */
-    unmeasured: count,
+    /**
+     * Sessions whose work is not measured: each has an uncounted-work record and no work
+     * coverage, so none of its work is in `parts`. Null while either record is not of this
+     * generation.
+     */
+    unmeasured: count.nullable(),
   }),
   /**
-   * Agent work for each delivered proof: agent work over the window divided by
-   * `delivered.proofs`. Model cost for each delivered proof: the cost of the hours `tools.from`
-   * to `tools.through` divided by the delivered proofs merged in those hours. Each is null when
-   * its total or its proofs are unknown, also when the pull requests were last read inside its
-   * span, or when there is no such delivered proof.
+   * Agent work for each delivered proof: agent work over the window divided by `proofs`. Model
+   * cost for each delivered proof: the cost of the hours `tools.from` to `tools.through` divided
+   * by `costedProofs`. Each quotient is null when its total or its count is unknown, or when its
+   * count is 0.
    */
-  perProof: z.strictObject({ workMs: milliseconds.nullable(), usd: dollars.nullable() }),
+  perProof: z.strictObject({
+    workMs: milliseconds.nullable(),
+    usd: dollars.nullable(),
+    /**
+     * The delivered proofs merged in the window. Null while unknown: the merges are unknown, a
+     * merge of the window has kind `unknown`, or the pull requests were last read before the
+     * window's end.
+     */
+    proofs: count.nullable(),
+    /**
+     * The delivered proofs merged in the hours `tools.from` to `tools.through`. Null while
+     * unknown, as for `proofs` over those hours, or while there are no such hours.
+     */
+    costedProofs: count.nullable(),
+  }),
   /**
    * Tool time by the pipeline's class of tool call, and model cost, over whole UTC hours from
-   * `from` to `through`. Null when they were not read yet.
+   * `from` to `through`. Null when the calls of those hours were not read yet, or when the window
+   * holds no whole UTC hour; the same holds for `cost` and `others`.
    */
   tools: z
     .strictObject({
@@ -195,7 +229,7 @@ export const experimentSchema = z.strictObject({
   /**
    * Sessions on the selected experiments' hosts that belong to no experiment, such as a
    * controller and its helpers, over the same hours as `tools`. Every experiment on those hosts
-   * shares them. Null when tool time and cost were not read.
+   * shares them.
    */
   others: z
     .strictObject({
@@ -207,10 +241,12 @@ export const experimentSchema = z.strictObject({
     .nullable(),
   /**
    * Where the page's numbers come from, each source with its own age. `sessions` (the store's
-   * session records of this data set) feeds the sessions, agent work and waiting; `calls` (the
-   * store's tool and model calls) feeds tool time, model cost and `others`; `merges` feeds
-   * `delivered`; `grades` feeds `graded`. `perProof.workMs` takes `sessions` and `merges`, and
-   * `perProof.usd` takes `calls` and `merges`.
+   * session records of this data set) feeds the sessions, agent work and waiting, and its
+   * `observedAt` is the data set's end (`receipt.dataThrough`), from which the page's data age
+   * counts; `calls` (the store's tool and model calls) feeds tool time, model cost and `others`;
+   * `merges` feeds `delivered`; `grades` feeds `graded`. `perProof.workMs` takes `sessions` and
+   * `merges`, `perProof.usd` takes `calls` and `merges`, `perProof.proofs` takes `merges`, and
+   * `perProof.costedProofs` takes `merges` over the hours that `calls` holds.
    */
   sources: z.strictObject({
     sessions: sourceSchema,

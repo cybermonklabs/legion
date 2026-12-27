@@ -16,7 +16,7 @@ import {
 import { type Selection, selectionParams } from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { readActivity } from "../../api";
-import { CoverageNotice, LoadError, useNow } from "../../receipt";
+import { CoverageNotice, receiptTime as clock, LoadError, useNow } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { sourceAge } from "./source-age";
 
@@ -31,13 +31,6 @@ const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = 
 ];
 const count = new Intl.NumberFormat();
 const day = new Intl.DateTimeFormat("en-GB", { month: "short", day: "numeric", timeZone: "UTC" });
-const clock = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
 const dollars = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
@@ -48,6 +41,7 @@ const heading = "mb-3 text-sm font-semibold";
 const mergesHeading = "Merges by day";
 /** The tool table lists this many classes and sums the rest. */
 const tableClasses = 12;
+const hourMs = 3_600_000;
 
 function timeOf(value: TimeParts | null, key: keyof TimeParts) {
   return value === null ? null : value[key];
@@ -196,16 +190,32 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
       );
       return text === null ? [] : [text];
     });
-  const noProof = delivered.proofs === 0 ? "No delivered proof" : "Unknown";
+  const windowFrom = Date.parse(receipt.window.from);
+  const wholeHour =
+    Math.ceil(windowFrom / hourMs) * hourMs + hourMs <= Date.parse(receipt.window.to);
+  const notCosted =
+    experiment.sources.calls.observedAt !== null && !wholeHour
+      ? "The window holds no whole UTC hour"
+      : null;
   const costedHours =
     tools === null
       ? null
       : `${clock.format(new Date(tools.from))} to ${clock.format(new Date(tools.through))} UTC`;
   const unmeasured =
-    total.unmeasured === 0
+    total.unmeasured === null
+      ? ["Sessions not measured: unknown for this data set, so some work may not be counted."]
+      : total.unmeasured === 0
+        ? []
+        : [
+            `${count.format(total.unmeasured)} session${total.unmeasured === 1 ? "" : "s"} not measured; their work is not counted.`,
+          ];
+  const notLoaded =
+    delivered.notLoaded === null || delivered.notLoaded === 0
       ? []
       : [
-          `${count.format(total.unmeasured)} session${total.unmeasured === 1 ? "" : "s"} not measured; their work is not counted.`,
+          delivered.notLoaded === 1
+            ? "1 credited pull request not loaded yet; a merge of it is not counted."
+            : `${count.format(delivered.notLoaded)} credited pull requests not loaded yet; a merge among them is not counted.`,
         ];
   return (
     <main className="@container grid min-w-0 gap-4">
@@ -222,7 +232,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   ? `${count.format(delivered.merges)} merges; kinds unknown, see ${mergesHeading}`
                   : `${count.format(delivered.merges)} merges, ${count.format(delivered.proofChanges)} change a proof`
             }
-            notes={ages("merges")}
+            notes={[...ages("merges"), ...notLoaded]}
           />
           <Stat
             label="Agent work"
@@ -232,25 +242,45 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           />
           <Stat
             label="Work per delivered proof"
-            value={perProof.workMs === null ? noProof : hours(perProof.workMs)}
-            detail="Agent work divided by delivered proofs"
-            notes={[...ages("sessions", "merges"), ...unmeasured]}
+            value={
+              perProof.workMs !== null
+                ? hours(perProof.workMs)
+                : perProof.proofs === 0
+                  ? "No delivered proof"
+                  : "Unknown"
+            }
+            detail={
+              perProof.proofs === null
+                ? "Agent work divided by delivered proofs"
+                : perProof.proofs === 0
+                  ? "No delivered proof merged in the window"
+                  : `Agent work divided by ${count.format(perProof.proofs)} delivered proof${perProof.proofs === 1 ? "" : "s"}`
+            }
+            notes={[...ages("sessions", "merges"), ...unmeasured, ...notLoaded]}
           />
           <Stat
             label="Model cost"
             value={cost?.usd == null ? "Unknown" : dollars.format(cost.usd)}
-            detail={costedHours ?? "Not read yet"}
+            detail={costedHours ?? notCosted ?? "Not read yet"}
             notes={ages("calls")}
           />
           <Stat
             label="Cost per delivered proof"
-            value={perProof.usd === null ? noProof : dollars.format(perProof.usd)}
+            value={
+              perProof.usd !== null
+                ? dollars.format(perProof.usd)
+                : perProof.costedProofs === 0
+                  ? "No delivered proof"
+                  : "Unknown"
+            }
             detail={
               costedHours === null
-                ? "Model cost not read yet"
-                : `Model cost from ${costedHours} divided by the delivered proofs merged in those hours`
+                ? (notCosted ?? "Model cost not read yet")
+                : perProof.costedProofs === 0
+                  ? `No delivered proof merged from ${costedHours}`
+                  : `Model cost from ${costedHours} divided by the ${perProof.costedProofs === null ? "" : `${count.format(perProof.costedProofs)} `}delivered proofs merged in those hours`
             }
-            notes={ages("calls", "merges")}
+            notes={[...ages("calls", "merges"), ...notLoaded]}
           />
         </dl>
       </section>
@@ -378,7 +408,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         <h3 id="experiment-delivered" className={heading}>
           {mergesHeading}
         </h3>
-        <Notes texts={ages("merges")} />
+        <Notes texts={[...ages("merges"), ...notLoaded]} />
         {delivered.reason !== null && (
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
             {delivered.merges === null ? "Merges unknown" : "Kinds unknown"}: {delivered.reason}.
