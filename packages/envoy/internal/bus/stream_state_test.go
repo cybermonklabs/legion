@@ -160,7 +160,8 @@ func TestAQueuedStreamReadStartsAt250MillisecondsWhileTheFirstReadIsLost(t *test
 	if err != nil {
 		t.Fatalf("read the stream's identity: %v", err)
 	}
-	want := sessionStreamState{id: info.Config.Metadata[StreamIDMetadataKey], firstSeq: stored, lastSeq: stored}
+	want := sessionStreamState{id: info.Config.Metadata[StreamIDMetadataKey], firstSeq: stored, lastSeq: stored,
+		lastTime: info.State.LastTime, messages: info.State.Msgs, bytes: info.State.Bytes}
 	if want.id == "" || stored == 0 {
 		t.Fatalf("the stream has identity %q and stored sequence %d, want a nonempty identity and a stored message", want.id, stored)
 	}

@@ -442,7 +442,7 @@ func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest
 		attrs = append(attrs, storedSubjectOwner(asked.subject)...)
 	}
 	attrs = append(attrs, slog.String("read", asked.read))
-	if asked.read == "next" {
+	if asked.read == "next" || asked.read == "at" {
 		attrs = append(attrs, slog.Uint64("from_sequence", asked.from))
 	}
 	if newest != 0 {
