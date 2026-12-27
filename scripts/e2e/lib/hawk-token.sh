@@ -1,9 +1,5 @@
 #!/bin/bash
-# The installer supplies log, cache, record, flock and timeout. The installed
-# command embeds its argument array; the tracked preflight receives it from the installer.
-if [[ ${1-} == --preflight && $# -gt 1 ]]; then
-  command=("${@:2}")
-fi
+# The installer writes log, cache, record, flock, timeout and the command array above this text.
 export -n log cache record flock timeout
 margin=300
 window=300

@@ -142,9 +142,7 @@ EOF
 chmod 0700 "$key_command"
 
 status=0
-key=$(log="$log" cache="$cache_dir/hawk-token.key" record="$dest/hawk-token.calls" flock="$flock" timeout="$timeout" \
-  /bin/bash "$installer_dir/hawk-token.sh" --preflight \
-  "${unsets[@]}" "${sets[@]}" "$hawk_token" 2>"$cache_dir/hawk-token.preflight") || status=$?
+key=$("$key_command" --preflight 2>"$cache_dir/hawk-token.preflight") || status=$?
 reason=$(<"$cache_dir/hawk-token.preflight")
 rm -f "$cache_dir/hawk-token.preflight"
 if [ "$status" != 0 ]; then
