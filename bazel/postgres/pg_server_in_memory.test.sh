@@ -22,6 +22,7 @@ cat >"$work/server" <<'SH'
 set -euo pipefail
 echo "server on $PORT" >>"$TEST_UNDECLARED_OUTPUTS_DIR/postgres-$PORT.log"
 echo data >"$TEST_TMPDIR/pg-$PORT"
+[[ -z ${GROW_MIB:-} ]] || head -c "${GROW_MIB}M" /dev/zero >"$TEST_TMPDIR/pg-$PORT.grown"
 echo "$$ $TEST_TMPDIR" >"$WHERE.new"
 mv -- "$WHERE.new" "$WHERE"
 exec sleep 600
@@ -51,7 +52,7 @@ start() {
   local name=$1 mib=$2 own=${3:-$work/$1/tmp}
   port=$((port + 1))
   mkdir -p -- "$work/$name/tmp" "$work/$name/outputs"
-  env PATH="$work/bin:$PATH" ON_DISK="$work/$name/tmp" WHERE="$work/$name/where" \
+  env PATH="$work/bin:$PATH" ON_DISK="$work/$name/tmp" WHERE="$work/$name/where" TEST_SIZE="${size:-small}" \
     PORT=$port PG_SHM_MIB="$mib" PG_SERVER=server RUNFILES_DIR="$work" \
     TEST_TMPDIR="$own" TEST_UNDECLARED_OUTPUTS_DIR="$work/$name/outputs" \
     "$launcher" 2>"$work/$name/stderr" &
@@ -71,10 +72,13 @@ absent() { [[ ! -e $1 ]] && echo true || echo false; }
 start no-room 1000000000
 check "without room for it, the server keeps its files in the test's directory" \
   "$(is "$directory" "$work/no-room/tmp")"
-check "and one line says why" "$(is "$(grep -c 'using disk: ' "$work/no-room/stderr")" 1)"
+check "and one line says why" "$(is "$(grep -c "using the test's directory: " "$work/no-room/stderr")" 1)"
 
 start own-memory 1 "$in_memory"
 check "a test directory in memory keeps the server's files" "$(is "$directory" "$in_memory")"
+
+size=medium start larger-test 1
+check "a larger test's server keeps its files in the test's directory" "$(is "$directory" "$work/larger-test/tmp")"
 
 start running 1
 running=$directory/pg-$port
@@ -87,12 +91,19 @@ start stopped 1
 kill -TERM "$launched"
 wait "$launched" || true
 check "a stopped server's files are gone" "$(absent "$directory")"
-check "and its log is in the test's outputs" "$(is "$(cat -- "$work/stopped/outputs/postgres-$port.log")" "server on $port")"
+check "and its log is in the test's outputs" "$(is "$(cat -- "$work/stopped/outputs/postgres-$port.log")" "PostgreSQL: using memory: $directory"$'\n'"server on $port")"
 
 start killed-server 1
 kill -KILL "$server"
 wait "$launched" || true
 check "a killed server's files are gone" "$(absent "$directory")"
+
+GROW_MIB=3 start outgrown 2
+timeout 10 tail -f --pid="$launched" /dev/null || true
+check "a server that outgrows its room is stopped" "$(kill -0 "$launched" 2>/dev/null && echo false || echo true)"
+check "and one line names the room and what to change" \
+  "$(is "$(grep -c 'stopped: its files take 4 MiB of .*, over the 2 MiB of room .*_SHM_MIB' "$work/outgrown/stderr")" 1)"
+check "and its files are gone" "$(absent "$directory")"
 
 OUTLIVE_LAUNCHER=yes start killed-early 1
 kill -KILL "$launched"

@@ -2,7 +2,7 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
-_SHM_MIB = 320
+_SHM_MIB = 512
 
 def postgres_server(
         name,
@@ -22,11 +22,13 @@ def postgres_server(
     after the test process ended, so none is left; 10 seconds leaves the checkpoint of a shutdown
     room before the SIGKILL.
 
-    pg_server_in_memory.sh keeps the server's files in /dev/shm where that has room for _SHM_MIB
-    for each server in it, and otherwise in the test's directories. A cluster holds 40 MiB when it
-    is new and up to 194 MiB after a small workload. 24 servers, the most that a machine with 8 GiB
-    there runs at a time, take 7.5 GiB at 320 MiB each. The launcher counts the running servers,
-    because the free space does not show what servers that started together have yet to write.
+    pg_server_in_memory.sh keeps a small test's server in /dev/shm where that has room for _SHM_MIB
+    for each server in it, and every other server in the test's directories. Only small tests run
+    before a merge, and a larger test's server can take more than 1 GiB. Dispatch's tests run at
+    most 8 at once on a server, and those of its API took up to 478 MiB with up to 14 small
+    databases. At 512 MiB, 16 servers fit in 8 GiB. The launcher counts the running servers,
+    because the free space does not show what servers that started together have yet to write. It
+    stops a server that outgrows its room, so that its own test fails and not another's.
 
     Args:
       name: the service's name.

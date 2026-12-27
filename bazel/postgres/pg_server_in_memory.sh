@@ -48,21 +48,28 @@ forward() {
   kill -s "$1" "${server:-$!}" 2>/dev/null || true
 }
 
-if [[ $(stat -f -c %T -- "$TEST_TMPDIR") == tmpfs ]]; then
-  exec "$launcher" "$@"
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
+say() {
+  printf 'PostgreSQL: %s\n' "$1" | tee -a -- ${outputs:+"$outputs/postgres-$PORT.log"} >&2
+}
+
+if [[ ${TEST_SIZE:-} != small ]]; then
+  reason="TEST_SIZE is '${TEST_SIZE:-}', not small"
+elif [[ $(stat -f -c %T -- "$TEST_TMPDIR") == tmpfs ]]; then
+  reason="it is in memory already"
+else
+  trap '[[ -z $memory ]] || rm -rf -- "$memory" || true' EXIT
+  take_memory
 fi
-trap '[[ -z $memory ]] || rm -rf -- "$memory" || true' EXIT
-take_memory
 if [[ -n $reason ]]; then
-  printf 'PostgreSQL: using disk: %s\n' "$reason" >&2
+  say "using the test's directory: $reason"
   exec "$launcher" "$@"
 fi
-printf 'PostgreSQL: using memory: %s\n' "$memory" >&2
+say "using memory: $memory"
 
 cluster="$TEST_TMPDIR/pg-$PORT"
 rm -rf -- "$cluster"
 ln -s -- "$memory/pg-$PORT" "$cluster"
-outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
 written=()
 if [[ -n $outputs ]]; then
   written=("postgres-$PORT.log" services-start.jsonl)
@@ -88,6 +95,18 @@ for file in "${written[@]}"; do
   ) &
   copies+=("$!")
 done
+(
+  exec {held}<&-
+  trap '' HUP INT QUIT TERM
+  while sleep 1 2>/dev/null >&2 && kill -0 "$server" 2>/dev/null; do
+    used=$(du -sm -- "$memory" 2>/dev/null | cut -f 1) || true
+    if ((used > PG_SHM_MIB)); then
+      say "stopped: its files take $used MiB of $shm, over the $PG_SHM_MIB MiB of room for one server (_SHM_MIB in bazel/postgres/defs.bzl)"
+      kill -KILL "$server"
+    fi
+  done
+) &
+watch=$!
 
 signalled=yes
 while [[ -n $signalled ]]; do
@@ -98,6 +117,8 @@ done
 if ((${#copies[@]} > 0)); then
   wait "${copies[@]}" || true
 fi
+kill -KILL "$watch" 2>/dev/null || true
+wait "$watch" 2>/dev/null || true
 
 rm -rf -- "$memory" || true
 trap - EXIT HUP INT QUIT TERM
