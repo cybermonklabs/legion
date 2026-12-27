@@ -89,6 +89,11 @@ func Apply(ctx context.Context, tx pgx.Tx, actor model.Actor, issue string, ops 
 	if err != nil {
 		return Written{}, err
 	}
+	for index := range preparedOps {
+		if preparedOps[index].Op == "create" && preparedOps[index].node.Kind == "block" {
+			preparedOps[index].node.ID = issue + "/tree#" + preparedOps[index].node.ID
+		}
+	}
 	var project, status string
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
 		`select project_key,status from issues where key=$1`,
@@ -164,6 +169,9 @@ func prepare(ops []Operation) ([]prepared, error) {
 		switch operation.Op {
 		case "create":
 			p.node = graphstore.NodeKey{Kind: operation.Kind, ID: uuid.NewString()}
+			if operation.Kind == graphstore.CriterionSupertag {
+				p.node.Kind = "block"
+			}
 		case "text", "set", "move", "delete":
 			p.node = keyOf(operation.Node)
 			if p.node.ID == "" {
@@ -172,8 +180,12 @@ func prepare(ops []Operation) ([]prepared, error) {
 		default:
 			return nil, refuse(InputInvalid, "unknown node operation %q", operation.Op)
 		}
-		if !graphstore.IsConversationNode(p.node.Kind) {
+		if !graphstore.IsConversationNode(p.node.Kind) &&
+			(p.node.Kind != "block" || p.Op == "create" && p.Kind != graphstore.CriterionSupertag) {
 			return nil, refuse(KindNotServed, "node kind %q takes no conversation operation", p.node.Kind)
+		}
+		if p.node.Kind == "block" && (p.Op == "set" || p.Serves != nil || p.Fields != nil || p.Selection != nil) {
+			return nil, refuse(InputInvalid, "a criterion takes only its text, parent and revision")
 		}
 		if (p.Op == "create" || p.Op == "text") && (p.Text == nil || strings.TrimSpace(*p.Text) == "") {
 			return nil, refuse(InputInvalid, "%s needs nonempty text", p.Op)
@@ -267,6 +279,9 @@ func write(ctx context.Context, tx pgx.Tx, actor model.Actor, issue, project str
 		return "", false, err
 	}
 	if op.Op == "create" {
+		if op.node.Kind == "block" && (!actor.Credential.IsPerson() || !graphstore.PersonOwnsCriterion(actor)) {
+			return "", false, refuse(InputInvalid, "only a person's own act writes a criterion")
+		}
 		state, err := create(ctx, tx, actor, at, issue, project, op)
 		return state, err == nil, err
 	}
@@ -274,12 +289,18 @@ func write(ctx context.Context, tx pgx.Tx, actor model.Actor, issue, project str
 	if err != nil {
 		return "", false, err
 	}
+	if held && op.node.Kind == "block" && stored.Supertag != graphstore.CriterionSupertag {
+		return "", false, refuse(KindNotServed, "only a criterion block takes a conversation operation")
+	}
 	facts, err := currentFacts(ctx, tx, op.node)
 	if err != nil {
 		return "", false, err
 	}
 	if !held || stored.Project != project || valueOf(facts, graphstore.TupleOfIssue) != issue {
 		return "", false, refuse(NotFound, "no conversation node %s on %s", address(op.node), issue)
+	}
+	if op.node.Kind == "block" && (!actor.Credential.IsPerson() || !graphstore.PersonOwnsCriterion(actor)) {
+		return "", false, refuse(InputInvalid, "only a person's own act writes a criterion")
 	}
 	if stored.State == graphstore.StateGone {
 		return "", false, refuse(Gone, "%s is gone", address(op.node))
@@ -301,6 +322,9 @@ func create(ctx context.Context, tx pgx.Tx, actor model.Actor, at time.Time, iss
 	storedActor := actor.Recorded()
 	node := graphstore.Node{Kind: op.node.Kind, ID: op.node.ID, Supertag: op.node.Kind, State: state,
 		Visibility: graphstore.VisibilityProject, Project: project, MadeAt: at, MadeBy: actor, Changed: true}
+	if op.node.Kind == "block" {
+		state, node.State, node.Supertag = graphstore.StateLive, graphstore.StateLive, graphstore.CriterionSupertag
+	}
 	nodes, tuples, _ := graphstore.AuthorFacts(node.Kind, node.ID, storedActor, at, graphstore.NoEvent)
 	nodes = append(nodes, node)
 	tuple := tupleFor(op.node, actor, at)
@@ -406,7 +430,10 @@ func update(ctx context.Context, tx pgx.Tx, actor model.Actor, at time.Time, sto
 		state = graphstore.StateProposed
 	}
 	var nodes []graphstore.Node
-	if state != stored.State {
+	if stored.Kind == "block" && state != graphstore.StateGone {
+		state = graphstore.StateLive
+	}
+	if state != stored.State || stored.Kind == "block" {
 		stored.State, stored.Restates, stored.KeepsCause, stored.Changed = state, false, true, true
 		stored.MadeBy, stored.MadeAt, stored.SourceEvent = actor, at, graphstore.NoEvent
 		nodes = []graphstore.Node{stored}
@@ -568,7 +595,7 @@ func nextRank(ctx context.Context, q store.Queryer, parent graphstore.NodeKey) (
 	var last string
 	err := q.QueryRow(ctx, `select coalesce(max(ord.to_id collate "C"),'') from (
 		`+graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-		`t.kind='part_of' and t.to_kind=$1 and t.to_id=$2 and t.from_kind in ('requirement','check')`)+`
+		`t.kind='part_of' and t.to_kind=$1 and t.to_id=$2 and t.from_kind in ('requirement','check','block')`)+`
 	) child cross join lateral (
 		select latest.to_id from (`+graphstore.CurrentTupleRead(`t.kind`, `t.to_id,t.asserted`,
 		`t.from_kind=child.from_kind and t.from_id=child.from_id and t.kind='rank' and t.to_kind='value'`)+`
@@ -580,7 +607,14 @@ func nextRank(ctx context.Context, q store.Queryer, parent graphstore.NodeKey) (
 	return rank.Between(last, ""), nil
 }
 
-func address(node graphstore.NodeKey) string { return "dispatch://" + node.Kind + "/" + node.ID }
+func address(node graphstore.NodeKey) string {
+	if node.Kind == "block" {
+		document, id, _ := strings.Cut(node.ID, "#")
+		issue, slug, _ := strings.Cut(document, "/")
+		return "dispatch://" + issue + "/artifact/" + slug + "#b-" + text.EncodeBlockID(id)
+	}
+	return "dispatch://" + node.Kind + "/" + node.ID
+}
 
 func keyOf(address string) graphstore.NodeKey {
 	if ref, ok := text.ParseRef(address, text.Origins{}); ok {

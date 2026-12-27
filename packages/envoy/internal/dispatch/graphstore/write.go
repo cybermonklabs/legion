@@ -171,7 +171,7 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		return
 	}
 	for _, node := range write.Nodes {
-		if IsConversationNode(node.Kind) {
+		if isConversationWrite(node) {
 			queueRefusal(b, ErrConversationState)
 			return
 		}

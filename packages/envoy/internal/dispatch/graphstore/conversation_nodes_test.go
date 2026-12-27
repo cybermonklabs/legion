@@ -104,6 +104,69 @@ func TestAnAgentCommentAPersonRepliedToLicenses(t *testing.T) {
 	}
 }
 
+func TestRequirementsKeepTheirCanonicalCriterionAsTheSource(t *testing.T) {
+	r := newPointerFixture(t)
+	ctx := t.Context()
+	makeCriterion := func(answer, issue, project string) Node {
+		criterion := pointerNode(blockKind, issue+"/tree#"+uuid.NewString())
+		criterion.Supertag, criterion.Project = "criterion", project
+		writeInOneTransaction(t, ctx, r.database.Pool, []Node{criterion}, []Tuple{
+			pointerTuple(blockKind, criterion.ID, TupleOfIssue, KindIssue, issue),
+			pointerTuple(blockKind, criterion.ID, TuplePartOf, KindAsk, answer),
+			pointerTuple(blockKind, criterion.ID, AttributeText, KindValue, "Keep the author's original ordering"),
+			pointerTuple(blockKind, criterion.ID, AttributeRank, KindValue, "a0"),
+		}, "the criterion the person wrote in the exchange")
+		return criterion
+	}
+	criterion := makeCriterion(sourceAsk(t, r, pointerIssue, true), pointerIssue, pointerProject)
+	for range 2 {
+		id := uuid.NewString()
+		if err := writeSourceBoundRequirement(t, r, pointerIssue, id, blockKind, criterion.ID); err != nil {
+			t.Fatalf("create a requirement under the person's criterion: %v", err)
+		}
+		parents, err := CurrentOut(ctx, r.database.Pool, KindRequirement, id, []string{TuplePartOf})
+		if err != nil || len(parents) != 1 || parents[0].ToKind != blockKind || parents[0].ToID != criterion.ID {
+			t.Fatalf("stored requirement parents = %v (%v), want the same canonical criterion", parents, err)
+		}
+	}
+	if _, err := r.database.Pool.Exec(ctx,
+		`insert into projects (key, name, default_assignee) values ('FAR', 'Other project', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	pointerSpec(t, ctx, r.database, "FAR", "FAR-1", 1, "A separate project")
+	foreign := makeCriterion(sourceAsk(t, r, "FAR-1", true), "FAR-1", "FAR")
+	if _, err := r.database.Pool.Exec(ctx, `update issues set parent_key='FAR-1' where key=$1`, pointerIssue); err != nil {
+		t.Fatal(err)
+	}
+	removedAsk := sourceAsk(t, r, pointerIssue, true)
+	removed := makeCriterion(removedAsk, pointerIssue, pointerProject)
+	if _, err := r.database.Pool.Exec(ctx, `update asks set answer=null, state='open' where id=$1`, removedAsk); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, candidate := range []struct {
+		name string
+		id   string
+	}{
+		{"a criterion whose source no longer qualifies", removed.ID},
+		{"a criterion in a different project even when it is an ancestor", foreign.ID},
+		{"a non-criterion block", r.paragraph},
+	} {
+		t.Run(candidate.name, func(t *testing.T) {
+			id := uuid.NewString()
+			before := countTuples(t, ctx, r.database)
+			var refusal *NeedsSourceError
+			if err := writeSourceBoundRequirement(t, r, pointerIssue, id, blockKind, candidate.id); !errors.As(err, &refusal) {
+				t.Fatalf("create under %s returned %v, want NeedsSourceError", candidate.name, err)
+			}
+			requireNoNode(t, ctx, r.database, KindRequirement, id)
+			if after := countTuples(t, ctx, r.database); after != before {
+				t.Fatalf("refused write left %d tuples, want the original %d", after, before)
+			}
+		})
+	}
+}
+
 func TestALaterRemovedParentLeavesTheNodeMarked(t *testing.T) {
 	r := newPointerFixture(t)
 	parent := sourceComment(t, r, "", model.Actor{Kind: "user", ID: "alice"})

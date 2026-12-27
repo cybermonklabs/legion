@@ -17,8 +17,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Auth: authAny, Versions: onlyV2,
 		Scope: scopeProject, ProjectOf: projectPathIssue, Sight: sightPath,
-		Description: "Apply one transaction of requirement and check operations on an issue. " +
-			"Create takes kind, text, a source address and, for a check, requirements it serves and its check fields. " +
+		Description: "Apply one transaction of requirement, check and criterion operations on an issue. " +
+			"Create takes kind, text and an ordinary source address; a criterion is a block with the criterion supertag. " +
+			"A check also names the requirements it serves and its check fields. " +
 			"Text, set, move and delete take a node address and may name the revision read by the caller. " +
 			"A refused operation leaves every node and relation as it was.",
 		Handler: s.applyConversationNodes, Resource: "node-operations", Kind: kindCollection,

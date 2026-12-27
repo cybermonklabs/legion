@@ -1487,7 +1487,21 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		setStored(&node, stored)
 		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	var criteria []string
+	for _, id := range ids {
+		document, _, _ := strings.Cut(id, "#")
+		if strings.HasSuffix(document, "/tree") {
+			criteria = append(criteria, id)
+		}
+	}
+	if len(criteria) == 0 {
+		return nil
+	}
+	return loadConversationNodes(ctx, q, who, BlockNodeKind, false, noScopes, criteria, nodes)
 }
 
 // blockNodesAddressed is how loadBlockNodes names the blocks it reads, and the arguments that

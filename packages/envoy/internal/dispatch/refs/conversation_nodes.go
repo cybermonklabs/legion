@@ -34,10 +34,14 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 		}
 		viewerSQL = access.ResolveArgumentSQL("$5")
 	}
+	filter := ""
+	if kind == BlockNodeKind {
+		filter = " and held.supertag='criterion'"
+	}
 	rows, err := q.Query(ctx, `with viewer as materialized (select `+viewerSQL+` as arg)
 	select held.id, held.made_by, held.made_at, held.state, held.visibility,
 		coalesce(held.project_key,''), `+conversationIssueSQL(`held.kind`, `held.id`)+`,
-		coalesce(heads.last_transaction_id::text,''), `+StandingTextSQL(`held`, `$4`)+`,
+		coalesce(heads.last_transaction_id::text,''), `+conversationTextSQL(`held`, `$4`)+`,
 		parent.to_kind,parent.to_id,(parent_row.project_key is null or
 			`+access.ProjectClause("parent_row.project_key", "viewer.arg")+`), coalesce((select jsonb_agg(
 			jsonb_build_object('kind',related.to_kind,'id',related.to_id,'removed',served.state='gone')
@@ -51,7 +55,7 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 	from graph_nodes held cross join viewer left join graph_node_heads heads on heads.kind=held.kind and heads.id=held.id
 	left join lateral (`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`) parent on true
 	left join graph_nodes parent_row on parent_row.kind=parent.to_kind and parent_row.id=parent.to_id
-	where `+heldNodesWhere(kind)+` and `+access.ProjectClause("held.project_key", "viewer.arg")+
+	where `+heldNodesWhere(kind)+filter+` and `+access.ProjectClause("held.project_key", "viewer.arg")+
 		` and `+VisibleRow("held", "$4"), kind, ids, graphstore.StateGone, VisibilityArg(who), argument)
 	if err != nil {
 		return err
@@ -73,10 +77,13 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 			rows.Close()
 			return err
 		}
-		node.Ref = StoreRef(kind, node.ID)
+		node.Ref = conversationReference(kind, node.ID)
 		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
 			rows.Close()
 			return err
+		}
+		if kind == BlockNodeKind && pKind != nil && (*pKind != "ask" && *pKind != "comment" && *pKind != "message") {
+			continue
 		}
 		if parentVisible && pKind != nil && pID != nil {
 			node.Parent = &model.NodeParent{Kind: *pKind, ID: *pID, Ref: conversationReference(*pKind, *pID)}
@@ -104,6 +111,13 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 	}
 	for _, node := range loaded {
 		node.Fields = attributes[Target{Kind: node.Kind, ID: node.ID}]
+		if kind == BlockNodeKind {
+			if node.Fields == nil {
+				node.Fields = map[string]string{}
+			}
+			node.Fields["type"] = graphstore.CriterionSupertag
+			_, node.BlockID, _ = strings.Cut(node.ID, "#")
+		}
 		if node.Parent != nil {
 			present, err := graphstore.ConversationSourcePresent(ctx, q, node.Parent.Kind, node.Parent.ID)
 			if err != nil {
@@ -176,10 +190,11 @@ func ReadConversationPage(ctx context.Context, q store.Queryer, who model.Actor,
 	)
 	select owned.from_kind, owned.from_id
 		from (`+graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-		`t.to_kind='issue' and t.to_id in (select key from readable) and t.kind='of_issue' and t.from_kind in ('requirement','check')
+		`t.to_kind='issue' and t.to_id in (select key from readable) and t.kind='of_issue' and t.from_kind in ('requirement','check','block')
 		and t.from_id collate "C">$2 and ($5='' or t.from_kind=$5)`)+`) owned
 		join graph_nodes live on live.kind=owned.from_kind and live.id=owned.from_id
-		where owned.asserted and live.state<>'gone' and `+VisibleRow("live", "$3")+`
+		where owned.asserted and live.state<>'gone' and (owned.from_kind<>'block' or live.supertag='criterion')
+			and `+VisibleRow("live", "$3")+`
 		order by owned.from_id collate "C" limit $4`, issue, read.After, VisibilityArg(who), conversationPageSize+1, read.Kind, read.Ancestors, all, projects)
 	if err != nil {
 		return ConversationPage{}, err

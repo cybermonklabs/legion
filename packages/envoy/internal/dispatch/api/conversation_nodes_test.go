@@ -90,6 +90,74 @@ func TestARequirementUnderAnAnsweredAskIsWrittenProposedForASession(t *testing.T
 	}
 }
 
+func TestCanonicalCriterionKeepsRequirementsInTheSameExchange(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	source := conversationSource(t, r, true)
+	create := map[string]any{
+		"op": "create", "kind": "criterion", "under": source, "text": "Keep the order I chose.",
+	}
+	requireRefusedNaming(t, "a session cannot write the person's criterion",
+		conversationOperation(r.issue.Key, create, r.asFirst), http.StatusBadRequest, "NODE_OPERATION_INPUT")
+	criterion := createConversationNode(t, r, r.asAlice, create).Nodes[0]
+	if criterion.State != "live" {
+		t.Fatalf("the person's criterion is %q, want live", criterion.State)
+	}
+	first := createConversationNode(t, r, r.asFirst, requirementFrom(criterion.Address)).Nodes[0]
+	second := createConversationNode(t, r, r.asFirst, requirementFrom(criterion.Address)).Nodes[0]
+	check := createConversationNode(t, r, r.asFirst, map[string]any{
+		"op": "create", "kind": "check", "under": first.Address,
+		"serves": []string{first.Address, second.Address},
+		"text": "Reload and compare the saved ordering",
+		"fields": map[string]any{"negative_control": "Reverse the saved ordering"},
+	}).Nodes[0]
+
+	for _, as := range []sender{r.asAlice, r.asSecond} {
+		read := as(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/conversation-nodes", nil)
+		if read.Code != http.StatusOK {
+			t.Fatalf("reopen the exchange: %d %s", read.Code, read.Body)
+		}
+		nodes := decodeBody[struct{ Nodes []model.GraphNode }](t, read).Nodes
+		if len(nodes) != 4 {
+			t.Fatalf("read %d nodes, want the criterion, two requirements and one shared check: %s", len(nodes), read.Body)
+		}
+		seen := make(map[string]bool, len(nodes))
+		for _, node := range nodes {
+			seen[node.Ref] = true
+			if node.Parent == nil {
+				t.Fatalf("reopened %s has no stored parent", node.Ref)
+			}
+			switch node.Ref {
+			case criterion.Address:
+				if node.Kind != "block" || node.Fields["type"] != "criterion" ||
+					"dispatch://ask/"+node.Parent.ID != source || node.Text != "Keep the order I chose." ||
+					len(node.MadeBy) != 1 || node.MadeBy[0].Kind != "user" || node.MadeBy[0].ID != "alice" {
+					t.Fatalf("criterion identity or source changed on reload: %+v", node)
+				}
+			case first.Address, second.Address:
+				if node.Parent.Ref != criterion.Address {
+					t.Fatalf("requirement %s reopened under %s, want %s", node.Ref, node.Parent.Ref, criterion.Address)
+				}
+			case check.Address:
+				if node.Parent.Ref != first.Address || len(node.Serves) != 2 ||
+					!slices.Contains(node.Serves, first.Address) || !slices.Contains(node.Serves, second.Address) {
+					t.Fatalf("the one shared check lost its placement or coverage: %+v", node)
+				}
+			default:
+				t.Fatalf("unrelated node in reopened exchange: %s", node.Ref)
+			}
+		}
+		for _, address := range []string{criterion.Address, first.Address, second.Address, check.Address} {
+			if !seen[address] {
+				t.Fatalf("reopened exchange omitted %s", address)
+			}
+		}
+	}
+	create["under"] = conversationSource(t, r, false)
+	requireRefusedNaming(t, "criterion without a qualified exchange",
+		conversationOperation(r.issue.Key, create, r.asAlice), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+}
+
 func TestOnlyApproveScopeSettlesARequirementOrACheck(t *testing.T) {
 	t.Parallel()
 	r := newSettleRig(t)

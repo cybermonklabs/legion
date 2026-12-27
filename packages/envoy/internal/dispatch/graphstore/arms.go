@@ -46,7 +46,7 @@ func writeArms(b *store.WriteBatch, first int, nodes []Node, tuples []Tuple, cla
 		return "", nil, Uncaused{}, err
 	}
 	for _, node := range nodes {
-		if IsConversationNode(node.Kind) {
+		if isConversationWrite(node) {
 			return "", nil, Uncaused{}, ErrConversationState
 		}
 	}
