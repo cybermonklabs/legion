@@ -119,14 +119,15 @@
 set -Eeuo pipefail
 
 
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/subreaper.sh
+. "$e2e_script_dir/lib/subreaper.sh"
 
 
 
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/tmux-deployment.sh
+. "$e2e_script_dir/lib/tmux-deployment.sh"
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

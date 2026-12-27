@@ -1410,7 +1410,7 @@ launch() {
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   : >"$R/out.txt"
   if ! tmux new-session -d -s "$session" -x 200 -y 50 \
-    bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/launch-pane.sh \
+    bash "$here/launch-pane.sh" \
       outer "$R" "$work/views/${R##*/}" "$bwrap" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
     fail "cannot start the agent's tmux session $session"
   fi

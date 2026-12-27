@@ -1,7 +1,9 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables named below are the caller's to set or read
 
+case ${BASH_SOURCE[0]} in */*) tmux_deployment_dir=${BASH_SOURCE[0]%/*} ;; *) tmux_deployment_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=rig-services.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig-services.sh
+. "$tmux_deployment_dir/rig-services.sh"
+unset tmux_deployment_dir
 
 drop_role_environment() {
   local name role=${LEGION_ROLE+set}

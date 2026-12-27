@@ -3,8 +3,9 @@ set -euo pipefail
 
 me=install-model-gateway
 model=anthropic/claude-opus-4-8
+case ${BASH_SOURCE[0]} in */*) installer_dir=${BASH_SOURCE[0]%/*} ;; *) installer_dir=. ;; esac
 # shellcheck source=lib/omp-home.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/omp-home.sh
+. "$installer_dir/omp-home.sh"
 
 refuse() {
   echo "$me: $*" >&2
@@ -74,7 +75,7 @@ flock=$(command -v flock) || fail "flock is not on PATH: the key command holds a
 timeout=$(command -v timeout) || fail "timeout is not on PATH: the key command bounds its mint by it"
 [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] ||
   fail "DBUS_SESSION_BUS_ADDRESS is unset: hawk-token reads the hawk login from the keyring over the session bus"
-gateway=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/model-gateway-url.sh) || exit 1
+gateway=$(bash "$installer_dir/model-gateway-url.sh") || exit 1
 
 dest=$(realpath -m -- "$dest")
 case "$dest" in *[!A-Za-z0-9/._-]*) refuse "--dest $dest holds a character a plain \`!command\` word cannot" ;; esac
@@ -136,13 +137,13 @@ EOF
   printf 'timeout=%q\n' "$timeout"
   words=$(printf '%q ' "${unsets[@]}" "${sets[@]}" "$hawk_token")
   printf 'command=(%s)\n' "${words% }"
-  cat "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/hawk-token.sh
+  cat "$installer_dir/hawk-token.sh"
 } >"$key_command"
 chmod 0700 "$key_command"
 
 status=0
 key=$(log="$log" cache="$cache_dir/hawk-token.key" record="$dest/hawk-token.calls" flock="$flock" timeout="$timeout" \
-  /bin/bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/hawk-token.sh --preflight \
+  /bin/bash "$installer_dir/hawk-token.sh" --preflight \
   "${unsets[@]}" "${sets[@]}" "$hawk_token" 2>"$cache_dir/hawk-token.preflight") || status=$?
 reason=$(<"$cache_dir/hawk-token.preflight")
 rm -f "$cache_dir/hawk-token.preflight"

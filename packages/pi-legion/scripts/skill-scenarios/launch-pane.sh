@@ -2,7 +2,7 @@
 mode=$1
 shift
 if [[ $mode == outer ]]; then
-  "$BASH" "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/launch-pane.sh pane "$@" 2>&1 | cat >>"$1/out.txt"
+  "$BASH" "${BASH_SOURCE[0]}" pane "$@" 2>&1 | cat >>"$1/out.txt"
   status=${PIPESTATUS[0]}
   printf 'exit=%s\n' "$status" >>"$1/out.txt"
   exit "$status"

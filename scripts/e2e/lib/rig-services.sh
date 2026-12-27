@@ -1,7 +1,9 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the run's names (work, pg_container, the ports …) are the caller's; what it sets is the caller's to read
 
+case ${BASH_SOURCE[0]} in */*) rig_services_dir=${BASH_SOURCE[0]%/*} ;; *) rig_services_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=docker-call.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/docker-call.sh
+. "$rig_services_dir/docker-call.sh"
+unset rig_services_dir
 
 rig_service_wait=300
 rig_docker_wait=30

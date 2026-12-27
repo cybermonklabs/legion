@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 if [[ $1 != clean ]]; then
-  exec env -i "$BASH" "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/launch-rpc.sh clean "$@"
+  exec env -i "$BASH" "${BASH_SOURCE[0]}" clean "$@"
 fi
 shift
 rpc_fd=$1 rpc_wake=$2 rpc_answered=$3 rpc_ended=$4 R=$5 cwd=$6 sessions=$7 omp=$8

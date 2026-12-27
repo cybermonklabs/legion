@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 
+case ${BASH_SOURCE[0]} in */*) rpc_dir=${BASH_SOURCE[0]%/*} ;; *) rpc_dir=. ;; esac
 rpc_poll=10
 rpc_cwd=''
 rpc_session=''
@@ -489,7 +490,7 @@ launch_rpc() {
     # shellcheck disable=SC2034
     rpc_controller_started_ms=$launched
   fi
-  start_process omp bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/launch-rpc.sh \
+  start_process omp bash "$rpc_dir/launch-rpc.sh" \
     "$rpc_fd" "$rpc_wake" "$rpc_answered" "$rpc_ended" "$R" "${rpc_cwd:-$R/cwd}" "${rpc_sessions:-$R/sessions}" "$omp" "${session[@]}"
   exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
   rpc_ended=$ended

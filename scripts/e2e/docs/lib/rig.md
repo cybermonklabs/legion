@@ -6,7 +6,8 @@ Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy
 [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 
 ```sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/rig.sh # from a driver in scripts/e2e
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
+. "$e2e_script_dir/lib/rig.sh" # from a driver in scripts/e2e
 ```
 
 The caller sets `root` (the checkout), `work` (the run's scratch directory), `evidence` (each service started by `start_process` logs to `$evidence/logs/<name>.log`) and `timeout_hook` (empty, or a function a timed-out wait runs before it fails), and defines `note` and `fail`, which exits.

@@ -1,5 +1,7 @@
 # shellcheck shell=bash
 
+case ${BASH_SOURCE[0]} in */*) loopback_dsn_dir=${BASH_SOURCE[0]%/*} ;; *) loopback_dsn_dir=. ;; esac
+
 require_loopback_dsn() {
   local -
   set +x
@@ -28,7 +30,7 @@ psql_env() {
   local -
   set +x
   # shellcheck source-path=SCRIPTDIR/../../../packages/envoy/scripts/lib source=../../../packages/envoy/scripts/lib/pg-url.sh
-  . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"/packages/envoy/scripts/lib/pg-url.sh
+  . "$loopback_dsn_dir/../../../packages/envoy/scripts/lib/pg-url.sh"
   pg_url_run "${!1}" psql "${@:2}"
 }
 

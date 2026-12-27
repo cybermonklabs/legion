@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) run_server_dir=${BASH_SOURCE[0]%/*} ;; *) run_server_dir=. ;; esac
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 case "${DISPATCH_E2E_PROCESSES:-1}" in
@@ -364,7 +365,7 @@ if [ "$migrate_step" = "1" ]; then
     exit 1
   fi
   DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
-    bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/migrate-database.sh \
+    bash "$run_server_dir/migrate-database.sh" \
       "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi

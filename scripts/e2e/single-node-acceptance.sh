@@ -9,8 +9,9 @@
 
 
 set -Eeuo pipefail
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/subreaper.sh
+. "$e2e_script_dir/lib/subreaper.sh"
 
 usage() {
   printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \

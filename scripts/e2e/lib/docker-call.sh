@@ -1,5 +1,7 @@
 # shellcheck shell=bash
 
+# Absolute and resolved, unlike the other libraries' directories: it becomes a PATH entry and the
+# exported guard, which a child that changes directory must still find.
 docker_call_dir=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")") || return
 docker_call_program=$docker_call_dir/docker-call.py
 # Keep one guard on PATH when a rig starts another rig. Only the bounded

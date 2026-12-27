@@ -3,10 +3,11 @@ set -euo pipefail
 
 me=install-key-file-model-route
 model=anthropic/claude-opus-4-8
+case ${BASH_SOURCE[0]} in */*) installer_dir=${BASH_SOURCE[0]%/*} ;; *) installer_dir=. ;; esac
 # shellcheck source=lib/model-endpoint.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/model-endpoint.sh
+. "$installer_dir/model-endpoint.sh"
 # shellcheck source=lib/omp-home.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/omp-home.sh
+. "$installer_dir/omp-home.sh"
 
 refuse() {
   echo "$me: $*" >&2
@@ -141,13 +142,13 @@ EOF
   printf 'log=%q\n' "$log"
   printf 'record=%q\n' "$dest/anthropic-key.calls"
   printf 'key_file=%q\n' "$key_file"
-  cat "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/anthropic-key.sh
+  cat "$installer_dir/anthropic-key.sh"
 } >"$key_command"
 chmod 0700 "$key_command"
 
 status=0
 key=$(log="$log" record="$dest/anthropic-key.calls" key_file="$key_file" \
-  /bin/bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/anthropic-key.sh --preflight \
+  /bin/bash "$installer_dir/anthropic-key.sh" --preflight \
   2>"$key_dir/anthropic-key.preflight") || status=$?
 reason=$(<"$key_dir/anthropic-key.preflight")
 rm -f "$key_dir/anthropic-key.preflight"

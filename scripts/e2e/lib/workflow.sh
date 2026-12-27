@@ -102,8 +102,9 @@ notice_deliveries() {
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
 
 
+case ${BASH_SOURCE[0]} in */*) workflow_lib=${BASH_SOURCE[0]%/*} ;; *) workflow_lib=. ;; esac
 # shellcheck source=lib/github-apps.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/github-apps.sh
+. "$workflow_lib/github-apps.sh"
 implement_app_login=
 review_app_login=
 read_app_logins() {
