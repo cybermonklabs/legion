@@ -1,9 +1,13 @@
 package roleservice_test
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -101,5 +105,40 @@ func TestAClaimEndsTheKeyOfTheRoleThatItTakes(t *testing.T) {
 	hard.Mode = native.RoleClaimModeHard
 	if got := engine.Claim(t.Context(), other, hard); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= first.HolderEpoch || stands() {
 		t.Errorf("a hard claim of a suspended role = %+v, and its key stands %t; want an epoch above %d and no key", got, stands(), first.HolderEpoch)
+	}
+}
+
+type unreadable struct{ roleservice.Bucket }
+
+func (unreadable) Read(context.Context, string) (roleservice.Record, error) {
+	return roleservice.Record{}, errors.New("the record is there and cannot be read")
+}
+
+func TestNothingIsDecidedOnARecordThatCannotBeRead(t *testing.T) {
+	for name, hide := range map[string]func(*roleservice.Stores){
+		"the lease":                   func(s *roleservice.Stores) { s.Leases = unreadable{s.Leases} },
+		"the key of a suspended role": func(s *roleservice.Stores) { s.Links = unreadable{s.Links} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			world := storetest.NewWorld(time.Now())
+			stores := world.Stores()
+			hide(&stores)
+			engine := roleservice.New(stores, world.Now, slog.New(slog.DiscardHandler))
+			by, hard := agent("ses_a"), soft("p1")
+			hard.Mode = native.RoleClaimModeHard
+			if got := engine.Claim(t.Context(), by, hard); got.Result != native.RoleClaimResultUnavailable || got.RetryAfterMs == 0 {
+				t.Errorf("Claim = %+v, want unavailable", got)
+			}
+			if got := engine.ReadHolder(t.Context(), by, native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"}); got.Result != native.LeaseResultUnavailable {
+				t.Errorf("ReadHolder = %+v, want unavailable", got)
+			}
+			ask := native.RoleReleaseRequest{Mode: native.RoleReleaseModeRelease, HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: 1}}
+			if got := engine.Release(t.Context(), by, ask); got.Result != native.RoleEndResultUnavailable {
+				t.Errorf("Release = %+v, want unavailable", got)
+			}
+			if record, err := world.Leases.Read(t.Context(), "ACME.reviewer"); err != nil || record.Found {
+				t.Errorf("a lease was written: %+v (%v)", record, err)
+			}
+		})
 	}
 }

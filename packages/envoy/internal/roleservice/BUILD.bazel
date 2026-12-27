@@ -21,6 +21,7 @@ go_test(
     size = "small",
     srcs = ["claim_test.go"],
     deps = [
+        ":roleservice",
         "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/rolelease",
