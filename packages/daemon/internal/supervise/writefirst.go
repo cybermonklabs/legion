@@ -14,6 +14,7 @@ type afterRecord struct {
 	forgetProcess bool
 	lost          *lostSession
 	told          *providerErrorNotice
+	retrying      *repeatedFailure
 }
 
 type lostSession struct {
@@ -33,11 +34,15 @@ func (a afterRecord) join(b afterRecord) afterRecord {
 	if b.told != nil {
 		a.told = b.told
 	}
+	if b.retrying != nil {
+		a.retrying = b.retrying
+	}
 	return a
 }
 
 func (a afterRecord) empty() bool {
-	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil
+	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
+		a.retrying == nil
 }
 
 type processStop struct {
@@ -114,6 +119,9 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	}
 	if n := a.told; n != nil {
 		m.tellProviderErrorRun(*n)
+	}
+	if r := a.retrying; r != nil && m.deps.ArchitectRetrying != nil {
+		m.deps.ArchitectRetrying(r.claim, r.cause, r.detail)
 	}
 }
 

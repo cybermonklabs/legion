@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type GatedStepsPublish struct {
@@ -41,7 +42,8 @@ type DesignNewsReconcile struct{}
 func (DesignNewsReconcile) OutboxKind() OutboxKind { return OutboxKindDesignChanges }
 
 type RoleHoldersPublish struct {
-	Issue string `json:"issue"`
+	Issue    string                  `json:"issue"`
+	Failures []supervise.RoleFailure `json:"failures,omitempty"`
 }
 
 func (RoleHoldersPublish) OutboxKind() OutboxKind { return OutboxKindRoleHoldersPublish }

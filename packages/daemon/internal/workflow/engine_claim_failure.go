@@ -23,13 +23,17 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if fact.Role == claim.RoleArchitect {
+	if fact.Role == claim.RoleArchitect && !fact.Retrying {
 		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
-		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
+		if fact.Retrying {
+			return intake.Result{}, nil
+		}
+		failure := noticeFailure(fact)
+		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: failure, Reason: deathReason(fact, failure != nil)}
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
@@ -37,14 +41,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		restarted := rootRestartSentence(*issue, restart)
-		died.Reason += restarted
-		if err := e.notice(ctx, tx, issue.Key, died); err != nil {
-			return intake.Result{}, err
-		}
-		failure := noticeFailure(fact)
-		died.Failure, died.Reason = failure, strings.TrimPrefix(deathReason(fact, failure != nil)+restarted, " ")
-		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
+		died.Reason = strings.TrimPrefix(died.Reason+rootRestartSentence(*issue, restart), " ")
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
@@ -54,6 +52,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
+		if fact.Retrying {
+			failed.Reason = childRetryReason(*issue)
+			return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
+		}
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
 		switch {
 		case err != nil:

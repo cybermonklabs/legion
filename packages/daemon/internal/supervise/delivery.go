@@ -1146,8 +1146,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	if err != nil {
 		retired.CompletedPhase = m.claim.CompletedPhase
 	}
-	writtenWork := retired.WorkAdvance
-	retired.WorkAdvance = WorkAdvance{}
+	writtenWork, writtenFailures := retired.WorkAdvance, retired.Failures
+	retired.WorkAdvance, retired.Failures = WorkAdvance{}, nil
 	retired.CompletionWrite = PhaseCompletion{}
 	retired.Over = m.claim.Over
 	if p.ID == m.askConfirmed {
@@ -1166,6 +1166,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	}
 	if err == nil {
 		m.confirmWork(writtenWork)
+		m.confirmFailures(writtenFailures)
 	}
 	m.completedTask = ""
 	m.forgetOutstanding()

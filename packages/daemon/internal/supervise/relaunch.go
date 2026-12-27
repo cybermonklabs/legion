@@ -3,6 +3,8 @@ package supervise
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -11,6 +13,10 @@ import (
 func RelaunchSentence(ended EndedWork) string { return relaunchSentence(ended, false) }
 
 func relaunchSentence(ended EndedWork, task bool) string {
+	failed := failedStartsSentence(ended)
+	if ended.Cause == "" {
+		return failed
+	}
 	cutTask := task && ended.TaskTurn
 	process := "Your previous process"
 	if cutTask {
@@ -62,12 +68,25 @@ func relaunchSentence(ended EndedWork, task bool) string {
 		said = append(said, stopped)
 	}
 	said = append(said, "No result of that work will come to you.", "Your transcript does not say so.")
+	if failed != "" {
+		said = append(said, failed)
+	}
 	if task {
 		said = append(said, "Before you do any of that work again, check what it already did.", "Then continue the task.")
 	} else {
 		said = append(said, "Before you start any of that work again, check what it already did.")
 	}
 	return strings.Join(said, " ")
+}
+
+func failedStartsSentence(ended EndedWork) string {
+	switch ended.FailedStarts {
+	case 0:
+		return ""
+	case 1:
+		return "Before this start, one start of you failed: " + strconv.Quote(ended.StartFailure) + "."
+	}
+	return fmt.Sprintf("Before this start, %d starts of you failed; the last failed with %s.", ended.FailedStarts, strconv.Quote(ended.StartFailure))
 }
 
 func (e EndedWork) inFrontOf(d Delivery) EndedWork {
@@ -113,7 +132,7 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork
-	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
+	if !ended.Tells() || ended.Cause == "" || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
 		return nil
 	}
 	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",

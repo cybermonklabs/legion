@@ -175,32 +175,41 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
-	if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+	if err := r.wakeForNotice(ctx, tree, architect, payload.Kind); err != nil {
 		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
 
-func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {
-	root := tree.root
-	own, err := claim.NewToken(tree.project, root.Key, claim.RoleArchitect)
-	if err != nil || own != architect || r.pool == nil || r.records == nil {
+func (r *outbox) wakeForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token, kind record.NoticeKind) error {
+	if r.pool == nil || r.records == nil {
+		return nil
+	}
+	woken, found := tree.root, false
+	for _, issue := range tree.issues {
+		own, err := claim.NewToken(tree.project, issue.Key, claim.RoleArchitect)
+		if err == nil && own == architect && (issue.Key == tree.root.Key || kind == "worker-died") {
+			woken, found = issue, true
+			break
+		}
+	}
+	if !found {
 		return nil
 	}
 	held := r.supervisedClaim(architect)
-	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
+	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(woken) || tree.root.Lingers() {
 		return nil
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := r.records.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
+		run, err := r.records.RoleRun(ctx, tx, architect, woken, claim.RoleArchitect)
 		if err != nil {
 			return err
 		}
 		run.Claim = nil
-		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming {
+		if _, coming := workflow.ArchitectStartPending(woken, 0, run); coming {
 			return nil
 		}
-		start, err := record.NewOutboxRow(root.Key, workflow.SessionWakeRow(root, pods.WakeRoleMessage, string(architect)), r.now())
+		start, err := record.NewOutboxRow(woken.Key, workflow.SessionWakeRow(woken, pods.WakeRoleMessage, string(architect)), r.now())
 		if err != nil {
 			return err
 		}
@@ -208,7 +217,7 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 			return err
 		}
 		pg.OnCommit(ctx, func() {
-			r.log.Info("outbox notice starts the root architect whose session ended", "issue", root.Key, "architect", architect)
+			r.log.Info("outbox notice starts the architect whose session ended", "issue", woken.Key, "architect", architect)
 		})
 		return nil
 	})

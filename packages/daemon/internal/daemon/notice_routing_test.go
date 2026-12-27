@@ -744,7 +744,7 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			}
 			root := readIssue(t, pool, "LEGION-1")
 			tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *root, issues: map[string]record.Issue{root.Key: *root}}}
-			if err := runner.wakeRootForNotice(context.Background(), tree, token); err != nil {
+			if err := runner.wakeForNotice(context.Background(), tree, token, "worker-died"); err != nil {
 				t.Fatalf("the notice's next attempt: %v", err)
 			}
 			if again := architectStartsOf(t, pool, "LEGION-1"); len(again) != 1 {

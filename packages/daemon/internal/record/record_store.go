@@ -621,7 +621,6 @@ type Store interface {
 	EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error
 
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
-	RoleFailures(ctx context.Context, tx pgx.Tx, issue string) ([]RoleFailure, error)
 	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error)
 
 	StatePublished() bool
