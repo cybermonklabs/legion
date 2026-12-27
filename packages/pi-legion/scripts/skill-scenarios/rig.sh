@@ -4205,6 +4205,7 @@ cmd_batch_scored() {
   lock_services
   batch_scenario=$scenario
   on_exit stop_batch
+  sleep 600
   services_up 1
   for label in "$@"; do
     load_label "$label"
