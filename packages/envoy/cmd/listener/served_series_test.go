@@ -78,6 +78,8 @@ func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 func TestTheListenerExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testing.T) {
 	t.Parallel()
 	always := []string{
+		`stream="ENVOY_NOTIFICATIONS",writer="listener_session"`,
+		`stream="ENVOY_NOTIFICATIONS",writer="listener_role"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="handover_record"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="takeover_record"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="kept_role_cursor"`,

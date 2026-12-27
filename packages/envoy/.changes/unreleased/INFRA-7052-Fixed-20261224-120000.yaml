@@ -11,7 +11,9 @@ body: |-
   redelivery state and the CI pending jobs that find no value confirm that answer through the
   stream's leader (`bus.ReadSubject`), and answer the store unavailable where the leader cannot
   read the key. The listener and Dispatch count each such answer on
-  `envoy_unreadable_subject_total` under the writer's own label, and export the series of every
+  `envoy_unreadable_subject_total` under the writer's own label, beside the listener's
+  `listener_session` and `listener_role` stored-message reads and, under `dispatch`, Dispatch's
+  own stored-message reads of the notification stream, and export the series of every
   writer their settings open at 0 from the process's start, not from when the writer opens, so
   that a writer's first counts are not lost with the first sample of a series. Both processes also
   export each count as a gauge beside its counter, which serves each series the counter holds, at

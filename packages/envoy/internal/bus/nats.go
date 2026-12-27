@@ -108,7 +108,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
-	unreadableSubjects          *metrics.Counter
+	unreadable                  unreadableSeries
 	subjectGuardRequests        jetStreamRequests
 	storeFullRefusals           *metrics.Counter
 }
@@ -460,8 +460,8 @@ type Client struct {
 	dialClock               clock.Clock
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
-	unreadableSubjects      *metrics.Counter
 	subjectGuardRequests    jetStreamRequests
 	storeFullRefusals       *metrics.Counter
 
@@ -645,16 +645,15 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
+		unreadable:                  opts.unreadable,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
-		unreadableSubjects:          opts.unreadableSubjects,
 		subjectGuardRequests:        opts.subjectGuardRequests,
 		storeFullRefusals:           opts.storeFullRefusals,
 	}
-	c.subjectGuard().RegisterUnreadableSeries(ClientUnreadableSeries()...)
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}

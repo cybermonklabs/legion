@@ -36,7 +36,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		var err error
 		state.unreadableSubjects = bus.RegisterUnreadableSubjects(state.met, dispatchUnreadableSeries(state.appCfg)...)
 		state.storeFullRefusals = bus.RegisterStoreFullRefusals(state.met)
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"), bus.WithUnreadableSubjects(state.unreadableSubjects),
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"), bus.WithUnreadableSubjects(state.unreadableSubjects, dispatchUnreadableWriter),
 			bus.WithStoreFullRefusals(state.storeFullRefusals))
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
@@ -98,8 +98,10 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	return closeStream, closeNATS
 }
 
+const dispatchUnreadableWriter = "dispatch"
+
 func dispatchUnreadableSeries(app *auth.AppConfig) []bus.UnreadableSeries {
-	series := bus.ClientUnreadableSeries()
+	series := bus.ClientUnreadableSeries(dispatchUnreadableWriter)
 	if app == nil || app.PEM == "" {
 		return series
 	}

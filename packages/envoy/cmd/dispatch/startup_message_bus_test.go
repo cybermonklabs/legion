@@ -18,6 +18,7 @@ import (
 func TestDispatchExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testing.T) {
 	t.Parallel()
 	client := []string{
+		`stream="ENVOY_NOTIFICATIONS",writer="dispatch"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="handover_record"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="takeover_record"`,
 		`stream="ENVOY_NOTIFICATIONS",writer="kept_role_cursor"`,

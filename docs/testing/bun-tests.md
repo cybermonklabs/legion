@@ -44,7 +44,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   the most one run holds at once, times the runs that may share the host, because a tmpfs is often small (a Kubernetes pod's is 64 MiB), keeps what a stopped run never removed, and fails a write past its end with ENOSPC.
   tmpfs charges a page for each file that holds data, so a suite that removes files it has read holds less.
   Both remove a tree a test left read-only:
-  the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
+  the removal runs `/bin/rm -rf` first, and only when that fails or cannot be started (ENOENT or EACCES) chmods `u+rwX` down the tree and removes it again, following no symlink out of it and leaving a file's own mode alone, because `rm -rf` alone fails on the 0555 directories a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
@@ -202,3 +202,9 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   On Linux such a client no longer reaches it; elsewhere it still can.
   And it reads each POST body with `readStandinBody` (`standin-body`), which refuses a non-empty body that is no JSON object with a 400 naming the request, prints the same line, and leaves the request unrecorded, where a parse that throws out of `Bun.serve`'s `fetch` fails whichever test is running.
   A request with a JSON object body, an empty body or no body is recorded and answered as the case's own answer decides.
+
+- A pane that `runLegionPane` builds loads `packages/pi-shared/test/standin-send-order-extension.ts` before every other extension, and that extension numbers each request in the order in which its thread of Oh My Pi sent it.
+  The stand-in records a request when it has read the body, and two requests that Oh My Pi has in flight at once reach it in either order, so the stand-in's order is not the order in which Oh My Pi sent them.
+  A check that reads the order of a pane's requests takes them from `inSendOrder` (`packages/pi-shared/test/standin-send-order.ts`).
+  `inSendOrder` refuses a request that it selects and that came with no number.
+  It also refuses a launch whose requests came from two threads: a subagent of Oh My Pi can run in a thread of its own, and no number orders its requests among its parent's.

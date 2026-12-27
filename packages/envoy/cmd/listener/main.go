@@ -918,7 +918,7 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 }
 
 func listenerUnreadableSeries(github, absenceCensus bool) []bus.UnreadableSeries {
-	series := slices.Concat(bus.ClientUnreadableSeries(), store.UnreadableSeries(), session.SessionRegistryUnreadableSeries(),
+	series := slices.Concat(bus.ClientUnreadableSeries("listener"), store.UnreadableSeries(), session.SessionRegistryUnreadableSeries(),
 		legionagents.UnreadableSeries(), session.KnownSessionsUnreadableSeries())
 	if github {
 		series = slices.Concat(series, cistore.StoreUnreadableSeries(), mergestate.UnreadableSeries())
@@ -1125,6 +1125,7 @@ func main() {
 
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
+	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
@@ -1162,8 +1163,7 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, bus.WithUnreadableSubjects(unreadableSubjects),
-		bus.WithStoreFullRefusals(storeFullRefusals))
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, bus.WithStoreFullRefusals(storeFullRefusals))
 	startingClient.Store(client)
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {

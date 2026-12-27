@@ -122,7 +122,7 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatalf("create %s: %v", consumernames.SessionBucket, err)
 		}
 		registry := metrics.New()
-		client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+		client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), "listener"))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}

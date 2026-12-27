@@ -913,6 +913,7 @@ every third-party package they inline, written from Bun's metafile by
   or empty directory outside the repository a runnable copy of the plugin built from the tree (its
   manifests, `.mcp.json`, `bin/`, `hooks/`, `package.json` and skills, the skill links
   dereferenced, with a fresh `dist/` and `legion/`), which is how to run an unmerged tree.
+  `--out` accepts a read-only source `package.json`.
 - `bun run verify-build <tar>` (`scripts/verify-build.sh`) is that job's build step: it builds
   the plugin twice into a scratch directory outside the repository and says so when the two builds
   differ, packs the two directories into `<tar>`, which must be outside the repository, and runs
@@ -1278,7 +1279,10 @@ bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 twice and compares the two builds, which is what the release's build job runs; nothing in a
 checkout holds a built copy to compare against.
 `bun packages/claude-envoy/scripts/build.ts --codex-out <dir>` builds the Codex plugin ("Codex
-CLI" above).
+CLI" above); adding `--dist <built-dist>` reuses bundles built from the same source.
+Under Bazel, the Codex packed-terminal and pruned-install fixtures reuse the `:built` output,
+as the packed-plugin fixture does; ordinary non-Bazel runs still build from source.
+`bun_test_artifacts` and `bun_test_codex_artifacts` link to the declared shared install store instead of extracting the full install.
 The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model

@@ -151,7 +151,7 @@ func writerSeries(t *testing.T, registry *metrics.Registry, stream, writer strin
 
 func writerClient(t *testing.T, registry *metrics.Registry, fixture *writerGuardFixture) *Client {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1), WithUnreadableSubjects(RegisterUnreadableSubjects(registry)), withSubjectGuardRequests(fixture))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1), WithUnreadableSubjects(RegisterUnreadableSubjects(registry), "listener"), withSubjectGuardRequests(fixture))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

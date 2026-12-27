@@ -108,8 +108,8 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
-// Samples is each series of the counter, declared or counted, at its count now, for a gauge that
-// serves the counter's series and no other (Registry.NewGaugeSetFunc). A nil counter has none.
+// Samples returns each declared or counted series at its current count, for a gauge mirroring the
+// counter's series (Registry.NewGaugeSetFunc).
 func (c *Counter) Samples() []GaugeSample {
 	if c == nil {
 		return nil
