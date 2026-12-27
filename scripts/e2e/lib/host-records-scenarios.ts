@@ -233,8 +233,9 @@ export class Scenarios {
     await this.relay.replay(delivery, target.id);
     const replay = await this.relay.delivery(target.id, words, floor);
     await this.relay.done(replay);
-    assert.equal(matching(await target.stored("transcript"), target.id, words).length, 1, "A marked complete card was not rebuilt after record loss");
     await target.capture("rebuilt-records");
+    const shown = matching(await target.stored("transcript"), target.id, words).length;
+    assert.equal(shown, 1, `The card of the lost record showed ${shown} times`);
   }
   async burst(host: Host): Promise<void> {
     const busy = marker("busy"); this.model.hold(busy);

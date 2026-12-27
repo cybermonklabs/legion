@@ -197,6 +197,29 @@ test("marked fork and deleted records expose exact historical rows for import", 
   expect((await forked.read(binding)).kind).toBe("absent")
 })
 
+test("a card that a fork brings after its records began is a row of its conversation, and one written later is not", async () => {
+  const source = createClaudeHostRecords({ binding, ...(await setup()), now: () => 5 })
+  const marked = await source.prepareCard(identity, card)
+  if (marked.kind !== "found") throw new Error(JSON.stringify(marked))
+  const paths = await setup()
+  await unlink(paths.transcriptPath)
+  const fork = createClaudeHostRecords({ binding, ...paths })
+  const startedAt = Date.now()
+  expect((await fork.append(binding, [])).kind).toBe("committed")
+  const at = (ms: number) => ({ timestamp: new Date(startedAt + ms).toISOString() })
+
+  await writeFile(paths.transcriptPath, user("own-prompt", marked.value, at(5_000)))
+  expect((await fork.findRow(binding, identity)).kind).toBe("absent")
+
+  await writeFile(
+    paths.transcriptPath,
+    user("inherited", marked.value, at(-1_000)) + user("own-prompt", "Go on.", at(5_000)),
+  )
+  expect((await fork.findRow(binding, identity)).kind).toBe("found")
+  const other = { ...identity, words: "other words" }
+  expect((await fork.findRow(binding, other)).kind).toBe("absent")
+})
+
 test("person attribution persists before bytes and matches UUID rather than words", async () => {
   const paths = await setup()
   const person: HandledIdentity = {

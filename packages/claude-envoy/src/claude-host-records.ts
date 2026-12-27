@@ -295,15 +295,28 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
           return { kind: "found", value: { ...exact.reference, person: named } }
         }
       }
-      let secret: string | undefined
       const metadata = view.kind === "found" ? view.value.records[0] : undefined
-      if (metadata !== undefined) {
-        const record = JSON.parse(metadata.raw) as { kind: string; payload?: { secret?: string } }
-        if (record.kind === "file-metadata") secret = record.payload?.secret
+      if (metadata === undefined) return { kind: "absent" }
+      const { kind, payload, recordedAt } = JSON.parse(metadata.raw) as {
+        readonly kind: string
+        readonly payload?: { readonly secret?: string }
+        readonly recordedAt: number
       }
+      const secret = kind === "file-metadata" ? payload?.secret : undefined
       if (secret === undefined) return { kind: "absent" }
       const expected = mark(identity, secret)
-      const found = snapshot.value.rows.find((row) => row.mark === expected)
+      const { rows } = snapshot.value
+      // Claude Code writes what a fork inherits only with the fork's first prompt, after the takeover read the history,
+      // and those cards carry the marks of their source.
+      const found =
+        rows.find((row) => row.mark === expected) ??
+        rows.find(
+          ({ at, card }) =>
+            card !== undefined &&
+            at !== undefined &&
+            at < recordedAt &&
+            identitiesMatch(card.identity, identity),
+        )
       return found === undefined ? { kind: "absent" } : { kind: "found", value: found.reference }
     },
     async confirmRow(address, row) {

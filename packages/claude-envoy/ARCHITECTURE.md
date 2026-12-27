@@ -31,6 +31,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Claude's host-record file and transcript retain their original session binding across a restart.
   A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
   A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
+  A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
+  So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's mark.
 
 - A person's message enters a running turn of a terminal session as a note that the mod appends, and Claude Code runs none of the mod's own hooks for such a row.
   So the host saves the attempt before the write, and the row's UUID after it, before the message counts as handed over.
