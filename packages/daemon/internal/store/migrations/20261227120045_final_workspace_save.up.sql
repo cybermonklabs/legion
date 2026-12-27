@@ -8,7 +8,7 @@
 -- drop trigger if exists claims_clear_final_workspace_save on claims;
 -- drop function if exists claims_clear_final_workspace_save();
 -- alter table claims drop column if exists final_workspace_save;
--- delete from schema_version where version = 20261225163831;
+-- delete from schema_version where version = 20261227120045;
 -- commit;
 alter table claims add column final_workspace_save jsonb;
 

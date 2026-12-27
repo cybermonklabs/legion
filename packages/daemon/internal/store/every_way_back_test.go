@@ -80,7 +80,7 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 
 func TestFinalWorkspaceSaveMigrationRollsBackAndReapplies(t *testing.T) {
 	t.Parallel()
-	const version = 20261225163831
+	const version = 20261227120045
 	const token claim.Token = "legion-LEGION-209-implementer"
 	t.Run("historical schema", func(t *testing.T) {
 		st := emptyStore(t)
