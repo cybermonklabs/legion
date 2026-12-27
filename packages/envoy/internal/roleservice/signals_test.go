@@ -17,6 +17,7 @@ const (
 	suspendedSeries  = "envoy_role_service_suspended_oldest_unread_seconds"
 	clockSeries      = "envoy_role_service_clock_difference_seconds"
 	sideSeries       = "envoy_role_service_group_side"
+	endedSeries      = "envoy_role_service_messages_ended_total"
 )
 
 func seconds(at time.Time) float64 { return float64(at.UnixMilli()) / 1000 }
@@ -58,9 +59,29 @@ func TestTheSignalsOfWaitingMail(t *testing.T) {
 	s.pass()
 	s.wants(oldestSeries, 0)
 	s.wants(suspendedSeries, 0)
-	s.wants(`envoy_role_service_messages_ended_total{how="age"}`, 3)
-	s.wants(`envoy_role_service_messages_ended_total{how="receipt"}`, 0)
-	s.wants(`envoy_role_service_messages_ended_total{how="refusal"}`, 0)
+	s.wants(endedSeries+`{how="age"}`, 3)
+}
+
+func TestTheSignalsOfAHolder(t *testing.T) {
+	s := newPassScene(t)
+	a := agent("ses_a")
+	held := native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: s.claims("reviewer", a.Session, native.RoleClaimModeSoft)}
+	s.storesAs(acme("reviewer").Mailbox()+".no-id", s.recordOf("reviewer", "m0"))
+	s.stores("reviewer", "m1")
+	s.stores("reviewer", "m2")
+	page := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: held})
+	if len(page.Copies) != 2 {
+		t.Fatalf("the page = %+v, want two copies", page)
+	}
+	s.wants("envoy_role_service_copies_passed_over_total", 1)
+	ref := func(i int) native.RoleReceiptRequest {
+		return native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[i].Copy, Seq: page.Copies[i].Seq}
+	}
+	s.engine.Receipt(t.Context(), a, ref(0))
+	s.wants(endedSeries+`{how="receipt"}`, 1)
+	s.wants(endedSeries+`{how="refusal"}`, 0)
+	s.engine.Refuse(t.Context(), a, native.RoleRefuseRequest{RoleReceiptRequest: ref(1), Reason: native.DeadLetterReason{Kind: "unreadable"}})
+	s.wants(endedSeries+`{how="refusal"}`, 1)
 }
 
 func TestTheSignalsOfTheClockAndOfTheGroups(t *testing.T) {
