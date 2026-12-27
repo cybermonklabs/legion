@@ -59,6 +59,8 @@ The three share one module, which pins their dependency versions, and one image;
   A required intermediate source must also be readable, while an earlier local selection excludes unneeded later sources.
   A comment's ask need not be readable where it is on the comment's own issue and holds no block, valid anchor or owner.
   For a reader who may not read that ask, the comment selects the issue's spec in the ask's place, or nothing where the issue has no spec, and never a later reply's or document's scope.
+  A replied-to comment or associated ask that a reader may not read only through project or conversation access, while it and the document it selects pass author reservation, adds nothing for that reader.
+  The comment then resolves from its own remaining inputs, its own issue's spec last, and never from that intermediary's selection or anything past it.
   Readers bind the acting author separately from the resolved viewer or authenticated access credential in the statement's snapshot.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.

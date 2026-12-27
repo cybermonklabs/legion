@@ -372,7 +372,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 			}
 			execFixture(t, seed.tx, "reply through a private scope source", `update comments set `+column+` = $2::uuid where id = $1::uuid`, reply, parent.id)
 			cite("comment", reply)
-			cases = append(cases, fieldCase{name: "an inaccessible intermediate " + parent.kind, kind: "comment", id: reply, alice: projectDocument, bob: want, held: !reserved})
+			cases = append(cases, fieldCase{name: "an inaccessible intermediate " + parent.kind, kind: "comment", id: reply, alice: projectDocument, bob: want})
 		}
 	}
 	message := seed.message("ACME-3", seed.at(1))
@@ -462,6 +462,9 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 	seed := beginReferencedBySeed(t, database)
 	createReferenceProject(t, seed.tx, "ACME")
 	createPrivateReferenceProject(t, seed.tx, "PRIV")
+	execFixture(t, seed.tx, "write bob's reader membership", `
+		insert into people (email, member_kind) values ('bob', 'full')
+		on conflict (email) do update set member_kind = excluded.member_kind`)
 	for _, issue := range []string{"ACME-1", "ACME-2", "PRIV-1"} {
 		seed.issue(issue, nil, seed.at(0))
 	}
@@ -497,6 +500,10 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 	seed.commit()
 	for _, who := range []model.Actor{privateAuthor, privateReader} {
 		who = recordedReader(t, database.Pool, who)
+		if who.ID == privateReader.ID && (who.Viewer == nil || who.Viewer.All || !who.Viewer.AnyPrivate ||
+			!slices.Contains(who.Viewer.Sees, "ACME") || slices.Contains(who.Viewer.Sees, "PRIV")) {
+			t.Fatalf("bob's recorded viewer = %#v; want ACME and not PRIV", who.Viewer)
+		}
 		whole, err := Edges(ctx, database.Pool, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
 		if err != nil {
 			t.Fatalf("read the ordinary whole list as %s: %v", who.ID, err)

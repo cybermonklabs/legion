@@ -66,6 +66,10 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 // the spec for an ask its author keeps that held none, whose reply on the ask's own issue then
 // reads no document for another reader though the ask still selects the same spec.
 //
+// A reply whose parent or ask belongs to another project reads its own remaining inputs for a
+// reader denied that intermediary. Reserving its issue's spec, and the root past its ask, moves
+// its evidence. The same spec write leaves a reply through its own project unchanged.
+//
 // The evidence is read for every source in one statement, by kind, and once more beside the rows
 // of each kind's own table under the alias the evidence's own read of that kind uses, and each
 // read must answer each row's own evidence. A kind ScopeOf answers no document for has none.
@@ -86,6 +90,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		bare      = "ACME-2"
 		other     = "ACME-4"
 		unrelated = "ACME-5"
+		fallback  = "ACME-6"
 		missing   = "00000000-0000-4000-8000-0000000000ff"
 	)
 	createReferenceProject(t, tx, "ACME")
@@ -93,11 +98,26 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	insertResolverIssue(t, tx, bare, 2)
 	insertResolverIssue(t, tx, other, 4)
 	insertResolverIssue(t, tx, unrelated, 5)
+	insertResolverIssue(t, tx, fallback, 6)
+	createPrivateReferenceProject(t, tx, "PRIV")
+	createReferenceIssue(t, tx, "PRIV-1", "PRIV")
+	execFixture(t, tx, "the full readers of the public project", `
+		insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')
+		on conflict (email) do update set member_kind = excluded.member_kind`)
 	spec := insertScopeDocument(t, tx, issue, "spec", true)
 	notes := insertScopeDocument(t, tx, issue, "notes", false)
 	elsewhere := insertScopeDocument(t, tx, other, "elsewhere", false)
 	draft := insertScopeDocument(t, tx, bare, "draft", false)
 	unrelatedDocument := insertScopeDocument(t, tx, unrelated, "unrelated", false)
+	fallbackSpec := insertScopeDocument(t, tx, fallback, "fallback-spec", true)
+	privateDocument, _ := createReferenceArtifact(t, tx, "", "PRIV", "private")
+	privateParent := insertScopeComment(t, tx, scopeComment{issueKey: "PRIV-1", anchor: privateDocument})
+	fallbackReply := insertScopeComment(t, tx, scopeComment{issueKey: fallback, replyTo: privateParent})
+	sameProjectParent := insertScopeComment(t, tx, scopeComment{issueKey: other})
+	sameProjectReply := insertScopeComment(t, tx, scopeComment{issueKey: fallback, replyTo: sameProjectParent})
+	fallbackRoot := insertScopeComment(t, tx, scopeComment{issueKey: fallback})
+	privateAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", privateDocument)
+	fallbackAskReply := insertScopeComment(t, tx, scopeComment{issueKey: fallback, askID: privateAsk, replyTo: fallbackRoot})
 
 	root := createReferenceComment(t, tx, issue)
 	reply := replyToOf(t, tx, root)
@@ -123,10 +143,12 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	notesAddress := documentAddress(t, tx, notes)
 	elsewhereAddress := documentAddress(t, tx, elsewhere)
 	unrelatedAddress := documentAddress(t, tx, unrelatedDocument)
+	fallbackSpecAddress := documentAddress(t, tx, fallbackSpec)
 	for _, node := range []struct{ kind, id string }{
 		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"message", message},
 		{"artifact", specAddress}, {"artifact", notesAddress}, {"artifact", elsewhereAddress},
 		{"comment", unrelatedComment}, {"artifact", unrelatedAddress},
+		{"artifact", fallbackSpecAddress}, {"comment", fallbackRoot},
 	} {
 		writeNodeVisibility(t, tx, node.kind, node.id, graphstore.VisibilityProject)
 	}
@@ -152,6 +174,10 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"a comment no row holds", Target{"comment", missing}},
 		{"an ask no row holds", Target{"ask", missing}},
 		{"a message no row holds", Target{"message", missing}},
+		{"a reply through another project's comment", Target{"comment", fallbackReply}},
+		{"a reply through its own project's comment", Target{"comment", sameProjectReply}},
+		{"the root past another project's ask", Target{"comment", fallbackRoot}},
+		{"a reply through another project's ask", Target{"comment", fallbackAskReply}},
 	}
 	names := map[Target]string{}
 	kinds, ids := make([]string, len(sources)), make([]string, len(sources))
@@ -363,6 +389,28 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			[]change{{Target{"comment", reservedAskReply}, scopes(spec, spec), scopes(spec, "")}}, true, -1},
 		{"take that block away again", placeBlock(reservedAsk, ""),
 			[]change{{Target{"comment", reservedAskReply}, scopes(spec, ""), scopes(spec, spec)}}, true, -1},
+		{"reserve the spec behind a project-denied intermediary", visibility("artifact", fallbackSpecAddress, graphstore.VisibilityAuthor),
+			[]change{
+				{Target{"comment", fallbackReply}, scopes(privateDocument, fallbackSpec), scopes(privateDocument, "")},
+				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, fallbackSpec), scopes(fallbackSpec, "")},
+				{Target{"comment", fallbackAskReply}, scopes(privateDocument, fallbackSpec), scopes(privateDocument, "")},
+			}, false, -1},
+		{"give that spec back to its project", visibility("artifact", fallbackSpecAddress, graphstore.VisibilityProject),
+			[]change{
+				{Target{"comment", fallbackReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
+				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, ""), scopes(fallbackSpec, fallbackSpec)},
+				{Target{"comment", fallbackAskReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
+			}, false, 23},
+		{"reserve the root past a project-denied ask", visibility("comment", fallbackRoot, graphstore.VisibilityAuthor),
+			[]change{
+				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, fallbackSpec), scopes(fallbackSpec, "")},
+				{Target{"comment", fallbackAskReply}, scopes(privateDocument, fallbackSpec), scopes(privateDocument, "")},
+			}, false, -1},
+		{"give that root back to its project", visibility("comment", fallbackRoot, graphstore.VisibilityProject),
+			[]change{
+				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, ""), scopes(fallbackSpec, fallbackSpec)},
+				{Target{"comment", fallbackAskReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
+			}, false, 25},
 	}
 
 	history := make([]state, 0, len(steps)+1)
