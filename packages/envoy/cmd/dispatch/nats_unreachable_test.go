@@ -22,7 +22,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -364,13 +364,13 @@ type streamMessage struct {
 
 func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []streamMessage {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(envoybus.Stream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	var messages []streamMessage
 	for seq := head + 1; seq <= info.State.LastSeq; seq++ {
-		msg, err := js.GetMsg(bus.Stream, seq)
+		msg, err := js.GetMsg(envoybus.Stream, seq)
 		if err != nil {
 			if errors.Is(err, natsgo.ErrMsgNotFound) {
 				continue

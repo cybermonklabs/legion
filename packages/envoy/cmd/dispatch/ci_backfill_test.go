@@ -15,8 +15,8 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
@@ -37,7 +37,7 @@ func (r *backfillRig) recordGap() {
 	now := time.Now().UTC()
 	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, 2, 9, $1, $2 from ci_event_positions where durable = $3 and worker = 0`,
-		now.Add(-90*time.Minute), now.Add(-30*time.Minute), bus.DispatchCICopiesPosition)
+		now.Add(-90*time.Minute), now.Add(-30*time.Minute), envoybus.DispatchCICopiesPosition)
 }
 
 type heldStatus struct {
@@ -797,9 +797,8 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	}
 }
 
-// The backfill publishes a listed status's id, state, context, times and texts, and no creator
-// (INFRA-7179's spec v29 dropped it), though GitHub's list names one. Mutant: the list's creator kept
-// in the body (fails).
+// The backfill publishes a listed status's id, state, context, times and texts, and no creator,
+// though GitHub's list names one. Mutant: the list's creator kept in the body (fails).
 func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	var status github.RepoStatus
 	listed := `{"id":900,"state":"success","context":"ci/a","created_at":"2026-12-20T00:00:00Z",` +

@@ -33,7 +33,7 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, publicClien
 	counted *githubrate.Counter) {
 	sha := strings.Repeat("e", 40)
 	if err := natsClient.CreateCIDurable(t.Context(), bus.DispatchCIDurableConfig()); err != nil {
-		t.Fatalf("create %s: %v", bus.DispatchCIDurable, err)
+		t.Fatalf("create %s: %v", envoybus.DispatchCIDurable, err)
 	}
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
 	step, err := ciRepairStep(publicClient, database, app, apiBase, counted, envoybus.Stream)
@@ -67,7 +67,7 @@ func seedCIRepairReceipts(t *testing.T, client *bus.Client, pool *store.Pool, sh
 	}
 	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions
 		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, 0, $3, $3)`, bus.DispatchCIDurable, stream.Epoch, stream.Now); err != nil {
+		values ($1, 0, $2, 0, $3, $3)`, envoybus.DispatchCIDurable, stream.Epoch, stream.Now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery

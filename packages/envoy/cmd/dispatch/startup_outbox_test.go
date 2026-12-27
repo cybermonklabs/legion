@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -72,7 +73,7 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 	}
 	routed := appendMessage(t, database, "TT-1")
 	kept := testwait.Until(t, "the outbox keeping the routed event's copy on role "+role+"'s kept lane", func() (bus.StoredMessage, bool) {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
+		stored, err := client.NextStoredMessage(ctx, envoybus.KeptRoleSubject(role), 1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return stored, false
 		}
@@ -88,9 +89,9 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 	if item.SourceEventID != fmt.Sprint(routed.ID) {
 		t.Fatalf("role %s's kept lane holds event %q, want the routed event %d", role, item.SourceEventID, routed.ID)
 	}
-	notice, err := json.Marshal(bus.KeptCopyExpiry{
+	notice, err := json.Marshal(envoybus.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   bus.KeptCopyAttempt(kept.MsgID, item.DedupeKey, role),
+		Attempt:   envoybus.KeptCopyAttempt(kept.MsgID, item.DedupeKey, role),
 		DedupeKey: item.DedupeKey, Sequence: kept.Sequence,
 		KeptAt: kept.Time.UnixMilli(), DroppedAt: kept.Time.Add(time.Hour).UnixMilli(),
 	})
@@ -98,7 +99,7 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliveryID := "role-expired:" + kept.MsgID + ":startup-reader"
-	if _, err := client.JS().Publish(bus.KeptExpiredSubject(role), notice, natsgo.MsgId(deliveryID)); err != nil {
+	if _, err := client.JS().Publish(envoybus.KeptExpiredSubject(role), notice, natsgo.MsgId(deliveryID)); err != nil {
 		t.Fatalf("store the copy's expiry notice: %v", err)
 	}
 	appendMessage(t, database, "TT-2")

@@ -14,7 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,7 +76,7 @@ func startPurgeHub(t *testing.T, options ...testnatscallout.Option) purgeHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
+	if _, err := js.AddStream(&nats.StreamConfig{Name: envoybus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := js.Publish(purgeNotification, []byte("unrelated notification")); err != nil {
@@ -374,7 +374,7 @@ func (h purgeHub) requireWhole(t *testing.T) {
 
 func (h purgeHub) requireNotification(t *testing.T) {
 	t.Helper()
-	message, err := h.js.GetMsg(bus.Stream, 1)
+	message, err := h.js.GetMsg(envoybus.Stream, 1)
 	if err != nil || message.Subject != purgeNotification || string(message.Data) != "unrelated notification" {
 		t.Fatalf("notification sequence 1 must survive: %v, err=%v", message, err)
 	}

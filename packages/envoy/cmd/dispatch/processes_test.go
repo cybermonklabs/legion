@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -72,7 +73,7 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 	pair.binary = binary
 	_, js := streamCheckBus(t, pair.nats)
 	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+	if _, err := js.AddConsumer(envoybus.Stream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
 	return pair
@@ -300,7 +301,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 
 func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(envoybus.Stream)
 	if err != nil {
 		if errors.Is(err, natsgo.ErrStreamNotFound) {
 			return 0
@@ -316,7 +317,7 @@ func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStr
 	giveUp := testwait.Context(t)
 	var info *natsgo.ConsumerInfo
 	drained := func() bool {
-		read, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(giveUp))
+		read, err := js.ConsumerInfo(envoybus.Stream, durable, natsgo.Context(giveUp))
 		if err != nil {
 			if giveUp.Err() != nil {
 				return false

@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -43,7 +44,7 @@ func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.Con
 		return fmt.Sprintf("connected %t, hooked events %d, logged %s", client.Connected(), client.HookedConnectionEvents(), logged.String()), false
 	})
 	if exists, err := client.StreamExists(testnats.Context(t)); err != nil || !exists {
-		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", bus.Stream, exists, err)
+		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", envoybus.Stream, exists, err)
 	}
 	return client
 }

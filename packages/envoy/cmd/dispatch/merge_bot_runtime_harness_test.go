@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -501,7 +502,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -511,7 +512,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.publishPull(p)
 	}
 	testwait.Until(t, "all initial pull-request events to be acknowledged", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -549,7 +550,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		record = cieventstest.New(t, h.database.Pool).OnStream(bus.StreamEpoch(stream.Created))
+		record = cieventstest.New(t, h.database.Pool).OnStream(envoybus.StreamEpoch(stream.Created))
 		cieventstest.ServeForTest(t, h.database.Pool)
 	}
 	for _, p := range h.pulls {

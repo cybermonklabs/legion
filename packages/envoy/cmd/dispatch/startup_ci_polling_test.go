@@ -80,12 +80,12 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 		awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), key)
 		testwait.Until(t, "the legacy verify loop to start its request watch", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), client.Connection(), "KV_"+bus.CIStateBucket)
+			consumers, err := bus.ListConsumers(t.Context(), client.Connection(), "KV_"+envoybus.CIStateBucket)
 			if err != nil {
 				return err.Error(), false
 			}
 			for _, consumer := range consumers {
-				if strings.HasSuffix(consumer.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*") {
+				if strings.HasSuffix(consumer.Config.FilterSubject, "."+envoybus.CIStateBucket+".verify.*.*.*.*") {
 					return consumer.Name, true
 				}
 			}

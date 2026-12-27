@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1443,10 +1444,10 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %v", intake, first)
 	}
 	publisher := connectEventPublisher(t, natsURL)
-	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
+	durables := []string{envoybus.DispatchDeliveryDurable, envoybus.DispatchJobDurable}
 	testwait.Until(t, "both intakes' durables bound", func() (string, bool) {
 		for _, durable := range durables {
-			info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+			info, err := publisher.JS().ConsumerInfo(envoybus.Stream, durable)
 			if err != nil {
 				return fmt.Sprintf("%s: %v", durable, err), false
 			}
@@ -1473,7 +1474,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		return pulls + jobs, pulls > 0 && jobs > 0
 	})
 	testwait.Until(t, "the delivery intake to acknowledge the PR event", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(envoybus.Stream, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}

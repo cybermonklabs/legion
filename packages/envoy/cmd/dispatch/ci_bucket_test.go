@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -23,7 +23,7 @@ func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
-	bucket, err := js.KeyValue(bus.CIStateBucket)
+	bucket, err := js.KeyValue(envoybus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("open the CI bucket: %v", err)
 	}
