@@ -41,6 +41,13 @@ if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
   git fetch --unshallow --filter=blob:none --no-tags origin || exit 3
 fi
 git fetch --filter=blob:none --no-tags origin tag legion-envoy-v30.11.0 || exit 3
+if ! bash packages/dispatch/e2e/acceptance/browser-stack.sh "$work/browser-stack.env" \
+  >"$work/browser-stack.log" 2>&1; then
+  tail -c 3000 "$work/browser-stack.log"
+  exit 3
+fi
+# shellcheck disable=SC1091 # the file browser-stack.sh just wrote, under the Job's own work directory
+. "$work/browser-stack.env"
 packages/envoy/scripts/build-dispatch-build.sh --commit "$base" --out "$work/base-dispatch" || exit 3
 read -r delayed positive_event one_in seed < <(bun -e '
   const config = await Bun.file(process.argv[1]).json();
@@ -107,7 +114,7 @@ fi
 plan=$(bun "$judge" --plan --job "$job" --jobs "$jobs" --rounds "$rounds" ${pairs:+--pairs "$pairs"}) ||
   exit 3
 echo "BUILDS done in $((SECONDS - started)) s"
-export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+export DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B="$work/base-dispatch/envoy-dispatch" \
   DISPATCH_E2E_WEB_DIST_B="$work/base-dispatch/web"
 rc=0
