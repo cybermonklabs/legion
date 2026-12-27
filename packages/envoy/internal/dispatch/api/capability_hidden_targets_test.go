@@ -129,7 +129,17 @@ type pairAdviceAnswer struct {
 	gap  bool
 }
 
-var pairsWhoseCallsDiffer = map[string]string{}
+const lensOfItsOwnAuthor = "the author-only lens was written by the person this caller acts for, so the caller reads it and the call takes it: " +
+	"only the missing lens is refused"
+
+var pairsWhoseCallsDiffer = map[string]string{
+	"person-broker: POST /api/v2/issues/{key}/lenses body/on-author-lens/valid":    lensOfItsOwnAuthor,
+	"person-broker: POST /api/v2/issues/{key}/lenses body/triggered_by/valid":      lensOfItsOwnAuthor,
+	"project-scoped: POST /api/v2/issues/{key}/lenses body/on-author-lens/valid":   lensOfItsOwnAuthor,
+	"project-scoped: POST /api/v2/issues/{key}/lenses body/triggered_by/valid":     lensOfItsOwnAuthor,
+	"writing-personal: POST /api/v2/issues/{key}/lenses body/on-author-lens/valid": lensOfItsOwnAuthor,
+	"writing-personal: POST /api/v2/issues/{key}/lenses body/triggered_by/valid":   lensOfItsOwnAuthor,
+}
 
 func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 	t.Parallel()

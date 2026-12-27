@@ -937,7 +937,7 @@ func replyInputRefusal(input messageReplyInput, body bool) error {
 
 func (s *server) deliveredMessage(ctx context.Context, q queryer, id string) (model.Message, error) {
 	message, err := s.loadMessage(ctx, q, "", id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if unaddressed(err) {
 		return model.Message{}, errorf(apicode.MessageNotFound, "message not found")
 	}
 	if err != nil {
@@ -954,7 +954,7 @@ func deliveryAttemptOf(ctx context.Context, q queryer, statement, messageID stri
 		return model.MessageDelivery{}, missing
 	}
 	read, err := scanMessageDelivery(q.QueryRow(ctx, statement, messageID, attempt))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if unaddressed(err) {
 		return model.MessageDelivery{}, missing
 	}
 	if err != nil {

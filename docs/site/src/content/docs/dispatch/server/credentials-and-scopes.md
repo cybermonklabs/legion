@@ -592,11 +592,12 @@ a cookie, a personal token, a Kubernetes service-account token and the shared to
 
 The sign-in check admits service writes under `named` and `public`.
 It also admits `deploys` on routes that declare `DeploysScope`, which limits that token to the two deploy writes.
+On a caller-introspection `POST` it admits every credential, a deploys-only token and a service token that names no person among them, because such a route writes nothing and answers only what the credential may do.
 The `named` and `public` exceptions admit both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
 A [delegated token](#delegated-tokens) whose subject names a service and no person can also write because Dispatch reads its base scope as `named` (`oauthwire.BaseProjectScope`).
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
-It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
+It stands in front of every other mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
 Its reads are untouched: the machine reads everything its session may read, and what it may not do is write, because nobody signed in on that machine and no job entry lists it, so nobody stands behind the write.
 A broker token that names a person, a job's token and every other credential pass this check.
 The broker can mint a `named` token without a person or project from a `BROKER_EXCHANGE_ACCOUNTS` entry of the form `<service account>==`.

@@ -451,7 +451,7 @@ func (s *server) queueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.deps.SpecForm.lockedApprovalDocuments(ctx, tx, request, document, state)
+	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
 	if err != nil {
 		return nil, nil, err
 	}

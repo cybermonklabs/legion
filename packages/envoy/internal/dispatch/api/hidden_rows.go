@@ -16,6 +16,9 @@ func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	}
 	readable, err := s.callerReadsRow(r, caller, of)
 	if err == nil && !readable {
+		if replay, keyed := w.(*replayedRefusal); keyed {
+			replay.hidden = true
+		}
 		err = s.hiddenRowRefusal(r, missing)
 	}
 	if err != nil {
@@ -38,6 +41,9 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 	viewer, err := s.requestViewer(requestWithViewer(r, caller).Context())
 	if err != nil {
 		return false, err
+	}
+	if viewerSeesEveryRow(viewer) {
+		viewer = *model.ServerViewer
 	}
 	found, sees, err := readSightRow(r.Context(), s.deps.Store.Pool, of, r, viewer)
 	return found && sees, err

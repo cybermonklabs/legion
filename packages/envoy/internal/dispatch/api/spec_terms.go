@@ -26,27 +26,17 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	if approved, read := j.approved[root]; read {
 		return approved, nil
 	}
+	if j.lock {
+		if err := lockSpecTerms(ctx, j.q, root); err != nil {
+			return approvedSpec{}, err
+		}
+	}
 	approved, err := j.form.approvedSpecTexts(ctx, j.q, root)
 	if err != nil {
 		return approvedSpec{}, err
 	}
 	j.approved[root] = approved
 	return approved, nil
-}
-
-func lockSpecTermsOf(ctx context.Context, q queryer, documents []specFormDocument, read []*specform.Extracted) error {
-	locked := map[string]bool{}
-	for index, extracted := range read {
-		root := documents[index].root
-		if extracted == nil || root == nil || locked[*root] {
-			continue
-		}
-		if err := lockSpecTerms(ctx, q, *root); err != nil {
-			return err
-		}
-		locked[*root] = true
-	}
-	return nil
 }
 
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {

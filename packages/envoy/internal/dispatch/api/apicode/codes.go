@@ -748,7 +748,7 @@ var (
 	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 	// DelegationOnlyToken is a delegated token's call of a route its delegation does not admit
 	// (delegationAdmits, refuseLimitedToken), or its write of a body, anchor, target or delivery
-	// outside its operation and project (gateDelegatedWrite, projectScopeRefusal); the message
+	// outside its operation and project (gateDelegatedWrite, outsideScopeRefusal); the message
 	// names the reason (delegationRefusal in api/delegation_policy.go).
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on

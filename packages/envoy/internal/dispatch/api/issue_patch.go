@@ -599,7 +599,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		needsChange = &change
 	}
-	labels, labelsAfter, err := patchLabelsOf(call, read, before)
+	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -614,12 +614,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	conflict, err := parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule, callerProject)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-	if conflict != nil {
-		return issueWriteResult{}, conflict
+	if s.deps.ParentStatusRule.On() {
+		conflict, err := parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule.holds, callerProject)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if conflict != nil {
+			return issueWriteResult{}, conflict
+		}
 	}
 	if input.RefuseOpenForeignChildren {
 		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
@@ -688,8 +690,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		set("parent_key", parentValue)
 	}
 	if input.LabelsAdd != nil {
-		if err := patchLabelsMergeRefusal(call, read, before); err != nil {
-			return issueWriteResult{}, err
+		if labelsMerged != nil {
+			return issueWriteResult{}, labelsMerged
 		}
 		set("labels", labels)
 	}
@@ -1153,48 +1155,32 @@ func replacementLabelLimit(own string) labelLimit {
 	}
 }
 
-func patchLabelsOf(call issueWriteCall, read issueWriteRead, before model.Issue) ([]string, *[]string, error) {
+func patchLabelsOf(call issueWriteCall, read issueWriteRead, before model.Issue) (labels []string, after *[]string, merged, err error) {
 	input := call.fields
 	own := ownRepoLabel(before.Labels, before.ExternalLinks)
-	labels, written := read.labels, false
+	labels = read.labels
 	if input.LabelsAdd != nil {
-		labels = nil
-		if labelsMergeRefusal(before.Labels, read.labelsAdd, own) == nil {
-			labels, written = mergeIssueLabels(before.Labels, read.labelsAdd), true
-		}
+		labels, merged = mergeIssueLabels(before.Labels, read.labelsAdd, own)
 	}
 	if input.Labels != nil {
-		var err error
 		if labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		written = true
 	}
-	if !written {
-		return labels, nil, nil
+	if input.Labels != nil || (input.LabelsAdd != nil && merged == nil) {
+		after = &labels
 	}
-	return labels, &labels, nil
+	return labels, after, merged, nil
 }
 
-func patchLabelsMergeRefusal(call issueWriteCall, read issueWriteRead, before model.Issue) error {
-	if call.fields.LabelsAdd == nil {
-		return nil
-	}
-	return labelsMergeRefusal(before.Labels, read.labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
-}
-
-func labelsMergeRefusal(existing, added []string, own string) error {
+func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	counted := len(existing) + len(added)
 	if own != "" {
 		counted--
 	}
 	if counted > contracts.MaxIssueLabels {
-		return countExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+		return nil, countExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
-	return nil
-}
-
-func mergeIssueLabels(existing, added []string) []string {
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
 	for _, label := range existing {
@@ -1208,7 +1194,7 @@ func mergeIssueLabels(existing, added []string) []string {
 		seen[key] = struct{}{}
 		labels = append(labels, label)
 	}
-	return labels
+	return labels, nil
 }
 
 func appendedIssueLastSeq(key string, appended []*model.Event) int {

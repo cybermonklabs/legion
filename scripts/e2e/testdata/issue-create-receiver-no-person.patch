@@ -8,4 +8,4 @@
 +	if !on || granted {
  		return nil
  	}
- 	var message string
+ 	var message, input string

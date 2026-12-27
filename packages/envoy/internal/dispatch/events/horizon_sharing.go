@@ -3,8 +3,6 @@ package events
 import (
 	"context"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type horizonFlight struct {
@@ -94,7 +92,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 				h.afterObservationParked()
 			}
 		} else {
-			go h.run(store.WithoutRequestWriteCommit(ctx), flight)
+			go h.run(ctx, flight)
 			if passedOver > 0 {
 				h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
 					"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)

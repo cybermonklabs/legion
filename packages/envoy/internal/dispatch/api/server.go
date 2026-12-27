@@ -3067,10 +3067,10 @@ func resultsOnlyRefusal(routes []apiRoute) string {
 		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-// callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
-// caller-introspection routes the server mounts, which a results-only and an approve-only token
-// may also call. The same message names both sets of routes on every refusal, /api/v1 and
-// GET /ws/live included.
+// callerIntrospectionRefusalSuffix is the end of the message that refuses a results-only, a
+// deploys-only, an approve-only or a read-only token, or Legion's staging publisher: the
+// caller-introspection routes the server mounts, which each of them may also call. The same
+// message names both sets of routes on every refusal, /api/v1 and GET /ws/live included.
 func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 	var names []string
 	for _, route := range routes {
@@ -3343,6 +3343,8 @@ func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
+	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
+	// all.
 	sent := requestSessionSent(r)
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		warnOfALoneCR(r, "session", sent)
@@ -3352,20 +3354,14 @@ func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	restoreGoingPersonAct(r.Context(), &person, actor.Act)
+	if goingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+		person.Act = actor.Act
+	}
 	person.Credential = actor.Credential
 	return person, true
 }
 
-func restoreGoingPersonAct(ctx context.Context, person *model.Actor, act *model.ActorAct) {
-	if goingMutation(ctx) != nil && act != nil && act.Agent == model.ActAgentCommandBar {
-		person.Act = act
-	}
-}
-
 func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {
-	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
-	// all.
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		named := strings.TrimSpace(sent)

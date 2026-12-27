@@ -219,10 +219,12 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		}
 		pool, err := s.readyPool()
 		readable := false
+		var reads model.Viewer
 		if err == nil {
-			readable, err = s.approveOnlyAskAnswerRefusal(r.Context(), pool, caller.Credential, func(context.Context) (model.Viewer, error) {
-				return s.requestViewer(requestWithViewer(r, caller).Context())
-			}, true, &mounted, r)
+			reads, err = s.requestViewer(requestWithViewer(r, caller).Context())
+		}
+		if err == nil {
+			readable, err = approveOnlyAskAnswerRefusal(r.Context(), pool, reads, &mounted, r)
 		}
 		if err == nil && !readable {
 			missing := error(pgx.ErrNoRows)
@@ -239,14 +241,7 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	}
 }
 
-func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, credential *model.Credential, viewer func(context.Context) (model.Viewer, error), keyed bool, route *apiRoute, path pathValues) (readable bool, err error) {
-	if !route.ApproveApprovalAsks || !keyed || credential == nil || !credential.ApproveOnly {
-		return true, nil
-	}
-	reads, err := viewer(ctx)
-	if err != nil {
-		return false, err
-	}
+func approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, reads model.Viewer, route *apiRoute, path pathValues) (readable bool, err error) {
 	id := path.PathValue("id")
 	if route.Version != apiV2 {
 		if _, err := uuid.Parse(id); err != nil {

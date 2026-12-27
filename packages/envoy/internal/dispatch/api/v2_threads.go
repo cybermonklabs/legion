@@ -468,12 +468,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	unchanged, err := commentStateChange(comment, sent, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if unchanged && goingMutation(r.Context()) == nil {
+	if goingMutation(r.Context()) == nil && commentStateUnchanged(comment, sent, actor) {
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
 		if sent.State == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
@@ -482,52 +477,40 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if unchanged {
-		if err := commentStateActionRefusal(comment, sent.State); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if err := commentStateRefusal(comment, sent.State); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	action, acts := commentStateAction(sent.State)
-	switch {
-	case sent.State == "open":
+	switch sent.State {
+	case "open":
 		s.reopenCommentAs(w, r, actor)
-	case acts:
-		s.commentActionAs(w, r, actor, action)
+	case "resolved":
+		s.commentActionAs(w, r, actor, "resolve")
+	case "accepted":
+		s.commentActionAs(w, r, actor, "accept")
+	case "rejected":
+		s.commentActionAs(w, r, actor, "reject")
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
 }
 
-func commentStateAction(state string) (string, bool) {
-	switch state {
-	case "resolved":
-		return "resolve", true
-	case "accepted":
-		return "accept", true
-	case "rejected":
-		return "reject", true
-	}
-	return "", false
+func suggestionDecided(comment model.Comment) bool {
+	current := commentStateOf(comment)
+	return current == "accepted" || current == "rejected"
 }
 
-func commentStateChange(comment model.Comment, sent commentStateInput, actor model.Actor) (unchanged bool, err error) {
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if sent.State == "resolved" && decided {
-		current = "resolved"
-	}
+func commentStateUnchanged(comment model.Comment, sent commentStateInput, actor model.Actor) bool {
 	present := sent
-	present.State = current
-	if putChangesNothing(sent, present, commentStateSetter(comment), actorIdentity(actor)) {
-		return true, nil
+	present.State = commentStateOf(comment)
+	if sent.State == "resolved" && suggestionDecided(comment) {
+		present.State = "resolved"
 	}
-	return false, commentStateActionRefusal(comment, sent.State)
+	return putChangesNothing(sent, present, commentStateSetter(comment), actorIdentity(actor))
 }
 
-func commentStateActionRefusal(comment model.Comment, state string) error {
-	current := commentStateOf(comment)
-	if state == "resolved" && (current == "accepted" || current == "rejected") {
+func commentStateRefusal(comment model.Comment, state string) error {
+	if state == "resolved" && suggestionDecided(comment) {
 		return errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
 	}
 	return nil

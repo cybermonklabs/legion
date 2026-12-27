@@ -132,7 +132,7 @@ func readJudgedBody(t *testing.T, rig *privateProjectRig, request *http.Request,
 			t.Errorf("%s: the judge asserts a type the route's decoder does not make: %v", what, mismatch)
 			return
 		}
-		t.Logf("%s: the judge panicked on a zero body: %v", what, recovered)
+		t.Errorf("%s: the judge panicked on a zero body: %v", what, recovered)
 	}()
 	_, _ = declared.judge(rig.served, held, tx, caller, step)
 }

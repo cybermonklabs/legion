@@ -829,9 +829,6 @@ func decodeV2Body(route *apiRoute, path pathValues, data []byte) (*v2Request, er
 		return decoded, nil
 	}
 	limit := route.BodyLimit
-	if limit.TooLarge == nil {
-		limit = route.bodyLimit()
-	}
 	if int64(len(data)) > limit.Bytes {
 		return nil, limit.TooLarge
 	}

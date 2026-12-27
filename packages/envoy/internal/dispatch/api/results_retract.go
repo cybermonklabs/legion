@@ -152,19 +152,15 @@ func resultRetractionRefusal(
 		"result %s was retracted already. Read the retraction that stands, and record a new result for the check.", resultID)
 }
 
-func retractionChangesNothing(body retractResultStateInput, actor model.Actor, standing model.CheckResultRetracted) bool {
-	present := body
-	present.Reason = pmdoc.LineFeeds(standing.Reason)
-	return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
-}
-
 func retractionReason(raw string) string {
 	return strings.TrimSpace(pmdoc.LineFeeds(raw))
 }
 
 func retractionUnchangedBy(body retractResultStateInput, actor model.Actor) func(model.CheckResultRetracted) bool {
 	return func(standing model.CheckResultRetracted) bool {
-		return retractionChangesNothing(body, actor, standing)
+		present := body
+		present.Reason = pmdoc.LineFeeds(standing.Reason)
+		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
 	}
 }
 

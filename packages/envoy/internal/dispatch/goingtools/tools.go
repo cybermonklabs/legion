@@ -71,14 +71,6 @@ var retractMembers = func() map[string]Member {
 	return members
 }()
 
-var carryMembers = func() map[string]Member {
-	members := make(map[string]Member, 10)
-	for _, argument := range []string{"project", "verdict", "observed", "run", "surface", "negative_control", "role", "failed", "skipped", "excluded"} {
-		members[argument] = Member{Unsent: "a carry takes only check, commit, carried_from, reason, actor and screenshots"}
-	}
-	return members
-}()
-
 // Tool pairs the generated specification with the routes this registry binds to it.
 // Treat the specification and routes as read-only.
 type Tool struct {
@@ -238,7 +230,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries",
 			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
-			Members: carryMembers,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/results",

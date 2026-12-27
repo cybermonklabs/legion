@@ -1,7 +1,7 @@
 ---
 title: Dispatch identity
 parent: dispatch-server
-depends_on: {envoy-listener: build, dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-store: build}
+depends_on: {envoy-listener: build, dispatch-lib: build, dispatch-platform: build, dispatch-projects: build}
 paths:
   - packages/envoy/internal/dispatch/identity
   - packages/envoy/internal/dispatch/cipher

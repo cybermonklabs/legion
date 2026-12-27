@@ -2,14 +2,11 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -93,31 +90,6 @@ func TestCapabilityMatrixDocumentApprovalRequests(t *testing.T) {
 func TestCapabilityMatrixDocumentEdits(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrixApart(t, "documents", "dispatch_doc_edit")
-}
-
-func TestCapabilityFormFilteringPropagatesReadErrors(t *testing.T) {
-	t.Parallel()
-	_, database := newTestHandlerWithStore(t)
-	issue := matrixDocumentIssue(matrixDocumentsBrokenSpec)
-	form := specFormResult{documents: []specFormDocument{{
-		artifact: model.Artifact{ID: capabilityMissingID, IssueKey: &issue, Name: "spec.md"},
-		version:  1, specScope: specScope{scope: specScopeCovered},
-		findings: []specFormFinding{{Document: "spec.md", ArtifactID: capabilityMissingID, Version: 1, Finding: specform.Finding{
-			Node: "gale", Kind: specform.KindDefinition, Where: "spec.md version 1",
-			Rule: "term-second-definition", Detail: "Another document already defines this term.", Issue: issue,
-		}}},
-	}}}
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	ctx := withHeldViewer(t.Context(), model.Viewer{Restricted: true})
-	if _, err := refusedSpecForm(ctx, tx, form, nil, specform.ActRequest); !errors.Is(err, pgx.ErrTxClosed) {
-		t.Errorf("the approval request's failed filtering read returned %v, want pgx.ErrTxClosed", err)
-	}
 }
 
 func TestCapabilityApprovalRefusalWithholdsHiddenDefinition(t *testing.T) {

@@ -147,18 +147,6 @@ func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *mo
 	return payload, nil
 }
 
-func commentAnchorDocument(ctx context.Context, q queryer, comment model.Comment) (string, string, string, error) {
-	if comment.Anchor == nil {
-		return "", "", "", nil
-	}
-	var name, project, slug string
-	err := q.QueryRow(ctx, `
-		select name, coalesce(project_key, ''), slug
-		from artifacts where id = $1
-	`, comment.Anchor.ArtifactID).Scan(&name, &project, &slug)
-	return name, project, slug, err
-}
-
 func replyBlockSourceProjects(ctx context.Context, tx pgx.Tx, block *model.ReplyBlock) (*[]string, error) {
 	if block == nil {
 		return nil, nil
@@ -202,9 +190,15 @@ func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, commen
 	return payload, events.ThreadLoginsOf(commentThread(*comment)), nil
 }
 
-func (s *server) commentArtifactName(ctx context.Context, tx pgx.Tx, comment model.Comment) (string, error) {
-	name, _, _, err := commentAnchorDocument(ctx, tx, comment)
-	return name, err
+func (s *server) commentArtifactName(ctx context.Context, q queryer, comment model.Comment) (string, error) {
+	if comment.Anchor == nil {
+		return "", nil
+	}
+	var name string
+	if err := q.QueryRow(ctx, `select name from artifacts where id = $1`, comment.Anchor.ArtifactID).Scan(&name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) {

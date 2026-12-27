@@ -206,15 +206,23 @@ func markReadCheckPassed(ctx context.Context) {
 	}
 }
 
-type replayedRefusal struct{ http.ResponseWriter }
+// replayedRefusal writes the read check's answer to a keyed repeat. The missing-row refusal carries
+// a replay's headers, so it reads as the stored answer of a missing id; a fault of the check, which
+// replays nothing, does not.
+type replayedRefusal struct {
+	http.ResponseWriter
+	hidden bool
+}
 
-func (w replayedRefusal) WriteHeader(status int) {
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	mergeWriteVary(w.Header(), nil)
+func (w *replayedRefusal) WriteHeader(status int) {
+	if w.hidden {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		mergeWriteVary(w.Header(), nil)
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
-func (w replayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *replayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 type resolvedCallerKey struct{}
 
@@ -259,7 +267,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	}
 	if missing := mounted.HidesRow; missing != nil {
 		base.readsRow = func(w http.ResponseWriter, r *http.Request) bool {
-			return s.requireCallerReads(replayedRefusal{w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
+			return s.requireCallerReads(&replayedRefusal{ResponseWriter: w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

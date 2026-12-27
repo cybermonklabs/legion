@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const CallTimeout = 5 * time.Second
@@ -237,7 +236,7 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		if served, fresh := c.metadata.fresh(); fresh {
 			return served, nil
 		}
-		served, err := c.readMetadata(context.WithoutCancel(store.WithoutRequestWriteCommit(ctx)))
+		served, err := c.readMetadata(context.WithoutCancel(ctx))
 		if err != nil {
 			return Capabilities{}, err
 		}

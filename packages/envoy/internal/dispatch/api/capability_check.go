@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -54,7 +55,7 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := store.WithRun(r.Context(), "")
-	tx, err := pool.BeginCurrent(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.BeginTx(asof.WithoutCut(ctx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("begin the capability check's transaction: %w", err))
 		return

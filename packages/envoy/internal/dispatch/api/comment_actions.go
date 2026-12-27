@@ -12,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -48,31 +46,15 @@ func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) boo
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, human, err := s.optionalActor(r)
+	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	sent := requestSessionSent(r)
-	asPerson := correctionActsAsPerson(caller, supplied)
-	if asPerson && (caller.Credential.TokenID != "" || caller.Credential.Session != "") {
-		warnOfALoneCR(r, "session", sent)
+	if correctionActsAsPerson(caller, supplied) {
+		return s.actingPerson(w, r)
 	}
-	actor, err := correctionActorOf(caller, human, supplied, sent)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Actor{}, false
-	}
-	if asPerson {
-		restoreGoingPersonAct(r.Context(), &actor, caller.Act)
-	}
-	if !asPerson && !human {
-		if !credentialProvesSession(caller) {
-			warnOfALoneCR(r, "actor.id", actor.ID)
-		}
-		accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
-	}
-	return actor, true
+	return s.requireActor(w, r, supplied)
 }
 
 func correctionActsAsPerson(caller model.Actor, supplied *model.Actor) bool {

@@ -347,10 +347,6 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	repos := v2Body[architectureSyncV2Input](r).Repos
 	if len(repos) == 0 {
-		if err := projectSourcesRefusal(r.Context(), s.deps.Store.Pool, key); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		sources, ok := s.syncProjectSources(w, r)
 		if !ok {
 			return
@@ -385,7 +381,7 @@ func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
 		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
 	}
 	if !held {
-		return errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
+		return projectSourceMissingError(key)
 	}
 	return nil
 }

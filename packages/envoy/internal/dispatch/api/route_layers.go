@@ -154,7 +154,7 @@ var routeLayerTable = []routeLayer{
 	// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 	// approval request is refused before the layer looks its key up, claims it or replays what
 	// it holds (approve_policy.go). Every check outside this one has run before it.
-	{applies: routeKeyed, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
+	{applies: routeKeyed, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgesNothing},
 	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
 	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
 	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
@@ -386,14 +386,6 @@ func (s *server) judgeClosedOwner(ctx context.Context, q queryer, caller ruleCal
 	return layerJudgement{unreadable: !readable}, nil
 }
 
-func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	readable, err := s.approveOnlyAskAnswerRefusal(ctx, q, caller.credential, caller.readsProjects, false, step.route, step.path)
-	if err != nil {
-		return layerJudgement{refusal: err}, nil
-	}
-	return layerJudgement{unreadable: !readable}, nil
-}
-
 func (*server) judgeV2Upload(_ context.Context, _ queryer, _ ruleCaller, step *ruleStep, body []byte) (layerJudgement, error) {
 	if step.route.Body.Kind != bodyUpload {
 		return layerJudgement{}, nil
@@ -417,7 +409,7 @@ func (s *server) judgeStepTargets(ctx context.Context, q queryer, caller ruleCal
 	return layerJudgement{unreadable: read == targetUnread, unreadInHandler: read == targetUnreadInHandler}, nil
 }
 
-func (*server) judgeSeenTarget(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	marked, err := seenStepTarget(ctx, q, step.route, step.path, caller.viewer)
+func (s *server) judgeSeenTarget(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	marked, err := s.seenStepTarget(ctx, q, step.route, step.path, caller.viewer)
 	return layerJudgement{marked: marked}, err
 }

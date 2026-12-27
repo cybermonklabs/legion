@@ -401,11 +401,13 @@ func (s *server) planStatusChangeOn(
 			return statusChangePlan{}, nil, err
 		}
 	}
-	judged := s.deps.ParentStatusRule
+	var holds func(string) bool
 	if change.dryRun {
-		judged = inEveryProject()
+		holds = func(string) bool { return true }
+	} else if rule := s.deps.ParentStatusRule; rule.On() {
+		holds = rule.holds
 	}
-	conflict, err := parentStatusConflictOf(ctx, q, writes, judged, writer.callerProject)
+	conflict, err := parentStatusConflictOf(ctx, q, writes, holds, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}

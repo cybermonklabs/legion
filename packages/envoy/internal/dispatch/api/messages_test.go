@@ -690,6 +690,7 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/api/v1/messages/5a660655-04ad-4ce0-8a9b-93dd03c412b7/reply",
+		"/api/v1/messages/not-a-uuid/reply",
 		"/api/v1/messages/" + message.ID + "/reply",
 	} {
 		attempt := 1

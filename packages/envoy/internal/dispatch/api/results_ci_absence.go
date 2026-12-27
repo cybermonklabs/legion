@@ -31,7 +31,7 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	if err != nil {
 		return resolution, err
 	}
-	if err := s.requireCIAbsence(ctx, s.deps.Store.Pool, check, tested); err != nil {
+	if err := s.requireCIAbsence(ctx, check, tested); err != nil {
 		return resolution, err
 	}
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
@@ -43,6 +43,9 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 }
 
 func (s *server) resultCISubject(ctx context.Context, q queryer, check resolvedCheck, sha string) (checkStateSubject, error) {
+	refused := func(detail string) error {
+		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
+	}
 	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return checkStateSubject{}, err
@@ -59,14 +62,12 @@ func (s *server) resultCISubject(ctx context.Context, q queryer, check resolvedC
 			continue
 		}
 		if tested != nil && tested.repo != subject.repo {
-			return checkStateSubject{}, ciResultRefusal(check.BlockID, check.Attributes.CICheck,
-				fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
+			return checkStateSubject{}, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
 		}
 		tested = subject
 	}
 	if tested == nil {
-		return checkStateSubject{}, ciResultRefusal(check.BlockID, check.Attributes.CICheck,
-			fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
+		return checkStateSubject{}, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
 	}
 	return *tested, nil
 }
@@ -86,8 +87,9 @@ func (s *server) requireStoredCIAbsence(ctx context.Context, q queryer, check re
 
 func (s *server) requireEventCIAbsence(ctx context.Context, q queryer, check resolvedCheck, tested checkStateSubject, recorded cievents.Head, readErr error) error {
 	name, sha := check.Attributes.CICheck, tested.head
+	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if readErr != nil {
-		return ciResultRefusal(check.BlockID, name, ciRecordUnreadDetail(tested.repo, sha, readErr))
+		return refused(ciRecordUnreadDetail(tested.repo, sha, readErr))
 	}
 	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.repo)})
 	if err != nil {
@@ -98,35 +100,33 @@ func (s *server) requireEventCIAbsence(ctx context.Context, q queryer, check res
 	selected := answers[name]
 	ignored := cichecks.IsWholeSuiteJob(name)
 	if !ignored && eventBridgeMarker(selected).id != 0 {
-		return ciResultRefusal(check.BlockID, name, fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
+		return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
 	}
 	if !eventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
-		return ciResultRefusal(check.BlockID, name, eventAbsenceDetail(selected))
+		return refused(eventAbsenceDetail(selected))
 	}
 	return nil
 }
 
-func (s *server) requireCIAbsence(ctx context.Context, q queryer, check resolvedCheck, tested checkStateSubject) error {
-	event, err := s.deps.eventCIServing(ctx, q)
+func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
+	event, err := s.deps.eventCIServing(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return err
 	}
 	if event {
-		if s.deps.storedCIEvidence() {
-			return s.requireStoredCIAbsence(ctx, q, check, tested)
-		}
-		recorded, err := s.deps.CIEvidence.Read(ctx, tested.repo, tested.head)
-		return s.requireEventCIAbsence(ctx, q, check, tested, recorded, err)
+		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, tested.head)
+		return s.requireEventCIAbsence(ctx, s.deps.Store.Pool, check, tested, recorded, err)
 	}
 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
-	return s.requireListenerCIAbsence(ctx, q, check, tested, bucket)
+	return s.requireListenerCIAbsence(ctx, s.deps.Store.Pool, check, tested, bucket)
 }
 
 func (s *server) requireListenerCIAbsence(ctx context.Context, q queryer, check resolvedCheck, tested checkStateSubject, bucket headCIRecords) error {
 	name := check.Attributes.CICheck
+	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.problem != "" {
-			return ciResultRefusal(check.BlockID, name, bucket.problem)
+			return refused(bucket.problem)
 		}
 		return nil
 	}
@@ -137,10 +137,10 @@ func (s *server) requireListenerCIAbsence(ctx context.Context, q queryer, check 
 	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: tested.head, Number: tested.pullRequests[0].number}
 	selected, _, problem := bucket.selection(maps[refs.RepoKey(tested.repo)], name, tested.current, head)
 	if problem != "" {
-		return ciResultRefusal(check.BlockID, name, problem)
+		return refused(problem)
 	}
 	if !selected.AbsenceEligible {
-		return ciResultRefusal(check.BlockID, name, eventAbsenceDetail(selected))
+		return refused(eventAbsenceDetail(selected))
 	}
 	return nil
 }

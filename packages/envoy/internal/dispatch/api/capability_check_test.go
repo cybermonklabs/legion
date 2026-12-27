@@ -1033,44 +1033,41 @@ func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {
 	}
 }
 
-func TestAResolveOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T) {
+func TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})
 	rig.call = rig.check
 	writer, browser := rig.class(t, "person-broker"), rig.class(t, "browser")
-	rows := []struct {
+	for _, row := range []struct {
 		block         string
 		bytes, status int
-		ask           string
+		code          string
 	}{
-		{block: "in-a-full-document", bytes: pmdoc.MaxDocumentBytes - len(` state=""`) + 1, status: http.StatusRequestEntityTooLarge},
+		{block: "in-a-full-document", bytes: pmdoc.MaxDocumentBytes - 200, status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE"},
 		{block: "in-a-short-document", bytes: 1000, status: http.StatusOK},
-	}
-	for index, row := range rows {
-		block := "\n\n:::ask{#" + row.block + " urgency=\"med\" multiple=\"false\"}\nWhich block has room for its state?\n:::\n"
-		prose := row.bytes - len(block)
-		words := (prose - 1) / len("word ")
-		created := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/projects/"+brokerTestProject+"/artifacts", map[string]any{
-			"name": row.block + ".md", "content": strings.Repeat("word ", words) + strings.Repeat("w", prose-words*len("word ")) + block,
-		}))
-		requireTaken(t, "upload the document of the ask "+row.block, created, http.StatusCreated)
-		rows[index].ask = testwait.Until(t, "the settlement to index the ask "+row.block, func() (string, bool) {
-			var id string
-			err := rig.check.database.Pool.QueryRow(t.Context(), `select id::text from asks where block_id = $1`, row.block).Scan(&id)
-			return id, err == nil
-		})
-	}
-	registerTwoBuilds(t, rig.check.database)
-	for _, row := range rows {
+	} {
 		t.Run(row.block, func(t *testing.T) {
-			targets, policy := map[string]string{"ask": row.ask}, map[string]any{"kind": "resolved", "reason": "Settled."}
-			want := wantRuleAtCall("REQUEST_TOO_LARGE")
-			want.status = row.status
-			step := oneStep(t, row.block, rig.ask(t, writer, "dispatch_resolve_ask", targets, policy).answer)
-			if step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code {
-				t.Errorf("the resolve of the ask %s is judged %+v, want %s", row.block, step, want)
+			block := "\n\n:::ask{#" + row.block + " urgency=\"med\" multiple=\"false\"}\nWhich block has room for more words?\n:::\n"
+			prose := row.bytes - len(block)
+			words := (prose - 1) / len("word ")
+			created := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/projects/"+brokerTestProject+"/artifacts", map[string]any{
+				"name": row.block + ".md", "content": strings.Repeat("word ", words) + strings.Repeat("w", prose-words*len("word ")) + block,
+			}))
+			requireTaken(t, "upload the document of the ask "+row.block, created, http.StatusCreated)
+			ask := testwait.Until(t, "the settlement to index the ask "+row.block, func() (string, bool) {
+				var id string
+				err := rig.check.database.Pool.QueryRow(t.Context(), `select id::text from asks where block_id = $1`, row.block).Scan(&id)
+				return id, err == nil
+			})
+			targets := map[string]string{"ask": ask}
+			policy := map[string]any{"options": []any{map[string]any{"label": "Neither", "description": strings.Repeat("word ", 1000)}}}
+			step := oneStep(t, row.block, rig.ask(t, writer, "dispatch_edit_ask", targets, policy).answer)
+			if step.Verdict != "at-call" || step.Reason != "RULE_AT_CALL" || step.Code != "ASK_BLOCK_TEXT" {
+				t.Errorf("the reword of the ask %s is judged %+v, want at-call RULE_AT_CALL ASK_BLOCK_TEXT", row.block, step)
 			}
-			requireStepAsCall(t, row.block, step, rig.makeCall(t, writer, "dispatch_resolve_ask", callArguments(targets, policy), nil), want)
+			if call := rig.makeCall(t, writer, "dispatch_edit_ask", callArguments(targets, policy), nil); call.status != row.status || call.code != row.code {
+				t.Errorf("the reword of the ask %s answered %d %.300s, want %d %s", row.block, call.status, call.body, row.status, row.code)
+			}
 		})
 	}
 }

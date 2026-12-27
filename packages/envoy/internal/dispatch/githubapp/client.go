@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -227,7 +226,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 		if value, ok := c.fresh(key); ok {
 			return value, nil
 		}
-		shared, cancel := c.bound(context.WithoutCancel(store.WithoutRequestWriteCommit(ctx)), calls)
+		shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
 		defer cancel()
 		fetched, err := fetch(shared)
 		if err != nil {

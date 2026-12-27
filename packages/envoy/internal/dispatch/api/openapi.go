@@ -823,7 +823,6 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
 		if !route.CallerIntrospection {
-			// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 			codes = append(codes, apicode.SignInRequired)
 		}
 		switch route.Scope {

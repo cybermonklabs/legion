@@ -1,9 +1,9 @@
--- Whether a key's kept answer was made before its route's read check passed: true for the answer
--- of a write whose handler refused it on a rule that reads no row before it asked whether the
--- caller may read the row its path names (api's requireCallerReads), and false for every other
--- answer and for a key that holds none. A repeat under a key whose kept answer was made before that
--- check replays the answer as it is, since it tells nothing of the row; a repeat under a key whose
--- kept answer was made after it asks the check first (api's answerHeldKey).
+-- Whether a key's kept answer was made before its route's read check passed (api's
+-- requireCallerReads): true for a refusal on a rule that reads no row, made before the check, and
+-- for the check's own refusal, the answer of an id that no row has; false for an answer made after
+-- the check passed and for a key that holds none. A repeat under a key whose kept answer was made
+-- before the check passed replays the answer as it is, since it tells nothing of the row; a repeat
+-- under a key whose kept answer was made after it asks the check first (api's answerHeldKey).
 -- Rollout: one constant-default column, so no row is rewritten and nothing is locked past the
 -- catalog change. A row the release before this one keeps holds the default, false, and is checked
 -- before it is answered from. That release names its columns in every insert and update of the

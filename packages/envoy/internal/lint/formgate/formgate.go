@@ -46,10 +46,8 @@ var ApprovalCallers = map[string][]string{
 	"renewApprovalAsk":          {"requestApproval"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
-	"approvalDocuments":         {"judgeAskAnswer"},
-	"lockedApprovalDocuments":   {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "judgeApprovalRequest", "requestApproval"},
-	"lockedRefuseSpecForm":      {"lockedApprovalDocuments", "takeParentApproval"},
+	"approvalDocuments":         {"carryBreaksForm", "judgeAskAnswer", "queueApprovalReviews"},
+	"refuseSpecForm":            {"approvalDocuments", "judgeApprovalRequest", "requestApproval", "takeParentApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
@@ -398,8 +396,7 @@ func approvalCallee(call *ast.CallExpr) string {
 		return ""
 	}
 	switch selector.Sel.Name {
-	case "openApprovalAsk", "renewApprovalAsk", "refuseSpecForm", "lockedRefuseSpecForm", "specFormOf", "approvalDocuments",
-		"lockedApprovalDocuments":
+	case "openApprovalAsk", "renewApprovalAsk", "refuseSpecForm", "specFormOf", "approvalDocuments":
 		return selector.Sel.Name
 	case "WriteRestoredAsks":
 		if qualifier, ok := selector.X.(*ast.Ident); ok && qualifier.Name == "docs" {

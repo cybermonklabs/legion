@@ -85,8 +85,11 @@ func originalIssueReferencesReadable(ctx context.Context, q queryer, caller rule
 
 func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall, afterSteps bool) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
-	if move := input.Rank; move != nil && rankMoveNamesNeighbour(move) {
-		call.rankVisibility = access.VisibilityArgument(caller.viewer)
+	if move := input.Rank; move != nil {
+		trimRankNeighbours(move)
+		if move.After != nil || move.Before != nil {
+			call.rankVisibility = access.VisibilityArgument(caller.viewer)
+		}
 	}
 	read, err := readIssueWrite(ctx, q, call)
 	if err != nil {
@@ -194,8 +197,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 	}
 	plan := issueWritePlanOfPatch(call, read, before)
-	if closes, moves := s.deps.ParentStatusRule.reach(plan.steps[0]); afterSteps && (closes || moves) {
-		return laterStepConflictAtCall(), nil
+	rule := s.deps.ParentStatusRule
+	if afterSteps && rule.On() {
+		if closes, moves := plan.steps[0].reaches(rule.holds); closes || moves {
+			return laterStepConflictAtCall(), nil
+		}
 	}
 	var needsChange issueNeedsChange
 	if read.changesBlockers {
@@ -203,21 +209,22 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
-	labels, labelsAfter, err := patchLabelsOf(call, read, before)
+	labels, labelsAfter, mergeRefusal, err := patchLabelsOf(call, read, before)
 	if err != nil {
 		return nil, err
 	}
-	mergeRefusal := patchLabelsMergeRefusal(call, read, before)
 	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen)
 	if err != nil {
 		return nil, err
 	}
-	conflict, err := parentStatusConflictOf(ctx, q, plan, s.deps.ParentStatusRule, callerProject)
-	if err != nil {
-		return nil, err
-	}
-	if conflict != nil {
-		return nil, conflict
+	if rule.On() {
+		conflict, err := parentStatusConflictOf(ctx, q, plan, rule.holds, callerProject)
+		if err != nil {
+			return nil, err
+		}
+		if conflict != nil {
+			return nil, conflict
+		}
 	}
 	if input.RefuseOpenForeignChildren {
 		if err := refuseOpenForeignChildren(ctx, q, key, before.Project, callerProject); err != nil {

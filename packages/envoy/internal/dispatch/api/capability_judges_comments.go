@@ -81,7 +81,7 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 	}
 	if root := thread.ReplyRoot; root != nil {
 		if replyReopensRoot(*root) {
-			if _, _, _, err := commentAnchorDocument(ctx, q, *root); err != nil {
+			if _, err := s.commentArtifactName(ctx, q, *root); err != nil {
 				return missingRowAtCall(err, anchorDocumentAtCall())
 			}
 		}
@@ -122,7 +122,7 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err := commentAnchorDocument(ctx, q, comment); err != nil {
+	if _, err := s.commentArtifactName(ctx, q, comment); err != nil {
 		return missingRowAtCall(err, anchorDocumentAtCall())
 	}
 	if prose {
@@ -147,7 +147,7 @@ func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleC
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err := commentAnchorDocument(ctx, q, comment); err != nil {
+	if _, err := s.commentArtifactName(ctx, q, comment); err != nil {
 		return missingRowAtCall(err, anchorDocumentAtCall())
 	}
 	if comment.Suggestion != nil && comment.Anchor != nil && comment.Suggestion.Accepted == nil {
@@ -192,8 +192,10 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 	if err != nil {
 		return nil, err
 	}
-	unchanged, err := commentStateChange(comment, sent, actor)
-	if err != nil || unchanged {
+	if commentStateUnchanged(comment, sent, actor) {
+		return nil, nil
+	}
+	if err := commentStateRefusal(comment, sent.State); err != nil {
 		return nil, err
 	}
 	_, open, err := ownerStatus(ctx, ownerOf(comment.IssueKey, comment.ArtifactID), pooledOwnerRead(q), readsDeleted)
@@ -208,7 +210,7 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 			return nil, err
 		}
 	}
-	if _, _, _, err := commentAnchorDocument(ctx, q, comment); err != nil {
+	if _, err := s.commentArtifactName(ctx, q, comment); err != nil {
 		return missingRowAtCall(err, anchorDocumentAtCall())
 	}
 	switch sent.State {
@@ -220,7 +222,10 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 		}
 		return nil, nil
 	case "accepted", "rejected":
-		action, _ := commentStateAction(sent.State)
+		action := "accept"
+		if sent.State == "rejected" {
+			action = "reject"
+		}
 		if err := suggestionActionRefusal(ctx, q, comment, action); err != nil {
 			return nil, err
 		}

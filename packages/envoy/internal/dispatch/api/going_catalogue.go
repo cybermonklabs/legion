@@ -626,7 +626,6 @@ func (e GoingArgumentError) Error() string {
 //
 // An argument only the dispatch command performs (goingCLIOnly) is refused 400 GOING_INPUT before
 // any request instead of being forwarded as a field the route ignores.
-// The /api/v2 carry refuses inputs its route does not take with 400 RESULT_INPUT before any request.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
@@ -647,15 +646,6 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	route, path, chosen := chooseGoingRoute(entry, arguments, c.Session)
 	if !chosen {
 		return nil, GoingArgumentError{Action: action, Reason: goingNoRouteReason(entry)}
-	}
-	if c.Catalogue.version == apiV2 && action == "dispatch_result" && route.whenArgument == "carried_from" {
-		for _, field := range entry.Request {
-			if _, named := arguments[field.Name]; named && route.members[field.Name].Unsent != "" {
-				response := httptest.NewRecorder()
-				writeVersionedError(response, c.Catalogue.version, apicode.ResultInput, 0, "the carry does not take: "+field.Name)
-				return response.Result(), nil
-			}
-		}
 	}
 	encoded, err := json.Marshal(goingRequestBody(entry, route, arguments, c.Catalogue.version))
 	if err != nil {

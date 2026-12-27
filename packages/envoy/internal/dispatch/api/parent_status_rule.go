@@ -40,21 +40,15 @@ func statusGroup(status string) group {
 }
 
 type ParentStatusRule struct {
-	projects     []string
-	everyProject bool
+	projects []string
 }
 
-func (rule ParentStatusRule) On() bool { return rule.everyProject || len(rule.projects) != 0 }
+func (rule ParentStatusRule) On() bool { return len(rule.projects) != 0 }
 
 func (rule ParentStatusRule) holds(project string) bool {
-	if rule.everyProject {
-		return true
-	}
 	_, listed := slices.BinarySearch(rule.projects, project)
 	return listed
 }
-
-func inEveryProject() ParentStatusRule { return ParentStatusRule{everyProject: true} }
 
 func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string) (ParentStatusRule, error) {
 	if len(projects) == 0 {
@@ -130,9 +124,9 @@ func (step issueWriteStep) changesParent() bool {
 	return step.reparent && !stringPointersEqual(step.parentBefore, step.parentAfter)
 }
 
-func (rule ParentStatusRule) reach(step issueWriteStep) (closes, moves bool) {
-	closes = step.changesStatus() && *step.statusAfter == "done" && rule.holds(step.project)
-	moves = rule.On() && step.changesParent() && step.parentAfter != nil
+func (step issueWriteStep) reaches(holds func(string) bool) (closes, moves bool) {
+	closes = step.changesStatus() && *step.statusAfter == "done" && holds(step.project)
+	moves = step.changesParent() && step.parentAfter != nil
 	return closes, moves
 }
 
@@ -338,13 +332,13 @@ func openBelow(key string, children map[string][]*plannedIssue) []parentStatusCo
 	return found
 }
 
-func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan, rule ParentStatusRule, caller string) (*parentStatusConflict, error) {
-	if !rule.On() {
+func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan, holds func(string) bool, caller string) (*parentStatusConflict, error) {
+	if holds == nil {
 		return nil, nil
 	}
 	var closes, moves []issueWriteStep
 	for _, step := range plan.steps {
-		closing, moving := rule.reach(step)
+		closing, moving := step.reaches(holds)
 		if closing {
 			closes = append(closes, step)
 		}
@@ -402,7 +396,7 @@ func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan,
 				chain[i].status = planned.status
 			}
 		}
-		if !closedUnderTheRule(chain, rule.holds) {
+		if !closedUnderTheRule(chain, holds) {
 			continue
 		}
 		parent := chain[0]

@@ -8,4 +8,4 @@
 +	if !on || granted || writer.actor.Kind == "user" || (writer.actor.Owner != nil && *writer.actor.Owner != "") {
  		return nil
  	}
- 	var message string
+ 	var message, input string

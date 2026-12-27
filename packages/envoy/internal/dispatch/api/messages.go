@@ -1073,7 +1073,10 @@ var agentConversationRootsCTE = `
 			select m.* from targeted m
 			where m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4") + `
 		),
-		-- A lateral walk per root overestimates the recursive scan and can trigger JIT.
+		-- One walk down every candidate's replies, not one per candidate. A lateral per root
+		-- estimates at the recursive walk's cost times the number of roots, which put the plan
+		-- a million units over jit_above_cost: on production's own data the read spent 780 ms
+		-- compiling and 3 ms running (LEGION-301).
 		descendants as (
 			select candidates.id as root_id, reply.id, reply.created_at
 			from messages reply join candidates on reply.in_reply_to = candidates.id

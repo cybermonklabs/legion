@@ -234,11 +234,8 @@ func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 				t.Fatalf("v%d carry naming %s=%v answered %d %+v, want 400 RESULT_INPUT naming the field",
 					version, input.name, input.value, response.StatusCode, refusal)
 			}
-			if version == apiV2 && len(doer.sent) != 0 {
-				t.Fatalf("v2 carry naming %s sent %d requests, want none", input.name, len(doer.sent))
-			}
-			if version == apiV1 && (len(doer.sent) != 1 || doer.sent[0][input.name] != input.value) {
-				t.Fatalf("v1 carry naming %s sent %v, want the supplied field refused by its route", input.name, doer.sent)
+			if len(doer.sent) != 1 || doer.sent[0][input.name] != input.value {
+				t.Fatalf("v%d carry naming %s sent %v, want the supplied field refused by its route", version, input.name, doer.sent)
 			}
 			if version == apiV2 {
 				entry, _ := catalogue.Lookup("dispatch_result")
@@ -253,7 +250,7 @@ func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 				if err := json.Unmarshal(steps[0].body, &body); err != nil {
 					t.Fatal(err)
 				}
-				if want := map[string]any{"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason}; !reflect.DeepEqual(body, want) {
+				if want := map[string]any{"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason, input.name: input.value}; !reflect.DeepEqual(body, want) {
 					t.Fatalf("a carry naming %s planned %v, want %v", input.name, body, want)
 				}
 			}

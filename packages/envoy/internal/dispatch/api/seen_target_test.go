@@ -14,11 +14,11 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	walked := 0
 	for _, route := range s.routes() {
 		ran := 0
-		target, hidden := s.seenTargetOf(route, func(w http.ResponseWriter, _ *http.Request) {
+		resolve, hidden := s.seenTargetOf(route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusTeapot)
 		})
-		if target == seenNothing || !strings.Contains(route.Pattern, "{id}") {
+		if resolve == nil || !strings.Contains(route.Pattern, "{id}") {
 			continue
 		}
 		want := http.StatusNotFound
